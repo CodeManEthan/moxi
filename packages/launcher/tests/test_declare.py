@@ -393,3 +393,70 @@ def test_the_prune_drops_unused_declarations_past_keep_days_and_keeps_used_ones(
         assert store.get(conn, "r-c").declaration == "cccccccccccc"
     finally:
         conn.close()
+
+
+# -- the allow list ------------------------------------------------------------------------
+
+
+class Door:
+    """comms at interface 9 as far as `declare` sends a request through it."""
+
+    def __init__(self):
+        self.sent = []
+        self.Sender = SimpleNamespace(session=lambda: "session")
+
+    def caller_identity(self, env=None):
+        return "asker-a"
+
+    def chat_link(self, identity=None):
+        return SimpleNamespace(identity="claude-app")
+
+    def send(self, sender, to, text, *, posture, reply_to=None, **kwargs):
+        self.sent.append((to, posture))
+        return SimpleNamespace(message_id="4611686018427387905", outcome="sent", refusal=None)
+
+    def ring_chat(self, *, by, what, identity=None):
+        return SimpleNamespace(state="rung", why="", wait_s=None)
+
+
+@pytest.fixture
+def listing(monkeypatch, no_comms):
+    from moxi.paths import Layout
+
+    from moxi_launcher import allow
+
+    path = Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[allow]\nenabled = true\nagents = ["ops-lead"]\n', encoding="utf-8")
+    monkeypatch.setattr(allow, "_WHO", allow.Who("claude"))
+    return allow
+
+
+def test_an_unlisted_name_prints_the_held_line_before_the_mark(listing, monkeypatch,
+                                                               capsys):
+    door = Door()
+    monkeypatch.setattr(listing, "comms_api", lambda: (door, ""))
+    code, out, err = run(["declare", "ops-helper", "--owner", "none", "--kind", "one-off"],
+                         capsys)
+    assert code == codes.OK and err == ""
+    lines = out.splitlines()
+    assert lines[-3] == ("held: ops-helper is not on the allow list; the request went to "
+                         "claude-app as comms:4611686018427387905; launch with this mark "
+                         "once the answer is yes")
+    assert lines[-2] == "  the chat was rung"
+    assert lines[-1].startswith("--declaration ") and door.sent == [("claude-app", "open")]
+    code, out, _ = run(["declare", "ops-lead", "--owner", "none", "--kind", "one-off",
+                        "--json"], capsys)
+    data = json.loads(out)
+    assert data["allow"] == "listed" and "held" not in data
+
+
+def test_with_no_door_the_declaration_is_refused_and_kept_untold(listing, monkeypatch,
+                                                                 capsys):
+    monkeypatch.setattr(listing, "comms_api", lambda: (None, "comms is not installed"))
+    code, out, err = run(["declare", "ops-helper", "--owner", "none", "--kind", "one-off"],
+                         capsys)
+    assert code == codes.REFUSED and out == "" and "[no-door]" in err
+    [row] = rows()
+    assert row.allow == "untold" and "comms is not installed" in row.allow_why
+    assert f"--declaration {row.declaration_id}" in err

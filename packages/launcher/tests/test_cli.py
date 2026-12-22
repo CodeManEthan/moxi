@@ -164,6 +164,8 @@ def test_each_verb_parses(argv, expected):
 def test_every_verb_has_a_handler():
     assert set(cli.VERBS) == {
         # keep-sorted start
+        "allow",
+        "answer",
         "catalog",
         "child",
         "clear-expired",

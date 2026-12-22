@@ -1346,6 +1346,8 @@ connector	packages/connector/tests/test_seam.py	token = CALL.set(scope_[CALL_KEY
 connector	packages/connector/tests/test_signin.py	assert grant["replacement_used"] is False and grant["used"] is not None	keep	used	used
 connector	packages/connector/tests/test_signin.py	assert len(writes) == 3 and d.oauth.store.grant(gid)["used"] == clock()	keep	used	used
 connector	packages/connector/tests/test_signin.py	await d.oauth.stopping(True)	use	stopping(True)	stopping(switch_on=True)
+launcher	packages/launcher/src/moxi_launcher/allow.py	{"outcome": "changed", "steps": left})	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/allow.py	return Said(tuple(lines), {"outcome": "changed", "request": row.declaration_id,	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/api.py	_known	name	environ	env
 launcher	packages/launcher/src/moxi_launcher/api.py	_live_names	name	environ	env
 launcher	packages/launcher/src/moxi_launcher/api.py	_make_files	name	environ	env
@@ -1380,6 +1382,8 @@ launcher	packages/launcher/src/moxi_launcher/cli.py	shown = {"key": key, "folder
 launcher	packages/launcher/src/moxi_launcher/cli.py	signins.add_argument("--machine", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/cli.py	state.add_argument("--machine", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/cli.py	"folder": str(taken.handoff_dir), "request_id": taken.request_id}))	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/cli.py	allow.add_argument("--add", action="append", metavar="NAME",	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/cli.py	allow.add_argument("--remove", action="append", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/compose/__init__.py	`environ` is the caller's environment; `child_environ` the one the child's is built	keep	environ	environ
 launcher	packages/launcher/src/moxi_launcher/compose/__init__.py	`request` gives `request_id`, `session_id` and `actor`, each read as None when it is	keep	actor	actor
 launcher	packages/launcher/src/moxi_launcher/compose/__init__.py	build	name	child_environ	child_env

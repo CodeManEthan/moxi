@@ -32,6 +32,21 @@
   row the words `queue list` prints of that job's place in the count and a `watcher` badge
   on a watcher. `/api/queue` and the `queue` topic carry each job's `count` and `watcher`
   and the count's numbers as `counts`.
+- The launcher has an allow list, off as shipped: with `allow.enabled` on, an agent's
+  `moxi launcher declare` of a name not on `allow.agents` records a request and sends it
+  to `allow.door` (`no-door`, exit 3, when nothing can reach you), and the agent's
+  `run --declaration` is held (75), refused or expired until you answer: a verified
+  reply, `moxi launcher answer ID yes|no` at a terminal, or a yes the agent quotes with
+  `run --said` (looked for in a Claude Code session). A reply from your chat in the Claude
+  apps counts only with your own words in quotes (`yes: "Yeah, launch it."`), and is
+  recorded as relayed by the chat. A yes that also says no or wait ("Yeah, no, don't
+  launch it", and "yes, no problem" too) is no answer. An agent's run with no declaration
+  is refused. `allow.enabled`, `allow.agents` and `allow.door` change in an agent's
+  process only through `moxi launcher allow`, which asks you the same way; the queue's
+  tick reads answers and tells the agent once. Adds `allow.wait_hours`. The launch log
+  moves to version 14, which an older launcher can't open. Uses comms interface 9 and
+  sessions interface 7.
+
 - `moxi launcher queue replace JOB --brief-file FILE` (or `--command -- ARGV`) gives a
   waiting, held or continuing job a new brief or argv and new settings in its own row: it
   keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it
