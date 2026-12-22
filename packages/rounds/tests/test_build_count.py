@@ -1,0 +1,718 @@
+"""The builds of a repo started and not landed, and those added, landed and dropped
+since a time: the count over made-up rounds' events, the lines `moxi rounds queue`
+prints under each queue, `--since` and `--json`."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from moxi_dev.testing import time_settings
+from test_queue_join import FULL, SCOPED
+
+from moxi_rounds import (build_count, ci_times, flows, folders, lander, log, queue_file,
+                         queue_view, write)
+from moxi_rounds import settings as own
+from moxi_rounds.cli import main
+from moxi_rounds.errors import Unreadable
+
+REPO = "proj-a"
+OTHER = "proj-b"
+ROUND = "proj-a/a-round"
+#: The command's now: a fixed evening, so six hours back is the same UTC day.
+NOW = datetime(2026, 12, 22, 18, 0, tzinfo=timezone.utc)
+SIX_HOURS_BACK = NOW - timedelta(hours=6)
+
+
+def ago(hours: float = 0.0, *, seconds: float = 0.0, now: datetime = NOW) -> str:
+    return ci_times.iso(now - timedelta(hours=hours, seconds=seconds))
+
+
+class Events(list):
+    """A round's events, each numbered as a log numbers it."""
+
+    def add(self, event_type: str, hours: float = 0.0, *, by: str = "planner",
+            seconds: float = 0.0, now: datetime = NOW, **fields) -> Events:
+        self.append({"v": 1, "n": len(self) + 1, "at": ago(hours, seconds=seconds, now=now),
+                     "actor": by, "type": event_type, **fields})
+        return self
+
+    def commission(self, stage: str, hours: float, *, repo: str = REPO,
+                   by: str = "planner", seconds: float = 0.0) -> Events:
+        return self.add("build.commissioned", hours, by=by, seconds=seconds, stage=stage,
+                        repo=repo, branch=f"work-{stage.lower()}")
+
+    def verdict(self, stage: str, word: str, hours: float) -> Events:
+        return self.add("verdict.recorded", hours, by="critic", kind="build",
+                        stage=stage, verdict=word)
+
+    def landed(self, stage: str, hours: float, event_type: str = "finish.done") -> Events:
+        return self.add(event_type, hours, stage=stage, batch="batch-1", tip="t" * 40)
+
+
+def opened(flow: str = "small", *, lead: str | None = None, hours: float = 48.0,
+           now: datetime = NOW) -> Events:
+    fields = {"description": "a made-up round", "flow": flow,
+              "steps": flows.BUILT_IN[flow]}
+    if lead is not None:
+        fields["lead"] = lead
+    return Events().add("round.opened", hours, now=now, **fields)
+
+
+def counted(*rounds: tuple[str, Events], members=(), since: datetime = SIX_HOURS_BACK,
+            now: datetime = NOW, project_lead: str | None = None) -> build_count.Count:
+    builds = [one for name, events in rounds
+              for one in build_count.builds_of(name, events, project_lead=project_lead)]
+    return build_count.count(build_count.Logs(tuple(builds), ()), REPO, members=members,
+                             since=since, now=now)
+
+
+def step_of(found: build_count.Count, stage: str, name: str = ROUND) -> str:
+    steps = [step for step, builds in found.steps.items()
+             for one in builds if (one.round_name, one.stage) == (name, stage)]
+    assert len(steps) == 1, steps
+    return steps[0]
+
+
+def stages(builds) -> list[str]:
+    return [one.stage for one in builds]
+
+
+# -- the files ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def started(monkeypatch):
+    """Every lander `start` records the repo instead of starting a process."""
+    calls: list[str] = []
+
+    def start(repo, *, env=None, spawn=None):
+        calls.append(repo)
+        return lander.Started("session", lander.log_file(repo))
+
+    monkeypatch.setattr(lander, "start", start)
+    return calls
+
+
+@pytest.fixture
+def world(add_project, write_config, tmp_path, monkeypatch):
+    """Two projects, `proj-a` landing through a queue, each with its own notes folder;
+    the command's now pinned to `NOW`, shown in UTC on a 24-hour clock."""
+    for key in (REPO, OTHER):
+        add_project(key, tmp_path / f"notes-{key}")
+    write_config(queue_config(REPO))
+    monkeypatch.setattr(build_count, "utc_now", lambda: NOW)
+    time_settings("UTC", "24-hour")
+    return tmp_path
+
+
+def queue_config(*keys: str) -> str:
+    """Rounds' config with each of `keys` a queue project."""
+    return "".join(f"[projects.{key}]\nland = \"queue\"\n"
+                   f"check = {{ command = {json.dumps(FULL)}, scoped = {json.dumps(SCOPED)} }}\n"
+                   for key in keys)
+
+
+def write_round(where: Path, name: str, events: Events) -> Path:
+    """The round's log, written whole, as bytes so every system writes the same."""
+    project, slug = name.split("/")
+    path = log.round_log(where / f"notes-{project}" / "rounds" / slug)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes("".join(json.dumps(one) + "\n" for one in events).encode("utf-8"))
+    return path
+
+
+def set_lead(project: str, name: str) -> None:
+    from moxi import cli
+
+    assert cli.main(["projects", "set", project, "--lead", name]) == 0
+
+
+def join(name: str, stage: str, repo: str = REPO) -> None:
+    queue_file.append(repo, {"event": queue_file.JOIN, write.ROUND: name, "stage": stage,
+                             "tip": "a" * 40})
+
+
+def queue_out(capsys, *argv: str) -> tuple[int, list[str]]:
+    code = main(["queue", "--repo", REPO, *argv])
+    return code, capsys.readouterr().out.splitlines()
+
+
+def queue_json(capsys, *argv: str) -> tuple[int, dict]:
+    code = main(["queue", *argv, "--json"])
+    return code, json.loads(capsys.readouterr().out)
+
+
+# -- the steps ---------------------------------------------------------------------------
+
+def test_each_step_holds_one_build_and_the_left_line_names_all_five(world, capsys):
+    write_round(world, ROUND, opened()
+                .commission("B1", 1)
+                .commission("B2", 2).verdict("B2", "fold-first", 1)
+                .commission("B3", 2).verdict("B3", "publishable", 1)
+                .commission("B4", 2)
+                .commission("B5", 13))
+    join(ROUND, "B4")
+    code, out = queue_out(capsys)
+    assert code == 0
+    assert ("left: 5 builds started and not landed: 1 building, 1 being fixed, "
+            "1 in checks, 1 waiting to land, 1 quiet") in out
+    logs = build_count.read(own.load())
+    found = build_count.count(logs, REPO, members=[(ROUND, "B4")], since=SIX_HOURS_BACK,
+                              now=NOW)
+    assert {step: stages(builds) for step, builds in found.steps.items()} == {
+        build_count.BUILDING: ["B1"], build_count.BEING_FIXED: ["B2"],
+        build_count.IN_CHECKS: ["B3"], build_count.WAITING: ["B4"],
+        build_count.QUIET: ["B5"]}
+    every = [one.stage for builds in found.steps.values() for one in builds]
+    assert sorted(every) == sorted(set(every)) and len(every) == found.left == 5
+
+
+def test_one_build_left_is_said_in_the_singular(world, capsys):
+    write_round(world, ROUND, opened().commission("B1", 1))
+    assert ("left: 1 build started and not landed: 1 building, 0 being fixed, "
+            "0 in checks, 0 waiting to land, 0 quiet") in queue_out(capsys)[1]
+
+
+def test_a_member_waits_to_land_whatever_its_verdict_and_however_quiet():
+    found = counted((ROUND, opened().commission("B1", 2).verdict("B1", "fold-first", 1)
+                     .commission("B2", 20)),
+                    members=[(ROUND, "B1"), (ROUND, "B2")])
+    assert step_of(found, "B1") == step_of(found, "B2") == build_count.WAITING
+
+
+def test_a_quiet_build_is_quiet_whatever_its_verdict():
+    found = counted((ROUND, opened().commission("B1", 20).verdict("B1", "fold-first", 13)
+                     .commission("B2", 20).verdict("B2", "publishable", 13)))
+    assert step_of(found, "B1") == step_of(found, "B2") == build_count.QUIET
+
+
+def test_the_newest_verdict_says_whether_a_build_is_being_fixed_or_in_checks():
+    found = counted((ROUND, opened()
+                     .commission("B1", 3).verdict("B1", "fold-first", 2)
+                     .verdict("B1", "publishable", 1)
+                     .commission("B2", 3).verdict("B2", "publishable", 2)
+                     .verdict("B2", "fold-first", 1)))
+    assert step_of(found, "B1") == build_count.IN_CHECKS
+    assert step_of(found, "B2") == build_count.BEING_FIXED
+
+
+def test_quiet_starts_at_twelve_hours_to_the_second():
+    found = counted((ROUND, opened()
+                     .commission("B1", 12, seconds=-1)
+                     .commission("B2", 12)))
+    assert step_of(found, "B1") == build_count.BUILDING
+    assert step_of(found, "B2") == build_count.QUIET
+
+
+def test_an_event_of_another_stage_or_of_the_round_keeps_no_build_from_quiet():
+    found = counted((ROUND, opened()
+                     .commission("B1", 20)
+                     .commission("B2", 2)
+                     .add("check.ran", 1, stage="B2", step="check", exit_code=0)
+                     .add("lead.changed", 1, lead="a-lead")
+                     .add("ruling.recorded", 1, id="C1", text="a ruling")))
+    assert step_of(found, "B1") == build_count.QUIET
+    assert step_of(found, "B2") == build_count.BUILDING
+
+
+def test_any_event_of_the_builds_stage_after_its_commission_keeps_it_from_quiet():
+    found = counted((ROUND, opened()
+                     .commission("B1", 20)
+                     .add("check.ran", 1, stage="B1", step="check", exit_code=1)))
+    assert step_of(found, "B1") == build_count.BUILDING
+
+
+def test_a_build_held_aside_goes_by_its_verdict():
+    queue = queue_file.fold(REPO, [
+        {"event": queue_file.JOIN, write.ROUND: ROUND, "stage": "B1", "tip": "a" * 40},
+        {"event": queue_file.HOLD, write.ROUND: ROUND, "stage": "B1", "batch": "batch-1",
+         "reason": "a presence hold"}])
+    members = [one.key for one in queue.queued()]
+    assert members == [] and [one.key for one in queue.held()] == [(ROUND, "B1")]
+    found = counted((ROUND, opened().commission("B1", 2).verdict("B1", "publishable", 1)),
+                    members=members)
+    assert step_of(found, "B1") == build_count.IN_CHECKS
+
+
+# -- builds and their ends ---------------------------------------------------------------
+
+def test_a_stage_commissioned_again_after_a_drop_is_two_builds():
+    found = counted((ROUND, opened().commission("B1", 5).add("build.dropped", 4, stage="B1")
+                     .commission("B1", 3)))
+    assert stages(found.added) == ["B1", "B1"]
+    assert [one.ended_at for one in found.dropped] == [NOW - timedelta(hours=4)]
+    assert found.left == 1 and found.steps[build_count.BUILDING][0].commissioned_at == (
+        NOW - timedelta(hours=3))
+
+
+def test_a_stage_commissioned_again_while_open_drops_the_first_build_then():
+    found = counted((ROUND, opened().commission("B1", 5).commission("B1", 3)))
+    assert [(one.ended, one.ended_at) for one in found.dropped] == [
+        (build_count.DROPPED, NOW - timedelta(hours=3))]
+    assert found.left == 1 and found.adds_up
+
+
+@pytest.mark.parametrize("end", ["round.closed", "round.dropped"])
+def test_an_open_build_of_a_round_that_ends_is_dropped_then_and_a_later_landing_is_nothing(
+        end):
+    found = counted((ROUND, opened().commission("B1", 5).add(end, 2)
+                     .landed("B1", 1, "queue.landed")))
+    assert found.left == 0 and found.landed == ()
+    assert [one.ended_at for one in found.dropped] == [NOW - timedelta(hours=2)]
+    assert found.adds_up
+
+
+@pytest.mark.parametrize("first, second", [("finish.done", "queue.landed"),
+                                           ("queue.landed", "finish.done")])
+def test_a_build_lands_once_at_its_first_landing(first, second):
+    found = counted((ROUND, opened().commission("B1", 5).landed("B1", 2, first)
+                     .landed("B1", 1, second)))
+    assert [(one.ended, one.ended_at) for one in found.landed] == [
+        (build_count.LANDED, NOW - timedelta(hours=2))]
+    assert found.left == 0 and found.dropped == () and found.adds_up
+
+
+def test_a_planned_stage_and_a_verdict_on_a_design_are_in_no_figure():
+    found = counted((ROUND, opened()
+                     .add("stage.declared", 2, id="B9", repo=REPO, branch="later", after=[])
+                     .add("verdict.recorded", 1, by="critic", kind="design", design=1,
+                          verdict="fold-first")))
+    assert (found.left, found.left_at_since, found.added, found.landed,
+            found.dropped) == (0, 0, (), (), ())
+
+
+def test_a_build_in_another_repo_is_not_this_repos():
+    found = counted((ROUND, opened().commission("B1", 2, repo=OTHER)))
+    assert found.left == 0 and found.added == ()
+
+
+# -- rounds that only fix, and by whom ---------------------------------------------------
+
+def test_rounds_that_only_fix_are_those_whose_flow_has_no_design_step_now():
+    found = counted(
+        ("proj-a/fixes", opened("fix").commission("B1", 2)),
+        ("proj-a/designs", opened("small").commission("B1", 2)),
+        ("proj-a/moved-to-fix", opened("small").add(
+            "flow.changed", 3, was="small", flow="fix", steps=flows.BUILT_IN["fix"])
+            .commission("B1", 2)),
+        ("proj-a/moved-to-full", opened("fix").commission("B1", 2).add(
+            "flow.changed", 1, was="fix", flow="full", steps=flows.BUILT_IN["full"])))
+    assert {one.round_name: one.in_fix_round for one in found.added} == {
+        "proj-a/fixes": True, "proj-a/designs": False, "proj-a/moved-to-fix": True,
+        "proj-a/moved-to-full": False}
+    assert found.added_in_fix_rounds == 2
+
+
+def test_a_build_is_added_by_its_rounds_lead_now_else_the_projects_else_its_commissioner():
+    found = counted(
+        ("proj-a/own-lead", opened(lead="lead-a").commission("B1", 2, by="anyone")),
+        ("proj-a/lead-later", opened(lead="lead-a").commission("B1", 2, by="anyone")
+         .add("lead.changed", 1, lead="lead-b", was="lead-a")
+         .add("lead.changed", 1, was="lead-b")),
+        project_lead="the-project-lead")
+    assert {one.round_name: one.added_by for one in found.added} == {
+        "proj-a/own-lead": "lead-a", "proj-a/lead-later": "lead-b"}
+    assert [one.added_by for one in counted(
+        (ROUND, opened().commission("B1", 2, by="anyone")),
+        project_lead="the-project-lead").added] == ["the-project-lead"]
+    assert [one.added_by for one in counted(
+        (ROUND, opened().commission("B1", 2, by="anyone"))).added] == ["anyone"]
+
+
+def test_a_build_in_the_queues_repo_from_another_projects_round_is_added_by_that_projects_lead(
+        world, capsys):
+    set_lead(REPO, "lead-of-a")
+    set_lead(OTHER, "lead-of-b")
+    write_round(world, "proj-b/b-round", opened("fix").commission("B1", 2, repo=REPO,
+                                                                  by="anyone"))
+    write_round(world, ROUND, opened().commission("B1", 2).commission("B2", 1))
+    code, out = queue_out(capsys)
+    assert code == 0
+    assert "  added by: lead-of-a 2, lead-of-b 1; 1 of them in rounds that only fix" in out
+    code, found = queue_json(capsys, "--repo", REPO)
+    assert [(one[write.ROUND], one["added_by"]) for one in found["repos"][0]["added"]] == [
+        (ROUND, "lead-of-a"), ("proj-b/b-round", "lead-of-b"), (ROUND, "lead-of-a")]
+
+
+# -- the bridge --------------------------------------------------------------------------
+
+def bridged() -> Events:
+    """Builds on each side of six hours back: three left then, three added since, two
+    landed and one dropped since, three left now; and one begun and ended before."""
+    return (opened()
+            .commission("B1", 10)
+            .commission("B2", 8).landed("B2", 3)
+            .commission("B3", 6)
+            .commission("B4", 4).landed("B4", 2)
+            .commission("B5", 4).add("build.dropped", 1, stage="B5")
+            .commission("B6", 9).landed("B6", 7)
+            .commission("B7", 2))
+
+
+def test_the_bridge_adds_the_builds_left_then_to_those_added_less_landed_and_dropped(
+        world, capsys):
+    write_round(world, ROUND, bridged())
+    code, out = queue_out(capsys)
+    assert code == 0
+    assert "since today 12:00: 3 added, 2 landed, 1 dropped (3 + 3 - 2 - 1 = 3)" in out
+    found = counted((ROUND, bridged()))
+    assert stages(found.added) == ["B4", "B5", "B7"]
+    assert stages(found.landed) == ["B2", "B4"] and stages(found.dropped) == ["B5"]
+    assert found.left_at_since == 3 and found.left == 3 and found.adds_up
+
+
+def unbridged() -> Events:
+    """A build commissioned after six hours back whose landing is stamped before it, by
+    a clock set back."""
+    return opened().commission("B1", 2).landed("B1", 8).commission("B2", 1)
+
+
+def test_a_bridge_that_does_not_add_up_says_so_prints_every_line_and_exits_1(
+        world, capsys):
+    write_round(world, ROUND, unbridged())
+    code, out = queue_out(capsys)
+    assert code == 1
+    at = out.index("since today 12:00: 2 added, 0 landed, 0 dropped (these don't add up)")
+    assert out[at - 1] == ("left: 1 build started and not landed: 1 building, "
+                           "0 being fixed, 0 in checks, 0 waiting to land, 0 quiet")
+    assert out[at + 1] == "  added by: planner 2"
+    assert out[0] == f"queue of {REPO}"
+    code, found = queue_json(capsys, "--repo", REPO)
+    assert code == 1
+    assert (found["repos"][0]["adds_up"], found["repos"][0]["left"],
+            found["repos"][0]["left_at_since"]) == (False, 1, 0)
+
+
+def test_a_project_with_no_builds_says_none_are_left_and_sums_zeros(world, capsys):
+    code, out = queue_out(capsys)
+    assert code == 0
+    assert out[-2:] == ["left: 0 builds started and not landed",
+                        "since today 12:00: 0 added, 0 landed, 0 dropped "
+                        "(0 + 0 - 0 - 0 = 0)"]
+
+
+# -- logs that can't be read -------------------------------------------------------------
+
+def test_logs_that_cant_be_read_are_named_and_left_out_and_the_rest_counted(
+        world, capsys, monkeypatch):
+    write_round(world, "proj-a/good", opened().commission("B1", 1))
+    bad = write_round(world, "proj-a/bad-line", opened().commission("B1", 1))
+    with bad.open("ab") as fh:
+        fh.write(b"not an event\n")
+    write_round(world, "proj-a/empty", Events())
+    shut = write_round(world, "proj-a/shut", opened().commission("B1", 1))
+    reading = log.read_round
+
+    def read_round(path):
+        if Path(path) == shut:
+            raise Unreadable(path, 1, "can't be opened: Permission denied")
+        return reading(path)
+
+    monkeypatch.setattr(log, "read_round", read_round)
+    code, out = queue_out(capsys)
+    assert code == 0
+    assert ("left: 1 build started and not landed: 1 building, 0 being fixed, "
+            "0 in checks, 0 waiting to land, 0 quiet") in out
+    assert out[-3:] == [
+        "not counted: proj-a/bad-line, its log can't be read: line 3 does not parse as "
+        "JSON",
+        "not counted: proj-a/empty, its log can't be read: line 1 is not there: the file "
+        "is empty, and a round's log starts with the event that opened the round "
+        "(round.opened)",
+        "not counted: proj-a/shut, its log can't be read: line 1 can't be opened: "
+        "Permission denied"]
+
+
+def test_five_logs_that_cant_be_read_give_three_lines_and_the_count_of_the_rest(
+        world, capsys):
+    for index in range(5):
+        write_round(world, f"proj-a/bad-{index}", Events())
+    write_round(world, ROUND, opened().commission("B1", 1))
+    code, out = queue_out(capsys)
+    assert code == 0
+    named = [line for line in out if line.startswith("not counted:")]
+    assert [line.split(",")[0] for line in named] == [
+        "not counted: proj-a/bad-0", "not counted: proj-a/bad-1",
+        "not counted: proj-a/bad-2", "not counted: 2 more logs that can't be read"]
+    code, found = queue_json(capsys, "--repo", REPO)
+    assert code == 0
+    assert [one["name"] for one in found["repos"][0]["unread"]] == [
+        f"proj-a/bad-{index}" for index in range(5)]
+    assert found["repos"][0]["left"] == 1
+
+
+def test_a_project_with_no_rounds_dir_to_use_is_named(
+        world, capsys, monkeypatch):
+    from moxi_rounds.errors import NoFolder
+
+    found = folders.homes
+
+    def homes(settings=None):
+        placed, failed = found(settings)
+        return placed, [*failed, NoFolder("proj-c", "it has no notes folder")]
+
+    monkeypatch.setattr(folders, "homes", homes)
+    code, out = queue_out(capsys)
+    assert code == 0
+    assert out[-1] == ("not counted: proj-c, its rounds folder can't be worked out: it "
+                       "has no notes folder")
+
+
+def test_a_projects_list_that_cant_be_read_is_an_error_after_the_queues_lines(
+        world, capsys, monkeypatch):
+    from moxi_rounds.errors import RoundsError
+
+    def homes(settings=None):
+        raise RoundsError("the projects list can't be read: a made-up reason")
+
+    monkeypatch.setattr(folders, "homes", homes)
+    code = main(["queue", "--repo", REPO])
+    out, err = capsys.readouterr()
+    assert code == 1
+    assert out.splitlines()[0] == f"queue of {REPO}"
+    assert "left:" not in out
+    assert "the projects list can't be read: a made-up reason" in err
+
+
+# -- --since -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("given, since", [
+    ("2026-12-21T09:30:00Z", datetime(2026, 12, 21, 9, 30, tzinfo=timezone.utc)),
+    ("2026-12-21T09:30:00+05:30", datetime(2026, 12, 21, 4, 0, tzinfo=timezone.utc)),
+    ("2026-12-21T09:30:00", datetime(2026, 12, 21, 9, 30, tzinfo=timezone.utc)),
+    ("90m", NOW - timedelta(minutes=90)),
+    ("6h", NOW - timedelta(hours=6)),
+    ("6H", NOW - timedelta(hours=6)),
+    ("2d", NOW - timedelta(days=2)),
+    (None, NOW - timedelta(hours=6)),
+])
+def test_since_takes_an_iso_time_utc_with_no_zone_or_a_length_back_from_now(
+        world, capsys, given, since):
+    code, found = queue_json(capsys, "--repo", REPO,
+                             *(() if given is None else ("--since", given)))
+    assert code == 0
+    assert found["repos"][0]["since"] == ci_times.iso(since)
+
+
+@pytest.mark.parametrize("given", [
+    "S" + "5", "0h", "6", "6 weeks", "", ci_times.iso(NOW + timedelta(hours=1)),
+    "999999999d", "99999999999d"])
+def test_since_refuses_anything_else_before_anything_is_changed_or_started(
+        world, capsys, started, given):
+    write_round(world, ROUND, opened().commission("B1", 1))
+    join(ROUND, "B1")
+    queue_file.append(REPO, {"event": queue_file.PAUSED, "reason": "a made-up pause"})
+    before = queue_file.queue_file(REPO).read_bytes()
+    assert main(["queue", "--repo", REPO, "--since", given, "--resume"]) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and "--since" in err
+    assert queue_file.queue_file(REPO).read_bytes() == before
+    assert started == []
+
+
+@pytest.mark.parametrize("now, shown", [
+    (datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc), "today 1:00 AM"),
+    (datetime(2026, 3, 8, 12, 0, tzinfo=timezone.utc), "today 12:00 AM"),
+])
+def test_a_length_is_counted_back_in_elapsed_time_across_a_clock_change(
+        world, capsys, monkeypatch, now, shown):
+    time_settings("America/Chicago", "12-hour")
+    monkeypatch.setattr(build_count, "utc_now", lambda: now)
+    code, out = queue_out(capsys, "--since", "6h")
+    assert code == 0
+    assert f"since {shown}: 0 added, 0 landed, 0 dropped (0 + 0 - 0 - 0 = 0)" in out
+    code, found = queue_json(capsys, "--repo", REPO, "--since", "6h")
+    assert found["repos"][0]["since"] == ci_times.iso(now - timedelta(hours=6))
+    assert found["repos"][0]["since"].startswith(f"{now:%Y-%m-%d}T06:00")
+
+
+@pytest.mark.parametrize("clock, shown", [("12-hour", "Dec 21 6:08 PM"),
+                                          ("24-hour", "Dec 21 18:08")])
+def test_the_since_line_follows_the_clock_setting(world, capsys, clock, shown):
+    time_settings("UTC", clock)
+    code, out = queue_out(capsys, "--since", "2026-12-21T18:08:00Z")
+    assert code == 0
+    assert f"since {shown}: 0 added, 0 landed, 0 dropped (0 + 0 - 0 - 0 = 0)" in out
+
+
+# -- --json ------------------------------------------------------------------------------
+
+KEYS = {"repo", "since", "left", "left_at_since", "adds_up", "steps", "added", "added_by",
+        "added_in_fix_rounds", "landed", "dropped", "unread"}
+STEP_KEYS = {"building", "being_fixed", "in_checks", "waiting_to_land", "quiet"}
+BUILD_KEYS = {write.ROUND, "stage", "commissioned_at", "ended_at", "added_by"}
+
+
+def test_json_is_one_object_of_the_figures_and_starts_no_lander(world, capsys, started):
+    write_round(world, ROUND, bridged())
+    write_round(world, "proj-a/fixes", opened("fix").commission("B1", 13)
+                .commission("B2", 1).verdict("B2", "fold-first", 0.5))
+    join(ROUND, "B7")
+    code, found = queue_json(capsys, "--repo", REPO)
+    assert code == 0 and started == []
+    assert set(found) == {"computed", "repos"} and found["computed"] == ci_times.iso(NOW)
+    (repo,) = found["repos"]
+    assert set(repo) == KEYS and set(repo["steps"]) == STEP_KEYS
+    every = [*repo["added"], *repo["landed"], *repo["dropped"],
+             *(one for builds in repo["steps"].values() for one in builds)]
+    assert all(set(one) == BUILD_KEYS for one in every)
+    assert {step: [(one[write.ROUND], one["stage"]) for one in builds]
+            for step, builds in repo["steps"].items()} == {
+        "building": [(ROUND, "B1"), (ROUND, "B3")],
+        "being_fixed": [("proj-a/fixes", "B2")],
+        "in_checks": [],
+        "waiting_to_land": [(ROUND, "B7")],
+        "quiet": [("proj-a/fixes", "B1")]}
+    assert repo["steps"]["building"][0]["ended_at"] is None
+    assert repo["landed"][0] == {write.ROUND: ROUND, "stage": "B2",
+                                 "commissioned_at": ago(8), "ended_at": ago(3),
+                                 "added_by": "planner"}
+    assert [one["commissioned_at"] for one in repo["added"]] == sorted(
+        one["commissioned_at"] for one in repo["added"])
+    figures = (repo["left"], repo["left_at_since"], len(repo["added"]),
+               len(repo["landed"]), len(repo["dropped"]), repo["added_by"],
+               repo["added_in_fix_rounds"])
+    assert figures == (5, 4, 4, 2, 1, {"planner": 4}, 1)
+    code, out = queue_out(capsys)
+    assert out[-3:] == [
+        "left: 5 builds started and not landed: 2 building, 1 being fixed, 0 in checks, "
+        "1 waiting to land, 1 quiet",
+        "since today 12:00: 4 added, 2 landed, 1 dropped (4 + 4 - 2 - 1 = 5)",
+        "  added by: planner 4; 1 of them in rounds that only fix"]
+
+
+@pytest.mark.parametrize("change", ["--resume", "--drop-undelivered"])
+def test_json_is_refused_with_a_change_to_the_queue(world, capsys, started, change):
+    join(ROUND, "B1")
+    queue_file.append(REPO, {"event": queue_file.PAUSED, "reason": "a made-up pause"})
+    before = queue_file.queue_file(REPO).read_bytes()
+    assert main(["queue", "--repo", REPO, change, "--json"]) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and "--json" in err
+    assert queue_file.queue_file(REPO).read_bytes() == before and started == []
+
+
+def test_json_with_no_queue_project_lists_no_repo(world, capsys, write_config):
+    write_config("")
+    code, found = queue_json(capsys)
+    assert code == 0 and found == {"computed": ci_times.iso(NOW), "repos": []}
+
+
+def test_repo_names_a_project_that_is_not_a_queue_project(world, capsys):
+    write_round(world, "proj-b/b-round", opened().commission("B1", 1, repo=OTHER))
+    code, found = queue_json(capsys, "--repo", OTHER)
+    assert code == 0
+    assert [(one["repo"], one["left"]) for one in found["repos"]] == [(OTHER, 1)]
+
+
+# -- two queue projects, once each -------------------------------------------------------
+
+def test_two_queue_projects_each_get_their_figures_from_one_read_of_every_log(
+        world, capsys, monkeypatch, write_config):
+    write_config(queue_config(REPO, OTHER))
+    write_round(world, ROUND, opened().commission("B1", 1).commission("B2", 2, repo=OTHER))
+    write_round(world, "proj-b/b-round", opened().commission("B1", 1, repo=OTHER))
+    write_round(world, "proj-b/c-round", opened().commission("B1", 20, repo=OTHER))
+    reads: dict[Path, int] = {}
+    resolved = {"homes": 0, "home": 0}
+    reading, all_homes, one_home = log.read_round, folders.homes, folders.home
+
+    def read_round(path):
+        reads[Path(path)] = reads.get(Path(path), 0) + 1
+        return reading(path)
+
+    def homes(settings=None):
+        resolved["homes"] += 1
+        return all_homes(settings)
+
+    def home(project, settings=None):
+        resolved["home"] += 1
+        return one_home(project, settings)
+
+    monkeypatch.setattr(log, "read_round", read_round)
+    monkeypatch.setattr(folders, "homes", homes)
+    monkeypatch.setattr(folders, "home", home)
+    assert main(["queue"]) == 0
+    out = capsys.readouterr().out
+    assert len(reads) == 3 and set(reads.values()) == {1}
+    assert resolved == {"homes": 1, "home": 0}
+    a, b = out.split(f"queue of {OTHER}")
+    assert "left: 1 build started and not landed: 1 building" in a
+    assert ("left: 3 builds started and not landed: 2 building, 0 being fixed, "
+            "0 in checks, 0 waiting to land, 1 quiet") in b
+    reads.clear()
+    resolved.update(homes=0, home=0)
+    code, found = queue_json(capsys)
+    assert code == 0 and len(reads) == 3 and set(reads.values()) == {1}
+    assert resolved == {"homes": 1, "home": 0}
+    assert [(one["repo"], one["left"]) for one in found["repos"]] == [(REPO, 1), (OTHER, 3)]
+
+
+def test_the_figures_start_no_process_and_read_no_git(world, capsys, monkeypatch):
+    from moxi_rounds import gitreads
+
+    write_round(world, ROUND, bridged())
+    join(ROUND, "B1")
+
+    def refused(*args, **kwargs):
+        raise AssertionError("the figures started a process")
+
+    monkeypatch.setattr(subprocess, "Popen", refused)
+    monkeypatch.setattr(gitreads, "Git", refused)
+    code, found = queue_json(capsys, "--repo", REPO)
+    assert code == 0 and found["repos"][0]["left"] == 3
+
+
+# -- the lines before --------------------------------------------------------------------
+
+def test_the_queues_own_lines_stand_unchanged_above_the_figures(world, capsys):
+    write_round(world, ROUND, opened().commission("B1", 1))
+    queue_file.append(REPO, {"event": queue_file.PAUSED, "reason": "a made-up pause"})
+    code, out = queue_out(capsys)
+    assert code == 0
+    before = queue_view.lines(queue_file.read(REPO), lander_runs=False,
+                              batches_at_once=own.build_setting(own.load(), REPO,
+                                                                "batches_at_once"))
+    assert out[:len(before)] == before
+    assert out[len(before)].startswith("left: 1 build started and not landed")
+    assert out[len(before) + 1].startswith("since today 12:00: 1 added")
+    assert len(out) == len(before) + 3
+
+
+# -- the time it takes -------------------------------------------------------------------
+
+def many_rounds(where: Path, rounds: int = 400) -> None:
+    """`rounds` rounds of about 130 events each, written straight to their files."""
+    text = "x" * 300
+    for index in range(rounds):
+        events = opened(lead="a-lead", hours=200)
+        for number in range(1, 9):
+            stage = f"B{number}"
+            events.commission(stage, 100 - number)
+            for step in range(12):
+                events.add("check.ran", 90 - number - step / 10, stage=stage,
+                           step="check", exit_code=step % 2, commit="c" * 40,
+                           output=text)
+            events.verdict(stage, "publishable", 80 - number)
+            if number < 7:
+                events.landed(stage, 70 - number)
+                events.landed(stage, 70 - number, "queue.landed")
+        write_round(where, f"proj-a/round-{index:03d}", events)
+
+
+def test_the_figures_over_four_hundred_rounds_take_under_two_seconds(world):
+    many_rounds(world)
+    settings = own.load()
+    times_s = []
+    for _try in range(3):
+        start = time.perf_counter()
+        logs = build_count.read(settings)
+        found = build_count.count(logs, REPO, members=(), since=SIX_HOURS_BACK, now=NOW)
+        times_s.append(time.perf_counter() - start)
+    assert found.left == 800 and len(logs.builds) == 3200 and not logs.unread
+    print(f"figures over 400 rounds: {', '.join(f'{one:.2f}s' for one in times_s)}")
+    assert min(times_s) < 2.0
