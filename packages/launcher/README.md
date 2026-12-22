@@ -3683,17 +3683,16 @@ With the UI shell installed (`moxi install launcher --with ui`), the launcher wo
 shell's Home and has no page of its own: the band shows no Launcher entry. It gives the
 shell eight pieces: the box on Home that starts a session, the Sessions row under it, the
 Queue row, the Launches row last of Home's rows, a launched session's state, red when it
-needs a look, a
-block on the modules view listing each running launched session with its state, a block
-there listing the run queue's jobs with their state (see "The run queue"), and its facts on
-the Projects page.
+needs a look, a block under the launcher's Components on the Modules page listing each
+running launched session with its state, a block there listing the run queue's jobs with
+their state (see "The run queue"), and its facts on the Projects page.
 
 - **Launch** from Home's box (below): the place, a seat or a project preset, the harness
   and model chip, `Options` with every other row of the catalog, and a preview with every
   reason the launch would be refused. Presets are made and changed in the box's side
   sheet.
 - **Running sessions** show on Home's Sessions row, and in the `sessions` block on the
-  modules view, which gives each one's state, whether it needs a look, and its relaunch,
+  Modules page, which gives each one's state, whether it needs a look, and its relaunch,
   recycle and keep-warm lines. The block's heading is plain text; with nothing running it
   reads "No launched session is running. Start one from Home's box, or with `moxi
   launcher run`." With sessions installed, the Sessions page's running rows show the
@@ -4032,7 +4031,7 @@ job is not counted. Its report carries three count figures, `running`, `waiting`
 `held`, zeros included, and never needs the user. With no such job, and until the queue is
 first read, it reports nothing and Home shows no row. When a later read fails, the row
 keeps its last line until a read succeeds, as the Sessions row does. The row neither
-opens nor links anywhere: the whole queue is still the `queue` block on the modules view.
+opens nor links anywhere: the whole queue is still the `queue` block on the Modules page.
 It reads `GET /api/queue` when it is placed and when the page is shown again, and follows
 the stream's topic `queue`. The phone's gateway reaches no queue route, so the phone's
 Home shows no Queue row.
@@ -4219,7 +4218,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
 | usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
-| ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the modules view, and its state views on other pages | the command line only |
+| ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the Modules page, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |
 | cloud | `Cloud` under the caret of Home's box: a session started on claude.ai from a link, through cloud's start; with interface 2, its `Notes` line | no `Cloud` choice |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |

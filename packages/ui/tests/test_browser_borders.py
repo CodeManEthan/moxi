@@ -596,16 +596,7 @@ def test_home_and_health_borders(ui_only_shell, ui_contexts, theme, mode, colour
                       label=f"health .foot {tag}")
 
 
-# --- 3. Modules view and Servers block ---------------------------------------------------
-
-_FAKE_DOCTOR = {
-    "error": None,
-    "rows": [
-        {"name": "alpha", "state": "fail", "detail": "Failed check", "fix": "moxi fix"},
-        {"name": "beta", "state": "warn", "detail": "Warning check", "fix": ""},
-        {"name": "gamma", "state": "ok", "detail": "Passing check", "fix": ""},
-    ],
-}
+# --- 3. Modules page and Servers block ---------------------------------------------------
 
 _FAKE_SERVERS = {
     "servers": [
@@ -621,26 +612,15 @@ _FAKE_SERVERS = {
 
 
 @pytest.mark.parametrize(("theme", "mode", "colour_set"), SETS)
-def test_modules_and_servers_borders(ui_only_shell, ui_contexts, theme, mode, colour_set):
+def test_modules_page_and_servers_borders(ui_only_shell, ui_contexts, theme, mode, colour_set):
     page = ui_contexts(ui_only_shell).pages[0]
-    page.route("**/m/ui/api/doctor*", lambda route: route.fulfill(
-        status=200, content_type="application/json", body=json.dumps(_FAKE_DOCTOR)))
-    page.goto("/m/ui/modules")
-    view = page.locator("#moxi-panel > moxi-ui-page")
-    ui_card = view.locator(".list .card[data-module='ui']")
-    expect(ui_card).to_be_visible()
-    # Trigger Check to draw three doctor rows inside the card, and set a module error so
-    # `.problem` renders too.
-    ui_card.get_by_role("button", name="Check").click()
-    expect(ui_card.locator("ul.rows li")).to_have_count(3)
-    view.evaluate("""(node) => {
-      node.modules = { ...node.modules, error: "Sample module error" };
-    }""")
-    problem = view.locator("p.problem").filter(has_text="Sample module error")
-    expect(problem).to_be_visible()
+    page.goto("/m/ui/modules/ui/components")
+    view = page.locator("#moxi-panel > moxi-ui-page moxi-ui-modules")
+    ui_row = view.locator(".item[data-module='ui']")
+    expect(ui_row).to_have_attribute("data-open", "true")
 
     # Wait for the servers block's first SSE snapshot, then populate all four state tones (ok, warn, fail, none).
-    servers = view.locator("moxi-ui-servers")
+    servers = ui_row.locator(".blocks section[data-block='ui.servers'] moxi-ui-servers")
     expect(servers).to_be_attached()
     expect(servers.locator("p, ul").first).not_to_have_text("Waiting for the shell…")
     servers.evaluate("(node, data) => { node.value = data; }", _FAKE_SERVERS)
@@ -650,19 +630,13 @@ def test_modules_and_servers_borders(ui_only_shell, ui_contexts, theme, mode, co
     for width in WIDTHS:
         _set_view(page, theme, mode, width)
         tag = f"{colour_set}@{width}"
-        _assert_edges(ui_card, _all_sides("border-strong"), label=f"page .card {tag}")
-        _assert_edges(ui_card.locator(".head .tag").first, _all_sides("border"), label=f"page .tag {tag}")
-        _assert_edges(problem, _all_sides("border"), label=f"page .problem {tag}")
-        _assert_edges(ui_card.get_by_role("button", name="Check"), _all_sides("border-strong"),
-                      label=f"page button {tag}")
-
-        # Doctor rows: left 3 px state colour + 1 px border divider between rows.
-        rows = ui_card.locator("ul.rows li")
-        _assert_edges(rows.nth(0), {"left": ("3px", "solid", "error")}, label=f"doctor row[0] {tag}")
-        _assert_edges(rows.nth(1), {"left": ("3px", "solid", "warn"), "top": ("1px", "solid", "border")},
-                      label=f"doctor row[1] {tag}")
-        _assert_edges(rows.nth(2), {"left": ("3px", "solid", "ok"), "top": ("1px", "solid", "border")},
-                      label=f"doctor row[2] {tag}")
+        _assert_edges(view.locator(".grps"), {"top": ("1px", "solid", "border")},
+                      label=f"modules groups {tag}")
+        _assert_edges(view.locator(".grp[data-group='installed']"),
+                      {"bottom": ("1px", "solid", "border")},
+                      label=f"modules installed {tag}")
+        _assert_edges(ui_row.locator(".det"), {"top": ("1px", "solid", "border")},
+                      label=f"modules opened row {tag}")
 
         # Servers block: top/right/bottom 1 px border-strong, left 3 px state colour or border-strong.
         for mod, left_token in (("alpha", "ok"), ("beta", "warn"), ("gamma", "error"), ("delta", "border-strong")):
