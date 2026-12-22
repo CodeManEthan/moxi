@@ -408,6 +408,15 @@ def test_a_headless_codex_session_the_watcher_lists_is_timed(case):
     assert case.reading().step == 3
 
 
+@pytest.mark.parametrize("target", ["slot", "terminal"])
+def test_a_codex_launch_with_a_window_stops_at_the_draft_step(case, target):
+    """turns can't read what is typed there, so the nudge would be refused as a draft."""
+    as_headless(case, "codex")
+    case.conn.execute("UPDATE launches SET target = ? WHERE request_id = 'r1'", (target,))
+    assert case.reading() == keepwarm.Reading(8, keepwarm.SUBAGENTS)
+    assert case.would() is False
+
+
 @pytest.mark.parametrize("harness", ["copilot", "pi"])
 def test_a_session_of_a_harness_cache_does_not_time_is_not_timed(case, harness):
     as_headless(case, harness)
