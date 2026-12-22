@@ -87,8 +87,8 @@ Under turns' Codex host the row is the host's `--option web_search="live"`, so u
 launcher's own `--search` there: the host refuses a `--search` passed on after `--`.
 Whenever the composed command turns live search on (the row, or a `web_search` override
 of `live` or `indexed` in `-c`, `--config` or the host's `--option`), the launch prints
-and records one warning: `live web search is on: Codex searches the web without asking,
-and Moxi's guards don't check its searches`. With `danger-full-access` Codex turns live
+one warning: `live web search is on: Codex searches the web without asking, and Moxi's
+guards don't check its searches`. With `danger-full-access` Codex turns live
 search on by its own default, and no warning is printed. The warning doesn't see what a
 `--profile`, your own Codex config, a feature switch (`--enable`, or a key under
 `features.`) or a key under `profiles.` sets.
