@@ -515,12 +515,14 @@ def _four_builds(rounds_dir) -> None:
     blocks = "".join(f'[[stage]]\nid = "B{k}"\nrepo = "kestrel"\nbranch = "branch-b{k}"\n'
                      'done_when = "tests"\nafter = []\n' for k in range(1, 5))
     (round_dir / "design.md").write_text(
-        design_kit.with_round_line(f"# A design\n\n```toml rounds\n{blocks}```\n"),
+        design_kit.with_rows(
+            design_kit.with_round_line(f"# A design\n\n```toml rounds\n{blocks}```\n")),
         encoding="utf-8")
     freezing.freeze(BUILT, by="lead")
     (round_dir / "report-1.md").write_text(
         '# Report\n\n```toml rounds\nverdict = "publishable"\npass = "full"\n'
-        'by = "checker"\nmodel = "m"\nkind = "design"\ndesign = 1\n```\n', encoding="utf-8")
+        'by = "checker"\nmodel = "m"\nkind = "design"\ndesign = 1\nexists = "searched"\n```\n',
+        encoding="utf-8")
     verdicts.record(BUILT, round_dir / "report-1.md", by="checker")
     for k in range(1, 5):
         commission(round_dir, f"B{k}", at=_at(k))
