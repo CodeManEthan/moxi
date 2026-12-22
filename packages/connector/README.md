@@ -371,8 +371,12 @@ wake the chat, that the id was refused before, that the `claude` command that wo
 couldn't be found or started, or that the id isn't tested yet. `startup` sends nothing to
 find out; the first real message shows it. The call log row
 says `recorded`, `refused`, `not-taken`, `no-answer` or `absent` (a call with none), with
-the module's word in `session_word`, and never holds the id. `startup` stays marked
-read-only: the one thing it writes is the calling chat's own address, through the module that keeps it
+the module's word in `session_word`, and never holds the id. Where sessions' copying of
+cloud sessions is on, sessions also records the id and copies that session's transcript
+to your machine, and the transcript of the chat before it when a new one starts
+(sessions' README, "Cloud sessions"). `startup` stays marked read-only: what it writes is
+the calling chat's own address, through the module that keeps it, and with sessions'
+copying on that chat's own transcript
 ([`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md)).
 
 **Handoffs.** notes' `handoff` tool, with notes' `connector` extra, files a handoff of

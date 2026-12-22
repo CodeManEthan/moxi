@@ -795,6 +795,26 @@ takes a `session_...` or `cse_...` id, or the session's `https://claude.ai/code/
 link; a share link or anything else is refused. A session started at claude.ai/code that
 nothing reports is pulled only once someone adds it.
 
+Two ways need no one to type the id, and each records only while `cloud.enabled` is on:
+
+- **A chat's `startup`.** With the `connector` extra, a chat in the Claude apps that passes
+  its session id to the connector's `startup` has it handed to sessions, which starts one
+  detached child, `moxi-sessions-cloud --took SESSION --at TIME`, and waits on nothing.
+  The child records the id (source `startup`) and when `startup` handed it over. When
+  `startup` gave another session's id before, that previous session is pulled at once,
+  as `pull` would, so its last turns are copied when a new chat starts; the same id
+  again pulls nothing, and two children that run out of order leave the list as in
+  order. While copying is stopped the child records the id and pulls nothing. A child
+  that can't start leaves a line in sessions' log, `<sessions state dir>/logs/cloud.log`
+  (where the children write), and a `warn` row in `moxi connector status` until a later
+  hand-off starts one; that id isn't recorded. sessions takes no part in agents' mail,
+  so `startup` never reads its taking an id as the chat's address being saved.
+- **`moxi cloud start --cli`.** With cloud's `sessions` extra, the session link `claude
+  --cloud` printed is recorded with source `cloud-cli`.
+
+The API's `cloud_add` with either of those sources records nothing and returns None while
+`cloud.enabled` is off; with `hand` it records all the same.
+
 **The pull.** A timer, `cloud`, pulls each listed session every 5 minutes. A pull that
 brings no new line doubles that session's wait, up to 2 hours; one that brings a new line
 sets it back to 5 minutes. A session with no new line for `cloud.settle_days` (7) is
@@ -883,7 +903,8 @@ it indexes each stored copy on its next walk, which a pull that stored lines sta
 - `moxi sessions cloud remove SESSION` forgets the session and removes its stored copy.
 
 Each refuses, exit 3, while `cloud.enabled` is off, except `list`, `enable` and `remove`.
-`moxi-sessions-cloud --due` is the `cloud` timer's script, not a command to type.
+`moxi-sessions-cloud --due` is the `cloud` timer's script, and `moxi-sessions-cloud --took
+SESSION --at TIME` the child a chat's `startup` starts; neither is a command to type.
 
 **Removing.** `remove`, or a `cloud.keep_days` you set, doesn't take a copy's rows out
 of memory's search: they stay until `moxi memory reindex`, which reads the store without
@@ -1929,7 +1950,9 @@ through the list](#reading-through-the-list)); a module that calls them loads se
 with `interface=17`.
 
 Interface 18 is interface 17 plus the cloud sessions' list: `cloud_add(session, *, source)`
-records a cloud Claude Code session (raising `CloudRefused` for a form Moxi can't pull),
+records a cloud Claude Code session (raising `CloudRefused` for a form Moxi can't pull;
+for the sources `startup` and `cloud-cli` it records nothing and returns None while
+`cloud.enabled` is off),
 `cloud_sessions()` gives every entry of the list, and `cloud_pull(session=None)` pulls one
 session, or every due one, now, and raises `moxi_sessions.cloudstop.Stopped` while copying
 is stopped; a module that calls them loads sessions with

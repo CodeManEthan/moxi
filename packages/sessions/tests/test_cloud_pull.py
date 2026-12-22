@@ -529,7 +529,7 @@ def test_one_pull_runs_at_a_time(fake, enabled):
     assert a_end <= b_start
 
 
-def test_a_list_write_completes_while_a_pull_holds_the_pull_lock(fake):
+def test_a_list_write_completes_while_a_pull_holds_the_pull_lock(fake, enabled):
     cloud.cloud_add(KEY, source="startup")
     fake.scenario(sleep_after_s=3.0)
     done: list[cloudpull.Pulled] = []

@@ -46,8 +46,9 @@ Interface 16 is interface 15 plus uploads (`upload_files`, `uploads`, `remove_up
 Interface 17 is interface 16 plus how a cut list's entries check out now
 (`check_cut_list`, `CutListCheck`).
 Interface 18 is interface 17 plus the cloud sessions' list: `cloud_add(session, *, source)`
-records a cloud Claude Code session (raising `CloudRefused` for a form Moxi can't pull),
-`cloud_sessions()` gives every entry of the list, `cloud_pull(session=None)` pulls one
+records a cloud Claude Code session (raising `CloudRefused` for a form Moxi can't pull;
+for a source no person types, `startup` or `cloud-cli`, it records nothing and returns
+None while `cloud.enabled` is off), `cloud_sessions()` gives every entry of the list, `cloud_pull(session=None)` pulls one
 session, or every due one, now (raising `moxi_sessions.cloudstop.Stopped` while pulls are
 stopped because one couldn't be shown to have used no model), and `cloud` is the module that places the store
 (`cloud.store_root()`, `cloud.store_path(sid)`) and makes a session's store id
