@@ -674,6 +674,21 @@ Uploaded rows carry `held_in` `"uploaded"`, the list and the page mark them `upl
 and they carry no resume command. A folder an uploaded session names that isn't on this
 machine is in no folder list. The connector serves them like every session.
 
+**From the page.** At the desk, the sessions list's filter line ends in `Upload`, which
+opens a panel naming the formats installed, with a drop area and two pickers (several
+files, or a folder). One drop or pick is one upload: the page sends each file, with its
+position and its path in what was dropped, to sessions' page server, which keeps them in
+`incoming/<run>/` in sessions' state folder, then starts one child, `moxi sessions upload
+--run RUN`, that reads them as one set, as above, and removes the folder at its end. The
+panel shows each file's bytes sent, then what each file brought; the list reads again when
+the upload is done. `--run` is for that child: it takes a run's id, never a path, and
+reads only that run's folder. The record keeps the run's state and its counts by each
+file's position, never a name; a page reloaded mid-upload shows the files as `file 3`. A
+run left behind (opened and never started, or its child gone) is removed by the page's next
+upload and named by the doctor's `uploads` row until then. The page server takes a file up
+to `uploads.max_file_mib` as it stood when the page server started. The phone has no
+`Upload`.
+
 ## Archive folders
 
 A harness deletes or moves old transcripts, so you may keep copies elsewhere: copied out

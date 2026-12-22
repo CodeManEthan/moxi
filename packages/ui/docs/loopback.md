@@ -235,6 +235,11 @@ Route("/api/uploads/file", "upload", "moxi_usage.pagehandlers:take_file",
   whole body. The base writes the body, as it arrives, to a new file in the folder,
   created there and never opened over one that exists (0600 on Linux and macOS, the
   folder's list on Windows), so the body is never held whole.
+- A page sends it with `upload(module, path, file, onProgress)` from `/m/ui/client.js`:
+  the query goes in `path` (`"api/uploads/file?run=...&n=1"`), the file is a `Blob`, and
+  `onProgress(sent, total)` hears the bytes sent as the body goes. It sends the key and
+  the Content-Type above and resolves as `api` does, with the status and the answer's
+  JSON (status 0 when no answer came).
 - The handler gets `call.upload`, an `Upload` with the file's `path` and `size_bytes`,
   and the checked query. The file is the handler's from then on: it moves or removes it.
 - Nothing is left behind: a body refused with 413, a client that goes away mid-body, a

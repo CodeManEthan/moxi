@@ -3,6 +3,7 @@ upload store, and list or remove what it holds.
 
     moxi sessions upload PATH... [--format NAME] [--json]
     moxi sessions upload --formats
+    moxi sessions upload --run RUN
     moxi sessions uploads list [--harness H] [--json]
     moxi sessions uploads remove SESSION [--harness H] [--app APP]
 
@@ -12,6 +13,9 @@ line per member (its name in the upload, its format, its counts, skipped, or why
 refused) and a total line, or with `--json` the same as one object whose first key is
 `shape`. It exits 0 when nothing was refused or failed, 1 when anything was, 2 for bad
 arguments. A skipped member is no refusal. `--formats` prints each format's name and line.
+`--run RUN` is for the sessions page's child: it reads the page's run RUN, an id and never
+a path, from that run's own folder (`moxi_sessions.uploadruns`), records the outcome and
+removes the folder; it exits 2 for an id that isn't a queued run's.
 
 `uploads list` prints each stored session, newest stored first. `uploads remove` removes
 one stored session's files; its rows stay in memory's search until `moxi memory
@@ -42,6 +46,9 @@ def add_verbs(verbs: Any) -> None:
     upload.add_argument("--formats", action="store_true",
                         help="print each format's name and line, and exit")
     upload.add_argument("--json", action="store_true", help="print one JSON object")
+    upload.add_argument("--run", metavar="RUN",
+                        help="read the sessions page's run RUN (the page's child runs "
+                             "this)")
 
     stored = verbs.add_parser("uploads", help="list or remove uploaded sessions",
                               description="List or remove the sessions the upload store "
@@ -87,12 +94,20 @@ def _upload(args: Any, prog: str) -> int:
         for name, why in have.broken:
             print(f"{name}: not loaded: {why}", file=sys.stderr)
         return 0
-    if not args.paths:
+    if args.run is not None and (args.paths or args.format):
+        print(f"{prog} upload: --run takes no PATH and no --format", file=sys.stderr)
+        return 2
+    if args.run is None and not args.paths:
         print(f"{prog} upload: name at least one PATH", file=sys.stderr)
         return 2
     try:
-        result = upload_files(args.paths, format=args.format,
-                              say=lambda line: print(line, file=sys.stderr))
+        if args.run is not None:
+            from .uploadruns import run_child
+
+            result = run_child(args.run, say=lambda line: print(line, file=sys.stderr))
+        else:
+            result = upload_files(args.paths, format=args.format,
+                                  say=lambda line: print(line, file=sys.stderr))
     except ValueError as exc:
         print(f"{prog} upload: {exc}", file=sys.stderr)
         return 2
