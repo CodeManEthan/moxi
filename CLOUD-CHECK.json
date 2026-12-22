@@ -1,0 +1,17 @@
+{
+  "tip": "f30269d11aa53055f02fa303b2d5d6780702f98d",
+  "base": "521877ea56c48fec7ef0985555e4f3dfd814d24e",
+  "command": "uv run --locked moxi-dev check --base 521877ea56c48fec7ef0985555e4f3dfd814d24e",
+  "exit": 0,
+  "packages": {
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "rounds": 5
+  },
+  "duration_s": 1568,
+  "notes": "All static steps and the rounds suite passed (9571 passed, 5 skipped). git 2.43.0 (git-core PPA blocked by sandbox network); memory not capped (no systemd user manager)."
+}
