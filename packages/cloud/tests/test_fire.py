@@ -381,6 +381,99 @@ def test_a_url_no_request_can_be_made_to_is_not_ready(url):
     assert firing.ROUTINES_URL in started.refused and TOKEN not in started.refused
 
 
+#: A made-up password no field of a refusal may show.
+PASSWORD = "made-up-pw"
+#: One with a slash in it, which ends the URL's host early.
+SLASHED_PASSWORD = PASSWORD + "/x"
+
+
+@pytest.mark.parametrize("url", [
+    "https://user@127.0.0.1/fire", f"https://user:{PASSWORD}@127.0.0.1:443/fire",
+    f"https://user:{PASSWORD}@127.0.0.1/fire", f"https://:{PASSWORD}@127.0.0.1/fire",
+    f"https://user%3A{PASSWORD}%40127.0.0.1/fire",
+    f"https://user:{SLASHED_PASSWORD}@127.0.0.1/fire",
+])
+def test_a_url_with_a_user_in_it_is_not_ready_and_is_not_shown(monkeypatch, url):
+    def connected(*args, **kwargs):
+        raise AssertionError("a connection was tried")
+
+    monkeypatch.setattr(socket, "create_connection", connected)
+    write_config(f'tasks = {{ check = "{url}" }}\n')
+    put_token()
+
+    started = firing.fire("check", "x")
+
+    assert not started.ok and kind(started) == (False, False, None, None)
+    assert "no request can be made to the task 'check'" in started.refused
+    assert "made-up" not in repr(started)
+
+
+@pytest.mark.parametrize("url", [
+    f"http://user:{PASSWORD}@example.com/fire", f"https:/user:{PASSWORD}@h/fire",
+    f"https://user:{PASSWORD}@[::1/fire", f"https://u:'{PASSWORD}@h/x",
+])
+def test_a_url_the_setting_refuses_is_not_shown(url):
+    write_config(f'tasks = {{ check = "{url}" }}\n')
+    put_token()
+
+    started = firing.fire("check", "x")
+
+    assert not started.ok and kind(started) == (False, False, None, None)
+    assert "gives check = <url>, which " in started.refused
+    assert "made-up" not in repr(started)
+
+
+@pytest.fixture
+def proxy(monkeypatch):
+    """Sets the one proxy an https request goes through."""
+    for name in ("no_proxy", "NO_PROXY", "HTTPS_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    return lambda value: monkeypatch.setenv("https_proxy", value)
+
+
+@pytest.mark.parametrize("value", [
+    f"http://user:{PASSWORD}@127.0.0.1:bad", f"http://user:{PASSWORD}@127.0.0.1:99999",
+    f"http://user:{PASSWORD}@127.0.0.1:0", f"http://user:{PASSWORD}@:3128",
+    f"http:/user:{PASSWORD}@127.0.0.1:3128", f"http://user:x@h:{PASSWORD}/y@127.0.0.1:3128",
+    f"http://user:{PASSWORD}@a..b:3128",
+])
+def test_a_proxy_setting_that_cannot_be_used_is_named_and_not_shown(proxy, value):
+    proxy(value)
+    put_token()
+
+    started = firing.fire("check", "x", tasks={"check": URL})
+
+    assert not started.ok and kind(started) == (False, False, None, None)
+    assert "proxy setting is at fault" in started.refused
+    assert "https_proxy" in started.refused and firing.ROUTINES_URL not in started.refused
+    assert "made-up" not in repr(started) and "user:" not in started.refused
+
+
+def test_the_url_is_blamed_before_the_proxy_setting(proxy):
+    proxy(f"http://user:{PASSWORD}@127.0.0.1:bad")
+    put_token()
+
+    started = firing.fire("check", "x", tasks={"check": "https://127.0.0.1:port/fire"})
+
+    assert kind(started) == (False, False, None, None)
+    assert "the task 'check'" in started.refused and "proxy" not in started.refused
+
+
+@pytest.mark.parametrize(("status", "ready", "said"), [
+    ("407 Sign in", False, "the proxy wants a user and password"),
+    ("503 Busy", True, "Tunnel connection failed: 503"),
+])
+def test_a_proxy_that_refuses_the_tunnel_was_not_sent(proxy, status, ready, said):
+    put_token()
+    with one_connection(f"HTTP/1.1 {status}\r\n\r\n".encode(), end=b"\r\n\r\n") as (port, got):
+        proxy(f"http://user:{PASSWORD}@127.0.0.1:{port}")
+        started = firing.fire("check", "x", tasks={"check": URL})
+
+    assert kind(started) == (ready, False, None, None) and said in started.refused
+    assert got.startswith(b"CONNECT ") and TOKEN.encode() not in got
+    assert "made-up" not in repr(started)
+
+
 def test_a_url_that_does_not_parse_is_a_setting_that_does_not_read():
     write_config('tasks = { check = "https://[::1/fire" }\n')
     put_token()
@@ -422,9 +515,9 @@ def test_a_connection_never_made_was_not_sent(monkeypatch, error, said):
 
 
 @contextmanager
-def one_connection(answer=b""):
-    """A server that takes one connection, reads what it is sent up to the request's
-    end, sends `answer` and closes: gives its port and the bytes it read."""
+def one_connection(answer=b"", end=b"}"):
+    """A server that takes one connection, reads what it is sent up to `end`,
+    sends `answer` and closes: gives its port and the bytes it read."""
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(1)
@@ -436,8 +529,8 @@ def one_connection(answer=b""):
             conn, _ = listener.accept()
             with conn:
                 conn.settimeout(10)
-                # fire's body is one JSON object, so the request ends at its brace.
-                while not got.endswith(b"}") and (part := conn.recv(4096)):
+                # fire's body is one JSON object, so its request ends at a brace.
+                while not got.endswith(end) and (part := conn.recv(4096)):
                     got.extend(part)
                 conn.sendall(answer)
 
