@@ -70,7 +70,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from moxi import files, times
+from moxi import files, run, times
 from moxi.paths import Layout
 
 #: The namespace of every store id. Fixed: a store id must be the same on every machine.
@@ -87,9 +87,6 @@ LIST_NAME = "cloud.json"
 LIST_FORMAT = 1
 PULL_DIR_NAME = "cloud-pull"
 PULL_LOCK_NAME = "cloud-pull.lock"
-#: The core's folder of a module's logs, under its state dir, and the cloud copies' log.
-LOGS_DIR_NAME = "logs"
-LOG_NAME = "cloud.log"
 #: The pull folder's name as Claude Code keeps it in the name of the project folder it
 #: writes a pull's copy into. Claude Code makes that name from the folder's path, each
 #: character but a letter or a digit turned to `-`, and shortens one longer than
@@ -200,7 +197,7 @@ def pull_lock_path(env: Mapping[str, str] | None = None) -> Path:
 def log_path(env: Mapping[str, str] | None = None) -> Path:
     """sessions' log of its cloud copies, `<sessions state dir>/logs/cloud.log`, the file
     a hand-over's child writes to; on macOS and Windows the `cloud` timer's log too."""
-    return state_dir(env) / LOGS_DIR_NAME / LOG_NAME
+    return run.log_path("sessions", "cloud", env)
 
 
 def store_root(env: Mapping[str, str] | None = None) -> Path:
