@@ -68,6 +68,13 @@
   past its notice mark while its hand-off file's first line names no state, with a line
   naming that file. `round_step.is_build_job` says whether a job is a build job: a build
   or fix brief with a `hand_in_root` of its own.
+- A queued build job's run (a build or fix brief with a `hand_in_root` of its own) counts
+  as progress toward `queue.context_handoffs` and the `hand-off-loop` only when it leaves
+  a tree none of the job's runs started on or left, read at its settle and recorded as
+  `start_tree`, `end_tree` and `progress`; an empty commit, an amend that keeps the tree,
+  a revert or uncommitted work counts as none. Such a run its waiter ended past its stop
+  is a context end whether or not a mark fired. `queue.marked_runs` (default 0, no bound)
+  bounds a build job's runs, failing it `marked-run-bound`.
 - A queued build job's run past its stop is ended by its waiter once it makes no hand-in
   progress for `queue.stop_grace_minutes` (default 10), its tree ended and its `ended`
   event caused `stop-idle` with `stop_end`; a hand-off is written for a run that wrote
