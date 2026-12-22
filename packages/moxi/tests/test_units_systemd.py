@@ -349,29 +349,53 @@ def _verify(tmp_path: Path, *paths: str) -> subprocess.CompletedProcess[str]:
         shutil.rmtree(runtime, ignore_errors=True)
 
 
-@pytest.fixture
-def systemd_analyze(tmp_path_factory):
-    """Skips the test where `systemd-analyze --user verify` doesn't work: where it isn't
-    there, or fails or prints anything on one small plain unit. The unit is written here
-    and not by the backend, so a fault in the backend never skips a test."""
-    if ON_GITHUB_LINUX:
-        return
-    if shutil.which("systemd-analyze") is None:
-        pytest.skip("no systemd-analyze")
-    trial_dir = tmp_path_factory.mktemp("systemd-analyze-trial")
-    unit = trial_dir / "plain-trial.service"
-    unit.write_text("[Unit]\nDescription=A plain unit\n\n[Service]\nExecStart=/bin/sh -c true\n")
+def _trial(trial_dir: Path, what: str, **units: str) -> None:
+    """Skips the test where `systemd-analyze --user verify` fails or prints anything on
+    `units`, each a unit file's suffix and text. They are written here and not by the
+    backend, so a fault in the backend never skips a test. `what` names them in the skip."""
+    paths = []
+    for suffix, text in units.items():
+        path = trial_dir / f"moxi-trial.{suffix}"
+        path.write_text(text)
+        paths.append(str(path))
     try:
-        done = _verify(trial_dir, str(unit))
+        done = _verify(trial_dir, *paths)
     except (OSError, subprocess.SubprocessError) as exc:
         pytest.skip(f"systemd-analyze --user verify doesn't run here: {exc}")
     if (done.returncode, done.stdout, done.stderr) != (0, "", ""):
         said = (done.stdout + done.stderr).strip() or "nothing"
-        pytest.skip("systemd-analyze --user verify doesn't work here: on a plain unit it "
+        pytest.skip(f"systemd-analyze --user verify doesn't work here: on {what} it "
                     f"exited {done.returncode} and printed: {said}")
 
 
-@pytest.mark.usefixtures("systemd_analyze")
+PLAIN_SERVICE = "[Unit]\nDescription=A plain unit\n\n[Service]\nExecStart=/bin/sh -c true\n"
+
+
+@pytest.fixture
+def systemd_analyze(tmp_path_factory):
+    """Skips the test where `systemd-analyze --user verify` doesn't work: where it isn't
+    there, or fails or prints anything on one small plain unit."""
+    if ON_GITHUB_LINUX:
+        return
+    if shutil.which("systemd-analyze") is None:
+        pytest.skip("no systemd-analyze")
+    _trial(tmp_path_factory.mktemp("systemd-analyze-trial"), "a plain unit",
+           service=PLAIN_SERVICE)
+
+
+@pytest.fixture
+def systemd_analyze_ipv6(systemd_analyze, tmp_path_factory):
+    """Skips the test as `systemd_analyze` does, and where the tool fails or prints
+    anything on one small socket unit that names `[::1]`, as it does under a kernel
+    without IPv6. A machine that can't bind `::1` may still pass."""
+    if ON_GITHUB_LINUX:
+        return
+    _trial(tmp_path_factory.mktemp("systemd-analyze-ipv6-trial"), "a socket unit naming [::1]",
+           socket="[Unit]\nDescription=A plain socket\n\n[Socket]\nListenStream=[::1]:47999\n",
+           service=PLAIN_SERVICE)
+
+
+@pytest.mark.usefixtures("systemd_analyze_ipv6")
 def test_systemd_analyze_verifies_every_generated_file(tmp_path, unit_root, bin_dir):
     """`systemd-analyze --user verify` on each kind of unit the backend writes."""
     tool = _script(bin_dir / "moxi-demo-relay")
