@@ -375,10 +375,32 @@ the next read. They are kept without an account, and rates and resets see a gap 
 And the digest is of whoever the first read names, so a folder already signed in to
 another account by then is not seen as changed; when two accounts of one harness have the
 same digest, both are named as signed in to one account, which opens no span.
+Readings from before the change was seen are not repaired.
+
 `moxi usage accounts`, `moxi usage limits` and `moxi doctor usage` (as a warning) say a
-change with its fix: sign the folder back in, point the account at the folder that holds
-its sign-in, or give this folder an account of its own, with a new id. Readings from
-before the change was seen are not repaired.
+change, what follows from it, and the ways out with what to type:
+
+- It was a mistake: sign the folder back in with the harness's own command
+  (`claude auth login` for Claude, with `CLAUDE_CONFIG_DIR` as that account has it), then
+  run `moxi usage accounts`, which reads it at once.
+- It is meant to stay: give the folder an account of its own, with an id no account has
+  had. While no list has a row for the harness, one command does it, printed with the id
+  and name filled in:
+
+      moxi config set moxi accounts --add "{id = 'claude-2', harness = 'claude', name = 'Claude Code 2', home = 'default'}"
+
+  Where the account is listed, change the `id` of its row by hand, in the file
+  `moxi config moxi path` names (`moxi config usage path` for a `[[usage_account]]` row
+  that is the account), then in its `[[usage_account]]` plan row and in each queue entry whose
+  `usage_account` is the old id. Don't add a second row for the same folder: two accounts
+  of one harness may not share one, and the whole list is refused.
+
+What follows depends on the list. A listed account keeps only its own readings, so a
+queue entry with limit marks finds its last one too old after `limits.max_age_s` and has
+no room (unless its rule says `when_unknown = "go"`) until that window's reset time, when
+the window counts as 0% used again. With no row for the harness, limits and the room
+check also read the readings that have no account, so they show and go by the other
+sign-in's figures.
 
 Before the core list has a row for a harness, usage keeps reading its old account rows
 in full. Such a row gives a stable `id`, display `name`, `harness`, and `home`.
@@ -984,7 +1006,7 @@ The age counts from the last report of that reading's figures.
 plan id, a pending tier confirmation, and a configured-tier mismatch. Its JSON answer
 also carries the confirmed tier, the pending candidate, and the last tier-change time.
 Where an account's folder is signed in to another account, or to the same account as
-another account's, it says so with the fix, and the JSON carries `changed_since` (the
+another account's, it says so with the ways out, and the JSON carries `changed_since` (the
 start of the open changed span, in epoch seconds) and `same_as` (the id of the other
 account); both are null otherwise.
 

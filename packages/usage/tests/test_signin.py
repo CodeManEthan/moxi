@@ -6,16 +6,21 @@ import hashlib
 import json
 import logging
 import os
+import re
+import shlex
 import sqlite3
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 import moxi.config
 import moxi.store
+from moxi import cli as core_cli
 from moxi import times
+from moxi_dev.testing import toml_string
 from moxi_usage import (accounts, api, cli, doctor, index, jobs, limits, migrations,
                         notices, pagehandlers, readings, signin, store)
 
@@ -770,7 +775,11 @@ def test_two_accounts_signed_in_to_one_account_name_each_other(tmp_path, monkeyp
     assert signin.latest("main").same_as == "backup"
     assert signin.words(signin.latest("main")) == (
         "main: signed in, tier max, provider plan max_20x; it is signed in to the same "
-        f"account as backup; to put it right, {signin.CHANGED_FIX}")
+        "account as backup, so both show one sign-in's limits. If this folder is signed "
+        "in to the wrong account, sign it in to its own: run `claude auth login` with "
+        "CLAUDE_CONFIG_DIR not set, then run `moxi usage accounts`. If both are meant to "
+        "be that account, take one of the two [[accounts]] rows out by hand, in the file "
+        "`moxi config moxi path` names.")
     dry = read(NOW + HOUR, persist=False)
     assert (dry["main"].same_as, dry["backup"].same_as) == ("backup", "main")
 
@@ -822,9 +831,12 @@ def test_accounts_limits_and_doctor_say_the_change_and_its_fixes_from_one_text(
     answers["main"] = said(OTHER)
     read(NOW + HOUR)
     at_clock(monkeypatch, NOW + 2 * HOUR)
-    change = (f"its folder has been signed in to another account since "
-              f"{times.moment(NOW)}, so its readings count for no account until a read "
-              f"shows its own sign-in again; to put it right, {signin.CHANGED_FIX}")
+    ways = signin.fix(signin.latest("main"))
+    said_change = ("its folder has been signed in to another account since "
+                   f"{times.moment(NOW)}. Its readings count for no account until a read "
+                   "shows its own sign-in again, and a queue that keeps to its limits starts nothing on "
+                   "it once its own last reading is too old, until that window resets")
+    change = f"{said_change}. {ways}"
 
     assert cli.main(["accounts"]) == 0
     text = capsys.readouterr().out
@@ -844,8 +856,8 @@ def test_accounts_limits_and_doctor_say_the_change_and_its_fixes_from_one_text(
     assert line in pagehandlers.limits(None)["notes"]
 
     row = doctor.accounts_row()
-    assert row.state == "warn" and row.fix == signin.CHANGED_FIX
-    assert line in row.detail
+    assert row.state == "warn" and row.fix == ways
+    assert row.detail.endswith(f"Main (main): signed in; {said_change}")
 
 
 def test_doctors_row_names_a_change_and_ignored_keys_with_both_fixes(tmp_path, monkeypatch):
@@ -859,7 +871,138 @@ def test_doctors_row_names_a_change_and_ignored_keys_with_both_fixes(tmp_path, m
     answers["main"] = said(OTHER)
     row = doctor.accounts_row()
     assert row.state == "warn" and "removable: row 1 (main): name" in row.detail
-    assert row.fix.startswith(signin.CHANGED_FIX + "; and remove those keys")
+    ways = signin.fix(read(NOW + HOUR, persist=False)["main"])
+    assert ways and row.fix.startswith(ways + " Also remove those keys")
+
+
+def moxi_commands(text):
+    """The `moxi` command lines a text gives, each as the arguments a shell would hand on."""
+    return [shlex.split(line)[1:] for line in re.findall(r"`(moxi [^`]*)`", text)]
+
+
+def changed_words(name, monkeypatch):
+    """The words and the ways out of account `name` after its folder changed hands."""
+    folder = "backup" if name == "backup" else "main"
+    answers = {"main": said("third.person@example.invalid"), folder: said(ADA)}
+    fake_homes(monkeypatch, answers)
+    read(NOW)
+    answers[folder] = said(OTHER)
+    result = read(NOW + HOUR)[name]
+    assert result.changed_since == NOW
+    ways, line = signin.fix(result), signin.words(result, name="Shown")
+    assert line.endswith(ways)
+    for who in (ADA, OTHER):                       # no signed-in name, and no digest
+        assert found_in_text([line, ways], [*needles(who), digest_of(who)]) == []
+    return line, ways
+
+
+def test_with_no_accounts_list_the_words_give_a_command_that_adds_the_account(
+        monkeypatch, capsys):
+    line, ways = changed_words("claude", monkeypatch)
+    assert line == (
+        "Shown: signed in; its folder has been signed in to another account since "
+        f"{times.moment(NOW)}. The limits shown for it, which a queue goes by, are the other "
+        "sign-in's, and no rate or plan counts its readings. " + ways)
+    assert ways == (
+        "If that was a mistake, sign the folder back in: run `claude auth login` with "
+        "CLAUDE_CONFIG_DIR not set, then run `moxi usage accounts`. If it is meant to "
+        "stay, give the folder an account of its own: run `moxi config set moxi accounts "
+        "--add \"{id = 'claude-2', harness = 'claude', name = 'Claude Code 2', home = "
+        "'default'}\"`. The id and the name may be others, but the id not claude again.")
+
+    reread, add = moxi_commands(ways)
+    assert core_cli.main(add) == 0
+    [account] = [found for found in accounts.all_accounts() if found.harness == "claude"]
+    assert (account.id, account.home, account.configured) == ("claude-2", "default", True)
+    at_clock(monkeypatch, NOW + 2 * HOUR)
+    capsys.readouterr()
+    assert core_cli.main(reread) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "Claude Code 2 (claude-2, claude): signed in, tier max, provider plan max_20x"]
+
+
+@pytest.mark.parametrize("plan_row", [False, True], ids=["no-plan-row", "plan-row"])
+def test_a_listed_accounts_words_name_the_row_to_edit_and_its_file(
+        tmp_path, monkeypatch, capsys, plan_row):
+    core_accounts(tmp_path, two=True)
+    plan_file = None
+    if plan_row:
+        plan_file = write_config('[[usage_account]]\nid = "backup"\nplan = {tier = "max"}\n')
+    line, ways = changed_words("backup", monkeypatch)
+    home = accounts.normalize(tmp_path / "backup")
+    plan_words = ("Change it too in its [[usage_account]] row, in the file `moxi config "
+                  "usage path` names. " if plan_row else "")
+    assert "Its readings count for no account until a read shows its own sign-in" in line
+    assert (
+        f"sign the folder back in: run `claude auth login` with CLAUDE_CONFIG_DIR set to "
+        f"{home}, then run `moxi usage accounts`. If it is meant to stay, give the folder "
+        "an account of its own: edit the file `moxi config moxi path` names by hand, and "
+        "in the [[accounts]] row whose id is backup change the id to a new one: not main "
+        "or backup, nor one used before, nor a harness's name. " + plan_words
+        + "A queue entry whose usage_account is backup needs the new id too.") in ways
+
+    reread, *file_commands = moxi_commands(ways)
+    assert len(file_commands) == (2 if plan_row else 1)
+    for command in file_commands:                  # what the words say to edit by hand
+        capsys.readouterr()
+        assert core_cli.main(command) == 0
+        file = Path(capsys.readouterr().out.strip())
+        text = file.read_text(encoding="utf-8")
+        assert text.count('id = "backup"') == 1
+        file.write_text(text.replace('id = "backup"', 'id = "second"'), encoding="utf-8")
+    assert (file == plan_file) is plan_row
+    at_clock(monkeypatch, NOW + 2 * HOUR)
+    assert core_cli.main(reread) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert "Backup (second, claude): signed in, tier max, provider plan max_20x" in out
+
+
+def test_an_account_only_usage_lists_is_changed_in_usages_own_file(tmp_path, monkeypatch):
+    write_config('[[usage_account]]\nid = "own"\nname = "Own"\nharness = "claude"\n'
+                 f"home = {toml_string(tmp_path / 'main')}\ndefault = true\n")
+    _, ways = changed_words("own", monkeypatch)
+    assert ("edit the file `moxi config usage path` names by hand, and in the "
+            "[[usage_account]] row whose id is own change the id") in ways
+    assert ways.count("[[usage_account]]") == 1 and "moxi config moxi path" not in ways
+
+
+def test_a_new_id_the_words_give_was_never_an_accounts(monkeypatch):
+    moxi.config.set_value("moxi", "accounts", [
+        {"id": "claude-2", "harness": "codex", "name": "Cx", "home": "default"}], by="test")
+    _, ways = changed_words("claude", monkeypatch)
+    assert "{id = 'claude-3', harness = 'claude'," in ways
+
+
+def test_a_harness_with_no_sign_in_command_never_has_the_words():
+    for harness in ("codex", "grok"):
+        assert signin._declaration(harness) is None
+        assert signin.fix(signin.Result(harness, harness, signin.UNKNOWN, NOW)) == ""
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["listed", "no-list"])
+def test_the_room_check_does_what_the_words_say(tmp_path, monkeypatch, listed):
+    if listed:
+        core_accounts(tmp_path)
+    name = "main" if listed else "claude"
+    acc = accounts.by_id(name)
+    answers = {"main": said(ADA)}
+    fake_homes(monkeypatch, answers)
+    read(NOW)
+    reset = NOW + 4 * HOUR
+    store_claude_readings(acc, NOW - 10, windows=(300,), percent=50.0, reset=reset)
+    answers["main"] = said(OTHER)
+    read(NOW + HOUR)
+    store_claude_readings(acc, NOW + HOUR + 10, windows=(300,), percent=95.0, reset=reset)
+
+    def room(at):
+        return limits.room("claude", {"marks": [{"window": "5h", "percent": 80}]}, now=at,
+                           pull=False)
+
+    during = room(NOW + 2 * HOUR)
+    assert not during.has_room
+    assert during.reason == ("stale" if listed else "at-mark")
+    assert during.used_percent == (50.0 if listed else 95.0)
+    assert room(reset + 1).has_room
 
 
 def store_rows():

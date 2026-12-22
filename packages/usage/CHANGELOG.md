@@ -5,8 +5,8 @@
 - Usage notes who each account's folder is signed in to, as a digest of the name the
   sign-in read gives, and when a folder is signed in to another account it files the
   readings and session files of that time under no account, takes no tier from that
-  sign-in, and says so with the fix in `moxi usage accounts`, `moxi usage limits` and
-  `moxi doctor usage`. `SigninResult` gains `changed_since` and `same_as`. The readings
+  sign-in, and says so, with what to type, in `moxi usage accounts`, `moxi usage limits`
+  and `moxi doctor usage`. `SigninResult` gains `changed_since` and `same_as`. The readings
   store takes a step: an older usage refuses the store once this one has opened it.
 - The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
   fast tier and their 1M-token windows. Before, a session on either had no context

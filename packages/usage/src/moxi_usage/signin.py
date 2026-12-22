@@ -58,10 +58,8 @@ TIMEOUT_S = 15.0
 READ_EVERY_S = 3600.0
 CONFIRM_AFTER_S = 3600.0
 SIGNED_OUT_MAX_AGE_S = 2 * READ_EVERY_S
-#: What to do about an account whose folder is signed in to another account, or to the
-#: same account as another: the words' end and the doctor row's fix.
-CHANGED_FIX = ("sign the folder back in to this account, point the account at the "
-               "folder that holds its sign-in, or give this folder an account of its own")
+#: The command that signs a folder in, by harness (`fix`).
+_SIGN_IN_COMMANDS = {"claude": "claude auth login"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,39 +198,137 @@ def confirmed_plan(conn: Any, usage_account_id: str) -> accounts.Plan | None:
                          source="signin")
 
 
-def words(result: Result | None, *, name: str | None = None) -> str:
+def words(result: Result | None, *, name: str | None = None, with_fix: bool = True,
+          env: Mapping[str, str] | None = None) -> str:
     """One account's stored state in words for CLI, doctor, and the usage page: its
     state, then, for a folder signed in to another account since a time or to the same
-    account as another, that and what to do about it (`CHANGED_FIX`)."""
+    account as another, that, what follows from it and, unless ``with_fix`` is False,
+    the ways out (`fix`)."""
     label = name or (result.usage_account_id if result is not None else "account")
     if result is None:
         return f"{label}: sign-in unknown (not read yet)"
     if result.state == SIGNED_OUT:
-        return f"{label}: signed out" + _changed_words(result)
+        return f"{label}: signed out" + _changed_words(result, with_fix=with_fix, env=env)
     if result.state == UNKNOWN:
         return (f"{label}: sign-in unknown "
-                f"({result.reason or 'status could not be read'})" + _changed_words(result))
+                f"({result.reason or 'status could not be read'})"
+                + _changed_words(result, with_fix=with_fix, env=env))
     tier = f", tier {result.tier}" if result.tier else ""
     plan_id = (f", provider plan {result.provider_plan_id}"
                if result.provider_plan_id else "")
     pending = (f"; tier change to {result.pending_tier} awaits a second read"
                if result.pending_tier else "")
-    return f"{label}: signed in{tier}{plan_id}{pending}" + _changed_words(result)
+    return (f"{label}: signed in{tier}{plan_id}{pending}"
+            + _changed_words(result, with_fix=with_fix, env=env))
 
 
-def _changed_words(result: Result) -> str:
+def _changed_words(result: Result, *, with_fix: bool,
+                   env: Mapping[str, str] | None) -> str:
     from moxi import times
 
+    account = _account_in_force(result.usage_account_id, env)
     parts = []
     if result.changed_since is not None:
-        parts.append("its folder has been signed in to another account since "
-                     f"{times.moment(result.changed_since)}, so its readings count for "
-                     "no account until a read shows its own sign-in again")
+        said = ("its folder has been signed in to another account since "
+                f"{times.moment(result.changed_since)}. ")
+        if account is not None and not account.configured:
+            said += ("The limits shown for it, which a queue goes by, are the other "
+                     "sign-in's, and no rate or plan counts its readings")
+        else:
+            said += ("Its readings count for no account until a read shows its own sign-in "
+                     "again, and a queue that keeps to its limits starts nothing on it once "
+                     "its own last reading is too old, until that window resets")
+        parts.append(said)
     if result.same_as is not None:
-        parts.append(f"it is signed in to the same account as {result.same_as}")
+        parts.append(f"it is signed in to the same account as {result.same_as}, so both "
+                     "show one sign-in's limits")
     if not parts:
         return ""
-    return "; " + "; ".join(parts) + f"; to put it right, {CHANGED_FIX}"
+    ways = fix(result, env=env) if with_fix else ""
+    return "; " + "; ".join(parts) + "." + (f" {ways}" if ways else "")
+
+
+def fix(result: Result, *, env: Mapping[str, str] | None = None) -> str:
+    """The ways out for an account whose folder is signed in to another account, or to
+    the same account as another, each with what to type; "" for any other account, and
+    while the accounts can't be read."""
+    if result.changed_since is None and result.same_as is None:
+        return ""
+    account = _account_in_force(result.usage_account_id, env)
+    if account is None:
+        return ""
+    sign_in = _sign_in_words(account, env)
+    parts = []
+    if result.changed_since is not None:
+        parts.append(f"If that was a mistake, sign the folder back in: {sign_in}. If it is "
+                     "meant to stay, give the folder an account of its own: "
+                     f"{_own_account_words(account, env)}")
+    if result.same_as is not None:
+        table, file_command = _row_place(account, env)
+        parts.append("If this folder is signed in to the wrong account, sign it in to its "
+                     f"own: {sign_in}. If both are meant to be that account, take one of "
+                     f"the two {table} rows out by hand, in the file `{file_command}` "
+                     "names.")
+    return " ".join(parts)
+
+
+def _account_in_force(usage_account_id: str,
+                      env: Mapping[str, str] | None) -> accounts.UsageAccount | None:
+    """The account of that id, or None when there is none or the config can't be read."""
+    try:
+        return accounts.by_id(usage_account_id, env=env)
+    except (ConfigError, ValueError):
+        return None
+
+
+def _sign_in_words(account: accounts.UsageAccount, env: Mapping[str, str] | None) -> str:
+    """How to sign the account's folder in, and how to have it read again."""
+    selected = client.account_home(account.harness, account.id, env=env)
+    command = _SIGN_IN_COMMANDS.get(account.harness)
+    run = (f"run `{command}`" if command is not None
+           else f"use {core_harnesses.display_name(account.harness, env)}'s own sign-in")
+    if selected.variable:
+        run += f" with {selected.variable} " + (
+            "not set" if selected.value is None else f"set to {selected.value}")
+    return f"{run}, then run `moxi usage accounts`"
+
+
+def _row_place(account: accounts.UsageAccount,
+               env: Mapping[str, str] | None) -> tuple[str, str]:
+    """The table a listed account's row is in, and the command that names its file."""
+    from moxi import accounts as core
+
+    if any(row.id == account.id for row in core.configured(env)):
+        return "[[accounts]]", "moxi config moxi path"
+    return f"[[{accounts.KEY}]]", "moxi config usage path"
+
+
+def _own_account_words(account: accounts.UsageAccount,
+                       env: Mapping[str, str] | None) -> str:
+    """How to give the account's folder an account with a new id: a command while its
+    harness has no row, else the row to edit."""
+    in_force = accounts.all_accounts(env=env)
+    if not account.configured:
+        used = {row.id for row in in_force} | set(core_harnesses.known(env))
+        used |= {held.result.usage_account_id for held in _stored_rows(env, quiet=True)}
+        number = 2
+        while f"{account.harness}-{number}" in used:
+            number += 1
+        # TOML's single quotes inside double quotes: one line that sh, PowerShell and
+        # cmd.exe all hand over as one argument.
+        row = (f"{{id = '{account.harness}-{number}', harness = '{account.harness}', "
+               f"name = '{account.name} {number}', home = '{account.home}'}}")
+        return (f'run `moxi config set moxi accounts --add "{row}"`. The id and the name '
+                f"may be others, but the id not {account.id} again.")
+    table, file_command = _row_place(account, env)
+    ids = " or ".join(row.id for row in in_force if row.configured)
+    said = (f"edit the file `{file_command}` names by hand, and in the {table} row whose "
+            f"id is {account.id} change the id to a new one: not {ids}, nor one used "
+            "before, nor a harness's name.")
+    if table != f"[[{accounts.KEY}]]" and account.number:
+        said += (f" Change it too in its [[{accounts.KEY}]] row, in the file "
+                 "`moxi config usage path` names.")
+    return said + f" A queue entry whose usage_account is {account.id} needs the new id too."
 
 
 def _declaration(harness: str) -> core_harnesses.SigninStatus | None:
@@ -628,7 +724,6 @@ def _with_same_as(results: Iterable[Result], digests: Mapping[str, str | None], 
 
 __all__ = [
     # keep-sorted start
-    "CHANGED_FIX",
     "CONFIRM_AFTER_S",
     "READ_EVERY_S",
     "Result",
@@ -640,6 +735,7 @@ __all__ = [
     "UNKNOWN",
     "confirmed_plan",
     "effective",
+    "fix",
     "history",
     "latest",
     "refresh",

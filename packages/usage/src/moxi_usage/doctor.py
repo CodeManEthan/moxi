@@ -10,7 +10,7 @@ at what usage's answers rest on:
   `harness`, `home`, `default` or `name` that is ignored because the core list has a row
   of its harness, as removable; `warn` when the config can't be read, or when an
   account's folder is signed in to another account, or to the same account as another
-  account's, with `signin.CHANGED_FIX` as its fix.
+  account's, with the ways out (`signin.fix`) as its fix.
 * `models.snapshot`: `warn` when the model table in effect (the snapshot `moxi usage
   prices update` wrote, else the shipped table) is older than `prices.max_age_days`, or
   when a snapshot is on disk but cannot be read, so the shipped table rules.
@@ -136,15 +136,19 @@ def accounts_row(*, env: Mapping[str, str] | None = None) -> Row:
     detail = (f"configured: {listed}" if listed
               else "no configured accounts: each harness reads its own folder")
     by_id = {result.usage_account_id: result for result in statuses}
-    signins = [signin.words(by_id.get(account.id), name=f"{account.name} ({account.id})")
+    signins = [signin.words(by_id[account.id], name=f"{account.name} ({account.id})",
+                            with_fix=False, env=env)
                for account in found if account.id in by_id]
     if signins:
-        detail += ". " + "; ".join(signins)
-    changed = any(result.changed_since is not None or result.same_as is not None
-                  for result in statuses)
+        detail += ". " + "; ".join(line.removesuffix(".") for line in signins)
+    changed = [account for account in found if account.id in by_id
+               and (by_id[account.id].changed_since is not None
+                    or by_id[account.id].same_as is not None)]
+    ways = " ".join((f"{account.name} ({account.id}): " if len(changed) > 1 else "")
+                    + signin.fix(by_id[account.id], env=env) for account in changed)
     if not unused:
         if changed:
-            return Row(MODULE, "accounts", "warn", detail, signin.CHANGED_FIX)
+            return Row(MODULE, "accounts", "warn", detail, ways)
         return Row(MODULE, "accounts", "ok", detail)
     rows = "; ".join(f"row {number} ({ident}): {', '.join(keys)}"
                      for number, ident, keys in unused)
@@ -152,7 +156,7 @@ def accounts_row(*, env: Mapping[str, str] | None = None) -> Row:
     return Row(MODULE, "accounts", "warn" if changed else "ok",
                f"{detail}. Ignored, as the core accounts list gives them, and "
                f"removable: {rows}",
-               f"{signin.CHANGED_FIX}; and {remove}" if changed else remove)
+               f"{ways} Also {remove}" if changed else remove)
 
 
 # --- the model table --------------------------------------------------------------------

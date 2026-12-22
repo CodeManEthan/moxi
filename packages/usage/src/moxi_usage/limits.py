@@ -448,7 +448,7 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
             if result is None:
                 continue
             signin_by_account[account.id] = result.state
-            note = signin.words(result, name=f"{account.name} ({account.id})")
+            note = signin.words(result, name=f"{account.name} ({account.id})", env=env)
             if (result.state == signin.SIGNED_IN
                     and account.plan is not None and account.plan.tier is not None
                     and result.tier is not None and account.plan.tier != result.tier):
