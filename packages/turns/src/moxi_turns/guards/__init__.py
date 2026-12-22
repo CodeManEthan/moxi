@@ -98,7 +98,7 @@ import threading
 import time
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 log = logging.getLogger("moxi.turns.guards")
@@ -627,6 +627,9 @@ class Found:
     #: What its `GUARDS` was read from: the offering module's object, or a custom `.py`
     #: file's own namespace, where `":fn"` judges resolve. None for a `.toml` file.
     space: object = field(default=None, repr=False, compare=False)
+    #: The bytes of the custom file it was made from, when `load` read `from_source`;
+    #: else None.
+    raw: bytes | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -699,14 +702,17 @@ def is_file_entry(entry: str) -> bool:
 
 def load(on: Iterable[str] | None = None, *, entries: Iterable | None = None,
          switches: SwitchReader | None = None, sessions: SessionsReader | None = None,
-         env: Mapping[str, str] | None = None) -> Loaded:
+         env: Mapping[str, str] | None = None, from_source: bool = False) -> Loaded:
     """Read every module's guards and the custom files on the list, and say which run.
 
     `on` is `guards.run`, read from turns' config when None. `entries`, each with `.name`
     and `.load()`, stand in for the group (tests); `switches` reads a module's switch
     (`read_switch` by default, in `env`); `sessions` answers a guard's `sessions`
     function (`read_sessions` by default, with `env`, else this process's environment).
-    Never raises."""
+    With `from_source` a custom file is read once and run from those bytes, which each of
+    its guards keeps (`Found.raw`), and Python's bytecode cache is neither read nor
+    written for it; a module's guards, and what a file imports, come through Python's own
+    import either way. Never raises."""
     if on is None:
         on = _list_setting(env)
     listed = list(dict.fromkeys(e for e in on if isinstance(e, str)))
@@ -758,7 +764,7 @@ def load(on: Iterable[str] | None = None, *, entries: Iterable | None = None,
     for entry in listed:
         module = entry.partition(".")[0]
         if is_file_entry(entry):
-            found.extend(_file_guards(entry, problems))
+            found.extend(_file_guards(entry, problems, from_source=from_source))
         elif module not in loaded_modules:
             problems.append(Problem(entry, "missing", f"guards.run names {entry}, but "
                                     f"module {module} offers no guards: it is not "
@@ -812,7 +818,8 @@ def _named(rows: list[object], owner: str, problems: list[Problem], *, source: s
     return out
 
 
-def _file_guards(entry: str, problems: list[Problem]) -> list[tuple[Found, list[str]]]:
+def _file_guards(entry: str, problems: list[Problem], *,
+                 from_source: bool) -> list[tuple[Found, list[str]]]:
     path = Path(entry).expanduser()
     if not path.is_absolute():
         problems.append(Problem(entry, "load", "not an absolute path; write it from / or ~",
@@ -824,21 +831,25 @@ def _file_guards(entry: str, problems: list[Problem]) -> list[tuple[Found, list[
         return []
     prefix = f"file:{path.stem}."
     try:
+        raw = path.read_bytes() if from_source else None
         if path.suffix == ".toml":
-            with open(path, "rb") as fh:
-                data = tomllib.load(fh)
+            if raw is None:
+                with open(path, "rb") as fh:
+                    data = tomllib.load(fh)
+            else:
+                data = tomllib.loads(raw.decode("utf-8"))
             rows = _toml_guards(data)
             space = None
         else:
-            space = _exec_file(path)
+            space = _exec_file(path, raw)
             rows = _guards_of(space)
     except Exception as exc:  # noqa: BLE001 - a broken file costs its own guards
         problems.append(Problem(entry, "load", f"the file does not load: "
                                 f"{type(exc).__name__}: {exc}", on=True))
         return []
     source = "toml" if path.suffix == ".toml" else "py"
-    return _named(rows, entry, problems, source=source, prefix=prefix, path=entry,
-                  space=space)
+    return [(replace(found, raw=raw), wrong) for found, wrong in _named(
+        rows, entry, problems, source=source, prefix=prefix, path=entry, space=space)]
 
 
 #: The fields a `.toml` guard may set: every field but `judge`, which is refused with a
@@ -882,7 +893,9 @@ def _toml_guards(data: Mapping) -> list[Guard]:
     return out
 
 
-def _exec_file(path: Path) -> object:
+def _exec_file(path: Path, raw: bytes | None = None) -> object:
+    """The `.py` file at `path` as a module, run from `raw` when given, else as Python
+    imports a file, its bytecode cache included."""
     stem = re.sub(r"\W", "_", path.stem)
     name = f"moxi_turns_guard_file_{stem}_{abs(hash(str(path))):x}"
     spec = importlib.util.spec_from_file_location(name, path)
@@ -891,7 +904,10 @@ def _exec_file(path: Path) -> object:
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     try:
-        spec.loader.exec_module(module)
+        if raw is None:
+            spec.loader.exec_module(module)
+        else:
+            exec(compile(raw, str(path), "exec", dont_inherit=True), module.__dict__)
     except BaseException:
         sys.modules.pop(name, None)
         raise

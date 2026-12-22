@@ -963,14 +963,16 @@ told the session's mode is `bypassPermissions`, since nobody watches; plan mode 
 
 Put a changed setting back and the seal matches again. Any other change to a guard, its
 settings or its file needs a new script. `moxi_turns.cloud_hook()` says whether the guards
-decide in this session, and why not. A guard is on only as your config says: launch stamps
+decide in this session, and why not. It sees `disableAllHooks` in Claude Code's user
+settings, but not in a repository's own, which stops the hook just the same. A guard is on only as your config says: launch stamps
 on your machine play no part. `cloud_guards()` refuses, with every reason, a guard whose
 module hasn't said which settings it depends on (`SETTING_KEYS`, beside its `GUARDS`), a
 setting that names a path outside your home folder, a guard that doesn't load, a guard file
 that isn't UTF-8 text, and a machine where no guard judges calls before they run.
 
-A guard file of yours is compared by its text. A file it imports, a program it runs or a
-variable it reads isn't, so have its judge raise when one is missing.
+A guard file of yours is compared by the text it was loaded from, and a module's guard by
+its id and settings, not its code. A file yours imports, a program it runs or a variable
+it reads isn't compared, so have its judge raise when one is missing.
 
 ## A child's report
 

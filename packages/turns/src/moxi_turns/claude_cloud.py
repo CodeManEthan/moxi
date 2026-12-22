@@ -17,10 +17,13 @@ the settings the guards name (`guards.SETTING_KEYS`), the user's own guard files
      "files": [{"path": <under turns' config folder>, "sha256": <digest>,
                 "guards": [<guard id>]}]}
 
-A setting's digest is the SHA-256 of its effective value, the default included, as JSON
+A module's guard is compared by its id and its settings, not by its code, which is
+whatever version of the module is installed. A setting's digest is the SHA-256 of its effective value, the default included, as JSON
 with sorted keys; a path under the home folder is written `~/...` with forward slashes. A
 file's digest is of its text with every line end read as a newline. So both are equal on
-the user's machine and in the session.
+the user's machine and in the session. The text is of the bytes the file's guards were made
+from (`guards.Found.raw`), read once, so the code that judges is the code compared; what
+the file imports is not.
 
 **The seal.** The expectations, kept in turns' state folder (`seal_path`) once the guards
 loaded there matched them. `sealed` compares them again at each call, and the check allows
@@ -91,14 +94,15 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def file_text(path: Path) -> str:
-    """A guard file's text with every line end as a newline. Raises `CannotCarry`."""
+def file_text(raw: bytes | None) -> str:
+    """A guard file's text with every line end as a newline, from the bytes its guards were
+    made from. Raises `CannotCarry`."""
+    if raw is None:
+        raise CannotCarry("the text its guards were made from wasn't kept")
     try:
-        text = path.read_bytes().decode("utf-8")
+        text = raw.decode("utf-8")
     except UnicodeDecodeError:
         raise CannotCarry("the file isn't UTF-8 text") from None
-    except OSError as exc:
-        raise CannotCarry(f"the file can't be read ({exc.strerror or exc})") from None
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
@@ -357,12 +361,11 @@ def _carried(runner: GuardRunner, env: Mapping[str, str], made: str | None) -> C
             return ""
 
     entries = sorted((*runner.entries, *runner.left_out), key=lambda e: e.id)
-    sources: list[str] = []
+    sources: dict[str, bytes | None] = {}
     for e in entries:
         found = e.found
         if found.path is not None:
-            if found.path not in sources:
-                sources.append(found.path)
+            sources[found.path] = found.raw
             continue
         names = setting_keys(found)
         if names is None:
@@ -372,9 +375,9 @@ def _carried(runner: GuardRunner, env: Mapping[str, str], made: str | None) -> C
         guards[e.id] = {n: carry(found.module, n, e.id) for n in sorted(names)}
     max_wait = carry(MODULE, MAX_WAIT_KEY, MODULE)
     files, expected = [], []
-    for n, source in enumerate(sources, 1):
+    for n, (source, raw) in enumerate(sources.items(), 1):
         try:
-            text = file_text(Path(source).expanduser())
+            text = file_text(raw)
         except CannotCarry as exc:
             reasons.append(f"{source}: {exc}")
             continue
@@ -469,17 +472,19 @@ def differences(runner: GuardRunner, expected: Expectations, *,
     config_dir = Layout(MODULE).config_dir(env)
     for file in expected.files:
         path = config_dir / file.path
-        ids = {o.id for o in runner.loaded.on
-               if o.found.path is not None and _same(Path(o.found.path).expanduser(), path)}
-        if not ids:
+        here_from = [o.found for o in runner.loaded.on
+                     if o.found.path is not None
+                     and _same(Path(o.found.path).expanduser(), path)]
+        if not here_from:
             out.append(f"{file.path}: it isn't on guards.run")
             continue
         try:
-            if _sha(file_text(path)) != file.sha256:
+            if any(_sha(file_text(raw)) != file.sha256
+                   for raw in {found.raw for found in here_from}):
                 out.append(f"{file.path}: its text isn't what the script wrote")
         except CannotCarry as exc:
             out.append(f"{file.path}: {exc}")
-        if ids != set(file.guards):
+        if {found.id for found in here_from} != set(file.guards):
             out.append(f"{file.path}: it holds other guards than when the script was made")
     if not any(e.step == "call" and e.id in expected.ids for e in runner.entries):
         out.append("no guard the script names judges a call before it runs here")
@@ -514,6 +519,8 @@ def sealed(runner: GuardRunner, *, env: Mapping[str, str]) -> Sealed:
 HOOK_TIMEOUT_S = 15
 #: The hook event of Claude Code's settings at each point the check is asked at.
 HOOK_POINTS = {"PreToolUse": "pre", "PermissionRequest": "ask"}
+#: The key of Claude Code's settings that switches every hook off.
+HOOKS_OFF_KEY = "disableAllHooks"
 #: The store in `STORES` that keeps Claude Code's settings file from before each write, and
 #: how many copies of it.
 BACKUPS_STORE = "claude-settings"
@@ -763,7 +770,10 @@ def disable(*, env: Mapping[str, str] | None = None) -> list[str]:
 
 def cloud_hook(*, env: Mapping[str, str] | None = None) -> CloudHook:
     """Whether the hook is placed for the session whose environment is `env`
-    (`os.environ` without one), and whether its guards decide there. Changes nothing."""
+    (`os.environ` without one), and whether its guards decide there. Reads Claude Code's
+    user settings alone: a repository's own settings, or an organization's, can switch
+    hooks off too (`disableAllHooks`), and that can't be seen from here. Changes
+    nothing."""
     from . import config as turns_config
     from .guards import MAX_WAIT_KEY, ON_KEY
     from .guards.run import GuardRunner
@@ -790,6 +800,8 @@ def cloud_hook(*, env: Mapping[str, str] | None = None) -> CloudHook:
         why = "; ".join(table_problems(runner))
         if not is_remote(given):
             why = "this isn't a Claude Code cloud session"
+        elif data.get(HOOKS_OFF_KEY) not in (None, False):
+            why = f"{settings_file(given)} sets {HOOKS_OFF_KEY}, so no hook runs"
         elif not all(os.path.isfile(w) for w in (words[0], words[2])):
             why = "the program the hook names is gone"
         elif not why:

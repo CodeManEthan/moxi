@@ -417,8 +417,9 @@ class GuardRunner:
     `clear` for the doctor's, and `clock` for `time.monotonic` (tests). `watched` is
     whether someone attends the session: false gives the three guards' entries
     `on_error = "deny"` and leaves question mode out. `in_endpoint` is whether this runner
-    lives as long as the session: false leaves the `ENDPOINT_BOUND` guards out. `seen_path` is the record of the
-    last table (`guards.seen`), None for its default path."""
+    lives as long as the session: false leaves the `ENDPOINT_BOUND` guards out and loads
+    the custom files `from_source`. `seen_path` is the record of the last table
+    (`guards.seen`), None for its default path."""
 
     def __init__(self, harness: str, *, env: Mapping[str, str] | None = None,
                  load: Callable[[list[str]], Loaded] | None = None,
@@ -955,7 +956,8 @@ class GuardRunner:
     def _default_load(self, on: list[str]) -> Loaded:
         from . import load
 
-        return load(on, sessions=self.sessions_answer, env=self.env)
+        return load(on, sessions=self.sessions_answer, env=self.env,
+                    from_source=not self.in_endpoint)
 
     def sessions_answer(self, target: str) -> tuple[bool, str | None]:
         """The `sessions` function `target`'s answer for this runner's session: asked the

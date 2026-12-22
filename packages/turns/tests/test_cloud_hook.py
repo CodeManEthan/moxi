@@ -361,6 +361,16 @@ def test_the_state_outside_a_cloud_session_or_with_the_check_gone(here, monkeypa
     assert claude_cloud.cloud_hook().why == "the program the hook names is gone"
 
 
+def test_the_state_says_when_the_settings_switch_every_hook_off(here):
+    assert here.run("enable", "--expect", "-", text=here.carried.expectations) == 0
+    data = json.loads(here.settings.read_text())
+    for value, is_deciding in ((True, False), ("true", False), (False, True)):
+        here.settings.write_text(json.dumps({**data, "disableAllHooks": value}))
+        state = claude_cloud.cloud_hook()
+        assert state.is_placed and state.is_deciding is is_deciding
+        assert ("disableAllHooks" in state.why) is not is_deciding
+
+
 def test_uninstall_takes_the_hook_and_the_seal_out(here, capsys):
     assert here.run("enable", "--expect", "-", text=here.carried.expectations) == 0
     assert harness_setup.teardown() == 0, capsys.readouterr()

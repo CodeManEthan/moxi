@@ -346,6 +346,42 @@ def test_a_guard_file_changed_gone_or_unreadable_stops_the_seal(vm):
     assert "own guard.py" in vm.why()
 
 
+def test_the_seal_compares_the_text_that_was_loaded_not_what_the_file_holds_now(vm):
+    path = vm.root / "moxi" / "config" / "turns" / "guards" / "1" / "own guard.py"
+    text = path.read_bytes()
+    sealed = vm.runner()
+    path.write_bytes(text + b"# other\n")
+    other = vm.runner()
+    assert claude_cloud.sealed(sealed, env=vm.env).ok
+    path.write_bytes(text)
+    assert not claude_cloud.sealed(other, env=vm.env).ok
+    # A runner that lives with the session keeps no text, so nothing vouches for its files.
+    runner = GuardRunner("claude", env=vm.env, watched=False)
+    runner.reload()
+    assert "wasn't kept" in claude_cloud.sealed(runner, env=vm.env).why
+
+
+def test_a_file_loads_from_its_source_as_python_loads_it(machine):
+    """A byte-order mark, a coding line, Windows line ends and the module's own names."""
+    more = "HERE = __file__\nNAME = __name__\nWORD = 'é'\n"
+    for n, raw in enumerate((
+            b"\xef\xbb\xbf" + (OWN + more).encode(),
+            ("# -*- coding: utf-8 -*-" + OWN + more).replace("\n", "\r\n").encode(),
+            ("# -*- coding: latin-1 -*-" + OWN + more).encode("latin-1"))):
+        path = machine.file(f"own{n}.py", "")
+        path.write_bytes(raw)
+        plain, = guards.load([str(path)]).on
+        read, = guards.load([str(path)], from_source=True).on
+        assert plain.found.raw is None and read.found.raw == raw
+        for name in ("HERE", "NAME", "WORD"):
+            assert getattr(read.found.space, name) == getattr(plain.found.space, name)
+    toml = machine.file("own.toml", '[[guard]]\nname = "no"\ndeny = "é"\n'
+                                    'calls = { claude = ["Bash"] }\n')
+    plain, = guards.load([str(toml)]).on
+    read, = guards.load([str(toml)], from_source=True).on
+    assert read == plain and read.found.raw == toml.read_bytes()
+
+
 def test_a_config_that_does_not_read_or_a_problem_anywhere_stops_the_seal(vm):
     text = turns_config(vm).read_text()
     edit(turns_config(vm), "run = [", 'run = ["gone.guard", ')

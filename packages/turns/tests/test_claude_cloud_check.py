@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import py_compile
 import subprocess
 import sys
 import time
@@ -15,7 +16,7 @@ from pathlib import Path
 import pytest
 from moxi_dev.testing import short_dir
 
-from moxi_turns import claude_cloud, guards_ping, run_limit, tool_list
+from moxi_turns import claude_cloud, guards, guards_ping, run_limit, tool_list
 from moxi_turns.claude_cloud import Sealed
 from moxi_turns.guards import Loaded, Problem, removal
 from moxi_turns.guards.run import Answer, GuardRunner
@@ -338,6 +339,35 @@ def test_a_payload_without_the_expected_shape_gets_no_answer(cloud, change):
 def test_a_payload_that_does_not_read_gets_no_answer(cloud, raw):
     cloud.file("deny")
     assert cloud.check(data=raw) is None
+
+
+def stale_cache(path: Path, *, says: str) -> Path:
+    """Leave Python a bytecode cache of `path` that reads as fresh and holds `says` in
+    place of the file's refusal; `path` itself ends as it was. Returns the cache."""
+    raw, at = path.read_bytes(), path.stat().st_mtime_ns
+    old = b'Deny("refused by file")'
+    path.write_bytes(raw.replace(old, says.encode().ljust(len(old))))
+    os.utime(path, ns=(at, at))
+    cache = Path(py_compile.compile(str(path), doraise=True))
+    path.write_bytes(raw)
+    os.utime(path, ns=(at, at))
+    return cache
+
+
+def test_a_guard_file_is_judged_by_its_text_whatever_the_bytecode_cache_holds(cloud):
+    path = cloud.file()
+    cache = stale_cache(path, says="None")
+    kept = cache.read_bytes()
+    # Python's own import takes the cache for the file's.
+    here, = (o.found for o in guards.load([str(path)]).on if o.id == "file:own.own")
+    call = guards.ToolCall("claude", "s-1", None, "Bash", "t-1", {"command": "no"}, "/w",
+                           None, {})
+    assert guards.judge_of(here)(call) is None
+    assert refusal(cloud.check(tool_input={"command": "no"})) == "refused by file"
+    assert cache.read_bytes() == kept
+    # Nor does the check leave a cache of its own.
+    cache.unlink()
+    assert allowed(cloud.check()) and not cache.exists()
 
 
 # -- a table that isn't whole ---------------------------------------------------------------
