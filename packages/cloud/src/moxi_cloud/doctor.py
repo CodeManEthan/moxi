@@ -225,7 +225,8 @@ def memory_export_row() -> Row:
         return Row(MODULE, name, "off", "memory is not installed, so a session gets no "
                    "past sessions", "moxi install memory", needs="memory")
     if os.name == "nt":
-        return Row(MODULE, name, "off", "memory runs on Linux and macOS only")
+        return Row(MODULE, name, "off", "moxi cloud start leaves the memory export out on "
+                   "Windows, so this row is off")
     try:
         wanted = [row.memory_repo for row in repos.rows() if row.memory_repo]
     except ConfigError as exc:

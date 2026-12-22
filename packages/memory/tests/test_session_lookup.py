@@ -4,7 +4,6 @@ generation when memory next writes to it."""
 
 import json
 import sqlite3
-import sys
 import time
 
 import pytest
@@ -187,8 +186,6 @@ def test_the_schema_steps_make_the_lookup_indexes_on_a_fresh_connection():
     assert set(LOOKUP_INDEXES) <= _indexes(conn)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason=(
-    "Windows: memory's export and import run on Linux and macOS only, and refuse there"))
 def test_a_session_imported_under_a_harness_memory_does_not_know_is_found(tmp_path, monkeypatch):
     from moxi_memory import export, importer, rows
 

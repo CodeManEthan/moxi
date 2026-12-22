@@ -10,7 +10,7 @@ environment every `CLAUDE*` name but the user's own Claude configuration and sig
 session carries none of that session's stamps. Then the launch's own
 stamps go in: `MOXI_LAUNCHER_REQUEST` always, `MOXI_TURNS_COMMANDS=exit` when turns is
 installed, the launch additions' environment, usage's warning mark and notes' directory
-when those rows are set. The stamps alone are what a launch records and `preview` shows;
+when those rows are set, and a memory snapshot seat's variables (`memory_seat`). The stamps alone are what a launch records and `preview` shows;
 the whole environment goes to the child only.
 
 **A value is never cut to fit.** A command line past the system's limit (on Windows the
@@ -33,6 +33,7 @@ from types import MappingProxyType
 from typing import Any
 
 from moxi import files, harnesses, modules, names, paths
+from moxi.modules import CLAUDE_KEEP
 
 from .. import catalog, store
 from .. import identity as identity_mod
@@ -61,42 +62,6 @@ RECYCLE_ON_EXPIRY_ENV = "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY"
 KEEP_WARM_LINE = ("on; subagents of yours and agents you direct at work keep you warm; "
                   'for other work you hand out, open a hold with "moxi launcher keep-warm '
                   'hold <name>" and release it when the work is done')
-#: What every scrub removes besides the modules' own session stamps: every `CLAUDE*`
-#: name but those in `CLAUDE_KEEP`, and the agent marker. A Claude Code session sets
-#: `CLAUDE*` names in what it starts, and new ones come with new versions, so the scrub
-#: drops the prefix and keeps only a named list.
-SCRUB_PREFIXES = ("CLAUDE",)
-SCRUB_NAMES = ("AI_AGENT",)
-#: The `CLAUDE*` names the scrub keeps: the user's own Claude Code configuration and
-#: sign-in, as Claude Code's environment variable reference documents them. A session
-#: never sets these in what it starts; without them the launched Claude would read
-#: another configuration folder, sign in another way or not at all, or lose a security
-#: choice the user made.
-CLAUDE_KEEP = frozenset({
-    # Where the configuration lives.
-    "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_CODE_PLUGIN_SEED_DIR",
-    "CLAUDE_CODE_TMPDIR",
-    # Sign-in and the model provider.
-    "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
-    "CLAUDE_CODE_OAUTH_SCOPES", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
-    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
-    "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS",
-    "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH",
-    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH", "CLAUDE_CODE_SKIP_MANTLE_AUTH",
-    "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH", "CLAUDE_CODE_SKIP_AWS_CRED_CACHE",
-    "CLAUDE_CODE_AWS_CHAIN_RESOLVE_TIMEOUT_MS", "CLAUDE_CODE_DISABLE_AUTH_REFRESH_LOCK",
-    "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
-    # How it connects: client certificates, trusted CAs, the proxy.
-    "CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY",
-    "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE", "CLAUDE_CODE_CERT_STORE",
-    "CLAUDE_CODE_PROXY_RESOLVES_HOSTS",
-    # Security and traffic choices, and the wrappers its commands run under.
-    "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "CLAUDE_CODE_SCRIPT_CAPS",
-    "CLAUDE_CODE_MCP_ALLOWLIST_ENV", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
-    "CLAUDE_CODE_SHELL_PREFIX", "CLAUDE_CODE_PROCESS_WRAPPER",
-    # The shell it runs.
-    "CLAUDE_CODE_SHELL", "CLAUDE_CODE_GIT_BASH_PATH",
-})
 
 #: Codex's own location, configuration and sign-in names, as Codex's environment
 #: variable reference documents them, with the API key its built-in OpenAI provider
@@ -377,6 +342,9 @@ class Context:
     queue_stop: str | None = None
     #: A headless queued run's job id, stamped under `QUEUE_JOB_ENV` whatever its rows.
     queue_job: str | None = None
+    #: A launch on a memory snapshot's seat (`memory_seat.Seat`), whose stamps the option
+    #: rows' carry; None for a launch on none.
+    seat: Any = None
 
     def posture_of(self, values: Mapping[str, object]) -> str:
         """The start posture the launch shows: the replay's, else the values' own."""
@@ -386,10 +354,12 @@ class Context:
 
     def options(self, values: Mapping[str, object]) -> dict[str, str]:
         """The stamps beyond the request's own: the option rows', then the replay's, then
-        a queued run's job id."""
+        a memory snapshot seat's (`memory_seat.Seat.stamps`), then a queued run's job
+        id."""
         job = {QUEUE_JOB_ENV: self.queue_job} if self.queue_job else {}
+        seat = dict(self.seat.stamps) if self.seat is not None else {}
         return {**option_stamps(values, queue_stop=self.queue_stop), **self.extra_stamps,
-                **job}
+                **seat, **job}
 
 
 @dataclass(frozen=True)
@@ -459,6 +429,8 @@ class Composition:
     skills_hash: str | None = None
     start_plan: Any = None
     start_kept: Mapping[str, int] = field(default_factory=dict)
+    #: The memory snapshot seat the launch runs in (`memory_seat.Seat`), None for none.
+    seat: Any = None
 
 
 # -- values -----------------------------------------------------------------------------
@@ -761,25 +733,22 @@ def scratch_root_problem(root: Path | None = None) -> str | None:
 
 def scrub(env: Mapping[str, str], session_env: frozenset[str] | set[str] = frozenset(),
           *, is_windows: bool = os.name == "nt") -> dict[str, str]:
-    """A copy of `environ` without any session's stamps.
+    """A copy of `env` without any session's stamps.
 
-    Removes every `CLAUDE*` name but the user's configuration and sign-in
-    (`CLAUDE_KEEP`), `AI_AGENT`, and each name in `session_env`, the modules'
-    `SESSION_ENV` keys, where a key ending in `_` is a prefix.
+    The core's `scrub_claude` removes every `CLAUDE*` name but the user's configuration
+    and sign-in (`CLAUDE_KEEP`), and `AI_AGENT`; then each name in `session_env`, the
+    modules' `SESSION_ENV` keys, where a key ending in `_` is a prefix, is removed.
     """
     norm = str.upper if is_windows else (lambda name: name)
-    claude = tuple(norm(p) for p in SCRUB_PREFIXES)
-    keep = {norm(n) for n in CLAUDE_KEEP}
     prefixes = tuple(norm(n) for n in session_env if n.endswith("_"))
-    names = {norm(n) for n in (*SCRUB_NAMES, *(n for n in session_env
-                                                if not n.endswith("_")))}
+    names = {norm(n) for n in session_env if not n.endswith("_")}
 
     def scrubbed(name: str) -> bool:
         name = norm(name)
-        return (name in names or name.startswith(prefixes)
-                or (name.startswith(claude) and name not in keep))
+        return name in names or name.startswith(prefixes)
 
-    return {name: value for name, value in env.items() if not scrubbed(name)}
+    kept = modules.scrub_claude(env, is_windows=is_windows)
+    return {name: value for name, value in kept.items() if not scrubbed(name)}
 
 
 def launch_env(values: Mapping[str, object], env: Mapping[str, str], *,
@@ -932,7 +901,9 @@ def option_stamps(values: Mapping[str, object], *,
     variables; otherwise a stop (`stop_holds`) stamps its mark and the launch's handoff
     folder. `hand_in_root` and `stop_at_commit`, set, stamp the folder and 1 under usage's
     variables, where usage offers them. The lead_fleet row, on, stamps 1 under fleet's
-    variable, which makes the session the fleet lead."""
+    variable, which makes the session the fleet lead. The usage_cli row's level, `off`
+    included, is stamped under usage's `CLI_ENV` on every launch where the installed usage
+    offers it."""
     env: dict[str, str] = {}
     from .. import parent_refuse
 
@@ -966,6 +937,8 @@ def option_stamps(values: Mapping[str, object], *,
                "STOP_AT_COMMIT_ENV", "1")
     if values.get("lead_fleet") is True:
         _stamp(env, "fleet", 1, "LEAD_ENV", "1")
+    _stamp(env, "usage", catalog.CLI_USAGE_INTERFACE, "CLI_ENV",
+           str(values.get(catalog.USAGE_CLI) or "off"))
     return env
 
 
@@ -1229,7 +1202,7 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "CREDENTIAL", "ENV_CLASS", "HEADER", "KEEP_WARM_ENV", "KEEP_WARM_LINE",
            "PROFILE_ENVS", "PROVIDER_SWITCHES", "RECORDED", "RECORDED_PREFIXES",
            "RECYCLE_ON_EXPIRY_ENV",
-           "RELAUNCH_ENV", "RELAUNCHED", "REQUEST_ENV", "SCRUB_NAMES", "SCRUB_PREFIXES",
+           "RELAUNCH_ENV", "RELAUNCHED", "REQUEST_ENV",
            "TERMINAL_NAMES",
            "WINDOWS_BASE_NAMES", "WINDOWS_LINE", "WORD", "Additions", "Composition",
            "BYPASS",

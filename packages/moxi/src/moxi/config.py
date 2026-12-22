@@ -132,6 +132,11 @@ checks over the file as it is. Every change appends one line, `{module, key, op,
 at}`, to the core's settings history (`history()` reads it); the line never holds a
 value. Each refusal raises `ConfigError` with the problem and its fix.
 
+`person_only(module, key, op, value)` says what a change would do that only the person at
+the keyboard may, by the module's own `CONFIG_FENCE`; `moxi config set` and `unset` ask
+it, and refuse such a change inside an agent's session, as they refuse one that turns a
+timer on.
+
 `set_many(module, changes, by=, base=)` sets several keys in one write: each change is
 coerced and checked as `set_value` checks it, all are applied in order, and the checks run once
 over the whole result, so keys that must change together (a pair with a bound between
@@ -1205,6 +1210,42 @@ def draft_text(module: str, changes, *, base: str | None = None) -> tuple:
     return text, stamp
 
 
+def person_only(module: str, key: str, op: str, value=None, *,
+                text: bool = True) -> str | None:
+    """What `moxi config set MODULE KEY VALUE` (`op` "set", `value` as typed when `text`)
+    or `unset` (`op` "unset") would do that only the person at the keyboard may, in the
+    words of the module's `CONFIG_FENCE`, given its settings as they stand and as the
+    change would leave them; None when it does nothing of the kind, for any other `op`
+    and for a module that names no fence. Reads only, and runs no `CONFIG_CHECK`: a
+    value that check refuses is refused by the change itself. Raises `ConfigError` for
+    a key or a value the schema refuses, a file that can't be read as TOML and a fence
+    that can't be loaded."""
+    from . import modules, names
+    from ._vendor import tomlkit
+
+    if module == names.HARNESS or op not in ("set", "unset"):
+        return None
+    found = modules.load(module)
+    if found.state != modules.PRESENT or found.config_fence is None:
+        return None
+    schema, _ = _schema_of(module)
+    path = _config_file(module)
+    raw = _raw(path)
+    try:
+        doc = tomlkit.document() if raw is None else tomlkit.parse(_decoded(raw))
+        if op == "set":
+            target, entry, new = _prepared(schema, module, key, value, path, text=text)
+            _put(doc, target, entry, new, path)
+        else:
+            target, entry = _resolve(schema, module, key, path, unset=True)
+            _drop(doc, [*target.name.split("."), *([] if entry is None else [entry])])
+        changed = tomlkit.dumps(doc)
+    except ValueError as exc:
+        raise _edit_refused(exc, path, key) from None
+    fence = _imported_hook(module, found.config_fence, key, name="CONFIG_FENCE")
+    return fence(load(module, schema), check_text(module, schema, changed))
+
+
 def history(module: str, key: str | None = None, *, tail: int | None = 200) -> list:
     """The last `tail` changes of module `module`'s settings (of `key` alone, when given),
     oldest first: `{module, key, op, by, at}` each. `tail=None` gives them all."""
@@ -2060,16 +2101,18 @@ def table_hooks(found) -> dict:
     return hooks
 
 
-def _imported_hook(module, target, table):
+def _imported_hook(module, target, key, *, name="CONFIG_TABLES"):
+    """What the target `target` of module `module`'s announcement name `name` names,
+    imported; a refusal names `key`."""
     import importlib
 
-    where, _, name = target.partition(":")
+    where, _, attr = target.partition(":")
     try:
-        return getattr(importlib.import_module(where), name)
+        return getattr(importlib.import_module(where), attr)
     except Exception as exc:
-        raise _refused(module, f"cannot run {module}'s CONFIG_TABLES {target} "
+        raise _refused(module, f"cannot run {module}'s {name} {target} "
                        f"({_first_line(exc)})", "reinstall or repair the module", 3,
-                       table) from None
+                       key) from None
 
 
 def table_of(module: str, key: str) -> str | None:
@@ -2139,4 +2182,4 @@ __all__ = ["TYPES", "READS", "FIELDS", "PAGE_FIELDS", "COMMON_MAX", "ITEMS", "DE
            "FILE", "ENV", "HISTORY", "ConfigError", "SchemaError", "Key", "Schema", "Settings",
            "is_switch_table", "is_entry_name", "schema_for", "check_text", "load", "Config",
            "set_value", "unset", "add_item", "remove_item", "history", "set_many", "draft_text",
-           "ConfigChanged", "table_hooks", "table_of", "change_table"]
+           "ConfigChanged", "table_hooks", "table_of", "change_table", "person_only"]

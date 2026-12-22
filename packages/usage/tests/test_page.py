@@ -374,16 +374,21 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_15_and_17_and_no_other():
+def test_usage_offers_interfaces_1_to_15_and_17_to_19_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17}
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19}
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=16).ok
-    assert not modules.load("usage", interface=18).ok
+    # a number this version leaves out is refused, and the reason names it
+    for missing in (16, 20):
+        refused = modules.load("usage", interface=missing)
+        assert not refused.ok and refused.api is None
+        assert refused.reason.endswith(f"the caller speaks {missing}")
+    # what interface 19 gives is the usage points' present shape
+    assert callable(api.job_usage_points) and "PointBounds" in api.__all__
     # what interface 17 adds is the account a launch's own sessions root belongs to
     assert callable(api.observed_account)
     # what interface 15 adds is the read-only stored sign-in reads

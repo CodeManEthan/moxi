@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import design_kit
 import pytest
 
 from moxi_rounds import (api, folders, freezing, log, needs, notice_timer, numbers,
@@ -75,9 +76,9 @@ def needing_round(tmp_path) -> Path:
     rows: list[str] = []
     for n in range(1, STAGES + 1):
         rows += ["[[stage]]", f'id = "B{n}"', 'repo = "proj-a"', f'branch = "w{n}"',
-                 "after = []", 'why = "it lands"',
+                 'done_when = "tests"', "after = []", 'why = "it lands"',
                  f'needs = ["{OTHER}:B1", "{OTHER}:B2"]', ""]
-    (where / "design.md").write_text(block(rows), encoding="utf-8")
+    (where / "design.md").write_text(design_kit.with_round_line(block(rows)), encoding="utf-8")
     freezing.freeze(ROUND, by="scout")
     ruling.rule(ROUND, item="skip:verify-design", record=PTR, by="planner")
     return where
@@ -181,6 +182,12 @@ def test_check_due_reads_the_needed_round_once(planned, reads):
 
 
 def test_a_timer_pass_reads_the_needed_round_once_for_its_needs(planned, reads):
+    # A stage nobody has started is not asked, so the pass reads nothing until a
+    # build of the needing round is open.
+    own, _other = planned
+    append(own, "build.commissioned",
+           {"stage": "B1", "repo": "proj-a", "branch": "w1", "base": BASE,
+            "target": "main", "builder": "coder", "build": "0123456789abcdef"})
     reads.needs = reads.all = 0
     notice_timer.scan(comms=None)
     assert reads.needs == 1

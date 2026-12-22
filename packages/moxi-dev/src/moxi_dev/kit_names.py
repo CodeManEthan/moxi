@@ -45,6 +45,9 @@ TIMED_LOCK_FD_ENV = "MOXI_TEST_TIMED_LOCK_FD"
 TIMED_LOCK_TOKEN_ENV = "MOXI_TEST_TIMED_LOCK_TOKEN"
 #: Tiers this run never puts back, comma-separated (Selection).
 LEAVE_OUT_ENV = "MOXI_TEST_LEAVE_OUT"
+#: `k/n`: keep every `n`th test the rest of the selection leaves, from the `k`th on, in
+#: collected order (Selection).
+PART_ENV = "MOXI_TEST_PART"
 #: `k/n`: keep the tests whose stable node-id hash has residue `k - 1` modulo `n`.
 SHARD_ENV = "MOXI_TEST_SHARD"
 #: Every kit variable that chooses which collected tests a run keeps. Commands that
@@ -53,6 +56,7 @@ SELECTION_ENV = (
     CHANGED_ENV,
     FINDING_ENV,
     LEAVE_OUT_ENV,
+    PART_ENV,
     SHARD_ENV,
     TIERS_ENV,
     TIMED_ENV,
@@ -115,7 +119,7 @@ def durations_journals(path: Path) -> list[Path]:
 
 __all__ = ["CHANGED_ENV", "DURATIONS_ENV", "FINDING_ENV", "FINDING_NAME", "IDLE_ENV",
            "KEPT_LOCATOR", "KEPT_MOXI_ENV", "LEAVE_OUT_ENV", "PARENT_PID_ENV",
-           "RUN_INPUT_ATTR", "SELECTION_ENV", "SHARD_ENV", "STACKS_AT_ENV", "STACKS_ENV",
+           "PART_ENV", "RUN_INPUT_ATTR", "SELECTION_ENV", "SHARD_ENV", "STACKS_AT_ENV", "STACKS_ENV",
            "TEST_PREFIX_ENV", "TIERS_ENV", "TIMED_ENV", "TIMED_JOB_ENV",
            "TIMED_LOCK_FD_ENV", "TIMED_LOCK_TOKEN_ENV", "TIMED_SLACK_ENV",
            "durations_journal", "durations_journals", "is_kept_moxi_name"]

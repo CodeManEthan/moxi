@@ -220,9 +220,11 @@ Moxi identifier: IDENTIFIER
 ```
 
 An identifier is 1 to 64 lowercase ASCII letters, digits or hyphens, beginning
-and ending with a letter or digit. It selects instructions and handoffs; it is not a
-secret or an authentication boundary. A signed-in client can request any valid
-identifier it knows.
+and ending with a letter or digit. It selects instructions and handoffs, and, where
+comms lists the identifier among its names (comms' `[connector] identities`), the comms
+name the chat reads and sends as; it is not a secret or an authentication boundary. A
+signed-in client can request any valid identifier it knows. Pass the same identifier to
+comms' tools as `identifier`.
 
 `moxi connector status` prints the line under the URL while `startup` is served.
 
@@ -240,7 +242,7 @@ never dropped for length. Each section comes from the module that gives it:
 | section | module | what it shows |
 |---|---|---|
 | questions | rounds | the questions and decisions waiting on your answer |
-| mail | comms | how many messages wait for the chat's identity, and from whom; it marks nothing read |
+| mail | comms | how many messages wait for the comms name the chat's identifier picks, and from whom; it marks nothing read |
 | work | launcher | the agent sessions running now, by project |
 
 The exact identifier's handoff has its own Handoff block before Start-up context, with a

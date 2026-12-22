@@ -164,6 +164,8 @@ def test_each_verb_parses(argv, expected):
 def test_every_verb_has_a_handler():
     assert set(cli.VERBS) == {
         # keep-sorted start
+        "allow",
+        "answer",
         "catalog",
         "child",
         "clear-expired",
@@ -251,7 +253,7 @@ def test_run_help_says_where_a_slot_launch_goes(capsys):
 
 def test_no_verb_says_it_is_not_built(capsys):
     """Every verb is wired: none prints the skeleton's placeholder any more."""
-    source = Path(cli.__file__).read_text()
+    source = Path(cli.__file__).read_text(encoding="utf-8")
     assert "not built yet" not in source
 
 
@@ -1030,7 +1032,8 @@ def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
     out = capsys.readouterr().out.splitlines()
     left = out[out.index("grok") + 1]
     assert left.startswith(
-        "  grok launches leave out the launcher rows inbox, usage_state_home, identity, scope, ")
+        "  grok launches leave out the launcher rows inbox, usage_state_home, memory_snapshot, "
+        "identity, scope, ")
     assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
     assert not any("leave out" in line for line in out[:out.index("antigravity")])
 

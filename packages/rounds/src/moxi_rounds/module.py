@@ -37,6 +37,10 @@ OPTIONAL = {
     "repo": "A merge rounds rebuilds the generated files of carries the Commit-Check "
             "line moxi repo rules gives for its staged tree, in a repo where repo's "
             "commit-proof piece is registered.",
+    "cloud": "Starts a project's check in a Claude cloud session, through the cloud task "
+             "its cloud_check.start names. Without it, or with one that doesn't offer "
+             "interface 3, a waiting check of such a project refuses before it pushes "
+             "anything; every other check runs as it does without it.",
     "connector": "What waits on your answer in the Claude apps: the questions section of "
                  "the connector's startup tool, the open questions and decisions, served "
                  "by the connector. It brings the secrets and sessions extras with it; "
@@ -85,6 +89,9 @@ SESSION_ENV = {}
 SETTINGS = "settings.toml"
 #: The module's whole loader over a config text.
 CONFIG_CHECK = "moxi_rounds.settings:check_text"
+#: What a change of the config does that only the person at the keyboard may: taking off
+#: the rule that small fixes go in as a group.
+CONFIG_FENCE = "moxi_rounds.small_fixes:rule_taken_off"
 #: One short pass retries pending lander notices and finds unchanged round obligations.
 TIMERS = {"notices": {"command": "moxi-rounds-notices", "args": [], "every": "15m",
                        "switch": "notices.timer",
@@ -104,15 +111,25 @@ SEGMENT = None
 #: sweep's log, its account of each folder it removed, which nothing else holds, kept to a
 #: size; the shots, the screenshots and index of each set `moxi rounds render` takes,
 #: kept while their build is open and removed by its finish or drop, with no age limit
-#: since nothing sweeps them; and the trial merges' kept answers, which a finish runs
-#: again whenever it reads one, kept to a size. The logs themselves are the user's files, in the folders the user
-#: chose, and the lock files hold nothing, so neither is a store.
+#: since nothing sweeps them; the stall record, which the notice pass writes and which
+#: nothing rebuilds; `notices.jsonl`, an old store nothing reads or writes, kept so
+#: uninstalling rounds still removes it; the trial merges' kept answers, which a finish
+#: runs again whenever it reads one, kept to a size; and the cloud sessions, one small
+#: file a project with a row for each check's session this machine has going, which only
+#: bounds how many go at once. The logs themselves are the user's files, in the folders
+#: the user chose, and the lock files hold nothing, so neither is a store.
 STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "private": True,
                        "retention": "keep", "rebuildable": True, "lazy": True},
+          "cloud_sessions": {"root": "state", "path": "cloud-sessions", "kind": "dir",
+                             "private": True, "retention": "keep", "rebuildable": False,
+                             "lazy": True},
           "index": {"root": "data", "path": "index.db", "kind": "sqlite", "private": True,
                     "retention": "keep", "rebuildable": True, "lazy": True},
           "shots": {"root": "data", "path": "shots", "kind": "dir", "private": True,
                     "rebuildable": True, "lazy": True},
+          "stalls": {"root": "state", "path": "stalls.jsonl", "kind": "jsonl",
+                     "private": True, "retention": "keep", "rebuildable": False,
+                     "lazy": True},
           "sweeps": {"root": "state", "path": "sweep.jsonl", "kind": "jsonl",
                      "private": True, "retention": "2M", "rebuildable": False,
                      "lazy": True},

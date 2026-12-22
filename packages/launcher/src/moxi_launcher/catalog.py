@@ -50,7 +50,8 @@ the catalog's own:
              row to be offered, by name (`CONDITIONS`): `cache-timer`, cache's timer
              asks about the harness's sessions;
              `profile-dir`, the selected harness publishes a profile variable;
-             `slots-here`, slots run here; `usage-state-home`, usage publishes its
+             `memory-snapshot`, memory publishes its memory snapshot seat (interface
+             5); `slots-here`, slots run here; `usage-state-home`, usage publishes its
              state-home variable
     retired_values
              on an `enum` row: a table from each value the row no longer takes to what
@@ -88,7 +89,9 @@ and `COMMANDS` are read from them. Its other fields, each optional:
     command      the program a plain launch runs, required with `composer = "plain"`
     links        the Moxi modules the harness's launches use; a launch of it composes as
                  if no other were installed, so a launcher row that `requires` another is
-                 not offered for it (`Row.unoffered`). Absent: every module
+                 not offered for it (`Row.unoffered`). Absent: every module. A plain
+                 harness's mode table may name its own, which replace these for the
+                 targets that mode takes (`linked`)
     passthrough  whether flags the catalog doesn't know pass on (default true). With
                  false any flag passed on is refused (`NoPassthrough`), and
                  `[defaults] extra_flags` is left out of the harness's launches
@@ -136,7 +139,9 @@ and `COMMANDS` are read from them. Its other fields, each optional:
 
 A plain harness's mode tables also take `args` (the words after the command), `targets`
 (the launch targets that compose in the mode, each in one mode), `target_values` (row
-values the mode always sets for one target), `prompt` (where the first turn goes: `argv`,
+values the mode always sets for one target), `links` (the Moxi modules a launch on one
+of the mode's targets uses, in place of the file's `links`: a list of distinct module
+names, at least one), `prompt` (where the first turn goes: `argv`,
 the first word after `args`; `flag`, the word after `prompt_flag`; `file`, a run file
 whose path follows `prompt_flag`; absent, the mode takes none), `prompt_flag` and
 `compaction_off`: what a launch in the mode adds while the launcher's
@@ -148,8 +153,10 @@ composer takes `compaction_off` too, beside `words`, and its composer reads it.
 What this module gives the rest of the launcher:
 
 - `load(harness)` and `launcher()`: the parsed catalogs, checked when read; `offered(...)`
-  the rows a user may set on this install, for a harness when one is named; `plain`,
-  `linked` and `passes_on`, what a harness's `[catalog]` table says of its launches;
+  the rows a user may set on this install, for a harness when one is named, and on a
+  launch target when one is; `offered_somewhere(...)` the rows some launch target of a
+  harness takes (`launch_targets`); `plain`, `linked` (what a launch of a harness on a
+  target uses) and `passes_on`, what a harness's `[catalog]` table says of its launches;
   `traits`, what the launcher does with a harness's launched session, and
   `not_reached(harness, act)`, the refusal of an act a trait doesn't allow.
 - `forked(harness, values)`: a fork's values from its parent's, by each row's `fork`
@@ -281,7 +288,7 @@ UNJUDGED_FLAGS = {
     },
     "codex": {
         "--dangerously-bypass-hook-trust", "--disable", "--enable", "--ignore-rules",
-        "--ignore-user-config", "--search", "--trust",
+        "--ignore-user-config", "--trust",
     },
     "grok": {
         "--agents", "--tools",
@@ -459,6 +466,7 @@ PASSTHROUGH_FLAG_CLASSES = {
         "--output-schema": "one",
         "--remote": "one",
         "--remote-auth-token-env": "one",
+        "--search": "none",
         "--strict-config": "none",
         "--thread-source": "one",
         "--trust": "none",
@@ -626,7 +634,9 @@ PASSTHROUGH_REASONS = {
         }),
     },
     "codex": {
-        "tried": frozenset(),
+        "tried": frozenset({
+            "--search",
+        }),
         "narrows": frozenset({
             "--color", "--local-provider", "--output-last-message", "--strict-config",
             "-o",
@@ -1339,22 +1349,26 @@ class Row:
         return self.retired is None and not self.owned
 
     def offered(self, available: Callable[[str], bool] | None = None,
-                harness: str | None = None) -> bool:
+                harness: str | None = None, target: object = None) -> bool:
         """The row is offered on this install: it is live, every module it needs is
-        present, and its condition holds here, for `harness` when one is named."""
+        present, and its condition holds here, for `harness` when one is named, on
+        `target` when one is (`linked`)."""
         if self.retired is not None:
             return False
-        return self.unoffered(available, harness) is None
+        return self.unoffered(available, harness, target) is None
 
     def unoffered(self, available: Callable[[str], bool] | None = None,
-                  harness: str | None = None) -> tuple[str, str] | None:
+                  harness: str | None = None,
+                  target: object = None) -> tuple[str, str] | None:
         """Why a live row is not offered on this install, as a refusal's problem and
         hint, or None when it is: the first module it needs that is absent, else its
         condition's words. For a `harness` whose catalog names its `links`, a module
         outside them reads as absent first: a launch of it composes as if no other
-        module were installed. A retired row reads None here; `check` refuses it."""
+        module were installed. Its links are those of a launch on `target`
+        (`linked`): the file's own when `target` is None. A retired row reads None
+        here; `check` refuses it."""
         avail = _available(available)
-        links = linked(harness)
+        links = linked(harness, target)
         if links is not None:
             for module in self.required:
                 if module not in links:
@@ -1370,6 +1384,31 @@ class Row:
             if why is not None:
                 return f"{self.name} {why}", f"leave {self.name} out"
         return None
+
+    def taken_on(self, available: Callable[[str], bool] | None = None,
+                 harness: str | None = None) -> tuple[str, ...]:
+        """The launch targets of `harness` (`launch_targets`) on which the live row is
+        offered on this install, in the `target` row's order; empty when none is."""
+        avail = _available(available)
+        if self.retired is not None:
+            return ()
+        return tuple(target for target in launch_targets(harness)
+                     if self.unoffered(avail, harness, target) is None)
+
+    def untaken(self, available: Callable[[str], bool] | None = None,
+                harness: str | None = None) -> tuple[str, str] | None:
+        """Why no launch target of `harness` takes the live row, as a refusal's problem
+        and hint, or None when one does (`taken_on`): the reason on the first target
+        whose `links` name every module the row needs (a module absent, or its
+        condition), else the reason with no target, the file's `links`."""
+        avail = _available(available)
+        if self.taken_on(avail, harness):
+            return None
+        for target in launch_targets(harness):
+            links = linked(harness, target)
+            if links is None or all(module in links for module in self.required):
+                return self.unoffered(avail, harness, target)
+        return self.unoffered(avail, harness)
 
     def spellings(self) -> frozenset[str]:
         """Every flag that sets the row in some mode, its aliases included."""
@@ -1499,8 +1538,9 @@ class Mode:
     targets that compose in it (`targets`), row values fixed for one of those targets
     (`target_values`), where the first turn goes (`prompt`: `argv`, `flag`, `file`, or
     None when the mode takes none), the flag a `flag` prompt's text or a `file` prompt's
-    path follows (`prompt_flag`) and, for any harness, its per-run compaction control
-    (`compaction_off`, None when it has none)."""
+    path follows (`prompt_flag`), the Moxi modules a launch on its targets uses in place
+    of the file's (`links`, None when it names none) and, for any harness, its per-run
+    compaction control (`compaction_off`, None when it has none)."""
 
     name: str
     words: str
@@ -1511,6 +1551,7 @@ class Mode:
     prompt: str | None = None
     prompt_flag: str | None = None
     compaction_off: CompactionControl | None = None
+    links: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -1609,12 +1650,20 @@ class Catalog:
         return iter(self.rows.values())
 
     def offered(self, available: Callable[[str], bool] | None = None,
-                harness: str | None = None) -> dict[str, Row]:
+                harness: str | None = None, target: object = None) -> dict[str, Row]:
         """The rows a user may set on this install, for a `harness` launch when one is
-        named, by name."""
+        named, on `target` when one is (`linked`), by name."""
         avail = _available(available)
         return {row.name: row for row in self
-                if row.settable and row.offered(avail, harness)}
+                if row.settable and row.offered(avail, harness, target)}
+
+    def offered_somewhere(self, available: Callable[[str], bool] | None = None,
+                          harness: str | None = None) -> dict[str, Row]:
+        """The rows a user may set on this install for a `harness` launch on some
+        launch target of it (`Row.taken_on`), by name."""
+        avail = _available(available)
+        return {row.name: row for row in self
+                if row.settable and row.taken_on(avail, harness)}
 
 
 # -- loading --------------------------------------------------------------------------
@@ -1665,10 +1714,31 @@ def turns_by(harness: object, target: object = None) -> str:
     return "host" if target == ACP_TARGET else traits(harness).turns
 
 
-def linked(harness: object) -> tuple[str, ...] | None:
-    """The Moxi modules a `harness` launch uses, when its catalog names them (`links`);
-    None when it uses every one, or names no shipped harness."""
-    return load(str(harness)).links if harness in HARNESSES else None
+def linked(harness: object, target: object = None) -> tuple[str, ...] | None:
+    """The Moxi modules a `harness` launch on `target` uses: the `links` of the mode that
+    takes `target` when that mode names its own, else the file's `links`, which a
+    `target` of None, one no mode takes, or a value that is no target also gets. None
+    when it uses every one, or names no shipped harness."""
+    if harness not in HARNESSES:
+        return None
+    cat = load(str(harness))
+    if target is not None:
+        for mode in cat.modes.values():
+            if mode.links is not None and target in mode.targets:
+                return mode.links
+    return cat.links
+
+
+def launch_targets(harness: object) -> tuple[str, ...]:
+    """The launch targets a `harness` launch may run on, in the `target` row's order:
+    for a plain harness those its modes take, for any other harness, or a name no
+    catalog ships, every value of the `target` row."""
+    every = tuple(launcher()["target"].values)
+    if not plain(harness):
+        return every
+    taken = {target for mode in load(str(harness)).modes.values()
+             for target in mode.targets}
+    return tuple(target for target in every if target in taken)
 
 
 def passes_on(harness: str) -> bool:
@@ -1677,12 +1747,24 @@ def passes_on(harness: str) -> bool:
     return load(harness).passthrough
 
 
-def offered(harness: str, available: Callable[[str], bool] | None = None
-            ) -> dict[str, Row]:
-    """Every row a user may set for a `harness` launch on this install: the launcher's
-    rows, then the harness's, by name."""
+def offered(harness: str, available: Callable[[str], bool] | None = None,
+            target: object = None) -> dict[str, Row]:
+    """Every row a user may set for a `harness` launch on this install, on `target` when
+    one is named (`linked`): the launcher's rows, then the harness's, by name."""
     avail = _available(available)
-    return {**launcher().offered(avail, harness), **load(harness).offered(avail, harness)}
+    return {**launcher().offered(avail, harness, target),
+            **load(harness).offered(avail, harness, target)}
+
+
+def offered_somewhere(harness: str, available: Callable[[str], bool] | None = None
+                      ) -> dict[str, Row]:
+    """Every row a user may set for a `harness` launch on this install on some launch
+    target of it (`Row.taken_on`): the launcher's rows, then the harness's, by name. A
+    reader that knows no target yet asks this; the launch is refused a row its own
+    target doesn't take once that is settled."""
+    avail = _available(available)
+    return {**launcher().offered_somewhere(avail, harness),
+            **load(harness).offered_somewhere(avail, harness)}
 
 
 def row(harness: str, name: str) -> Row | None:
@@ -1844,6 +1926,7 @@ TRUST_GIT_ALLOW = re.compile(r"read_file\(\{(dotgit|common)\}\)")
 MODE_FIELDS = (
     "args",
     "compaction_off",
+    "links",
     "prompt",
     "prompt_flag",
     "target_values",
@@ -1882,7 +1965,8 @@ def _mode_names(meta, harness: str, source: str) -> tuple[str, ...]:
 def _mode_tables(raw, composer: str | None, bad) -> dict[str, Mode]:
     """A harness file's `[catalog.modes.*]` tables, checked: each names its command's
     `words` and may give its harness's per-run compaction control; a plain harness's
-    also its `targets`, its `args` and where its first turn goes. No target composes in
+    also its `targets`, its `args`, where its first turn goes and the `links` its
+    launches use, a list of distinct module names, at least one. No target composes in
     two modes."""
     plain = composer == PLAIN
     out: dict[str, Mode] = {}
@@ -1934,10 +2018,17 @@ def _mode_tables(raw, composer: str | None, bad) -> dict[str, Mode]:
         if prompt_flag is not None and not (isinstance(prompt_flag, str)
                                             and _FLAG.fullmatch(prompt_flag)):
             raise bad(f"{where} prompt_flag {prompt_flag!r} is not a flag")
+        links = spec.get("links")
+        if links is not None and (not _str_list(links) or len(set(links)) != len(links)
+                                  or not all(names.is_module_name(m) for m in links)):
+            raise bad(f"{where} links is not a list of distinct module names")
+        if links is not None and not links:
+            raise bad(f"{where} links names no module; leave it out for the file's links")
         out[name] = Mode(name=name, words=words, args=tuple(args), targets=tuple(targets),
                          target_values=MappingProxyType(fixed), prompt=prompt,
                          prompt_flag=prompt_flag,
-                         compaction_off=_compaction_control(spec, where, bad))
+                         compaction_off=_compaction_control(spec, where, bad),
+                         links=None if links is None else tuple(links))
     return out
 
 
@@ -2686,6 +2777,10 @@ class StopMark(Refused):
 STOP_AT = "stop_at"
 #: usage's interface that has the stop: its stamps' names and `cost_multiple`.
 STOP_USAGE_INTERFACE = 3
+#: The row naming which usage commands a launched agent may run: off, own or all.
+USAGE_CLI = "usage_cli"
+#: usage's interface that has `CLI_ENV`, the name a launch stamps `usage_cli` under.
+CLI_USAGE_INTERFACE = 16
 #: The hint of a `stop_at` on a launch that warns at no mark.
 STOP_WARN_HINT = "set warn_at first (1x, 1.5x or 2x), then a stop_at past it"
 #: The hint of a `stop_at` that is not a multiple `<k>x`.
@@ -2863,10 +2958,19 @@ def _usage_state_home(harness: str | None) -> str | None:
     return "needs a newer usage that publishes its state-home variable"
 
 
+def _memory_snapshot(harness: str | None) -> str | None:
+    """Why `memory_snapshot` cannot be offered here, or None when memory publishes its
+    memory snapshot seat (`memory_seat.condition`)."""
+    from . import memory_seat
+
+    return memory_seat.condition(harness)
+
+
 #: The conditions a row or a value may name, each giving the words for why it does not
 #: hold (after the row's name), or None when it holds.
 CONDITIONS: Mapping[str, Callable[[str | None], str | None]] = MappingProxyType({
     "cache-timer": lambda harness: _cache_timer(harness),
+    "memory-snapshot": lambda harness: _memory_snapshot(harness),
     "profile-dir": lambda harness: _profile_dir(harness),
     "slots-here": lambda harness: _slots_here(harness),
     "usage-state-home": lambda harness: _usage_state_home(harness),
@@ -2895,8 +2999,10 @@ class _Retired(argparse.Action):
 def build_parser(harness: str, *, available: Callable[[str], bool] | None = None,
                  prog: str = "moxi launcher run") -> argparse.ArgumentParser:
     """The parser of a `harness` launch's flags: one option per row offered on this
-    install, the launcher's rows first. It has no `--help` of its own, abbreviates
-    nothing, and leaves every option None unless typed."""
+    install on some launch target of the harness (`Row.taken_on`), the launcher's rows
+    first, since a preset or `[defaults]` may set the target after the flags are read;
+    the resolver refuses a row the launch's own target doesn't take. It has no `--help`
+    of its own, abbreviates nothing, and leaves every option None unless typed."""
     parser = _Parser(prog=prog, add_help=False, allow_abbrev=False)
     avail = _available(available)
     rows = [*launcher(), *load(harness)]
@@ -2909,7 +3015,7 @@ def build_parser(harness: str, *, available: Callable[[str], bool] | None = None
                                 retired=row_.retired, help=argparse.SUPPRESS)
             taken.add(row_.option)
             continue
-        if not row_.offered(avail, harness):
+        if not row_.taken_on(avail, harness):
             continue
         taken.add(row_.option)
         _add_option(parser, row_)
@@ -2966,7 +3072,8 @@ def parse(argv: Sequence[str], harness: str, *,
     """Read a launch's flags for `harness`. Words after the first `--` are passed on as
     given; unknown flags before it are passed on too, after one warning. A passed-on flag
     that spells an owned or a posture row raises `Owned`; a flag of a row this install
-    does not offer raises `NeedsModule`; a bad value raises `BadValue`. A typed relative
+    offers on no launch target of the harness raises `NeedsModule`; a bad value raises
+    `BadValue`. A typed relative
     path is read against this process's directory."""
     argv = list(argv)
     tail: list[str] = []
@@ -3647,7 +3754,10 @@ def _passthrough_classes(harness: str) -> Mapping[str, str]:
     for row_ in load(harness):
         class_ = _row_flag_class(row_)
         for spelling in row_.modes.values():
-            add(spelling.flag, class_)
+            # A switch spelled with a value (the host's `--option web_search=...`) is a
+            # flag that takes that one value.
+            valued = row_.type == "bool" and spelling.value is not None
+            add(spelling.flag, "one" if valued else class_)
             if spelling.flag == row_.flag:
                 for alias in row_.aliases:
                     add(alias, class_)
@@ -3838,11 +3948,11 @@ def _spells(harness: str, row_: Row, flag: str, value: str | None) -> bool:
 
 def _refuse_unoffered(harness, unknown, avail) -> None:
     hidden = {r.option: r for r in [*launcher(), *load(harness)]
-              if r.retired is None and not r.owned and not r.offered(avail, harness)}
+              if r.retired is None and not r.owned and not r.taken_on(avail, harness)}
     for token in unknown:
         found = hidden.get(token.split("=", 1)[0])
         if found is not None:
-            raise NeedsModule(found, *(found.unoffered(avail, harness) or ()))
+            raise NeedsModule(found, *(found.untaken(avail, harness) or ()))
 
 
 # -- the --help diff ------------------------------------------------------------------
@@ -3937,7 +4047,8 @@ Reader = Callable[[Sequence[str]], str | None]
 def diff(harness: str, *, read: Reader | None = None) -> Diff:
     """Run each `--help` the catalog of `harness` is checked against and compare the
     flags it lists with the catalog's: each mode's spellings of its rows (hidden rows
-    skipped, and rows whose `since` is newer than the installed version), their
+    skipped, rows whose `since` is newer than the installed version, and an `acp` mode's
+    `--mode`, turns' ACP host's own, where the help's `others` don't name it), their
     aliases, each mode's `prompt_flag`, and the help's `others`. turns' host grammar is
     not diffed.
 
@@ -3986,6 +4097,8 @@ def _diff_one(catalog: Catalog, help_: Help, read: Reader, versions: dict) -> He
                 known.update(row_.aliases)
             if row_.hidden or row_.retired is not None or _newer(row_.since, version):
                 continue
+            if mode == "acp" and spelling.flag == "--mode" and "--mode" not in help_.others:
+                continue  # turns' ACP host's own flag, not the harness's
             expected.add(spelling.flag)
     shapes = help_flag_shapes(text)
     classes = PASSTHROUGH_FLAG_CLASSES.get(catalog.harness, {})
@@ -4043,18 +4156,38 @@ def _read_help(argv: Sequence[str], *,
 # -- describing -----------------------------------------------------------------------
 
 def not_offered(row_: Row, available: Callable[[str], bool] | None = None,
-                harness: str | None = None) -> tuple[str, str] | None:
-    """Why a live row is not offered for a `harness` launch on this install, as a
-    refusal's problem and hint, or None when it is: `Row.unoffered`'s reason (a module
-    absent, or outside the harness's `links`, or a condition), else, for a launcher row
-    of a plain harness, the reason a plain launch can't carry it
-    (`compose.plain.not_carried`)."""
-    why = row_.unoffered(available, harness)
+                harness: str | None = None, target: object = None
+                ) -> tuple[str, str] | None:
+    """Why a live row is not offered for a `harness` launch on `target` (None: the
+    file's `links`) on this install, as a refusal's problem and hint, or None when it
+    is: `Row.unoffered`'s reason (a module absent, or outside the `links` of the
+    launch, or a condition), else, for a launcher row of a plain harness, the reason a
+    plain launch can't carry it (`compose.plain.not_carried`)."""
+    why = row_.unoffered(available, harness, target)
     if why is None and row_.harness is None and plain(harness):
         from .compose import plain as plain_compose
 
-        why = plain_compose.not_carried(str(harness), row_.name)
+        why = plain_compose.not_carried(str(harness), row_.name, target)
     return why
+
+
+def offered_on(row_: Row, available: Callable[[str], bool] | None = None,
+               harness: str | None = None
+               ) -> tuple[tuple[str, ...], tuple[str, str] | None]:
+    """The launch targets of `harness` that take the row on this install
+    (`Row.taken_on`), and why it is not offered, or None when it is. A row no target
+    takes is not offered, for the reason `Row.untaken` gives. A row only some targets
+    take is offered on those: a launch on another is refused it once its target is
+    settled. A row every target takes is described as a launch on them meets it: for a
+    launcher row of a plain harness, the reason a plain launch can't carry it
+    (`not_offered`)."""
+    avail = _available(available)
+    taken = row_.taken_on(avail, harness)
+    if not taken:
+        return (), row_.untaken(avail, harness)
+    if len(taken) < len(launch_targets(harness)):
+        return taken, None
+    return taken, not_offered(row_, avail, harness, taken[0])
 
 
 def describe(row_: Row, available: Callable[[str], bool] | None = None,
@@ -4064,9 +4197,13 @@ def describe(row_: Row, available: Callable[[str], bool] | None = None,
     takes the words after `--`; `offered` is false for an owned row and for one whose
     module is absent or whose condition does not hold here, and `unoffered` says why.
     `requires` is a module's name, or a list of several. With a `harness`, a launcher
-    row is described for that harness's launches: one outside its `links`, or one a
-    plain launch can't carry (`compose.plain.NOT_CARRIED`), is not offered."""
-    why = None if row_.owned else not_offered(row_, available, harness)
+    row is described for that harness's launches: one outside the `links` of every
+    launch target of it, or one a plain launch can't carry
+    (`compose.plain.NOT_CARRIED`), is not offered; `targets` names the launch targets
+    that take an offered row when only some of the harness's do (`offered_on`), and is
+    None when every one does or the row is not offered."""
+    targets, why = ((), None) if row_.owned else offered_on(row_, available, harness)
+    offered_here = not row_.owned and row_.retired is None and why is None
     return {
         "name": row_.name,
         "harness": row_.harness or LAUNCHER,
@@ -4083,8 +4220,10 @@ def describe(row_: Row, available: Callable[[str], bool] | None = None,
         "owned": row_.owned,
         "posture": row_.posture,
         "requires": (list(row_.required) if len(row_.required) > 1 else row_.requires),
-        "offered": not row_.owned and row_.retired is None and why is None,
+        "offered": offered_here,
         "unoffered": why[0] if why is not None and row_.retired is None else None,
+        "targets": (list(targets) if offered_here
+                    and len(targets) < len(launch_targets(harness)) else None),
     }
 
 

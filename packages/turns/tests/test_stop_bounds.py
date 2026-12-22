@@ -79,7 +79,6 @@ def test_the_claude_hosts_stop_ping_and_hook_timeout(prepared, tmp_path):
     assert (wait_s, timeout_s) == (3.0, 8)
 
 
-@needs_unix_sockets
 def test_codexs_stop_ping_waits_the_long_bound_under_its_hook_limit(prepared, turns_env,
                                                                      short_runtime):
     write_config(turns_env, "[report]\nawait_wait_ms = 900000\n")

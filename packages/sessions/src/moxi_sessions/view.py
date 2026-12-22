@@ -42,7 +42,8 @@ started at or before it, else the first), up to half the rest before it and the 
 after, with more before when the session ends first. `whole` is every record. Each gives a
 `Shown`, whose rows come from the source's one snapshot. A turn is a run of records of one
 turn id, as `window` counts it; records whose turn the harness did not say join the run
-they fall in.
+they fall in. An Antigravity turn runs from a user message to just before the next
+instead, its records' turn id being their step (`moxi_sessions.read.opens_turn`).
 
 `lines(row)` is the text a row prints as, the way sessions' page draws it: a message as
 its label and its text, a tool call as its summary line, a tool result as `Result:` with
@@ -449,13 +450,21 @@ class _Group:
 def _groups(records: Iterator[Record]) -> Iterator[_Group]:
     """The records as turns, oldest first. A record of a turn already passed (a Claude
     request comes where it ended, after the next turn's first line) joins the run it falls
-    in, as `window` counts it. A group's `start` is the first time its records say, the
-    time its rows would carry."""
+    in, as `window` counts it. In an Antigravity session a turn starts at each user
+    message instead, and the records before the first are a turn of their own, as
+    `window` counts them too (`moxi_sessions.read.opens_turn`). A group's `start` is the
+    first time its records say, the time its rows would carry."""
+    from .read import opens_turn
+
     group = _Group([])
     seen: set[Any] = set()
     for record in records:
-        turn = _turn(record)
-        if turn is not None and turn not in seen:
+        opens = opens_turn(record)
+        if opens is not None:
+            if opens and group.records:
+                yield group
+                group = _Group([])
+        elif (turn := _turn(record)) is not None and turn not in seen:
             seen.add(turn)
             if group.turn is None:
                 group.turn = turn

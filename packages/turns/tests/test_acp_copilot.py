@@ -578,15 +578,60 @@ def test_a_token_goes_by_reference():
     assert copilot.server_reference("s", McpServer("http://h/mcp")) is None
 
 
-def test_the_doctor_rows_name_the_workflow_gap_and_the_variable(tmp_path):
+def test_the_doctor_rows_name_the_workflow_gap_and_the_variable(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     env = {"COPILOT_HOME": str(tmp_path), "COPILOT_ALLOW_ALL": "true"}
-    assert [s for _, s, _ in copilot.doctor_rows({"COPILOT_HOME": str(tmp_path)})] == ["ok"] * 3
+    assert [s for _, s, _ in copilot.doctor_rows({"COPILOT_HOME": str(tmp_path)})] == ["ok"] * 4
     (tmp_path / "settings.json").write_text('{"experimental": true}')
     rows = {name: (state, said) for name, state, said in copilot.doctor_rows(env)}
     assert rows["ACP copilot workflows"][0] == "warn"
     assert copilot.WORKFLOW_NOTE in rows["ACP copilot workflows"][1]
     assert copilot.UNCHECKED in rows["ACP copilot workflows"][1]
     assert "COPILOT_ALLOW_ALL" in rows["ACP copilot asking"][1]
+
+
+def _borrowed(cwd, env=None):
+    rows = {name: (state, said) for name, state, said in copilot.doctor_rows(env or {}, str(cwd))}
+    return rows["ACP copilot borrowed hooks"]
+
+
+def test_the_borrowed_hooks_row_names_the_claude_files_that_hold_hooks(tmp_path):
+    (tmp_path / ".git").mkdir()
+    state, said = _borrowed(tmp_path)
+    assert state == "ok" and copilot.BORROWED_NOTE in said and str(tmp_path) in said
+    claude_dir = tmp_path / ".claude"
+    claude_dir.mkdir()
+    (claude_dir / "settings.json").write_text('{"permissions": {}, "hooks": {"Stop": []}}')
+    assert _borrowed(tmp_path)[0] == "ok"
+    (claude_dir / "settings.json").write_text(
+        '{"hooks": {"PreToolUse": [{"hooks": []}], "Stop": []}}')
+    (claude_dir / "settings.local.json").write_text(
+        '{"hooks": {"PostToolUse": [{"matcher": "", "hooks": [{"type": "command", '
+        '"command": "x"}]}]},}')
+    deep = tmp_path / "a" / "b"
+    deep.mkdir(parents=True)
+    state, said = _borrowed(deep)
+    local = claude_dir / "settings.local.json"
+    shared = claude_dir / "settings.json"
+    assert state == "warn" and f"{shared} holds hooks for PreToolUse; {local} holds hooks " \
+        "for PostToolUse;" in said
+    assert "Stop" not in said.split(copilot.BORROWED_NOTE)[0]
+    assert copilot.BORROWED_NOTE in said and "trusts this folder is not read" in said
+
+
+def test_the_borrowed_hooks_row_names_an_unreadable_claude_file(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text("{not json")
+    state, said = _borrowed(tmp_path)
+    assert state == "warn" and "cannot be read as Copilot settings" in said
+    assert list(copilot.borrowed_hooks(str(tmp_path / "elsewhere"))) == []
+
+
+def test_the_borrowed_hooks_row_reads_no_copilot_settings_file(tmp_path):
+    (tmp_path / ".github" / "copilot").mkdir(parents=True)
+    (tmp_path / ".github" / "copilot" / "settings.json").write_text(
+        '{"hooks": {"PreToolUse": [{"hooks": []}]}}')
+    assert _borrowed(tmp_path)[0] == "ok"
 
 
 def test_the_workflow_row_reads_every_switch_the_launch_check_reads(tmp_path, monkeypatch):

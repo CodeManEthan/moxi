@@ -42,7 +42,9 @@ export interface QueueEntry {
 }
 
 /** One job in the run queue. A command job has harness `command` and its first three
- * quoted argv words in `summary`. `group` is `running`, `waiting` or `ended`. */
+ * quoted argv words in `summary`. `group` is `running`, `waiting` or `ended`. `count` is
+ * what `queue list` prints of a running job's place in the command count, null where it
+ * prints nothing; `watcher` is true for a job added with `--watcher`. */
 export interface QueueJob {
   seq: number;
   job_id: string;
@@ -70,6 +72,20 @@ export interface QueueJob {
   updated_at: string;
   ended_at: string | null;
   notices: QueueNotice[];
+  count: string | null;
+  watcher: boolean;
+}
+
+/** The command count's numbers, as `queue list` reads them from the running command jobs. */
+export interface QueueCounts {
+  in_count: number;
+  commands_max: number;
+  counted_waiting: number;
+  out: number;
+  run_waits_max: number;
+  wanting_in: number;
+  watchers: number;
+  watchers_max: number;
 }
 
 /** One terminal or hold notice of a queued job: its told state, owner and copy
@@ -90,6 +106,7 @@ export interface QueueJobs {
   presets_error: string | null;
   walked: number;
   jobs: QueueJob[];
+  counts: QueueCounts | null;
 }
 
 export interface QueueSetting {
@@ -306,7 +323,27 @@ function parseJob(value: unknown, index: number): QueueJob | null {
     notices: Array.isArray(value.notices)
       ? value.notices.map(parseNotice).filter((item): item is QueueNotice => item !== null)
       : [],
+    count: text(value.count),
+    watcher: value.watcher === true,
   };
+}
+
+/** The command count's eight numbers, or null when the value is missing or any of them is
+ * no whole number. */
+function parseCounts(value: unknown): QueueCounts | null {
+  if (!isTable(value)) return null;
+  const found = {
+    in_count: intOrNull(value.in_count),
+    commands_max: intOrNull(value.commands_max),
+    counted_waiting: intOrNull(value.counted_waiting),
+    out: intOrNull(value.out),
+    run_waits_max: intOrNull(value.run_waits_max),
+    wanting_in: intOrNull(value.wanting_in),
+    watchers: intOrNull(value.watchers),
+    watchers_max: intOrNull(value.watchers_max),
+  };
+  if (Object.values(found).some((number) => number === null)) return null;
+  return found as QueueCounts;
 }
 
 /** The value of `/api/queue` or the `queue` topic, or null when malformed.
@@ -318,7 +355,7 @@ export function parseQueueData(data: unknown): QueueJobs | null {
   if (state !== "up" && state !== "error") return null;
   if (state === "error") {
     return { state: "error", detail: detail ?? null, entries: [], presets_error: null,
-             walked: 0, jobs: [] };
+             walked: 0, jobs: [], counts: null };
   }
   if (!Array.isArray(data.jobs)) return null;
   const entries = Array.isArray(data.entries)
@@ -332,6 +369,7 @@ export function parseQueueData(data: unknown): QueueJobs | null {
     presets_error: text(data.presets_error),
     walked: intOrNull(data.walked) ?? 0,
     jobs,
+    counts: parseCounts(data.counts),
   };
 }
 
@@ -498,6 +536,22 @@ export function jobKindText(job: Pick<QueueJob, "harness" | "harnesses" | "summa
     return job.harnesses.join(", ");
   }
   return job.harness || "any";
+}
+
+/** The Running section's count of running jobs, as `queue list`'s header counts them: the
+ * jobs in the command count, the runs waiting outside it and the watchers counted apart,
+ * each of its cap. A part whose cap is 0 and which counts nothing is left out; the first
+ * always shows. Empty with no counts. */
+export function countsText(counts: QueueCounts | null): string {
+  if (counts === null) return "";
+  const parts = [`${counts.in_count} of ${counts.commands_max} in the count`];
+  if (counts.run_waits_max > 0 || counts.out > 0) {
+    parts.push(`${counts.out} of ${counts.run_waits_max} waiting runs`);
+  }
+  if (counts.watchers_max > 0 || counts.watchers > 0) {
+    parts.push(`${counts.watchers} of ${counts.watchers_max} watchers`);
+  }
+  return parts.join(" · ");
 }
 
 /** One waiting job's position line, directly from `queue list`'s data. */

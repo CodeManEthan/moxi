@@ -135,8 +135,9 @@ class Header:
       thread's parent when line 1 has no `forked_from_id`); else None.
     * Claude: `entrypoint` (`cli`, `sdk-cli`, ...), as the first line that has one writes
       it; `labels`, a subagent's sidecar labels (`agent_type`, `description`,
-      `tool_use_id`, `spawn_depth`, `parent_agent_id`, `workflow_id`), None for a main
-      transcript. A sidecar that cannot be read costs its labels (each None), not the read.
+      `tool_use_id`, `spawn_depth`, `parent_agent_id`, `workflow_id`, `plugin_steered`),
+      None for a main transcript. A sidecar that cannot be read costs its labels (each
+      None), not the read.
     * Codex: `codex_source` (line 1's `source`), `meta` (line 1's `session_meta` facts),
       `import_marks` (`codex.ImportMarks`) and `spawn`, the spawn link line 1 names for a
       thread another thread spawned (`codex.SpawnLink`: parent thread, depth, agent path,
@@ -226,13 +227,16 @@ def _head_entries(handle: BinaryIO, end: int, lines: int = HEAD_LINES):
 
 def sidecar_labels(path: str | Path) -> dict[str, Any]:
     """A Claude subagent file's sidecar labels (`agent-<id>.meta.json` beside it): each
-    None where the sidecar is missing, unreadable, or does not say. Never raises."""
+    None where the sidecar is missing, unreadable, or does not say. `plugin_steered` is
+    the sidecar's `pluginSteered` when it is a boolean: Claude Code writes `true` for a
+    subagent a plugin started. Never raises."""
     path = Path(path)
     labels: dict[str, Any] = {"agent_type": None, "description": None, "tool_use_id": None,
                               "spawn_depth": None, "parent_agent_id": None,
                               "workflow_id": (path.parent.name
                                               if WORKFLOW_DIR.match(path.parent.name)
-                                              else None)}
+                                              else None),
+                              "plugin_steered": None}
     try:
         meta = json.loads(path.with_suffix(".meta.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -246,6 +250,8 @@ def sidecar_labels(path: str | Path) -> dict[str, Any]:
     depth = meta.get("spawnDepth")
     if isinstance(depth, int) and not isinstance(depth, bool):
         labels["spawn_depth"] = depth
+    if isinstance(meta.get("pluginSteered"), bool):
+        labels["plugin_steered"] = meta["pluginSteered"]
     return labels
 
 
@@ -888,8 +894,9 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
     """The harness's own roots, in shadowing order. Archive folders are included unless
     `include_archives` is false. With `with_cut`, each folder of the configured cut list
     (`configured_cut`) that is none of them follows as kind `cut`, so a guard covers
-    both. A cut list that can't be read adds no folder here."""
-    from . import archives, cowork
+    both. A cut list that can't be read adds no folder here. With `existing_only` false,
+    each Cowork root and each of sessions' own stores is given whether or not it exists."""
+    from . import archives, cloud, cowork
 
     if harness not in HARNESSES:
         raise ValueError(f"{harness!r} is not a harness sessions reads")
@@ -924,6 +931,9 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
                         else cowork.cowork_candidate_dirs(env))
         for cowork_root in cowork_roots:
             add(cowork_root, COWORK)
+        store_root = cloud.store_root(env)
+        if not existing_only or store_root.is_dir():
+            add(store_root, CLOUD)
     if harness in UPLOAD_PARTS:
         store = upload_root(harness, env)
         if not existing_only or os.path.exists(store):
@@ -963,7 +973,8 @@ def roots(harness: str, env: Mapping[str, str] | None = None) -> tuple[HarnessRo
 
     * every harness: the reading process's live root, then each configured account in the
       core `accounts` list, deduplicated by the core account path rule;
-    * `claude`: each existing Cowork root when `cowork.enabled` is true;
+    * `claude`: each existing Cowork root when `cowork.enabled` is true, then the store of
+      pulled cloud sessions (`cloud.store_root()`) when it exists;
     * `claude`, `codex` and `opencode` (`UPLOAD_PARTS`): the upload store's root for the
       harness, once an upload made it;
     * every harness: each archive folder.

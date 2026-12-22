@@ -238,12 +238,16 @@ class Pull:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Limits:
     """`limits()`'s answer: the rows at `now`, in the limit harnesses' order; the
-    Codex pull when one was wanted; and `notes`, the problems met on the way."""
+    Codex pull when one was wanted; and `notes`, the problems met on the way.
+    `projection_minutes` is how many minutes of readings back from `now` each row's
+    projection fitted (`limits.projection_minutes`), for the text line to name; None
+    when not given. `as_dict()` leaves it out."""
 
     now: float
     rows: tuple[Row, ...]
     pull: Pull | None = None
     notes: tuple[str, ...] = ()
+    projection_minutes: float | None = None
 
     def of(self, harness: str) -> list[Row]:
         """The rows of one harness."""
@@ -374,6 +378,7 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
     now = time.time() if now is None else float(now)
     settings = current(env)
     days = float(settings["limits.history_days"])
+    projection_minutes = float(settings["limits.projection_minutes"])
     targets = _account_targets(harness, usage_account, settings, env)
     wanted = tuple(dict.fromkeys(account.harness for account in targets))
     notes: list[str] = []
@@ -422,7 +427,7 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
         account_rows = harness_rows(
             name, found.get(account.id, []), now=now, days=days,
             usage_account_id=account.id, source_root=account.source_root,
-            projection_minutes=float(settings["limits.projection_minutes"]))
+            projection_minutes=projection_minutes)
         rows.extend(replace(row, usage_account_id=account.id,
                             usage_account_name=account.name,
                             source_root=row.source_root or account.source_root)
@@ -448,7 +453,7 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
             if result is None:
                 continue
             signin_by_account[account.id] = result.state
-            note = signin.words(result, name=f"{account.name} ({account.id})")
+            note = signin.words(result, name=f"{account.name} ({account.id})", env=env)
             if (result.state == signin.SIGNED_IN
                     and account.plan is not None and account.plan.tier is not None
                     and result.tier is not None and account.plan.tier != result.tier):
@@ -458,7 +463,8 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
         rows = [replace(row, signin_state=signin_by_account.get(row.usage_account_id))
                 if row.usage_account_id in signin_by_account else row
                 for row in rows]
-    return Limits(now=now, rows=tuple(rows), pull=pulled, notes=tuple(notes))
+    return Limits(now=now, rows=tuple(rows), pull=pulled, notes=tuple(notes),
+                  projection_minutes=projection_minutes)
 
 
 def window(harness: str, limit_id: str, minutes: int, *, now: float | None = None,

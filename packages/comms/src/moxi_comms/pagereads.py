@@ -310,9 +310,22 @@ def _rows_where(conn: sqlite3.Connection, where: str,
             f"SELECT message_id, name, reason FROM dropped WHERE {where}", params):
         out.setdefault(str(mid), []).append(
             {"qualified": name, "state": reason, "held": False, "takeable": False})
+    # A message sent into a terminal that hasn't shown it: no row, an open hand.
+    for mid, name in _open_hands(conn, where, params):
+        out.setdefault(str(mid), []).append(
+            {"qualified": name, "state": "handed", "held": False, "takeable": False})
     for rows in out.values():
         rows.sort(key=lambda row: row["qualified"])
     return out
+
+
+def _open_hands(conn: sqlite3.Connection, where: str, params: list) -> list:
+    # Books older than the `hands` table have none.
+    try:
+        return conn.execute(f"SELECT message_id, name FROM hands WHERE ({where}) AND "
+                            "ended_at IS NULL", params).fetchall()
+    except sqlite3.OperationalError:
+        return []
 
 
 def shaped(store: Store, reads: list[Read]) -> list[dict[str, Any]]:
@@ -464,6 +477,7 @@ def mail_state(call: Any) -> dict[str, Any]:
             rows = store.conn.execute(
                 "SELECT name, message_id, state FROM queue ORDER BY name, message_id"
             ).fetchall()
+            rows += [(name, mid, "handed") for mid, name in _open_hands(store.conn, "1", [])]
             him = directory.operator_names(store.conn)
             out["queued"] = _queued(store, rows, {e.id: who for _, who, e in items}, him)
             out["owed"] = _owed(items, now)
@@ -567,6 +581,8 @@ def queue(call: Any) -> dict[str, Any]:
             mids = [str(mid) for (mid,) in store.conn.execute(
                 "SELECT message_id FROM queue WHERE name = ? ORDER BY message_id",
                 (name,))]
+            mids = sorted(set(mids) | {str(mid) for mid, _ in _open_hands(
+                store.conn, "name = ?", [name])}, key=int)
             found: list[Read] = []
             taken = 0
             for mid in mids:

@@ -2,13 +2,23 @@
 harness root, then `cowork`, Claude Desktop's local Cowork roots, then `archives`,
 whether each archive folder answers, then `retention`, each harness's transcript
 retention as set, `shell tails`, the bounded kept output, `uploads`, the upload store,
-then `guard`, then `cut list`.
+then `guard`, then `cut list`, then `cloud`, whether a timed pull of a cloud session would
+work.
 
 * `ok`: the root is readable. For Codex the imports file beside the sessions root is
   readable too, or absent (an absent one means the user never imported). For OpenCode the
   database opens read only and holds every column sessions reads.
 * `warn`, with the reason: the root, or the Codex imports file, exists but cannot be read
   or parsed; a root a config key names is missing; the config file cannot be read.
+  For Codex also, after any of those: the newest rollout was written by a Codex version
+  later than those sessions' mapping was checked against (`codex.CHECKED_VERSIONS`) and
+  holds line kinds or line-1 keys the mapping doesn't know. The detail names the version
+  and those names (at most five of each, never a line's content), and that cache reads
+  such sessions as unknown; the fix is to update Moxi. A version on the list, an older
+  one, or a later one whose lines are all known gives no such warning. The look is
+  bounded: the five newest rollouts by name, those of the newest one's version among them,
+  the first 256 KiB of each, so a kind that first turns up late in a long rollout is not
+  seen.
 * `off`: the harness's root is absent and no config key names it, so the harness is not
   used here.
 
@@ -68,12 +78,36 @@ Entries are checked as reads through the list check them (`source.check_cut`): e
 archive folder they need is tested for an answer first, and nothing in one that doesn't
 answer is opened.
 
+The `cloud` row checks what a timed pull of a cloud session (`moxi_sessions.cloudpull`)
+will use, never the doctor's own shell: the environment the `cloud` timer's unit starts
+with (`timer_env`) with the pull's rule applied (`cloudpull.pull_env`), so the `claude` on
+the `PATH` the terminal record holds and the record's `CLAUDE_CONFIG_DIR`:
+
+* `fail`: Moxi stopped pulls because one couldn't be shown to have used no model
+  (`moxi_sessions.cloudstop`), whether `cloud.enabled` is on or not. The detail is the
+  stop's own words and the fix the command that ends it.
+* `off`: `cloud.enabled` is false.
+* `warn`, with each reason: there is no terminal record, or it can't be read; no `claude`
+  or no `git` is on the `PATH` the record holds; `claude auth status --json`, run with that `claude`
+  and environment within `AUTH_WAIT_S`, doesn't say it is signed in with claude.ai (only
+  its `loggedIn` and `authMethod` are read), or doesn't answer; the core reports the
+  `cloud` timer not written; the newest pull answered `failed`; a session is `failing`;
+  Claude Code won't copy a session into the empty repository a pull runs in; a session is
+  set aside after refusals that name no reason sessions knows;
+  the list's `leftover` names a pull's copy that is still there; or the config file
+  cannot be read.
+* `ok`: none of these; the detail names the `claude` a pull runs, the sessions' counts by
+  state, the newest pull's time and answer, the sessions with gaps, and the ones set
+  aside because the cloud no longer has them.
+
 No check changes anything.
 """
 
 from __future__ import annotations
 
+import itertools
 import os
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -136,11 +170,52 @@ def _codex(path: Path, detail: str) -> Row:
     if row.state != "ok":
         return row
     imports = codex.read_imports(codex.imports_path(path))
+    newer = codex._newer_unknowns(path)
     if imports.reason is not None and imports.reason != codex.IMPORTS_NOT_FOUND:
-        return Row(MODULE, "codex", "warn", f"{imports.reason} ({imports.path})")
-    said = ("its imports file is absent: nothing was imported" if imports.ids is None
-            else f"its imports file lists {len(imports.ids)} threads")
-    return row._replace(detail=f"{row.detail}; {said}")
+        row = Row(MODULE, "codex", "warn", f"{imports.reason} ({imports.path})")
+    else:
+        said = ("its imports file is absent: nothing was imported" if imports.ids is None
+                else f"its imports file lists {len(imports.ids)} threads")
+        row = row._replace(detail=f"{row.detail}; {said}")
+    if newer is None:
+        return row
+    return Row(MODULE, "codex", "warn", f"{row.detail}; {_newer_notice(newer)}",
+               "update Moxi to its newest release, which may know what this Codex "
+               "version writes")
+
+
+#: A name from a rollout is shown as it is only when it is short plain text.
+_PLAIN_NAME = re.compile(r"^[A-Za-z0-9_/.-]{1,64}$")
+_UNUSUAL = "one with an unusual name"
+_NAMES_SHOWN = 5
+
+
+def _plain(name: str) -> str:
+    return name if _PLAIN_NAME.match(name) else _UNUSUAL
+
+
+def _listed(names: tuple[str, ...]) -> str:
+    shown = [_plain(name) for name in names[:_NAMES_SHOWN]]
+    if len(names) > _NAMES_SHOWN:
+        shown.append(f"and {len(names) - _NAMES_SHOWN} more")
+    return ", ".join(shown)
+
+
+def _newer_notice(newer) -> str:
+    """The words for what a Codex version off the checked list writes that sessions
+    doesn't know: names only, never a line's content."""
+    version = newer.version
+    writer = (f"Codex {version}" if _PLAIN_NAME.match(version)
+              else "a Codex version with an unusual name")
+    parts = []
+    if newer.kinds:
+        parts.append(f"line kinds {_listed(newer.kinds)}")
+    if newer.keys:
+        parts.append(f"line-1 keys {_listed(newer.keys)}")
+    return (f"the newest rollout was written by {writer}, which sessions was not checked "
+            f"against, and holds what sessions doesn't know ({'; '.join(parts)}): cache "
+            "reads such sessions as unknown, so keep-warm and recycle on expiry don't act "
+            "on them")
 
 
 def _opencode(path: Path, detail: str) -> Row:
@@ -332,9 +407,288 @@ def _in_turns(guard_id: str, env) -> tuple[object | None, str | None]:
     return loaded.get(guard_id), ("; ".join(problems) if problems else None)
 
 
+# --- the `cloud` row ------------------------------------------------------------------
+
+#: How long `claude auth status --json` gets to answer.
+AUTH_WAIT_S = 20.0
+#: The sign-in a pull needs, as `claude auth status --json` names it in `authMethod`.
+CLAUDE_AI = "claude.ai"
+#: The `cloud` row's fix for a `claude` that isn't signed in with claude.ai.
+SIGN_IN_FIX = ("sign in to Claude Code with your claude.ai account: run claude in your own "
+               "terminal and type /login")
+#: The names a unit has from the account and the system rather than from a shell, taken
+#: from this process: on Linux and macOS, and on Windows.
+POSIX_ACCOUNT_ENV = ("USER", "LOGNAME", "SHELL", "LANG", "TMPDIR")
+WINDOWS_SYSTEM_ENV = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "OS",
+                      "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "USERNAME",
+                      "USERDOMAIN", "COMPUTERNAME", "PROGRAMDATA", "PROGRAMFILES",
+                      "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES",
+                      "ALLUSERSPROFILE", "PUBLIC", "APPDATA", "LOCALAPPDATA")
+#: The `cloud` timer's name in the announcement's `TIMERS`.
+CLOUD_TIMER = "cloud"
+#: The unit states in which the core has written no `cloud` timer (`moxi.units.status`).
+_UNWRITTEN = ("missing", "nobackend", "off")
+
+
+def _saved_env() -> dict[str, str]:
+    """The user's saved variables on Windows (`HKCU\\Environment`), which a scheduled task
+    starts with; empty when they can't be read."""
+    try:
+        import winreg
+    except ImportError:
+        return {}
+    found: dict[str, str] = {}
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+            index = 0
+            while True:
+                try:
+                    name, value, kind = winreg.EnumValue(key, index)
+                except OSError:
+                    break
+                index += 1
+                if isinstance(value, str):
+                    if kind == winreg.REG_EXPAND_SZ:
+                        value = winreg.ExpandEnvironmentStrings(value)
+                    found[name] = value
+    except OSError:
+        return {}
+    return found
+
+
+def timer_env(env=None, *, is_windows: bool = os.name == "nt",
+              saved=None) -> dict[str, str]:
+    """The environment the `cloud` timer's unit starts with, as far as it can be told
+    without starting one: the account's and system's own names from `env` (None: this
+    process's), `POSIX_ACCOUNT_ENV` or `WINDOWS_SYSTEM_ENV`; on Windows then the user's
+    saved variables (`saved`, None: read now), which a scheduled task gets; then the
+    variables the core writes sessions' units with (`moxi.units.unit_env`, `MOXI_HOME`
+    for a tagged home) and the log file (`MOXI_LOG_FILE`) where the supervisor gives one.
+    A pull removes every `MOXI_*` name and takes the terminal record's names over these
+    (`cloudpull.pull_env`)."""
+    from moxi import units
+    from moxi.log import LOG_FILE_ENV
+
+    source = os.environ if env is None else env
+    wanted = WINDOWS_SYSTEM_ENV if is_windows else POSIX_ACCOUNT_ENV
+    norm = str.upper if is_windows else (lambda name: name)
+    out = {name: value for name, value in source.items() if norm(name) in wanted}
+    if is_windows:
+        out.update(_saved_env() if saved is None else saved)
+    out.update(units.unit_env(MODULE, source))
+    if units.backend() in ("launchd", "schtasks"):
+        out[LOG_FILE_ENV] = str(Layout(MODULE).state_dir(source) / "logs"
+                                / f"{CLOUD_TIMER}.log")
+    return out
+
+
+def _read_terminal():
+    """The core's terminal record, or the reason there is none to use."""
+    from moxi import terminal
+
+    try:
+        held = terminal.read()
+    except LookupError as exc:
+        return None, f"there is no terminal record: {exc}"
+    if isinstance(held, terminal.Record):
+        return held, None
+    if isinstance(held, terminal.Unreadable):
+        return None, f"the terminal record at {held.path} can't be read ({held.error})"
+    if isinstance(held, terminal.NewerFormat):
+        return None, (f"the terminal record at {held.path} is in a newer format than this "
+                      "moxi reads")
+    return None, "there is no terminal record"
+
+
+def _signed_in(claude: str, env) -> tuple[str | None, str | None]:
+    """What `claude auth status --json` says, run with `claude` and `env`: (None, the
+    method) when it is signed in with claude.ai, else (the reason, a fix)."""
+    import json
+    import subprocess
+
+    from moxi import proc
+
+    argv = [claude, "auth", "status", "--json"]
+    try:
+        done = proc.run(argv, timeout_s=AUTH_WAIT_S, env=env, end_tree=True)
+    except subprocess.TimeoutExpired:
+        return (f"{claude} auth status --json didn't answer within {AUTH_WAIT_S:g} s, so "
+                "whether it is signed in with claude.ai isn't known"), None
+    except OSError as exc:
+        return f"{claude} can't be run: {_why(exc)}", None
+    out = done.stdout.decode("utf-8", "replace") if isinstance(done.stdout, bytes) \
+        else (done.stdout or "")
+    try:
+        said = json.loads(out)
+    except ValueError:
+        said = None
+    if not isinstance(said, dict):
+        return (f"{claude} auth status --json gave no answer sessions can read, so whether "
+                "it is signed in with claude.ai isn't known"), None
+    if said.get("loggedIn") is not True:
+        return (f"{claude} isn't signed in; a pull needs a claude.ai sign-in"), SIGN_IN_FIX
+    method = said.get("authMethod")
+    if method != CLAUDE_AI:
+        return (f"{claude} is signed in with {method or 'an unnamed method'}, not "
+                "claude.ai; a pull needs a claude.ai sign-in (Claude Code refuses a "
+                "teleport with \"Cloud sessions need a claude.ai sign-in\")"), SIGN_IN_FIX
+    return None, None
+
+
+def _timer_unwritten() -> tuple[str, str | None] | None:
+    """Why the core reports the `cloud` timer not written, with its fix, or None when it
+    is written."""
+    from moxi import units
+
+    try:
+        states = units.status(MODULE)
+    except Exception as exc:  # noqa: BLE001 - a status that can't be read is the answer
+        return f"the cloud timer's state can't be read: {exc}", None
+    state = next((s for s in states if s.name == CLOUD_TIMER and s.kind == "timer"), None)
+    if state is not None and state.state not in _UNWRITTEN:
+        return None
+    why = f" ({state.detail})" if state is not None and state.detail else ""
+    fix = "moxi install sessions" if state is None or state.state == "missing" else None
+    return f"the cloud timer isn't written, so nothing pulls on a schedule{why}", fix
+
+
+def _pulls_said(doc: dict, config_dir: str | None
+                ) -> tuple[list[tuple[str, str | None]], list[str]]:
+    """The list's problems as (line, fix) pairs, and its `ok` words. `config_dir` is the
+    folder the pulls are signed in with, None when that isn't known."""
+    from moxi import times
+
+    from . import cloud
+
+    entries = sorted(doc["sessions"][cloud.HARNESS].values(), key=lambda e: e["key"])
+    problems: list[tuple[str, str | None]] = []
+    pulled = [(cloud.stamp_seconds(e.get("last_pull_at")), e) for e in entries]
+    pulled = [(at, e) for at, e in pulled if at is not None]
+    newest = max(pulled, key=lambda item: item[0]) if pulled else None
+    if newest is not None and newest[1].get("last_answer") == cloud.FAILED:
+        at, entry = newest
+        line = entry.get("last_answer_line")
+        problems.append((f"the newest pull, of {entry['key']} at {times.near(at)}, answered "
+                         f"failed" + (f": {line}" if line else ""),
+                         "moxi sessions cloud list"))
+    not_found = list(itertools.takewhile(
+        lambda e: e.get("last_answer") == cloud.NOT_FOUND,
+        (e for _, e in sorted(pulled, key=lambda item: item[0], reverse=True))))
+    if len(not_found) > 1:
+        # One session gone is that session's; several in a row look like an account that
+        # never had them.
+        where = f"the config folder {config_dir}" if config_dir else "Claude Code"
+        problems.append((
+            f"the newest pulls, of {', '.join(e['key'] for e in not_found)}, all answered "
+            f"that the cloud has no such session: {where} may be signed in to another "
+            "account than theirs",
+            "claude auth status with that config folder names the account; sign in to the "
+            "one that has them, then moxi sessions cloud add SESSION for each set aside"))
+    failing = [e["key"] for e in entries if e.get("state") == cloud.FAILING]
+    if failing:
+        problems.append((f"failing, after {cloud.IN_A_ROW} failed pulls in a row: "
+                         + ", ".join(failing), "moxi sessions cloud list"))
+    try_again = ("moxi sessions cloud pull SESSION to try one again, or moxi sessions "
+                 "cloud remove SESSION")
+    unwanted = [e["key"] for e in entries if e.get("last_answer") == cloud.NO_CHECKOUT]
+    if unwanted:
+        problems.append(("Claude Code won't copy these into the empty repository Moxi "
+                         "copies in, and Moxi never copies in a checkout of yours: "
+                         + ", ".join(unwanted), try_again))
+    aside = [e for e in entries if e.get("state") == cloud.UNPULLABLE]
+    refused = [e for e in aside if e.get("last_answer") == cloud.REFUSED]
+    if refused:
+        problems.append((f"set aside after {cloud.REFUSED_IN_A_ROW} refusals in a row: "
+                         + ", ".join(f"{e['key']} ({e.get('last_answer_line')})"
+                                     for e in refused), try_again))
+    leftover = doc.get("leftover")
+    if isinstance(leftover, str) and leftover and os.path.exists(leftover):
+        problems.append((f"a pull's copy is still at {leftover}",
+                         f"claude purge {cloud.pull_dir()} -y, or remove the file"))
+    if not entries:
+        return problems, ["no cloud session is recorded yet"]
+    counts = [f"{sum(e.get('state') == state for e in entries)} {state}"
+              for state in cloud.STATES if any(e.get("state") == state for e in entries)]
+    said = [f"{len(entries)} cloud sessions: " + ", ".join(counts)]
+    if newest is None:
+        said.append("none pulled yet")
+    else:
+        said.append(f"newest pull {times.near(newest[0])} ({newest[1].get('last_answer')})")
+    gaps = [f"{e['key']} ({len(e['gaps'])})" for e in entries if e.get("gaps")]
+    if gaps:
+        said.append("gaps in " + ", ".join(gaps))
+    gone = [e["key"] for e in aside
+            if e.get("last_answer") in (cloud.NOT_FOUND, cloud.NO_HISTORY)]
+    if gone:
+        said.append("set aside, since the cloud has no history of them: " + ", ".join(gone))
+    return problems, said
+
+
+def cloud_row(env=None, *, saved=None) -> Row:
+    """Whether a timed pull of a cloud session would work: `fail` with the stop's words
+    while pulls are stopped, `off` while `cloud.enabled` is
+    false, `warn` naming each problem, else `ok` with the sessions' counts (module
+    docstring). `env` stands for this process's environment and `saved` for the user's
+    saved variables on Windows (`timer_env`)."""
+    from moxi import paths, terminal
+
+    from . import cloud, cloudpull, cloudstop
+    from .settings import current
+
+    stop = cloudstop.stopped()
+    if stop is not None:
+        return Row(MODULE, "cloud", "fail", cloudstop.words(stop), cloudstop.ENABLE_COMMAND)
+    try:
+        enabled = bool(current()["cloud.enabled"])
+    except ConfigError as exc:
+        return Row(MODULE, "cloud", "warn",
+                   f"cloud pulls can't be checked: the config file cannot be read ({exc})",
+                   "moxi config sessions")
+    if not enabled:
+        return Row(MODULE, "cloud", "off",
+                   "cloud pulls are off; turn them on with: moxi config set sessions "
+                   "cloud.enabled true")
+    problems: list[tuple[str, str | None]] = []
+    claude = config_dir = None
+    record, no_record = _read_terminal()
+    if record is None:
+        problems.append((f"{no_record}, so a timed pull may not find claude or its config "
+                         "folder", f"type {terminal.RECORD_COMMAND} in your own terminal"))
+    else:
+        pull_env = cloudpull.pull_env(timer_env(env, saved=saved), record=record)
+        if paths.which("git", pull_env) is None:
+            problems.append((f"{cloudpull.NO_GIT}, so every timed pull fails",
+                             f"install git, or type {terminal.RECORD_COMMAND} in the "
+                             "terminal that runs git"))
+        found = paths.which("claude", pull_env)
+        if found is None:
+            problems.append((f"{cloudpull.NO_CLAUDE}, so every timed pull fails",
+                             "install Claude Code, or type "
+                             f"{terminal.RECORD_COMMAND} in the terminal that runs claude"))
+        else:
+            not_in, fix = _signed_in(found, pull_env)
+            if not_in is not None:
+                problems.append((not_in, fix))
+            else:
+                config_dir = str(paths.claude_home(pull_env))
+                claude = (f"pulls run {found} with the config folder {config_dir}, signed "
+                          "in with claude.ai")
+    unwritten = _timer_unwritten()
+    if unwritten is not None:
+        problems.append(unwritten)
+    listed, said = _pulls_said(cloud.read_list(), config_dir)
+    problems += listed
+    if problems:
+        fixes = list(dict.fromkeys(fix for _, fix in problems if fix))
+        return Row(MODULE, "cloud", "warn", "; ".join(line for line, _ in problems),
+                   "; ".join(fixes) or None)
+    return Row(MODULE, "cloud", "ok", "; ".join([claude, *said]) if claude else "; ".join(said))
+
+
 def rows() -> Iterator[Row]:
     """One row per harness root, in the order Claude Code, Codex, OpenCode, then
-    `cowork`, `archives`, `retention`, `shell tails`, `uploads`, `guard` and `cut list`."""
+    `cowork`, `archives`, `retention`, `shell tails`, `uploads`, `guard`,
+    `cut list` and `cloud`."""
     for harness in HARNESSES:
         yield check(harness)
     yield cowork_row()
@@ -344,6 +698,7 @@ def rows() -> Iterator[Row]:
     yield uploads_row()
     yield guard_row()
     yield cut_list_row()
+    yield cloud_row()
 
 
 def cut_list_row() -> Row:
@@ -460,4 +815,5 @@ def uploads_row() -> Row:
 
 __all__ = ["rows", "check", "cowork_row", "archives_row", "retention_row",
            "shell_tails_row", "uploads_row", "guard_row", "cut_list_row", "GUARD_FIX",
-           "ARCHIVES_FIX", "MODULE"]
+           "ARCHIVES_FIX", "MODULE",
+           "cloud_row", "timer_env", "AUTH_WAIT_S", "CLAUDE_AI", "SIGN_IN_FIX"]

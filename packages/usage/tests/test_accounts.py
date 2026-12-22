@@ -74,8 +74,7 @@ def test_alternate_home_and_plan_are_checked_and_fingerprinted(tmp_path):
             f'home = {toml_path(tmp_path / "max")}\n'
             'plan = {tier = "Max 10x", source = "configured", windows = ['
             '{id = "plan", name = "5h", minutes = 300}, '
-            '{id = "plan", name = "7d", minutes = 10080, allowance = 10, unit = "x", '
-            'period = "7d"}] }\n')
+            '{id = "plan", name = "7d", minutes = 10080}] }\n')
     (account,) = parsed(text, home_env())
     assert account.source_root == accounts.normalize(tmp_path / "max" / "projects")
     assert account.plan is not None and account.plan.complete
@@ -115,10 +114,41 @@ def test_a_relative_alternate_expands_under_home_and_a_sole_row_is_default():
      "minutes"),
     ('[[usage_account]]\nid = "a"\nname = "A"\nharness = "claude"\nhome = "/x"\n'
      'plan = {tier = "Max", windows = [{id = "plan", name = "5h", minutes = 300, '
-     'allowance = 10, unit = "credit"}]}\n', "provider unit without a period"),
+     'allowance = 10, unit = "credit"}]}\n', "remove allowance and unit"),
 ])
 def test_bad_rows_are_refused(text, problem):
     with pytest.raises(ConfigError, match=problem):
+        settings.check(text)
+
+
+@pytest.mark.parametrize("unit", ["usage_point", "credit", "x"])
+def test_an_allowance_in_an_undocumented_unit_is_refused_naming_the_row_window_and_fix(unit):
+    text = ('[[usage_account]]\nid = "first"\nname = "First"\nharness = "codex"\n'
+            'home = "/x"\n'
+            '[[usage_account]]\nid = "work"\nname = "Work"\nharness = "claude"\n'
+            'home = "/y"\nplan = {tier = "Max", windows = ['
+            '{id = "plan", name = "5h", minutes = 300}, '
+            f'{{id = "plan", name = "7d", minutes = 10080, allowance = 900, unit = "{unit}", '
+            'period = "7d", reset_anchor = 1000}]}\n')
+    assert accounts.DOCUMENTED_COUNTERS == {}
+    with pytest.raises(ConfigError) as caught:
+        settings.check(text)
+    message = str(caught.value)
+    assert "row 2" in message and "'work'" in message
+    assert "plan window 2 ('7d')" in message and repr(unit) in message
+    assert "remove allowance and unit from plan window 2" in message
+
+
+def test_an_allowance_is_refused_on_a_row_the_core_list_decides(monkeypatch):
+    from moxi import accounts as core
+
+    listed = [type("Listed", (), {"id": "work", "harness": "claude", "name": "Work",
+                                  "home": "default", "default": True})()]
+    monkeypatch.setattr(core, "configured", lambda env=None: listed)
+    text = ('[[usage_account]]\nid = "work"\nplan = {tier = "Max", windows = ['
+            '{id = "plan", name = "7d", minutes = 10080, allowance = 9, '
+            'unit = "usage_point"}]}\n')
+    with pytest.raises(ConfigError, match="remove allowance and unit"):
         settings.check(text)
 
 

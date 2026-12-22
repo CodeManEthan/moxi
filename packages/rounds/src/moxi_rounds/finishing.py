@@ -167,7 +167,7 @@ UNDER_LOCK = (finish_gates.DRIFT, finish_gates.TARGET, finish_gates.WORK,
               finish_gates.SHARING, finish_gates.PRIVATE)
 #: The gates read again on the log after the actions, before `finish.done`.
 AFTER = (finish_gates.VERIFIED, finish_gates.FINDINGS, finish_gates.CHECKED,
-         finish_gates.QUESTIONS, finish_gates.USER_STEPS)
+         finish_gates.QUESTIONS, finish_gates.USER_STEPS, finish_gates.DONE_WHEN)
 #: The folder name, in `<worktree_dir>/<repo>`, of the checkout of a target that no
 #: worktree has checked out, before the target's encoded name.
 CHECKOUT_PREFIX = ".finish-"

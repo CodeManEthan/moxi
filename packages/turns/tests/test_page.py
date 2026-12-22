@@ -1008,6 +1008,29 @@ def test_a_claude_session_carries_the_name_typed_for_it(odd, monkeypatch):
     run(go())
 
 
+def test_a_name_typed_while_the_session_is_idle_shows_at_the_next_scan(odd, monkeypatch):
+    names = {}
+    monkeypatch.setattr(pagereader, "_typed_name", lambda pid, session_id: names.get(session_id))
+    # No reads pass comes on its own: only the scan can bring the name.
+    monkeypatch.setattr(pagereader, "REREAD_S", 3600.0)
+    odd("claude-idle", info(),
+        answers={"watch": lambda p: {"facts": facts_wire()}, "facts": lambda p: facts_wire()})
+
+    async def go():
+        stream = Stream(served())
+        try:
+            data = await stream.until(
+                lambda d: (row_of(d, "claude-idle") or {}).get("facts") is not None, LIVE_S)
+            assert row_of(data, "claude-idle")["typed_name"] is None
+            names["s-odd"] = "orders"
+            await stream.until(
+                lambda d: (row_of(d, "claude-idle") or {}).get("typed_name") == "orders", LIVE_S)
+        finally:
+            await stream.close()
+
+    run(go())
+
+
 @pytest.mark.parametrize("harness", ["codex", "opencode", ""])
 def test_only_a_claude_session_is_asked_for_its_typed_name(odd, monkeypatch, harness):
     asked = []

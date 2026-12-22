@@ -32,7 +32,10 @@ matched agent takes the row's `warn_at` and `stop_at`, `<k>x` multiples turned i
 tokens from its own calls, latches at a request past `stop_at` or a compaction past
 `warn_at`, and with the row's `stop_at_commit` at its first commit after `warn_at`, read
 as the stop guard reads it (`moxi_usage.stop.CommitWatch`) from the agent's own record
-and the `HEAD` of the folder each of its calls runs in.
+and the `HEAD` of the folder each of its calls runs in. For a model the table can't price
+both marks are estimates (`moxi_usage.estimates`), as the stop's are: the warning and each
+refusal end with the sentence that says so, and the hard marker keeps what the mark
+rested on under `ESTIMATE_KEY`, so a later refusal says the same.
 
 **Markers** are files under `STATE/usage/ceiling/<session_id>/<agent_id>/`, `warn-<n>`
 and `hard-<n>` for the thresholds `n` in force, made private with `moxi.files`. Making
@@ -57,6 +60,8 @@ SWITCH = "ceiling.enabled"
 STATE_DIR = "ceiling"
 #: The marker kinds.
 WARN, HARD = "warn", "hard"
+#: A scope's marker's key for what an estimated mark rested on.
+ESTIMATE_KEY = "estimate"
 #: The logger a problem goes to.
 LOGGER = "moxi.usage"
 _DAY = 86400.0
@@ -244,7 +249,7 @@ class _Agent:
     __slots__ = ("source", "baseline", "latched", "warned", "cursor", "fold",
                  "open_ids", "context_window", "provider", "prompt", "scope",
                  "scope_checked", "handoff_root", "history_start", "commits", "rereads",
-                 "lock")
+                 "lock", "estimate")
 
     def __init__(self, harness: str | None = None):
         self.source = None
@@ -268,6 +273,8 @@ class _Agent:
 
         self.rereads = Rereads(harness)
         self.lock = _thread.allocate_lock()
+        #: What the scope's latched mark rested on when it was an estimate, else None.
+        self.estimate: dict | None = None
 
 
 _agents: dict[tuple[str, str, str], _Agent] = {}
@@ -360,8 +367,10 @@ def decide(call, *, now: float | None = None, env=None):
 
 
 def _wrap_up(call, r: Rules, growth: int, current: int | None, *, scope: Scope | None = None,
-             handoff_root: str | None = None):
-    """Past the hard mark: the allowlist's yes lets the call run; else the deny text."""
+             handoff_root: str | None = None, estimate: dict | None = None):
+    """Past the hard mark: the allowlist's yes lets the call run; else the deny text, and
+    for a scope's mark that was an estimate the sentence that says so (`estimate`, what
+    it rested on) before the reason."""
     from .allowlist import allowed, view
 
     env = getattr(call, "env", None)
@@ -376,7 +385,18 @@ def _wrap_up(call, r: Rules, growth: int, current: int | None, *, scope: Scope |
     if ok:
         return None
     text = fill(r.deny_text, growth=growth, current=current, hard=r.hard)
+    text += _estimate_sentence(estimate)
     return _deny(f"{text} ({why})" if why else text)
+
+
+def _estimate_sentence(kept: dict | None) -> str:
+    """A space and the sentence for what an estimated mark rested on, else nothing."""
+    if kept is None:
+        return ""
+    from .estimates import sentence_of
+
+    said = sentence_of(kept)
+    return f" {said}" if said else ""
 
 
 def fill(text: str, *, growth: int, current: int | None, hard: int) -> str:
@@ -542,9 +562,14 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
     hard = point.marks[scope.stop_at].tokens
     committed = (scope.stop_at_commit and agent.commits is not None
                  and agent.commits.record_head(head))
+    kept = None
+    if point.estimate is not None and point.estimate.words is not None:
+        from .estimates import record
+
+        kept = record(point, agent.provider)
     return {"current": agent.fold.last_context, "warn": warn, "hard": hard,
             "hard_crossed": hard_crossed, "compacted": compacted_past_warn,
-            "committed": committed, "model": point.model}
+            "committed": committed, "model": point.model, "estimate": kept}
 
 
 def _select_scope(agent: _Agent, r: Rules) -> None:
@@ -574,31 +599,40 @@ def _scope_decide(agent: _Agent, call, r: Rules, where, reading: dict, *, now: f
         agent.baseline = current
         growth = 0
     if agent.latched is None and hard is not None and where is not None:
-        held = read_hard(where, hard)
-        if held is not None:
-            agent.latched = (hard, held)
+        doc = _hard_doc(where, hard)
+        if doc is not None:
+            agent.latched = (hard, doc["growth"])
+            kept = doc.get(ESTIMATE_KEY)
+            agent.estimate = kept if isinstance(kept, dict) else None
     if agent.latched is not None:
         return _wrap_up(call, r, agent.latched[1], None, scope=scope,
-                        handoff_root=agent.handoff_root)
+                        handoff_root=agent.handoff_root, estimate=agent.estimate)
+    kept = reading.get("estimate")
     if hard is not None and (reading["hard_crossed"] or reading["compacted"]
                              or reading["committed"] or current >= hard):
         body = {"growth": growth, "current": current, "baseline": agent.baseline,
                 "at": now, "scope": scope.name}
+        if kept is not None:
+            body[ESTIMATE_KEY] = kept
         if where is not None:
             _mark(where, HARD, hard, body, r, now=now, env=env)
         agent.latched = (hard, growth)
+        agent.estimate = kept
         return _wrap_up(call, r, growth, current, scope=scope,
-                        handoff_root=agent.handoff_root)
+                        handoff_root=agent.handoff_root, estimate=kept)
     if warn is not None and current >= warn:
         if agent.warned == warn:
             return None
         body = {"growth": growth, "current": current, "baseline": agent.baseline,
                 "at": now, "scope": scope.name}
+        if kept is not None:
+            body[ESTIMATE_KEY] = kept
         first = _mark(where, WARN, warn, body, r, now=now, env=env) \
             if where is not None else agent.warned != warn
         agent.warned = warn
         if first:
-            return _allow(fill(r.warning_text, growth=growth, current=current, hard=hard))
+            return _allow(fill(r.warning_text, growth=growth, current=current, hard=hard)
+                          + _estimate_sentence(kept))
     return None
 
 def _text(value) -> str | None:
@@ -694,6 +728,13 @@ def marker_dir(session_id: str, agent_id: str, env=None):
 
 def read_hard(where, hard: int) -> int | None:
     """The growth a valid `hard-<hard>` marker in `where` latched with, or None."""
+    doc = _hard_doc(where, hard)
+    return doc["growth"] if doc is not None else None
+
+
+def _hard_doc(where, hard: int) -> dict | None:
+    """A valid `hard-<hard>` marker in `where`, or None. A scope's marker latched at an
+    estimated mark keeps what the mark rested on under `ESTIMATE_KEY`."""
     import json
 
     try:
@@ -702,7 +743,7 @@ def read_hard(where, hard: int) -> int | None:
     except (OSError, ValueError):
         return None
     growth = doc.get("growth") if isinstance(doc, dict) else None
-    return growth if _count(growth) and growth >= hard else None
+    return doc if _count(growth) and growth >= hard else None
 
 
 def _mark(where, kind: str, threshold: int, body: dict, r: Rules, *, now: float,

@@ -72,4 +72,16 @@ def test_interface_17_exports_the_observed_account():
     assert found.api.observed_account is client.observed_account
     assert "observed_account" in found.api.__all__
     assert not modules.load("usage", interface=16).ok
-    assert not modules.load("usage", interface=18).ok
+
+
+def test_interface_18_exports_the_models_a_session_was_told_of():
+    from moxi import modules
+    from moxi_usage import estimates, module
+
+    assert 18 in module.INTERFACES
+    found = modules.load("usage", interface=18)
+    assert found.ok, found.state
+    assert found.api.session_estimates is estimates.session_estimates
+    assert found.api.SessionEstimate is estimates.SessionEstimate
+    assert {"SessionEstimate", "session_estimates"} <= set(found.api.__all__)
+    assert not modules.load("usage", interface=16).ok

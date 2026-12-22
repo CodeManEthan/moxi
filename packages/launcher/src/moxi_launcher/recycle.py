@@ -112,15 +112,22 @@ group. usage calls it in turns' endpoint once per rise of the main session's con
 the launch's crossing mark (its `warn_at`, stamped only on a launch set to `relaunch`), with
 at most 200 ms to answer. The endpoint first takes its launch, claiming it or moving it to
 itself by parent and learning the session's id, as its `load` does, so a session whose
-endpoint was replaced is still found. Then it writes at most one row more and returns; it
-never waits on the session.
+endpoint was replaced is still found. Then it writes at most one row more, the told or
+reminded event, and returns; it never waits on the session.
 It writes an event and returns a line that tells the agent its launch lets it
 recycle itself, at its next pause point and only when it is mid-work (`RELAUNCH_LINE`),
 once per crossing: each rise past the mark, after a compaction too, is told again, and a
-retried call on one crossing gets no second line. It tells only a launch whose session can
-recycle itself and warns at a mark (`selfrecycle.missing_of_row` with `told`, the self
-arm's test and the mark), so never a scratch launch (`SCRATCH_RECYCLE`). usage appends
-the line to its notice on the same call, so the agent reads one line.
+retried call on one crossing gets no second line. While the crossing stands, usage asks
+again each time one of the main session's subagents ends, with `is_reminder` true and the
+crossing's own mark and time. A reminder skips the once-per-crossing test: each one
+writes a `recycle-reminded` event and returns `REMINDER_LINE`, told event or not before
+it. None goes to a launch whose open run is a `relaunch` or an `exit` and isn't stale (its
+session is on its way out); that look runs before the write lock, and one that fails
+gives the line, logged. A run of another kind holds nothing back. Nothing stops the
+session. It tells only a launch whose session can recycle itself and warns at a mark
+(`selfrecycle.missing_of_row` with `told`, the self arm's test and the mark), so never a
+scratch launch (`SCRATCH_RECYCLE`). usage appends the line to its notice on the same call,
+so the agent reads one line.
 
 The claim, the session's id and the event are one transaction, so the handler asks for the
 write lock once and the record that the session was told stands or falls with the line. A
@@ -129,7 +136,8 @@ recorded, and usage asks again with the same crossing. **A launch log a newer la
 wrote**, which an endpoint meets when an update moved the log on while it ran, is read
 without a write: the line goes to the endpoint whose parent is the launch's own process
 (`store.newer_process`). usage's crossing mark is stamped only on a launch that passes the
-told test, so that test isn't made again, and no event is written. Every other way to end
+told test, so that test isn't made again, no open run is looked for, and no event is
+written; a reminder gets `REMINDER_LINE` by the same look. Every other way to end
 with no line is logged.
 
 The launcher never clears or compacts a session at its context limit: a row from before
@@ -141,6 +149,7 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+import sys
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -201,6 +210,16 @@ RELAUNCH_LINE = ("This launch lets you recycle yourself. Only if you are mid-wor
                  "shells, then run `moxi launcher relaunch --self --handoff <file>` as your "
                  "last act and end your turn. If your work is nearly done, finish it and "
                  "stop as usual; don't recycle at the end of a task.")
+#: The line a reminder returns: usage asks again while the crossing stands, each time one
+#: of the main session's subagents ends. It counts no subagents, since the agent list can
+#: still show the one that just ended as running.
+REMINDER_LINE = ("A subagent finished, and you are still past your context limit. Start no "
+                 "new subagents. If others are still running, let them finish. Once none "
+                 "is, write a handoff with the handoff skill, stop your background shells, "
+                 "run `moxi launcher relaunch --self --handoff <file>` as your last act and "
+                 "end your turn. If your work is nearly done, finish it and stop as usual.")
+#: The kinds of open run that hold a reminder back: its session is on its way out.
+_LEAVING = ("exit", "relaunch")
 
 #: Why a scratch launch may not recycle itself, and what to do instead. A scratch folder
 #: has no notes directory to keep a handoff in. A launch that works in one and is given
@@ -257,6 +276,8 @@ def verdict_of(command: str, result: Any) -> Verdict:
         return _ran(command, result)
     if kind == "refused":
         said = f"turns refused the {command}: {reason}"
+        if reason == "busy-agents":
+            said += " (background work is live, or the list of it couldn't be read)"
         if reason in QUIET_REFUSALS:
             return Verdict(None, reason, said)
         if reason in BLOCKED_REFUSALS:
@@ -841,21 +862,35 @@ def host_report(session_id: str, *, turns: Any = LOOK) -> dict[str, Any]:
     return {key: info[key] for key in HOST_REPORT_KEYS if info.get(key) is not None}
 
 
+#: The variables that place the home folder on this system, as `moxi.paths.home` reads
+#: them.
+_HOME_NAMES = ("USERPROFILE", "HOMEPATH") if sys.platform == "win32" else ("HOME",)
+
+
 def claude_projects(cache: Any, row: store.LaunchRow) -> str | None:
     """The projects root a Claude launch writes its transcripts under, by cache's
     `projects_root` over the launch's own `CLAUDE_CONFIG_DIR` (and `HOME`) as its row
-    records them; None when the row records no `CLAUDE_CONFIG_DIR`, so cache reads the
-    root it is configured with."""
-    recorded = {name: value for name, value in (row.base_env or {}).items()
-                if value is not None}
+    records them. A Claude launch whose row recorded its environment without
+    `CLAUDE_CONFIG_DIR` (or with it empty) wrote under `~/.claude` of the home that
+    environment names, whatever this process's own `CLAUDE_CONFIG_DIR` is.
+
+    None, so cache reads the root it is configured with, when the row recorded no
+    environment (a row made before the record, or an empty record), recorded the
+    variable as set with its value not kept (None), or names no home; and for another
+    harness's row that records no `CLAUDE_CONFIG_DIR`."""
+    base = row.base_env or {}
+    recorded = {name: value for name, value in base.items() if value is not None}
     variable = harness_table.built_in()["claude"].own_dir_env
     config = recorded.get(variable) or row.env.get(variable)
-    rule = getattr(cache, "projects_root", None)
-    if not config or rule is None:
+    if getattr(cache, "projects_root", None) is None:
         return None
     launch_env = dict(row.env)
     launch_env.update(recorded)
-    launch_env[variable] = config
+    if config:
+        launch_env[variable] = config
+    elif not (base and base.get(variable, "") is not None and row.harness == "claude"
+              and any(launch_env.get(name) for name in _HOME_NAMES)):
+        return None
     home = harness_table.own_dir("claude", launch_env)
     assert home is not None
     return str(home / "projects")
@@ -953,10 +988,11 @@ def sweep_log(conn: sqlite3.Connection | None) -> Iterator[sqlite3.Connection | 
 
 
 def on_crossing(crossing: Any) -> str | None:
-    """usage's crossing of a session's `warn_at` mark: the line for the session, or None
-    when it gets none. Writes at most its claim, the session's id and one row, all or
-    none, and never waits on the session. A launch log this code may not upgrade
-    (`moxi.store.StoreUpgradeRefused`) gives no line, and its words are logged. Raises
+    """usage's crossing of a session's `warn_at` mark, or its reminder (`is_reminder`
+    true): the line for the session, or None when it gets none. Writes at most its claim,
+    the session's id and one row, all or none, and never waits on the session. A launch
+    log this code may not upgrade (`moxi.store.StoreUpgradeRefused`) gives no line, and
+    its words are logged. Raises
     what stopped it, a busy store (`store.Busy`) among them, with nothing recorded, so the
     same crossing can be asked again."""
     try:
@@ -987,14 +1023,22 @@ def crossing_line(conn: sqlite3.Connection, crossing: Any, *, pid: int) -> str |
     (`listeners.claim`), and the crossing's session id is learned for it with source
     `load`. So a session whose endpoint was replaced, and whose new endpoint had no session
     event to claim at, is still told at its mark. A session nested in the launched one
-    carries the stamp but never takes the launch, and gets nothing."""
+    carries the stamp but never takes the launch, and gets nothing.
+
+    A reminder is answered as a first ask is, less the once-per-crossing test: each one
+    writes a `recycle-reminded` event and gets `REMINDER_LINE`, with or without a told
+    event before it. A launch with an open `relaunch` or `exit` run that isn't stale gets
+    none, since its session is on its way out."""
     session_id = str(getattr(crossing, "session_id", "") or "")
     if not session_id:
         return None
+    reminder = _is_reminder(crossing)
     stamped = listeners.event_env(crossing).get(listeners.REQUEST_ENV)
     known = (store.get(conn, stamped) if stamped else None) or store.resolve(conn, session_id)
-    # The told test reads slots and notes, so it runs before the write lock is held.
+    # The told test reads slots and notes, and the open-run look may ask whether a job
+    # runs, so both run before the write lock is held.
     missing = known and selfrecycle.missing_of_row(known, told=True)
+    leaving = _leaving(conn, known.request_id) if reminder and known else None
     with store.writing(conn):
         _take_launch(conn, crossing, session_id)
         row = store.resolve(conn, session_id)
@@ -1004,12 +1048,21 @@ def crossing_line(conn: sqlite3.Connection, crossing: Any, *, pid: int) -> str |
             return None
         if known is None or row.request_id != known.request_id:
             missing = selfrecycle.missing_of_row(row, told=True)
+            leaving = _leaving(conn, row.request_id) if reminder else None
         if missing:
             log.info("the crossing of launch %s gets no line: it %s", row.request_id,
                      missing.problem)
             return None
         key = store.crossing_key(session_id, getattr(crossing, "mark", None),
                                  getattr(crossing, "at", None))
+        if reminder:
+            if leaving is not None:
+                log.info("the reminder of launch %s gets no line: its %s run %s is open",
+                         row.request_id, leaving.kind, leaving.run_id)
+                return None
+            store.add_event(conn, "recycle-reminded", {"crossing_key": key},
+                            request_id=row.request_id, session_id=session_id)
+            return REMINDER_LINE
         if _told(conn, row.request_id, key):
             log.info("launch %s was already told at the crossing %s", row.request_id, key)
             return None
@@ -1020,7 +1073,9 @@ def crossing_line(conn: sqlite3.Connection, crossing: Any, *, pid: int) -> str |
 
 def _newer_line(crossing: Any, newer: core_store.StoreTooNew) -> str | None:
     """The line from a launch log a newer launcher wrote, read without a write: for the
-    launch the session's stamp names, when this endpoint's parent is its process."""
+    launch the session's stamp names, when this endpoint's parent is its process.
+    `REMINDER_LINE` for a reminder, `RELAUNCH_LINE` for a first ask; no open run is looked
+    for."""
     global _newer_said
     if not _newer_said:
         _newer_said = True
@@ -1041,7 +1096,7 @@ def _newer_line(crossing: Any, newer: core_store.StoreTooNew) -> str | None:
         log.info("the crossing under launch %s gets no line: this endpoint's parent is not "
                  "the launch's process", request_id)
         return None
-    return RELAUNCH_LINE
+    return REMINDER_LINE if _is_reminder(crossing) else RELAUNCH_LINE
 
 
 def _take_launch(conn: sqlite3.Connection, crossing: Any, session_id: str) -> None:
@@ -1067,6 +1122,32 @@ def _told(conn: sqlite3.Connection, request_id: str, key: str) -> bool:
         "SELECT 1 FROM events WHERE request_id = ? AND kind = 'recycle-told' "
         "AND json_extract(detail_json, '$.crossing_key') = ? LIMIT 1",
         (request_id, key)).fetchone() is not None
+
+
+def _is_reminder(crossing: Any) -> bool:
+    """Whether usage asks again about a crossing that stands; an older usage's crossing
+    has no `is_reminder`, and is a first ask."""
+    return getattr(crossing, "is_reminder", False) is True
+
+
+def _leaving(conn: sqlite3.Connection, request_id: str) -> store.Run | None:
+    """The launch's open `relaunch` or `exit` run when it isn't stale (`store.run_stale`),
+    else None. Only a run past its grace asks whether its job runs. A staleness look that
+    fails reads as no such run, and is logged: a reminder too many is harmless, a lost
+    one is not."""
+    from . import job
+
+    run = store.open_run(conn, request_id)
+    if run is None or run.kind not in _LEAVING:
+        return None
+    try:
+        stale = store.run_stale(run, lambda j: job.gone(j, slots_api=slots.api()))
+    except Exception as exc:  # noqa: BLE001  (the reminder goes out on a failed look)
+        log.warning("the open %s run %s of launch %s could not be tested for staleness; "
+                    "the reminder is given: %s", run.kind, run.run_id, request_id,
+                    _words(exc))
+        return None
+    return None if stale else run
 
 
 # -- helpers ----------------------------------------------------------------------------
@@ -1097,6 +1178,7 @@ __all__ = ["BLOCKED_REFUSALS", "BUSY_WORDS",
            "FAILED_REFUSALS",
            "HOST_REPORT_KEYS",
            "QUIET_REFUSALS", "RAN", "RELAUNCH_LINE",
+           "REMINDER_LINE",
            "SCRATCH_RECYCLE", "SHELLS_IDLE_S", "STOP_SHELLS", "SWEEP_BUSY_S", "UNCONFIRMED",
            "WINDOW_TARGETS",
            "Asked", "CacheUnloadable", "Stretch", "Verdict", "ask_expiry", "at_work", "cache_read",
