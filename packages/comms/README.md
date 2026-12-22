@@ -1002,6 +1002,13 @@ a message whose own text ends in one.
 So a program that keeps the words should keep the message's id beside them, which lets you
 look up where they came from.
 
+Comms API interface 9 reads the replies to one message:
+`moxi_comms.api.replies_to(identity, reply_to, author)` gives those that `author` sent to
+`identity`, oldest first and at most 8, each with its id, author and how that author is
+attributed, posture and text. It finds mail of the last day alone and changes nothing. A
+caller that acts on a reply checks that its author is `verified`. A daemon from before
+this read is refused with how to restart it.
+
 ## Configuration and files
 
 Nothing needs configuring for the default path. Everything that can be set, every
