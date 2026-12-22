@@ -14,9 +14,11 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
+from moxi import modules, terminal
 from test_page import get, post, write_presets
 
 import launcher_fake_turns as fake_turns
@@ -1224,3 +1226,123 @@ def test_a_terminal_launchs_command_names_the_terminal_where_the_defaults_pin_an
     # Pasted, the command starts in the terminal: the pinned target does not take it.
     _, composition = command_line_preview(said["command"].split()[3:])
     assert composition.target == "terminal"
+
+
+# --- a seat's name typed on Home -------------------------------------------------------------
+
+class _NoProject(Exception):
+    def __init__(self, key):
+        self.key, self.fix = key, f"moxi projects add {key}"
+        super().__init__(f"no project is named {key!r}")
+
+
+@pytest.fixture
+def seat_named(tmp_path, monkeypatch, harness):
+    """comms and projects installed as stand-ins: comms answers every name free and takes a
+    headless Claude launch's name, projects holds project `proj-a` and agent home `scout`;
+    seat `planner` takes the comms name `planner`."""
+    table = {key: SimpleNamespace(key=key, root=str(tmp_path / key), kind=kind, lead=None,
+                                  associated=(), agents=(), notes_root=None)
+             for key, kind in (("proj-a", "project"), ("scout", "agent"))}
+    for project in table.values():
+        Path(project.root).mkdir()
+
+    def get_project(key):
+        if key in table:
+            return table[key]
+        raise _NoProject(key)
+
+    def for_path(path):
+        return next((p for p in table.values()
+                     if path == p.root or path.startswith(p.root + os.sep)), None)
+
+    found = modules.Found(name="projects", state=modules.PRESENT, interfaces=frozenset({1}),
+                          api=SimpleNamespace(get=get_project, for_path=for_path,
+                                              NotFound=_NoProject))
+    real_available, real_load = modules.available, modules.load
+    monkeypatch.setattr(modules, "available",
+                        lambda name: name == "projects" or real_available(name))
+    monkeypatch.setattr(modules, "load", lambda name, interface=None: found
+                        if name == "projects" else real_load(name, interface=interface))
+    asked: list = []
+
+    def identity_state(name, scope=None, *, timeout_s: float = 2.0):
+        asked.append((name, scope))
+        return SimpleNamespace(qualified=name, state="free", holder=None, module=None,
+                               reason=None, registered=False)
+
+    comms = SimpleNamespace(identity_state=identity_state,
+                            HEADLESS=frozenset({"claude", "codex"}), CODEX_RESUME=True,
+                            BIND_WAIT=5.0, ENDS_ON_BIND_TIMEOUT=frozenset({"claude", "codex"}))
+    monkeypatch.setattr(slots, "links", lambda name: name in {"comms", "projects"})
+    monkeypatch.setattr(presets, "comms_api", lambda: comms)
+    write_presets('[seat.planner]\nharness = "claude"\nidentity = "planner"\n')
+    return SimpleNamespace(projects=table, asked=asked)
+
+
+@pytest.fixture(params=["person", "agent"])
+def asker(request, monkeypatch):
+    """Who the page server and the job run under: a person, or an agent (a harness above
+    them, and the queue's stamp on a command job). The core's agent test names no harness
+    inside a test run, so it is stood in for."""
+    if request.param == "agent":
+        monkeypatch.setattr(terminal, "agent", lambda view=None, run=None: "claude")
+        monkeypatch.setenv(api.QUEUE_RUN_ENV, "q-1")
+    else:
+        monkeypatch.setattr(terminal, "agent", lambda view=None, run=None: None)
+        monkeypatch.delenv(api.QUEUE_RUN_ENV, raising=False)
+    return request.param
+
+
+def _goes_through_on_home(body: dict, monkeypatch) -> None:
+    """`body` previews with no refusal, and its launch job's request meets none."""
+    said = previewed(body)
+    assert codes(said) == [], said["refused"]
+    assert said["identity"] == "planner"
+    spawned = Spawned()
+    monkeypatch.setattr(pagehandlers, "_spawn", spawned)
+    status, _ = post("/api/launch", {**body, "ticket": said["ticket"]})
+    assert status == 202 and len(spawned.calls) == 1
+    checked = []
+
+    def launch(request, **kw):
+        assert request.from_page
+        checked.append(api.check(request))
+        if checked[-1]:
+            raise checked[-1][0]
+        return SimpleNamespace(state="started")
+
+    assert job.run_request(said["request_id"], launch=launch) == "started"
+    assert checked == [[]]
+
+
+@pytest.mark.parametrize("place", ["proj-a", "scout"], ids=["project", "agent-home"])
+def test_a_launch_from_home_under_a_seats_name_goes_through(seat_named, asker, place,
+                                                            monkeypatch):
+    body = {"values": {"harness": "claude", "target": "headless", "project": place,
+                       "identity": "planner", "brief": BRIEF}}
+    _goes_through_on_home(body, monkeypatch)
+
+
+def test_a_recent_launch_under_a_seats_name_goes_through(seat_named, asker, monkeypatch):
+    body = {"values": {"harness": "claude", "target": "headless", "project": "proj-a",
+                       "identity": "planner", "brief": BRIEF}}
+    request, _ = pagehandlers.launch_request(body, "r0")
+    resolved = presets.resolve(request)
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id="r0", by="ann", harness="claude", target="headless",
+                     cwd=str(resolved.cwd), project_key=resolved.project_key,
+                     values={**resolved.values, "sources": dict(resolved.sources),
+                             "filled": []},
+                     argv=["claude"], env={}, posture="", identity="planner", brief=BRIEF,
+                     session_id=str(uuid.uuid4()))
+        store.set_state(conn, "r0", "started")
+        recent = store.get(conn, "r0")
+    finally:
+        conn.close()
+    handed = pagehandlers.request_of(recent, pagehandlers._available())
+    assert handed["values"]["identity"] == "planner"
+    again = pagehandlers.body_of(handed)
+    again["values"] = {**again["values"], "target": "headless"}
+    _goes_through_on_home(again, monkeypatch)

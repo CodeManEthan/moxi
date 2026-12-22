@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A launch an agent makes itself that types a seat's comms name without `--seat` is
+  refused (`seat-name`, exit 3), naming the seat's command; a person's launch, a launch
+  asked on Home and one the launcher makes are not. Interface 10 adds `seat_name`, whether
+  a comms name is a seat's and which name a launch took. The hint of a `reserved` comms
+  name reads `no session binds this name`.
 - `moxi doctor` has a row `session.clock`, with cache installed: it fails when a live launch
   with keep-warm on or a clear or compact at expiry set has a session cache's watcher
   doesn't cover, naming the launch, the setting and the folder. It warns when the launch log

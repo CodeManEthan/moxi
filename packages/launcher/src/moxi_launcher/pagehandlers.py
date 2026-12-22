@@ -2309,7 +2309,7 @@ def launch_request(body: Mapping[str, Any], request_id: str):
                    if name in typed or (name == catalog.EXTRA and extra))
     request = api.LaunchRequest(seat=seat, project_preset=project_preset, typed=typed,
                                 extra=tuple(extra), off_posture=off_posture,
-                                extra_source="the page",
+                                extra_source="the page", from_page=True,
                                 left_out=left_out, filled=filled, request_id=request_id)
     command = ["moxi", "launcher", "run"]
     if seat:
