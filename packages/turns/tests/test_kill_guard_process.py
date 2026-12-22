@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Mapping, Sequence
+from types import SimpleNamespace
 
 import pytest
 
-from moxi_turns.guards import ToolCall
+from moxi_turns.guards import ToolCall, kill_process
 from moxi_turns.guards.kill import KillAction, KillTarget, decide
 from moxi_turns.guards.kill_process import (
     FOREIGN,
@@ -197,6 +198,8 @@ def test_user_manager_login_cgroup_graphical_unit_and_pty_holder_are_protected()
 
 
 def test_a_graphical_lookup_timeout_fails_closed_and_names_the_lookup(monkeypatch):
+    # The lookup is Linux's alone: the view looks it up only where it sees Linux.
+    monkeypatch.setattr(kill_process, "sys", SimpleNamespace(platform="linux"))
     view = ProcessView()
     seen = {}
 

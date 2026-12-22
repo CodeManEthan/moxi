@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The Sessions page's live chat no longer misses what changed before turns' page server
+  began to watch the session: once its watch is live, the server reads an open chat's
+  changes since its last read, so a message delivered in that moment shows with the rest
+  of its turn.
+- While the removal guard is on, turns turns off the Codex terminal shells an agent could
+  type into (`features.unified_exec_tty`), since Codex calls no hook for typed text and the
+  guard never saw it. An agent then can't answer a prompt or use a program that needs a
+  terminal. The Codex host does it at each session's start; for runs you start by hand,
+  `moxi install turns` writes the line in your Codex config where your Codex lists the
+  feature and the file doesn't name it, says so, and takes it out again when run with the
+  guard off. A Codex without the feature (0.153.0) runs as before.
 - `touched_files` reads a Copilot `Write` and `Edit` from `path` and `file_text` or
   `new_str`, and a Muse `write_file` and `edit_file` from `path` and `content` or
   `replace`.
