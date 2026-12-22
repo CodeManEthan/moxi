@@ -108,10 +108,13 @@ OPTIONAL = {
               "marked job gets its confirmed round folder as a usage stop root, while a "
               "launch or queued job for a round's step (--round, --step, --stage) runs "
               "in the step's folder on its tier's model, and a stage's check due after "
-              "its build job ends is queued. Without it no round stop root is stamped, the "
+              "its build job ends is queued, and the queue walks each job at the urgency "
+              "level of its build, a job with no build at its queue add --level. Without "
+              "it no round stop root is stamped, the "
               "watch tells no lead, the "
               "gate counts each check's scopes up to their own bounds, --round is "
-              "refused, and no check follows a build.",
+              "refused, no check follows a build, jobs walk without levels and --level "
+              "is refused.",
     "machines": "Other machines: run, show, log and signins take --machine NAME, a launch "
                 "handed to the launcher on that recorded machine over ssh, and log "
                 "--all-machines lists every machine's launches together. Without it "

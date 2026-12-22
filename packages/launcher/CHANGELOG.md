@@ -18,6 +18,16 @@
   file no guard sees. Another value chosen is refused, and one from `[defaults]` alone is
   left out. A launch in `auto`, and its preview, say that Grok refuses calls it finds unsafe
   without asking you.
+- The run queue walks its jobs by urgency level, read from rounds' levels (interface 11)
+  once per round each tick: a job tied to a build by its round step's round and stage
+  stands at the build's level and rank, then continuations before waiting jobs, the
+  job's own `--urgent` mark, `queue first` and added order. A job of a build whose level
+  runs `never` is not picked and keeps its place; one whose level can't be read waits,
+  told once per cause as a `levels-unread` event. `queue add --level LEVEL [--rank N]`
+  gives a job with no build a level. `queue list`, `show`, `first` and `add` count by the
+  same order and name a job's level; `stage_jobs` rows carry `level`; `queue show` says
+  `moved first (2nd)` where it said `moved first (rank -3)`. With no level anywhere the
+  walk is unchanged.
 - `moxi launcher queue replace JOB --brief-file FILE` (or `--command -- ARGV`) gives a
   waiting, held or continuing job a new brief or argv and new settings in its own row: it
   keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it

@@ -61,7 +61,7 @@ launched.
                       [--wall-clock-s N] [--round R --step S [--stage B<n>]]
                       [--again JOB] [--handoff-of JOB] [--declaration ID]
                       [--no-reuse | --base FILE]
-                      [--urgent] [--json]
+                      [--urgent] [--level LEVEL [--rank N]] [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
     moxi launcher queue first JOB [JOB...] [--clear] [--json]
@@ -132,11 +132,14 @@ and keep-warm state, and whether it needs a look.
 
 `queue add` queues an agent launch, or with `--command -- ARGV` a command run as given
 without a shell, to wait its turn. The brief or argv and settings are kept beside it.
-`--urgent` marks the job urgent: it is taken ahead of every job in its group that is not.
+`--urgent` marks the job urgent: it is taken ahead of every job of its level, rank and
+group that is not. `--level LEVEL [--rank N]` gives a job with no build a level of rounds'
+`[levels]` and its rank there; the jobs of a build walk at the build's level and rank.
 `--notify-on failed` tells the job's notify name of its failure or cut-off only: while comms
 names a queue owner, a done end is told to the owner alone.
-`queue first` puts the jobs named ahead of the others that wait, in that order, among the
-urgent jobs or among the rest, and `--clear` puts them back in added order. `queue
+`queue first` puts the jobs named ahead of the others that wait, in that order, within
+their level and rank, among the urgent jobs or among the rest, and `--clear` puts them
+back in added order. `queue
 replace` gives a queued job a new brief or argv and new settings in its own row, its
 place, urgency, rank, runs, state and waiters kept; its settings flags are `queue add`'s
 (`setting_flags`), JOB goes before or after them, and the words after its first `--` are
@@ -1341,7 +1344,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             brief_file=args.brief_file, job_id=args.id, chain=args.chain,
             again=args.again, handoff_of=args.handoff_of, declaration=args.declaration,
             command=args.command, argv=command_argv, caller_cwd=os.getcwd(),
-            urgent=args.urgent, round=args.round, step=args.step, stage=args.stage,
+            urgent=args.urgent, level=args.level, rank=args.rank,
+            round=args.round, step=args.step, stage=args.stage,
             **_settings_asked(args))
         return _said(queue.add(asked), args)
     if args.action == "replace":
@@ -2214,7 +2218,15 @@ def _queue_parsers(verbs) -> None:
                           "each run for the lane that takes it")
     add.add_argument("--urgent", action="store_true",
                      help="mark the job urgent: it is taken ahead of every waiting job "
-                          "that is not urgent; an --again copy of it is urgent too")
+                          "of its level and rank that is not urgent; an --again copy of "
+                          "it is urgent too")
+    add.add_argument("--level", metavar="LEVEL",
+                     help="the urgency level of a job with no build, one of rounds' "
+                          "[levels] that takes jobs and doesn't ask; a build's job walks "
+                          "at the build's level")
+    add.add_argument("--rank", metavar="N", type=int,
+                     help="the job's rank within its level, -99 to 99, higher first; "
+                          "default 0")
     add.add_argument("--json", action="store_true", help="print one JSON object")
     add.add_argument("argv", nargs=argparse.REMAINDER, metavar="ARGV",
                      help="the command and its arguments after --")
@@ -2226,8 +2238,9 @@ def _queue_parsers(verbs) -> None:
                                  description=what[0].upper() + what[1:] + ".")
         one.add_argument("--json", action="store_true", help="print one JSON object")
     first = actions.add_parser(
-        "first", help="put the jobs named ahead of every other job that waits, in the "
-                      "order given; --clear puts them back in added order",
+        "first", help="put the jobs named ahead of every other job of their level and "
+                      "rank that waits, in the order given; --clear puts them back in "
+                      "added order",
         allow_abbrev=False)
     first.add_argument("jobs", metavar="JOB", nargs="+",
                        help="the jobs' ids, in the order you want them")
