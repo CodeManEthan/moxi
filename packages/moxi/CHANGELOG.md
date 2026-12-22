@@ -7,8 +7,9 @@
   terminal, or a window Moxi started. The same holds for a daemon's switch (its `switch`
   and its login switch) and for the switch of a foreign timer a module wrapped. Turning
   off, and every other change, is never refused. The refusal names `moxi services enable
-  MODULE/NAME`, which asks the operator's approval, when services is installed; else it
-  says the turn-on is the operator's, at their own terminal. The Settings page's own
+  MODULE/NAME`, which asks the operator's approval, when services is installed and can
+  turn the unit on; else, as for a daemon's login switch, it says the turn-on is the
+  operator's, at their own terminal. The Settings page's own
   write passes for a page signed in at the person's terminal: its child carries
   `MOXI_UI_PERSON=1`, which counts only when no agent is above it and ui's shell is the
   first Moxi program or unit the process walk meets. `moxi.units.timer_turned_on`,

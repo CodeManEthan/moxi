@@ -8,10 +8,13 @@ switch reads off now and on after the change (`turned_on`). Such a change is ref
 Settings page's own write for a page signed in at the person's own terminal
 (`page_person`). Turning off, and every other change, is never refused here.
 
-The refusal names `moxi services enable` for each unit when services is installed, since
-services asks the operator's approval and then sets the switch itself, through
-`moxi.config.set_value`, which this fence does not judge. Without services it says the
-turn-on is the operator's, at their own terminal.
+The refusal (`refused_text`) names `moxi services enable` for the units services can turn
+on, when services is installed: services asks the operator's approval and then sets the
+switch itself, through `moxi.config.set_value`, which this fence does not judge. It sets a
+declared unit's `switch`, and the switch of a foreign timer it wrapped itself. A daemon's
+login switch, unless the same key is its `switch`, and the switch of a timer another
+module wrapped it can't set. For those, and for every unit without services, the refusal
+says the turn-on is the operator's, at their own terminal.
 
 The Settings page runs `moxi config set`, `unset` or `answer` as a child of ui's shell,
 whose walk finds the shell above it, so the person test fails there. For a page session
@@ -33,12 +36,14 @@ PAGE_MODULE = "ui"
 SERVICES = "services"
 
 
-def turned_on(module: str, key: str, op: str, value=None) -> list[tuple[str, str]]:
+def turned_on(module: str, key: str, op: str, value=None) -> list[tuple[str, str, bool]]:
     """The units of `module` that `moxi config set MODULE KEY VALUE` (`op` "set", `value`
-    as typed) or `unset` (`op` "unset") would turn on: `(kind, name)` for each declared
-    timer and daemon, and each foreign timer the module wrapped (by its record name, kind
-    `timer`), whose switch `key` sets and which reads off now and on after. Reads only;
-    raises `moxi.config.ConfigError` for a value the key refuses."""
+    as typed) or `unset` (`op` "unset") would turn on: `(kind, name, has_approval)` for
+    each declared timer and daemon, and each foreign timer the module wrapped (by its
+    record name, kind `timer`), whose switch `key` sets and which reads off now and on
+    after. `has_approval` says whether `moxi services enable MODULE/NAME` sets that switch
+    (module doc). Reads only; raises `moxi.config.ConfigError` for a value the key
+    refuses."""
     from .. import config
 
     switches = _switches(module, key)
@@ -52,12 +57,13 @@ def turned_on(module: str, key: str, op: str, value=None) -> list[tuple[str, str
     else:
         after = config.check_text(module, schema, "")
     now = config.load(module, schema)
-    return [(kind, name) for kind, name, switch in switches
+    return [(kind, name, has_approval) for kind, name, switch, has_approval in switches
             if bool(after[switch]) and not bool(now[switch])]
 
 
-def _switches(module: str, key: str) -> list[tuple[str, str, str]]:
-    """`(kind, name, switch)` for each unit of `module` whose switch `key` sets."""
+def _switches(module: str, key: str) -> list[tuple[str, str, str, bool]]:
+    """`(kind, name, switch, has_approval)` for each unit of `module` whose switch `key`
+    sets, `has_approval` as `turned_on` gives it."""
     from .. import modules
     from ..modules import login_switch
     from ._declare import is_switch_of, merge
@@ -76,18 +82,18 @@ def _switches(module: str, key: str) -> list[tuple[str, str, str]]:
     for name, entry in timers.items():
         switch = entry.get("switch")
         if switch and is_switch_of(key, switch):
-            out.append(("timer", name, switch))
+            out.append(("timer", name, switch, True))
     for name, entry in daemons.items():
         for switch in dict.fromkeys((entry.get("switch"), login_switch(entry))):
             if switch and is_switch_of(key, switch):
-                out.append(("daemon", name, switch))
+                out.append(("daemon", name, switch, switch == entry.get("switch")))
     try:
         wrapped = wraps(module)
     except (OSError, NotImplementedError):
         wrapped = {}
     for found_wrap in wrapped.values():
         if is_switch_of(key, found_wrap.key):
-            out.append(("timer", found_wrap.name, found_wrap.key))
+            out.append(("timer", found_wrap.name, found_wrap.key, module == SERVICES))
     return out
 
 
@@ -109,19 +115,33 @@ def refusal(module: str, key: str, op: str, value=None) -> str | None:
     return refused_text(module, units)
 
 
-def refused_text(module: str, units: list[tuple[str, str]]) -> str:
+def refused_text(module: str, units: list[tuple[str, str, bool]]) -> str:
     """The refusal's text for `units` of `module`, as `turned_on` gives them: it names
-    `moxi services enable` for each when services is installed here."""
+    `moxi services enable` for each unit services can turn on, when services is installed
+    here, and says turning any other on is for the operator. With units of both sorts it
+    says each for its own, the operator's by their ids."""
     from .. import modules
 
-    kinds = {kind for kind, _ in units}
-    what = "a timer" if kinds == {"timer"} else "a daemon" if kinds == {"daemon"} else (
-        "a timer and a daemon")
+    through = {}
     if modules.present(SERVICES):
-        ids = " ".join(f"{module}/{name}" for _, name in dict.fromkeys(units))
-        return (f"Turning {what} on from here goes through `moxi services enable {ids}`, "
-                "which asks the operator's approval.")
-    return f"Turning {what} on is for the operator, at their own terminal."
+        through = {name: kind for kind, name, has_approval in units if has_approval}
+    rest = {name: kind for kind, name, _ in units if name not in through}
+    said = []
+    if through:
+        ids = " ".join(f"{module}/{name}" for name in through)
+        said.append(f"Turning {_kinds(through)} on from here goes through `moxi services "
+                    f"enable {ids}`, which asks the operator's approval.")
+    if rest:
+        what = (" and ".join(f"{module}/{name}" for name in rest) if through
+                else _kinds(rest))
+        said.append(f"Turning {what} on is for the operator, at their own terminal.")
+    return " ".join(said)
+
+
+def _kinds(units: dict[str, str]) -> str:
+    """What `units` (kind by name) are, in words."""
+    kinds = set(units.values())
+    return "a timer and a daemon" if len(kinds) == 2 else f"a {kinds.pop()}"
 
 
 def page_person(env=None, view=None, run=None) -> bool:

@@ -130,7 +130,10 @@ commands:
   to `units` under `--json`; the change and its exit are the same.
   A `set`, `unset` or `answer` that would turn a module's timer or daemon on is refused
   (exit 3) unless the run is at a person's own terminal or is the Settings page's write
-  for a page signed in there: turning one on is for the person at the keyboard. Run
+  for a page signed in there: turning one on is for the person at the keyboard. The
+  refusal names `moxi services enable <module>/<name>`, which asks the operator's
+  approval, when services is installed and can turn the unit on; else, as for a daemon's
+  login switch, it says the operator turns it on at their own terminal. Run
   inside an agent's session, a `set` or `unset` is refused too for any other change a
   module keeps for that person, which its announcement's `CONFIG_FENCE` names: a function given the module's settings as they stand and as the change would
   leave them, which returns what only the person may do, in words, or None.

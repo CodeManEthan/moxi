@@ -1169,10 +1169,94 @@ def test_a_wrapped_foreign_timer_s_switch_takes_the_person_test(
         assert code == 0, err
         assert read(path)["rows"] == {"backup": True}
     else:
+        # services turns on only the foreign timers it wrapped itself.
         assert code == 3 and not path.exists()
-        assert err.strip() == ("moxi: config set demo rows.backup: Turning a timer on "
-                               "from here goes through `moxi services enable "
-                               "demo/backup`, which asks the operator's approval.")
+        assert err.strip() == f"moxi: config set demo rows.backup: {REFUSAL}"
+
+
+def test_a_timer_services_wrapped_is_named_by_its_row(timed, site, monkeypatch):
+    from moxi import modules
+    from moxi.units import _turn_on, _types, _wrap
+
+    site.write("moxi_services/settings.toml",
+               '[adopted]\ntype = "table"\nitems = "bool"\ndefault = {}\ndoc = "d"\n'
+               'read = "use"\n')
+    site.module("services", SETTINGS="'settings.toml'")
+    modules.reset()
+    monkeypatch.setattr(_wrap, "wraps", lambda module: {
+        "backup.timer": _types.Wrapped("services", "adopted.backup", "backup")}
+        if module == "services" else {})
+    units = _turn_on.turned_on("services", "adopted.backup", "set", "true")
+    assert units == [("timer", "backup", True)]
+    assert _turn_on.refused_text("services", units) == (
+        "Turning a timer on from here goes through `moxi services enable "
+        "services/backup`, which asks the operator's approval.")
+
+
+DAEMON_REFUSAL = "Turning a daemon on is for the operator, at their own terminal."
+SWITCH_DOOR = "'switch': 'rows.door', "
+SWITCH_SAME = "'switch': 'rows.same', "
+
+
+def with_login_switches(site):
+    """`demo` with a timer behind `rows.nightly`, a daemon with a login switch alone
+    (`rows.shell`), one with a `switch` and another login switch (`rows.door`,
+    `rows.early`), and one whose `switch` and login switch are one key (`rows.same`)."""
+    from moxi import modules
+
+    def daemon(login, switch=""):
+        return (f"{{'command': 'moxi-demo-d', {switch}'socket': {{"
+                "'setting': 'local.retain_days', 'addresses': ['127.0.0.1'], "
+                f"'start': {{'login': '{login}'}}}}}}")
+
+    site.module("demo", ANNOUNCES="2", SETTINGS="'settings.toml'",
+                TIMERS="{'nightly': {'command': 'moxi-demo-nightly', "
+                       "'switch': 'rows.nightly', 'at': ['03:00']}}",
+                DAEMONS=(f"{{'shell': {daemon('rows.shell')}, "
+                         f"'door': {daemon('rows.early', SWITCH_DOOR)}, "
+                         f"'same': {daemon('rows.same', SWITCH_SAME)}}}"))
+    modules.reset()
+
+
+def through(ids, what):
+    return (f"Turning {what} on from here goes through `moxi services enable {ids}`, "
+            "which asks the operator's approval.")
+
+
+@pytest.mark.parametrize("argv, text", [
+    (("rows.shell", "true"), DAEMON_REFUSAL),
+    (("rows.early", "true"), DAEMON_REFUSAL),
+    (("rows.door", "true"), through("demo/door", "a daemon")),
+    (("rows.same", "true"), through("demo/same", "a daemon")),
+    (("rows", "{nightly = true, shell = true}"),
+     through("demo/nightly", "a timer")
+     + " Turning demo/shell on is for the operator, at their own terminal."),
+    (("rows", "{door = true, early = true}"), through("demo/door", "a daemon")),
+], ids=["login", "login-beside-a-switch", "switch-beside-a-login", "one-key", "both-kinds",
+        "one-daemon-by-both"])
+def test_the_refusal_names_services_only_for_what_services_can_turn_on(
+        timed, site, capsys, argv, text):
+    state, path = timed
+    with_login_switches(site)
+    with_services(site)
+    state["harness"] = "claude"
+    code, out, err = run(capsys, "config", "set", "demo", *argv)
+    assert code == 3 and not path.exists()
+    assert err.strip() == f"moxi: config set demo {argv[0]}: {text}"
+
+
+@pytest.mark.parametrize("argv, text", [
+    (("rows.shell", "true"), DAEMON_REFUSAL),
+    (("rows", "{nightly = true, shell = true}"),
+     "Turning a timer and a daemon on is for the operator, at their own terminal."),
+], ids=["login", "both-kinds"])
+def test_without_services_a_login_switch_reads_as_any_other(timed, site, capsys, argv, text):
+    state, path = timed
+    with_login_switches(site)
+    state["harness"] = "claude"
+    code, out, err = run(capsys, "config", "set", "demo", *argv)
+    assert code == 3 and not path.exists()
+    assert err.strip() == f"moxi: config set demo {argv[0]}: {text}"
 
 
 def test_a_wraps_read_that_fails_counts_no_wrapped_timer(timed, capsys, monkeypatch):
@@ -1257,7 +1341,7 @@ def test_turned_on_reads_set_and_unset(timed):
     assert units.switched_timers("demo", "block") == ["sweep"]
     assert units.switched_timers("demo", "rows") == ["nightly"]
     assert units.switched_timers("demo", "name") == []
-    assert turned_on("demo", "block", "set", "true") == [("timer", "sweep")]
+    assert turned_on("demo", "block", "set", "true") == [("timer", "sweep", True)]
     assert turned_on("demo", "block", "set", "false") == []
     assert turned_on("demo", "block", "unset") == []
     assert turned_on("demo", "name", "set", "x") == []

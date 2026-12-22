@@ -9041,7 +9041,8 @@ moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config
 moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", "rows.backup", "true")	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	assert run(capsys, "config", "set", "demo", "rows.backup", "true")[0] == 0	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", "block", "true", "--by", "ui")	keep	set	set
-moxi	packages/moxi/tests/test_config_set.py	assert turned_on("demo", "block", "set", "true") == [("timer", "sweep")]	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	assert turned_on("demo", "block", "set", "true") == [("timer", "sweep", True)]	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	units = _turn_on.turned_on("services", "adopted.backup", "set", "true")	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	assert turned_on("demo", "block", "set", "false") == []	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	assert turned_on("demo", "name", "set", "x") == []	keep	set	set
 moxi	packages/moxi/tests/test_terminal_walk.py	UI_CHILD = p([f"{VENV}/python", "-P", "-m", "moxi", "config", "set", "--by", "ui"],	keep	set	set

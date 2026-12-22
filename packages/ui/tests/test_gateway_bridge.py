@@ -14,7 +14,6 @@ import time
 
 import pytest
 
-from moxi import modules
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_ui.testing import phone as phone_module
 from moxi_ui.testing.phone import HOST, PhoneBridge, gateway_shell, hold_port
@@ -122,10 +121,9 @@ def test_on_from_a_run_that_is_not_the_persons_is_refused_and_turns_nothing_on(
         before = config.read_bytes()
         done = shell.moxi("ui", "gateway", "enable")
         assert done.returncode == 3, done.stdout + done.stderr
-        # The core's own refusal, then the way that works.
-        way = ("`moxi services enable ui/shell`" if modules.present("services")
-               else "Turning a daemon on is for the operator, at their own terminal.")
-        assert way in done.stderr
+        # The core's own refusal, with services installed or not, then the way that works.
+        assert "Turning a daemon on is for the operator, at their own terminal." in done.stderr
+        assert "moxi services enable" not in done.stderr
         assert "`moxi ui gateway enable` at their own terminal" in done.stderr
         assert config.read_bytes() == before
     finally:
