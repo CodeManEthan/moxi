@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- A seat on a snapshot can run its shell commands in an optional OS sandbox, off by
+  default, on Linux and macOS only, which the launcher puts in place. Memory's part:
+  `make_snapshot_run(..., sandboxed=True)` gives the run a canary, the Claude Code settings
+  folders in its clone and a sandbox record, and is refused on Windows, where the
+  snapshot-read guard and the after-run check stand alone; `sandbox_rules(run_dir)` says
+  what a sandboxed command may reach; `probe_sandbox` and the new `moxi memory snapshot
+  probe` try the canary and the run's `state/` and write a line to
+  `sandbox-signs.jsonl`; `record_sandbox_launch` notes the harness version the launch
+  read. These join interface 5. A new session variable, `MOXI_MEMORY_SNAPSHOT_SANDBOXED`:
+  every memory command started with it probes first and refuses, exit 3, when it can read
+  the canary. In a sandboxed seat the guard refuses a Write or Edit of a Claude Code
+  settings file in the run's clone or in Claude Code's own folder, and `snapshot check`
+  flags a sandboxed run's shell calls with no sign of the sandbox, a probe that read the
+  canary, and a shell call that set `dangerouslyDisableSandbox` and got something back,
+  and lists the shell calls, the harness versions, protected places made after launch and
+  settings files changed since it.
 - `moxi memory export` and `moxi memory import` run on Windows too; they no longer
   refuse there.
 - On Windows an archive folder that lists nothing is no longer taken as answering when

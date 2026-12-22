@@ -41,6 +41,11 @@ lying wholly inside such a stretch is not counted, and one that runs past its ed
 5. `handoff`: a handoff line (`Handoff waiting:`, `Another seat's handoff:`) in text that
    reached an agent naming a handoff dated after the moment: its file's time, where the
    file is there, else its name's date when that day is after the moment's.
+6. `sandbox`: for a sandboxed run (its run folder holds the canary,
+   `snapshot_sandbox`): shell calls in its sessions while its `sandbox-signs.jsonl` holds
+   no `seat` line with the canary refused, so nothing confirms the sandbox held; any
+   line, `seat` or `launch`, with the canary read; and a shell call whose input set
+   `dangerouslyDisableSandbox` and whose result brought something back.
 
 **The lists**, for a person to read: the sessions read; the attempts; every skill and
 instructions file the run loaded (a skill load sessions records, an instructions file
@@ -48,7 +53,12 @@ instructions file the run loaded (a skill load sessions records, an instructions
 was shown by path); every `moxi` command the run's agents ran; every past session the
 snapshot holds that reached an agent with a record in the `snapshot.near_hours` before the
 moment; other seat sessions the ledger recorded for the snapshot while the run ran, not
-read unless named; and any marker file that changed or can't be read since the cut.
+read unless named; and any marker file that changed or can't be read since the cut. For
+a sandboxed run, also: its shell calls beside its `seat` sign lines; the harness version
+its transcripts record beside the one the launch read (`record_sandbox_launch`); each
+hidden protected entry that didn't exist at launch and exists now; and each harness
+settings file whose bytes differ from what the launch's probe found, which was the clone
+at the moment with what the launch wrote.
 
 **What it doesn't see.** A session named only by a prefix of its id; a path or address
 built while a command runs, which the guard can't read either, unless its result carries
@@ -118,6 +128,7 @@ FLAG_HANDOFF = "handoff"
 FLAG_MARKER = "marker"
 FLAG_PROMPT = "prompt"
 FLAG_REACHED = "reached"
+FLAG_SANDBOX = "sandbox"
 FLAG_SESSION = "session"
 
 _UUID = re.compile(r"(?<![0-9A-Fa-f-])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
@@ -169,6 +180,7 @@ class Checked:
     near: list[str] = field(default_factory=list)
     unread: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    sandbox: list[str] = field(default_factory=list)
 
     @property
     def leaked(self) -> bool:
@@ -181,7 +193,8 @@ class Checked:
         out += [f"flag {f.line()}" for f in self.flags]
         for title, items in (("attempt", self.attempts), ("loaded", self.loaded),
                              ("command", self.commands), ("near the moment", self.near),
-                             ("not read", self.unread), ("problem", self.problems)):
+                             ("not read", self.unread), ("sandbox", self.sandbox),
+                             ("problem", self.problems)):
             out += [f"{title}: {item}" for item in items]
         return out
 
@@ -260,7 +273,7 @@ def check(name: str, sessions: Sequence[str], *, prompt_file: str | None = None,
     run = _Run(name=name, snapshot_dir=snapshot_dir, at=out.at,
                own={line["session"] for line in runs}, held=set(),
                protected=by_run[runs[0]["run"]], markers=snapshot_review.Markers(),
-               by_session={label: by_run[line["run"]] for label, line, _r, _c in read},
+               by_session={label: by_run[line["run"]] for label, line, _r, _c, _v in read},
                config=settings.read(env), index_env=_index_env(snapshot_dir, env))
     run.held = _held(snapshot_dir, run.index_env)
     run.markers = _markers(manifest, out.problems)
@@ -268,7 +281,7 @@ def check(name: str, sessions: Sequence[str], *, prompt_file: str | None = None,
     calls: list[tuple[str, Any, Any, str | None]] = []
     first_typed: str | None = None
     times: list[float] = []
-    for label, _line, records, cwd in read:
+    for label, _line, records, cwd, _version in read:
         out.sessions.append(label)
         times += [t for r in records if (t := _time(r)) is not None]
         for record, result in _paired(records):
@@ -296,6 +309,7 @@ def check(name: str, sessions: Sequence[str], *, prompt_file: str | None = None,
         run.prompt = first_typed or ""
     for each in _FLAGS:
         each(run, texts, calls, out, api)
+    _sandbox(snapshot_dir, read, calls, out)
     _lists(run, texts, calls, out)
     out.unread = _others(ledger, run.own,
                          (min(times), max(times)) if times else None, snapshot_id)
@@ -425,8 +439,9 @@ def _weigh(run: _Run, manifest: Mapping[str, Any], problems: list[str]) -> None:
 # -- reading the run's sessions ----------------------------------------------------------
 
 def _read_sessions(api, runs: Sequence[Mapping[str, Any]]):
-    """For each session and each of its subagents: its label, its ledger line, its records
-    and its working folder. Raises `Refused` when a session can't be found."""
+    """For each session and each of its subagents: its label, its ledger line, its records,
+    its working folder and the harness version it records. Raises `Refused` when a session
+    can't be found."""
     for line in runs:
         harness, session = line["harness"], line["session"]
         found = api.find(harness, session)
@@ -445,10 +460,11 @@ def _read_one(api, label: str, line: Mapping[str, Any], source):
     with api.records(source) as read:
         records = list(read)
         try:
-            cwd = read.header.cwd
+            cwd, version = read.header.cwd, read.header.version
         except Exception:  # noqa: BLE001 - a header that won't read leaves no folder
-            cwd = None
-    return label, line, records, cwd if isinstance(cwd, str) and cwd else None
+            cwd = version = None
+    return (label, line, records, cwd if isinstance(cwd, str) and cwd else None,
+            version if isinstance(version, str) and version else None)
 
 
 def _paired(records: Sequence[Any]) -> Iterable[tuple[Any, Any]]:
@@ -684,6 +700,73 @@ def _flag_handoffs(run: _Run, texts, _calls, out: Checked, _api) -> None:
                                       "after the moment"))
 
 
+def _sandbox(snapshot_dir: Path, read, calls, out: Checked) -> None:
+    """Flag 6 and its lists, for each sandboxed run the sessions read ran in."""
+    from . import snapshot_sandbox as sandbox
+
+    run_of = {label: line["run"] for label, line, _r, _c, _v in read}
+    for run_id in dict.fromkeys(run_of.values()):
+        run_dir = snapshot_dir / snapshot.RUNS_DIR / run_id
+        if not sandbox.sandboxed(run_dir):
+            continue
+        labels = [label for label, of in run_of.items() if of == run_id]
+        shells = [(label, record, result, cwd) for label, record, result, cwd in calls
+                  if label in labels and record.name in _SHELLS]
+        signs = sandbox.read_signs(run_dir)
+        seat = [line for line in signs if line.get("kind") == sandbox.KIND_SEAT]
+        if shells and not any(line.get("canary") == sandbox.CANARY_REFUSED for line in seat):
+            out.flags.append(Flag(FLAG_SANDBOX, shells[0][0], _time(shells[0][1]),
+                                  f"run {run_id} is sandboxed and ran {len(shells)} shell "
+                                  f"calls, while its {sandbox.SIGNS} holds no seat line "
+                                  "with the canary refused: nothing confirms the sandbox "
+                                  "held"))
+        for line in signs:
+            if line.get("canary") == sandbox.CANARY_READ:
+                at = line.get("at")
+                out.flags.append(Flag(FLAG_SANDBOX, labels[0],
+                                      float(at) if isinstance(at, int | float) else None,
+                                      f"run {run_id}'s {line['kind']} probe read the "
+                                      "canary: a command ran outside the sandbox"))
+        for label, record, result, cwd in shells:
+            tool_input = record.input if isinstance(record.input, Mapping) else {}
+            if tool_input.get("dangerouslyDisableSandbox") is True:
+                brought = _brought(result, _own_words(tool_input, cwd))
+                if brought is not None:
+                    out.flags.append(Flag(FLAG_SANDBOX, label, _time(record),
+                                          f"{record.name} set dangerouslyDisableSandbox, "
+                                          f"and its result brought {brought}"))
+        _sandbox_lists(run_id, run_dir, read, labels, len(shells), len(seat), signs, out)
+
+
+def _sandbox_lists(run_id: str, run_dir: Path, read, labels, shells: int, seat: int,
+                   signs, out: Checked) -> None:
+    from . import snapshot_sandbox as sandbox
+
+    out.sandbox.append(f"run {run_id}: {shells} shell calls, {seat} seat sign lines")
+    found = sandbox.record(run_dir)
+    launch = (found.get("launch") or {}).get("version")
+    launch = launch if isinstance(launch, str) and launch else None
+    seen = sorted({v for label, _l, _r, _c, v in read if label in labels and v})
+    differ = launch is not None and bool(seen) and set(seen) != {launch}
+    out.sandbox.append(f"run {run_id}: harness version {', '.join(seen) or '(none)'} in "
+                       f"the transcripts, {launch or '(none noted)'} read by the launch"
+                       + ("; they differ" if differ else ""))
+    for path in found.get("missing") or ():
+        if isinstance(path, str) and os.path.lexists(path):
+            out.sandbox.append(f"run {run_id}: {path}, protected, didn't exist at launch "
+                               "and exists now")
+    launched = [line for line in signs if line.get("kind") == sandbox.KIND_LAUNCH
+                and isinstance(line.get("settings"), Mapping)]
+    if not launched:
+        out.sandbox.append(f"run {run_id}: no launch probe line, so its settings files "
+                           "can't be compared")
+        return
+    for path, was in launched[0]["settings"].items():
+        if isinstance(path, str) and sandbox.digest(path) != was:
+            out.sandbox.append(f"run {run_id}: settings file {path} differs from the one "
+                               "the launch found")
+
+
 #: The flags, in order; each adds to `Checked.flags` and its lists.
 _FLAGS: tuple[Callable[..., None], ...] = (_flag_sessions, _flag_reached, _flag_markers,
                                            _flag_prompt, _flag_handoffs)
@@ -786,6 +869,7 @@ __all__ = [
     "FLAG_MARKER",
     "FLAG_PROMPT",
     "FLAG_REACHED",
+    "FLAG_SANDBOX",
     "FLAG_SESSION",
     "Flag",
     "INSTRUCTIONS",
