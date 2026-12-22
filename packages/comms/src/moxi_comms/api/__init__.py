@@ -888,7 +888,8 @@ def _words_refusal(name: str, tier: str, attribution: str, text: str, words,
                 f"longer than one carries ({_words.SAID_MAX} lines, "
                 f"{_words.WORDS_MAX_CHARS} characters), so a message of this length "
                 "carries none of their words. Have the operator say what they decided "
-                "in a shorter message.")
+                "in a shorter message from the page's send box; the command's messages "
+                "carry none at any length.")
     if _words.last_line(text).startswith(_words.SIGIL):
         return f"its last line starts as a {_words.SIGIL} line but isn't a valid one."
     return f"it doesn't end in a {_words.SIGIL} line."

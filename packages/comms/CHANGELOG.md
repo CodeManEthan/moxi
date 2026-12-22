@@ -82,7 +82,7 @@
   connector's names (`connector.identity` and `connector.identities`) and the names in the
   new setting `words.from` (empty by default), each
   only for a message it sent while bound as a standing identity, and from the operator's
-  own message. No command, tool or page writes the line in this version.
+  own message.
 - A send whose text ends in a `::words` line is refused (`words-line`), and nothing is
   sent.
 

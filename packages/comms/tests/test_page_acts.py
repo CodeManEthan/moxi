@@ -215,6 +215,7 @@ def test_check_and_send_pass_the_box_as_the_operators_words(rig, verbs, text, sa
     if said is None:
         assert stored == text and found.said is None
         assert "a message of this length carries none" in found.why
+        assert "a shorter message from the page's send box" in found.why
     else:
         assert stored.startswith(text) and (found.said, found.asked, found.why) == (
             said, None, None)
