@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import time
@@ -322,10 +323,57 @@ def test_a_cwd_that_cannot_be_written_is_refused(unit_root):
     assert caught.value.cause == "declaration"
 
 
-@pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="no systemd-analyze")
+#: Whether this run is on one of GitHub's Linux runners, where the systemd-analyze tests
+#: are known to run: there they never skip, so a runner that can't run them fails them.
+#: Read at import, since the test fence takes `GITHUB_ACTIONS` out of the environment a
+#: test sees.
+ON_GITHUB_LINUX = (sys.platform.startswith("linux")
+                   and os.environ.get("GITHUB_ACTIONS") == "true")
+
+
+def _verify(tmp_path: Path, *paths: str) -> subprocess.CompletedProcess[str]:
+    """`systemd-analyze --user verify` on `paths`, offline: its own runtime directory in
+    tmp, never the user manager."""
+    # The program the skip looked at, by its full path: `env`'s PATH is the units' own.
+    program = shutil.which("systemd-analyze") or "systemd-analyze"
+    # A short runtime directory: the system's own user sockets put paths under it, and a
+    # socket path has a short limit.
+    runtime = tempfile.mkdtemp(prefix="moxi-sa-")
+    try:
+        env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
+               "XDG_RUNTIME_DIR": runtime, "PATH": "/usr/bin:/bin",
+               "SYSTEMD_LOG_LEVEL": "notice"}
+        return subprocess.run([program, "--user", "verify", *paths], env=env,
+                              capture_output=True, text=True, timeout=60)
+    finally:
+        shutil.rmtree(runtime, ignore_errors=True)
+
+
+@pytest.fixture
+def systemd_analyze(tmp_path_factory):
+    """Skips the test where `systemd-analyze --user verify` doesn't work: where it isn't
+    there, or fails or prints anything on one small plain unit. The unit is written here
+    and not by the backend, so a fault in the backend never skips a test."""
+    if ON_GITHUB_LINUX:
+        return
+    if shutil.which("systemd-analyze") is None:
+        pytest.skip("no systemd-analyze")
+    trial_dir = tmp_path_factory.mktemp("systemd-analyze-trial")
+    unit = trial_dir / "plain-trial.service"
+    unit.write_text("[Unit]\nDescription=A plain unit\n\n[Service]\nExecStart=/bin/sh -c true\n")
+    try:
+        done = _verify(trial_dir, str(unit))
+    except (OSError, subprocess.SubprocessError) as exc:
+        pytest.skip(f"systemd-analyze --user verify doesn't run here: {exc}")
+    if (done.returncode, done.stdout, done.stderr) != (0, "", ""):
+        said = (done.stdout + done.stderr).strip() or "nothing"
+        pytest.skip("systemd-analyze --user verify doesn't work here: on a plain unit it "
+                    f"exited {done.returncode} and printed: {said}")
+
+
+@pytest.mark.usefixtures("systemd_analyze")
 def test_systemd_analyze_verifies_every_generated_file(tmp_path, unit_root, bin_dir):
-    """`systemd-analyze --user verify` on each kind of unit the backend writes, offline:
-    its own runtime directory in tmp, never the user manager."""
+    """`systemd-analyze --user verify` on each kind of unit the backend writes."""
     tool = _script(bin_dir / "moxi-demo-relay")
     backend = SystemdBackend()
     groups = backend.render(spec(module="demo", name="relay", command=(str(tool), "a b",
@@ -345,22 +393,12 @@ def test_systemd_analyze_verifies_every_generated_file(tmp_path, unit_root, bin_
         for path, text in group.files:
             path.write_text(text)
             paths.append(str(path))
-    # A short runtime directory: the system's own user sockets put paths under it, and a
-    # socket path has a short limit.
-    runtime = tempfile.mkdtemp(prefix="moxi-sa-")
-    try:
-        env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
-               "XDG_RUNTIME_DIR": runtime, "PATH": "/usr/bin:/bin",
-               "SYSTEMD_LOG_LEVEL": "notice"}
-        done = subprocess.run(["systemd-analyze", "--user", "verify", *paths], env=env,
-                              capture_output=True, text=True, timeout=60)
-    finally:
-        shutil.rmtree(runtime, ignore_errors=True)
+    done = _verify(tmp_path, *paths)
     assert len(paths) == 7
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
 
 
-@pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="no systemd-analyze")
+@pytest.mark.usefixtures("systemd_analyze")
 def test_systemd_analyze_reads_the_path_line(tmp_path, unit_root, bin_dir):
     tool = _script(bin_dir / "moxi-demo-path")
     value = ":".join(("/a b/bin", "/a$b", "/50%/bin", "/a\\b", '/a"b',
@@ -370,15 +408,7 @@ def test_systemd_analyze_reads_the_path_line(tmp_path, unit_root, bin_dir):
                                              env=(("PATH", value),)))
     [(path, text)] = group.files
     path.write_text(text)
-    runtime = tempfile.mkdtemp(prefix="moxi-sa-")
-    try:
-        env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
-               "XDG_RUNTIME_DIR": runtime, "PATH": "/usr/bin:/bin",
-               "SYSTEMD_LOG_LEVEL": "notice"}
-        done = subprocess.run(["systemd-analyze", "--user", "verify", str(path)], env=env,
-                              capture_output=True, text=True, timeout=60)
-    finally:
-        shutil.rmtree(runtime, ignore_errors=True)
+    done = _verify(tmp_path, str(path))
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
 
 
