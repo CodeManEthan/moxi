@@ -159,10 +159,22 @@ default = []
 doc = "Files whose lines are markers, each an absolute path or one starting with ~: a session or notes file holding a marker line is cut or left out of every memory snapshot."
 read = "use"
 
+[snapshot.flag_share]
+type = "float"
+default = 0.5
+doc = "The share of a test prompt's word weight that text reaching an agent outside the run's own prompt must carry for a memory snapshot's after-run check to flag it."
+read = "use"
+
 [snapshot.marker_min_words]
 type = "int"
 default = 8
 doc = "The fewest words a marker line may hold; a shorter line in a marker file stops the cut, naming the file and line."
+read = "use"
+
+[snapshot.near_hours]
+type = "int"
+default = 24
+doc = "How many hours before a memory snapshot's moment its after-run check looks for records of each past session that reached an agent."
 read = "use"
 
 [snapshot.review_days]

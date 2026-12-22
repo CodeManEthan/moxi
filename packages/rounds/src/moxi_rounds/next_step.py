@@ -308,6 +308,10 @@ def _check(found: showing.Shown, step: steps.Step) -> dict:
     if _is_open(found, step):
         said["briefs"] = [_brief_command(found, step, "check")]
     settings = own.load() if found.settings is None else found.settings
+    if build is not None and checking.by_cloud(settings, build.repo):
+        said["then"] = [f"{said['then'][0]}: it asks a cloud session for the check, or "
+                        "reads its result; with --local it runs the scoped check here"]
+        return said
     if build is not None and checking.queued(settings, build.repo):
         said["then"] = [f"{said['then'][0]}: it runs the scoped local check, pushes "
                         "nothing and reads no CI, or with --full the full check"]

@@ -78,6 +78,48 @@ def test_a_list_of_words_is_read_as_sh():
     assert written(["bash", "-lc", "cat '/a b/c'"], dialect="powershell") == ["/a b/c"]
 
 
+# --- on Windows: Git Bash's drive paths -------------------------------------------------
+
+WIN_NOTES = "C:\\Users\\me\\notes"
+
+
+def windows(text) -> ShellPaths:
+    return shell_paths(text, dialect="sh", cwd="C:\\work", home="C:\\Users\\me",
+                       windows=True)
+
+
+@pytest.mark.parametrize("text", [
+    "cat /c/Users/me/notes/plan.md",
+    "cat /C/Users/me/notes/plan.md",
+    "cat '/c/Users/me/notes/plan.md'",
+    "cat 'C:\\Users\\me\\notes\\plan.md'",
+    "cat \"C:\\Users\\me\\notes\\plan.md\"",
+    "cat C:/Users/me/notes/plan.md",
+])
+def test_a_drive_path_git_bash_reads_is_written_as_the_drives(text):
+    assert [p.path for p in windows(text).written] == [WIN_NOTES + "\\plan.md"]
+
+
+@pytest.mark.parametrize("text", [
+    "cd /c/Users/me/notes && cat plan.md",
+    "d=/c/Users/me; cat $d/notes/plan.md",
+    "cat /c/Users/me/no*/plan.md",
+])
+def test_a_drive_path_git_bash_reads_settles_where_it_leads(text):
+    met = [p.near(WIN_NOTES) for p in windows(text).resolved if p.via]
+    assert any(at is not None and at.lower().startswith(WIN_NOTES.lower()) for at in met), \
+        windows(text).resolved
+
+
+def test_a_drive_path_is_read_as_the_drives_only_in_sh_on_windows():
+    assert written("cat /c/Users/me/notes/plan.md") == ["/c/Users/me/notes/plan.md"]
+    ps = shell_paths("cat /c/Users/me/notes", dialect="powershell", cwd="C:\\work",
+                     home=None, windows=True)
+    assert WIN_NOTES not in [p.path for p in ps.written]
+    # A bare `/c` is cmd's switch far more often than the drive, so it isn't `C:\`.
+    assert "C:\\" not in [p.path for p in windows("cmd /c dir").written]
+
+
 # --- assignments ------------------------------------------------------------------------
 
 @pytest.mark.parametrize("text", [

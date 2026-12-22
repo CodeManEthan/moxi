@@ -19,7 +19,8 @@ LOOK_EVERY_S = 1.0
 
 
 def _plugin_file(harness: str, env: Mapping[str, str]) -> Path | None:
-    """The placed plugin copy this harness normally loads."""
+    """The placed plugin copy this harness normally loads: the fallback when no runner
+    named the copy it loaded (the OpenCode host, or a runner from before the name)."""
     if harness == "claude":
         from . import claude_setup
 
@@ -42,12 +43,16 @@ def _plugin_file(harness: str, env: Mapping[str, str]) -> Path | None:
 class Held:
     """One process's core reading, looked at no more than once a second."""
 
-    def __init__(self, harness: str, env: Mapping[str, str]):
+    def __init__(self, harness: str, env: Mapping[str, str], *,
+                 plugin_file: os.PathLike[str] | str | None = None):
+        # The copy the runner says the harness loaded counts, else the placed copy.
         try:
-            plugin = _plugin_file(harness, env)
+            plugin = (Path(plugin_file) if plugin_file is not None
+                      else _plugin_file(harness, env))
+            readable = plugin is not None and plugin.is_file()
         except Exception:  # noqa: BLE001 -- a plugin path cannot stop the endpoint
-            plugin = None
-        files = {"turns": plugin} if plugin is not None and plugin.is_file() else None
+            readable = False
+        files = {"turns": plugin} if readable else None
         self.core = core_code.Held(files=files) if core_code is not None else None
         self._lock = threading.Lock()
         self._looked_at = 0.0

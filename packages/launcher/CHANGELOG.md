@@ -7,6 +7,13 @@
   keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it
   keep waiting on it. It takes `queue add`'s settings flags, checks the job as add does,
   and with `--fresh` starts its next run without an earlier run's hand-off.
+- The launcher now sweeps owned scratch folders under `<launcher cache dir>/scratch` via
+  `moxi.owned`: marker validation, read-only store and owner-end checks, keep and quiet
+  windows, process-use checks, a trash log with retry (`scratch-sweep.jsonl`), an
+  unswitched 15-minute `scratch` timer (`moxi-launcher-scratch`), `moxi launcher scratch
+  list` and `moxi launcher scratch remove` (with `--owner-gone`), a `scratch` doctor row
+  for overdue removable and `owner gone` folders, and the four settings `scratch.enabled`,
+  `scratch.keep_days`, `scratch.done_keep_days` and `scratch.quiet_hours`.
 - `moxi doctor` has a row `session.clock`, with cache installed: it fails when a live launch
   with keep-warm on or a clear or compact at expiry set has a session cache's watcher
   doesn't cover, naming the launch, the setting and the folder. It warns when the launch log

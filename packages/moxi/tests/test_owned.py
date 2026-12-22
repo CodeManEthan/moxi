@@ -4,6 +4,7 @@ quiet, the trash move with its log and retry, and the tree delete."""
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -185,6 +186,18 @@ def test_the_retry_deletes_only_an_entry_its_log_names_with_no_delete_line(tmp_p
         owned.DELETED, "half", "half", True)
 
 
+def test_the_retry_deletes_again_after_a_delete_left_parts(tmp_path):
+    log = _log_with(tmp_path, partial=[owned.RENAMED])
+    log.write(owned.DELETED, log.trash_dir / "partial",
+              {"entry": "partial", "owner": "partial", "gone": False})
+
+    found, timed_out = log.retry(removing=True, out_of_time=lambda: False, limit_s=60)
+
+    assert [(one.name, one.fate) for one in found] == [("partial", owned.DELETED)]
+    assert not timed_out and not (log.trash_dir / "partial").exists()
+    assert files.read_records(log.log_file)[-1]["gone"] is True
+
+
 def test_the_retry_deletes_nothing_when_not_removing_or_out_of_time(tmp_path):
     log = _log_with(tmp_path, half=[owned.RENAMED])
 
@@ -225,6 +238,29 @@ def test_the_tree_delete_follows_no_link(tmp_path):
     assert (outside / "keep.txt").read_text() == "keep"
 
 
+def test_windows_tree_delete_clears_a_read_only_file_and_tries_again(tmp_path, monkeypatch):
+    doomed = tmp_path / "doomed"
+    doomed.mkdir()
+    read_only = doomed / "read-only.txt"
+    read_only.write_text("x")
+    read_only.chmod(stat.S_IREAD)
+    real_unlink = os.unlink
+    refused = 0
+
+    def unlink(path):
+        nonlocal refused
+        if not (os.stat(path).st_mode & stat.S_IWUSR):
+            refused += 1
+            raise PermissionError(path)
+        real_unlink(path)
+
+    monkeypatch.setattr(owned.sys, "platform", "win32")
+    monkeypatch.setattr(owned.os, "unlink", unlink)
+    owned.delete(doomed)
+
+    assert refused == 1 and not doomed.exists()
+
+
 def test_the_tree_delete_leaves_a_link_given_as_the_dir(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -255,3 +291,41 @@ def test_the_tree_delete_leaves_an_entry_on_another_device(tmp_path, monkeypatch
     monkeypatch.undo()
 
     assert (doomed / "mounted" / "file.txt").is_file()
+
+
+def _on_another_device(found: os.stat_result) -> os.stat_result:
+    fields = list(found)
+    fields[2] = found.st_dev + 1
+    shown = set(os.stat_result.__match_args__)
+    return os.stat_result(fields, {name: getattr(found, name) for name in dir(found)
+                                   if name.startswith("st_") and name not in shown})
+
+
+def test_tree_problem_names_nested_mount_and_other_device(tmp_path, monkeypatch):
+    place = tmp_path / "place"
+    nested = place / "nested"
+    nested.mkdir(parents=True)
+    device = os.lstat(place).st_dev
+
+    monkeypatch.setattr(owned, "_mount_table", lambda: [str(nested)])
+    assert owned.tree_problem(place, device) == (
+        f"another filesystem is mounted inside it ({nested})")
+    monkeypatch.undo()
+
+    real_entry_stat = owned.entry_stat
+
+    def entry_stat(entry):
+        found = real_entry_stat(entry)
+        return _on_another_device(found) if entry.name == "nested" else found
+
+    monkeypatch.setattr(owned, "entry_stat", entry_stat)
+    assert owned.tree_problem(place, device) == f"{nested} is on another device"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the octal mount table is read on Linux")
+def test_mount_table_octals_are_read_back(monkeypatch, tmp_path):
+    place = tmp_path / "a b"
+    monkeypatch.setattr(owned, "_mount_table", lambda: [owned._unescape_mount(
+        f"{tmp_path}/a\\040b/inside")])
+
+    assert owned.mount_points(place) == [str(place / "inside")]
