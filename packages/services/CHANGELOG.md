@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Turning a timer or a daemon on needs the operator's approval of exactly what it runs
+  and when, unless the operator runs the command at their own terminal
+  (`moxi.terminal.person()`). Daemons need an approval now too. Any other run's
+  `enable` or `add --enable` records a request, prints the block with a two-word code
+  and the ways to approve that work here, and exits 3; once approved, the same command
+  goes through. The person's own turn-on records an approval.
+- New verbs: `moxi services approve ID` and `decline ID`, at the operator's own terminal
+  only, each after a typed answer; `revoke ID` ends an approval or a waiting request.
+  `enable ID --approved comms:<id>` reads a comms message (interface 8) from the
+  connector's identity, or from the operator with comms' person mark, as the approval.
+- An approval ends when the row changes, the operator turns it off, it is turned off
+  outside `moxi services`, or on revoke, decline or remove; another run's `disable` is a
+  pause. `show` and `list --json` give each timer's and daemon's approval state, and
+  `moxi doctor services` warns of rows running without approval and rows changed since
+  approved. Every row on when this lands reads as running without approval.
+- The store moves to schema version 5, which adds requests, approvals and declines; a
+  services before it refuses the store. `moxi install services` migrates it.
 - `moxi doctor services` warns once for each armed timer this account owns that no
   services row or Moxi unit holds. Each row names the timer and gives a
   `moxi services add NAME --unit REF --timer --enable` command that keeps it running
