@@ -60,6 +60,13 @@
   (`moxi.modules.CLAUDE_KEEP`, `scrub_claude`); what it removes is unchanged.
   `SCRUB_NAMES` and `SCRUB_PREFIXES` left `moxi_launcher.compose`'s `__all__`; they live in
   `moxi.modules`.
+- A `--recycle-at-limit relaunch` session still past its mark is reminded each time one
+  of its main session's subagents ends: usage asks the crossing handler again with
+  `is_reminder` true, and the launcher answers `recycle.REMINDER_LINE`, which asks the
+  agent to start no new subagents, let running ones finish, then hand off and relaunch
+  itself, and records a `recycle-reminded` event. No reminder goes out while the launch
+  has an open `relaunch` or `exit` run that isn't stale. Home's last telling still means
+  the first line. An older usage, whose crossings carry no `is_reminder`, works as before.
 - `moxi launcher queue replace JOB --brief-file FILE` (or `--command -- ARGV`) gives a
   waiting, held or continuing job a new brief or argv and new settings in its own row: it
   keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it
