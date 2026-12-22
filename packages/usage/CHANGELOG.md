@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A session whose context marks are estimated is told so at its first tool call, in one
+  line per model: what the marks go by, how the real numbers get in and the window they
+  are capped to. `moxi doctor usage`'s `models.unpriced` also names a model with no
+  cache-read price of its own and says what each model's marks would go by, and
+  interface 18 adds `session_estimates`, the models a session was told of.
 - The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
   fast tier and their 1M-token windows. Before, a session on either had no context
   window and no restart point, so its context warning never came.

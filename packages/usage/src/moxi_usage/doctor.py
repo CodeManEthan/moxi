@@ -13,7 +13,11 @@ at what usage's answers rest on:
   prices update` wrote, else the shipped table) is older than `prices.max_age_days`, or
   when a snapshot is on disk but cannot be read, so the shipped table rules.
 * `models.unpriced`: `warn` naming each model the token index saw in the last 30 days
-  that the table cannot price or gives no window for.
+  that the table gives no price, no cache-read price of its row's own or no window for,
+  each with what its marks would be estimated from where they would be estimates
+  (`moxi_usage.estimates`), what that does to its cost, and once for the row how the real
+  numbers get in (`moxi_usage.estimates.remedy`). A model with an input price of 0 is
+  priced, and left out.
 * `index`: `ok` with the last pass and the index's counts; `warn` when an archive lane was
   offline on the last pass, when rows are held (naming each lane's reasons), or when the
   last pass is older than 7 days. No index yet is `ok`: the first pass builds it.
@@ -162,7 +166,8 @@ def model_rows(found: IndexOpen, *, now: float,
         why = f"usage's config cannot be read, so the model table is unknown: {exc}"
         return [Row(MODULE, "models.snapshot", "warn", why, _CONFIG),
                 Row(MODULE, "models.unpriced", "warn", why, _CONFIG)]
-    return [snapshot_row(table, max_age, now=now), unpriced_row(table, found, now=now)]
+    return [snapshot_row(table, max_age, now=now),
+            unpriced_row(table, found, now=now, env=env)]
 
 
 def snapshot_row(table: Any, max_age_days: int, *, now: float) -> Row:
@@ -190,10 +195,19 @@ def snapshot_row(table: Any, max_age_days: int, *, now: float) -> Row:
                f"{said} (a warning past {max_age_days} days)")
 
 
-def unpriced_row(table: Any, found: IndexOpen, *, now: float) -> Row:
-    """`warn` naming each model seen in the last `SEEN_DAYS` days that has no price or
-    no window."""
+def unpriced_row(table: Any, found: IndexOpen, *, now: float,
+                 env: Mapping[str, str] | None = None) -> Row:
+    """`warn` naming each model seen in the last `SEEN_DAYS` days that has no price, no
+    cache-read price of its row's own (`thresholds.unpriced` of a priced answer) or no
+    window, each looked up with its request's provider at the time it was last seen. A
+    model whose marks would be estimates says what they would go by
+    (`estimates.choice`), and the row says once how the real numbers get in
+    (`estimates.remedy`, whose config row, when it names one, is the row's `fix`). A
+    model with an input price of 0 is left out. `env` places the config file the words
+    may name."""
     from moxi_sessions.api import UNKNOWN
+
+    from .thresholds import unpriced
 
     if found.conn is None:
         if found.problem is not None:
@@ -213,26 +227,65 @@ def unpriced_row(table: Any, found: IndexOpen, *, now: float) -> Row:
     except sqlite3.Error as exc:
         return Row(MODULE, "models.unpriced", "warn",
                    f"the models in use cannot be read from the token index: {exc}", _INDEX)
-    lacking: dict[str, list[str]] = {}
+    lacking: dict[str, tuple[list[str], Any, Any]] = {}
     names = set()
     for name, provider, last in seen:
         names.add(name)
         facts = table.lookup(name, provider=provider, at=last)
-        missing = [what for what, gone in (("no price", not facts.priced),
-                                           ("no window", facts.window is UNKNOWN)) if gone]
+        if facts.input is not UNKNOWN and not facts.input > 0:
+            continue                         # an input price of 0 is a price
+        missing = []
+        if not facts.priced:
+            missing.append(_NO_PRICE)
+        elif unpriced(facts):
+            missing.append(_NO_READ_FILLED if facts.cache_read is not UNKNOWN
+                           else _NO_READ)
+        if facts.window is UNKNOWN:
+            missing.append("no window")
         if missing and name not in lacking:
-            lacking[name] = missing
+            lacking[name] = (missing, facts, (provider, last))
     if not lacking:
         return Row(MODULE, "models.unpriced", "ok",
                    f"every model seen in the last {SEEN_DAYS} days ({len(names)}) has a "
-                   "price and a window")
-    shown = [f"{name} ({', '.join(why)})" for name, why in sorted(lacking.items())]
+                   "price, a cache-read price and a window")
+    from . import estimates
+
+    shown = []
+    for name, (missing, facts, (provider, last)) in sorted(lacking.items()):
+        said = ", ".join(_READ_SHOWN if why in (_NO_READ, _NO_READ_FILLED) else why
+                         for why in missing)
+        if unpriced(facts):
+            kind, row = estimates.choice(name, table=table, provider=provider, at=last)
+            if kind == estimates.BORROWED:
+                said += f"; marks {estimates.words(name, row, basis_only=True)}"
+        shown.append(f"{name} ({said})")
     more = len(shown) - MODELS_SHOWN
     text = ", ".join(shown[:MODELS_SHOWN]) + (f" and {more} more" if more > 0 else "")
+    every = [why for missing, _facts, _seen in lacking.values() for why in missing]
+    costs = [said for why, said in ((_NO_PRICE, _NO_PRICE_COST),
+                                    (_NO_READ_FILLED, _NO_READ_FILLED_COST),
+                                    (_NO_READ, _NO_READ_COST)) if why in every]
+    remedy = estimates.remedy(table, env=env, now=now, count=len(lacking))
+    fix = _CONFIG if estimates.names_config(remedy) else _PRICES_UPDATE
     return Row(MODULE, "models.unpriced", "warn",
                f"{len(lacking)} of the models seen in the last {SEEN_DAYS} days lack a "
-               f"fact: {text}; their tokens are counted as unpriced. A [[model]] row in "
-               "usage's config gives one", _PRICES_UPDATE)
+               f"fact: {text}." + "".join(f" {said}." for said in costs)
+               + f" {remedy[:1].upper()}{remedy[1:]}.", fix)
+
+
+#: What `unpriced_row` finds a model lacks: a price; a cache-read price of its row's own,
+#: with or without one its provider's default gives; and how it shows the latter two.
+_NO_PRICE = "no price"
+_NO_READ = "no cache-read price at all"
+_NO_READ_FILLED = "a cache-read price from its provider's default"
+_READ_SHOWN = "no cache-read price"
+#: What each does to a cost (`moxi_usage.cost`).
+_NO_PRICE_COST = ("Those with no price have an unknown cost: their tokens are counted as "
+                  "unpriced")
+_NO_READ_FILLED_COST = ("Those whose cache-read price is their provider's default have "
+                        "their cache reads priced at it")
+_NO_READ_COST = ("Those with no cache-read price at all are counted as unpriced in any "
+                 "cost that holds their cache reads")
 
 
 # --- the token index --------------------------------------------------------------------

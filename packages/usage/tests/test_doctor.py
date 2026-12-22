@@ -16,6 +16,7 @@ from moxi_dev.testing import toml_string
 
 import moxi.store
 from moxi import modules
+from moxi.paths import Layout
 from moxi_sessions import api as sessions
 from moxi_usage import doctor, index, models, notices, readings, store
 
@@ -336,7 +337,8 @@ def test_with_no_index_no_model_is_named():
 
 def test_models_seen_lately_with_no_price_or_no_window_are_named():
     write_config('[[model]]\nid = "priced-1"\ninput = 1.0\noutput = 2.0\nwindow = 1000\n'
-                 '[[model]]\nid = "nowindow-1"\ninput = 1.0\noutput = 2.0\n')
+                 'cache_read = 0.1\n'
+                 '[[model]]\nid = "nowindow-1"\ninput = 1.0\noutput = 2.0\ncache_read = 0.1\n')
     put_requests(request("r1", "priced-1"), request("r2", "nowindow-1"),
                  request("r3", "mystery-1"), request("r4", "mystery-1"),
                  request("r5", "long-ago-1", ts=NOW - 40 * DAY),
@@ -344,16 +346,131 @@ def test_models_seen_lately_with_no_price_or_no_window_are_named():
     found = row("models.unpriced")
     assert found.state == "warn" and found.fix == "moxi usage prices update"
     assert "2 of the models seen in the last 30 days" in found.detail
-    assert "mystery-1 (no price, no window), nowindow-1 (no window)" in found.detail
+    assert ("mystery-1 (no price, no window; marks estimated from standing ratios), "
+            "nowindow-1 (no window)") in found.detail
     assert "priced-1" not in found.detail and "long-ago-1" not in found.detail
     assert "synthetic" not in found.detail
 
 
 def test_every_model_seen_known_is_ok():
-    write_config('[[model]]\nid = "priced-1"\ninput = 1.0\noutput = 2.0\nwindow = 1000\n')
+    write_config('[[model]]\nid = "priced-1"\ninput = 1.0\noutput = 2.0\nwindow = 1000\n'
+                 'cache_read = 0.1\n')
     put_requests(request("r1", "priced-1"))
     found = row("models.unpriced")
-    assert found.state == "ok" and "(1) has a price and a window" in found.detail
+    assert found.state == "ok" and (
+        "(1) has a price, a cache-read price and a window") in found.detail
+
+
+# --- models.unpriced: estimated marks and what lacking a fact costs ------------------------
+
+#: The date of NOW, UTC, and three days before it.
+TODAY, OLD = "2026-10-30", "2026-10-27"
+FULL = {"input": 1.0, "output": 2.0, "cache_read": 0.1, "window": 1000}
+UPDATE = "For the real numbers run moxi usage prices update."
+
+
+@pytest.fixture()
+def own_table(monkeypatch):
+    """A shipped table of the test's own: acme-coder-1 priced in full, a row lacking its
+    cache-read price, one lacking its window, one with an input price of 0 and no window,
+    one priced only under the acme prefix, and one whose cache-read price is its
+    provider's default."""
+    monkeypatch.setattr(models, "_shipped", doc({
+        "acme-coder-1": FULL,
+        "acme-nocache-1": {"input": 1.0, "output": 2.0, "window": 1000},
+        "acme-nowindow-1": {"input": 1.0, "output": 2.0, "cache_read": 0.1},
+        "acme-free-1": {"input": 0.0, "output": 0.0},
+        "acme/acme-coder-3": FULL,
+        "beta-default-1": {"input": 1.0, "output": 2.0, "window": 1000, "provider": "beta"},
+    }, defaults={"beta": {"cache_read": 0.1}}))
+    monkeypatch.setattr(models, "_cached", None)
+
+
+def provided(rid, model, provider):
+    return sessions.Request(harness="claude", request_id=rid, time=NOW - DAY, model=model,
+                            provider=provider, input_tokens=10, output_tokens=5)
+
+
+def put_snapshot(date):
+    path = models.snapshot_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc({"other-model-1": FULL}, date=date)))
+
+
+def test_each_missing_fact_is_named_with_the_basis_its_marks_would_go_by(own_table):
+    put_requests(request("r1", "acme-coder-1"), request("r2", "acme-coder-2"),
+                 request("r3", "acme-nocache-1"), request("r4", "acme-nowindow-1"),
+                 request("r5", "acme-nobody-9"))
+    found = row("models.unpriced")
+    assert found.state == "warn" and found.fix == "moxi usage prices update"
+    assert found.detail == (
+        "4 of the models seen in the last 30 days lack a fact: "
+        "acme-coder-2 (no price, no window; marks estimated from acme-coder-1), "
+        "acme-nobody-9 (no price, no window; marks estimated from standing ratios), "
+        "acme-nocache-1 (no cache-read price; marks estimated from standing ratios), "
+        "acme-nowindow-1 (no window). "
+        "Those with no price have an unknown cost: their tokens are counted as unpriced. "
+        "Those with no cache-read price at all are counted as unpriced in any cost that "
+        f"holds their cache reads. {UPDATE}")
+
+
+def test_a_model_lacking_only_its_cache_read_price_or_window_is_not_said_unpriced(own_table):
+    put_requests(request("r1", "acme-nowindow-1"), request("r2", "beta-default-1"))
+    found = row("models.unpriced")
+    assert found.state == "warn"
+    assert found.detail == (
+        "2 of the models seen in the last 30 days lack a fact: "
+        "acme-nowindow-1 (no window), "
+        "beta-default-1 (no cache-read price; marks estimated from standing ratios). "
+        "Those whose cache-read price is their provider's default have their cache reads "
+        f"priced at it. {UPDATE}")
+    assert "counted as unpriced" not in found.detail
+
+
+def test_a_model_with_an_input_price_of_0_or_priced_under_its_provider_is_left_out(
+        own_table):
+    put_requests(request("r1", "acme-free-1"), provided("r2", "acme-coder-3", "acme"),
+                 request("r3", "acme-coder-1"))
+    found = row("models.unpriced")
+    assert found.state == "ok"
+    assert found.detail == ("every model seen in the last 30 days (3) has a price, a "
+                            "cache-read price and a window")
+
+
+def test_a_model_priced_only_under_another_provider_is_named(own_table):
+    put_requests(provided("r1", "acme-coder-3", "other"))
+    found = row("models.unpriced")
+    assert found.state == "warn" and "acme-coder-3 (no price, no window; marks estimated " \
+        "from acme-coder-1)" in found.detail
+
+
+@pytest.mark.parametrize("date,fresh", [(TODAY, True), (OLD, False)])
+def test_how_the_real_numbers_get_in_is_said_once_for_several_models(own_table, date,
+                                                                      fresh):
+    put_snapshot(date)
+    put_requests(request("r1", "acme-coder-2"), request("r2", "acme-nobody-9"))
+    found = row("models.unpriced")
+    config = Layout("usage").config_file()
+    if fresh:
+        said = (f"The price table of {date} lacks them too: add a [[model]] row for each to "
+                f"{config} with id, input, output, cache_read and window.")
+        assert found.fix == "moxi config usage"
+    else:
+        said = UPDATE
+        assert found.fix == "moxi usage prices update"
+    assert found.detail.endswith(said) and found.detail.count(said) == 1
+    assert found.detail.count("[[model]]") == (1 if fresh else 0)
+
+
+def test_one_model_with_a_fresh_snapshot_is_told_the_row_for_it(own_table):
+    put_snapshot(TODAY)
+    put_requests(request("r1", "acme-coder-2"))
+    found = row("models.unpriced")
+    config = Layout("usage").config_file()
+    assert found.detail.endswith(
+        f"The price table of {TODAY} lacks it too: add a [[model]] row to {config} with "
+        "id, input, output, cache_read and window.")
+    assert found.fix == "moxi config usage"
 
 
 # --- index -------------------------------------------------------------------------------
