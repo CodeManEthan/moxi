@@ -18,9 +18,9 @@ folder of a job outside a round, and counts each project's launching and running
 `queue_store.shared_order` merges the walk's order by it.
 
 `Share` keeps, for one pick, the jobs running on each lane by project and what the walk
-has found. `walk` gives the pick's jobs in the merged order, then, once, each job the
-walk passed over only for `share`, walked again with the contenders that were walked and
-could not start left out. `passes` answers the pass-over: a job of project P that would
+has found. `walk` gives the pick's jobs in the merged order, then the jobs the walk passed
+over only for `share` again, with the contenders that were walked and could not start left
+out, until a pass starts no job and finds no more that can't start. `passes` answers the pass-over: a job of project P that would
 take lane E passes it over (`share E`, `share commands` for the command lane) while some
 other project Q has a contender for E and fewer jobs running on E than P has. A
 contender for E is a job of the walk, continuing or waiting and not a fork base, not
@@ -178,7 +178,7 @@ class Share:
         self.out: set[tuple[int, Lane]] = set()
         self.started: set[int] = set()
         self.deferred: list[queue_store.Job] = []
-        self.second = False
+        self.last = False
         self._trying: tuple[int, Lane] | None = None
 
     def project(self, job: queue_store.Job) -> str | None:
@@ -186,17 +186,22 @@ class Share:
         return self.projects.of.get(job.seq)
 
     def walk(self, order: Sequence[queue_store.Job]) -> Iterator[queue_store.Job]:
-        """`order` merged project by project (`queue_store.shared_order`), then each job
-        passed over only for `share` once more."""
+        """`order` merged project by project (`queue_store.shared_order`), then the jobs
+        passed over only for `share` again, for as long as a pass changes who contends: a
+        job started, or found unable to start. The last pass changes nothing more, and a
+        job's wait is written in it."""
         self.order = queue_store.shared_order(order, self.levels, self.projects)
         for job in self.order:
             yield job
             self._settle()
-        self.second = True
-        again, self.deferred = self.deferred, []
-        for job in again:
-            yield job
-            self._settle()
+        changed = self._found() != (0, 0)
+        while self.deferred:
+            again, self.deferred = self.deferred, []
+            before, self.last = self._found(), not changed
+            for job in again:
+                yield job
+                self._settle()
+            changed = self._found() != before
 
     def passes(self, job: queue_store.Job, lane: Any) -> str | None:
         """`share <entry>` (`share commands` for the command lane, `lane` None) while
@@ -224,8 +229,8 @@ class Share:
                to_start: bool = False) -> bool:
         """Keep what the walk found for `job`: each entry its `reasons` say it can't
         start on, and the lane it goes on to start on when `to_start` (`lane` None for
-        the command lane). True when the job waits only for `share` this first time:
-        it is walked again after the others, and its wait is written then."""
+        the command lane). True when the job waits only for `share` before the last pass:
+        it is walked again after the others, and its wait is written in that pass."""
         for entry in refused_on(reasons):
             self.out.add((job.seq, entry))
         if job.is_command and any(r.partition(" ")[0] != SHARE for r in reasons):
@@ -233,7 +238,7 @@ class Share:
         if to_start:
             self._trying = (job.seq, lane.name if lane is not None else None)
             return False
-        if not self.second and any(r.partition(" ")[0] == SHARE for r in reasons):
+        if not self.last and any(r.partition(" ")[0] == SHARE for r in reasons):
             self.deferred.append(job)
             return True
         return False
@@ -248,6 +253,10 @@ class Share:
             self._count(lane.name if lane is not None else None, job)
 
     # -- inside --------------------------------------------------------------------------
+
+    def _found(self) -> tuple[int, int]:
+        """How much the walk has found that changes who contends; it only grows."""
+        return len(self.started), len(self.out)
 
     def _count(self, name: Lane, job: queue_store.Job) -> None:
         counts = self.on_lane.setdefault(name, {})

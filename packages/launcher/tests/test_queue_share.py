@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import sys
 import uuid
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -413,6 +414,46 @@ def test_the_pass_over_names_the_lane_and_leaves_out_who_cant_contend(work):
                           is_held=lambda job: True)
     list(sharing.walk([alpha, beta]))
     assert sharing.passes(alpha, entry("a1")) is None
+
+
+def test_a_job_passed_over_for_one_that_was_itself_passed_over_takes_the_place_left(work):
+    running = [row(n, cwd=str(work / project / f"run-{n}"), state="running", entry=lane)
+               for n, (project, lane) in enumerate(
+                   [("alpha", "a1")] * 2 + [("beta", "a1")] + [("beta", "b1")] * 3
+                   + [("gamma", "b1")] * 5, start=1)]
+    alpha, beta, gamma = (row(n, cwd=str(work / project / "next"))
+                          for n, project in ((21, "alpha"), (22, "beta"), (23, "gamma")))
+    sharing = share.Share([*running, alpha, beta, gamma], levels={},
+                          is_held=lambda job: False)
+    lane, said, waits = entry("a1"), [], []
+    for job in sharing.walk([alpha, beta, gamma]):
+        why = sharing.passes(job, lane)
+        said.append((job.job_id, why))
+        if sharing.walked(job, [why] if why else [], lane=lane, to_start=not why):
+            continue
+        if why:
+            waits.append(job.job_id)
+        elif job is not gamma:  # the memory gate holds gamma's job
+            sharing.note_started(replace(job, state="running"), lane)
+    # Beta's job waits for gamma's, which can't start; alpha's waits for beta's.
+    assert said[:3] == [("j21", "share a1"), ("j22", "share a1"), ("j23", None)]
+    assert sharing.started == {alpha.seq, beta.seq}
+    assert waits == []
+
+
+def test_a_wait_for_the_share_is_written_once_in_the_last_pass(work):
+    alpha_running = row(1, cwd=str(work / "alpha" / "r"), state="running", entry="a1")
+    alpha = row(2, cwd=str(work / "alpha" / "a"))
+    beta = row(3, cwd=str(work / "beta" / "b"))
+    sharing = share.Share([alpha_running, alpha, beta], levels={},
+                          is_held=lambda job: False)
+    written = []
+    for job in sharing.walk([alpha, beta]):
+        # Beta's job waits for a time of its own, which says nothing of the entry.
+        why = sharing.passes(job, entry("a1")) or "after j9"
+        if not sharing.walked(job, [why, "full b1"], lane=entry("a1")):
+            written.append(job.job_id)
+    assert written == ["j3", "j2"]
 
 
 def test_the_reasons_a_job_cant_start_on_an_entry_name_it():

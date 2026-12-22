@@ -3262,9 +3262,9 @@ that the lane can take: continuing or waiting, not held, whose work the entry ac
 whose harnesses include the entry's (any command job, on the command lane), and that the
 walk has not already found unable to start there (its row refused, no model for its tier,
 no room, a backoff, the memory gate). A job at a level that runs alone is never passed
-over. After the walk, each job passed over only for that is walked once more, without the
-jobs that were walked and could not start, so a place is not left empty because the
-project ahead could not use it. A job that waits on `share` past
+over. After the walk, the jobs passed over only for that are walked again, without the jobs
+that were walked and could not start, until a pass changes nothing more, so a place is not
+left empty because the project ahead could not use it. A job that waits on `share` past
 `queue.stall_notice_minutes` is told as a stall, as any long wait is: the lane is too
 small for the projects that use it. Nothing is ended to make a place, and nothing is
 configured.

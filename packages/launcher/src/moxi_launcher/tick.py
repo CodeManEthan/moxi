@@ -51,8 +51,9 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    runs `alone` first, then, by turns, the next job of the project with the fewest jobs
    running. A job that would take an entry or the command lane passes it over
    (`share <entry>`, `share commands`) while another project with fewer jobs running
-   there has a job waiting that it can take; after the walk, each job passed over only
-   for that is walked once more, without the jobs that were walked and could not start.
+   there has a job waiting that it can take; after the walk, the jobs passed over only
+   for that are walked again, without the jobs that were walked and could not start, until
+   a pass changes nothing more.
    Those places are the positions `queue list` prints. A command job needs no rotation
    entry and runs on its own lane, up to `queue.commands_max`; past it, or while a job
    out of the count wants in, the job waits `commands-full` (`counting`). A watcher
