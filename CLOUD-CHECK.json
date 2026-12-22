@@ -1,0 +1,26 @@
+{
+  "tip": "6deb36323a4394d79917feaaa98fd87beb2eb6cb",
+  "base": "07ec5070e18893bf9844e858806aecca01e81ef0",
+  "command": "uv run --locked moxi-dev check --base 07ec5070e18893bf9844e858806aecca01e81ef0",
+  "exit": 1,
+  "packages": {
+    "moxi-dev": "passed",
+    "launcher": "passed",
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "tests/test_listeners.py::test_a_clear_inside_the_overlap_is_learned_in_arrival_order"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "moxi-dev": 16,
+    "launcher": 1,
+    "rounds": 5
+  },
+  "duration_s": 2848.4,
+  "failure_text": {
+    "tests/test_listeners.py::test_a_clear_inside_the_overlap_is_learned_in_arrival_order": "        listen_ready.observe(ready(\"claude\", COMPACTED_ID, \"r1\", source=\"compact\"))\n>       assert len(listen_ready._queue) == 3\nE       assert 0 == 3\nE        +  where 0 = len([])\nE        +    where [] = listen_ready._queue\n\ntests/test_listeners.py:543: AssertionError"
+  },
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy; older than 2.54). Check exited 1 only for launcher's one failure, which passed its rerun alone (flaky); all static steps passed, browser tests ran."
+}
