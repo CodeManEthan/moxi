@@ -69,7 +69,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from . import ci_times, flows, folders, leads, questions, throughput, write
+from . import (ci_times, finishing, flows, folders, leads, questions, queue_log,
+               throughput, write)
 from .errors import BadArgument, RoundsError, Unreadable
 
 #: How long nothing is recorded for a build before it is quiet.
@@ -97,7 +98,7 @@ PUBLISHABLE = "publishable"
 LENGTH = re.compile(r"([1-9][0-9]*)([mhd])", re.IGNORECASE)
 _UNITS = {"m": "minutes", "h": "hours", "d": "days"}
 
-_LANDINGS = ("finish.done", "queue.landed")
+_LANDINGS = (finishing.DONE, queue_log.LANDED)
 _ROUND_ENDS = ("round.closed", "round.dropped")
 
 
@@ -327,7 +328,14 @@ def builds_of(name: str, events: Sequence[Mapping], *,
               project_lead: str | None = None) -> tuple[list[Build], list[Span]]:
     """Every build and every span of the round `name` whose log holds `events`, each
     oldest first, in one pass over them. `project_lead` is the lead of the round's own
-    project."""
+    project.
+
+    `builds._builds` makes builds of the same events too, for a build's state in git, and
+    ends one at fewer of them: at its `finish.done`, its `build.dropped` or its round's
+    `round.dropped`. Here `queue.landed`, `round.closed` and a new commission of the stage
+    end a build as well, and nothing begins once the round has ended. The lead and the
+    flow are read as `state` reads `lead.changed` and `flow.changed`. A change to what
+    ends a build, or to how those two are read, is made in both places."""
     lead: str | None = None
     flow: str | None = None
     steps: object = None

@@ -4,9 +4,12 @@ prints under each queue, `--since` and `--json`."""
 
 from __future__ import annotations
 
+import gc
+import io
 import json
 import subprocess
-import time
+import sys
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -790,11 +793,13 @@ def test_the_queues_own_lines_stand_unchanged_above_the_figures(world, capsys):
     assert len(out) == len(before) + 4
 
 
-# -- the time it takes -------------------------------------------------------------------
+# -- the work it takes -------------------------------------------------------------------
 
-def many_rounds(where: Path, rounds: int = 400) -> None:
-    """`rounds` rounds of about 130 events each, written straight to their files."""
+def many_rounds(where: Path, rounds: int) -> list[Path]:
+    """The logs of `rounds` rounds of about 130 events each, written straight to their
+    files."""
     text = "x" * 300
+    paths = []
     for index in range(rounds):
         events = opened(lead="a-lead", hours=200)
         for number in range(1, 9):
@@ -808,18 +813,80 @@ def many_rounds(where: Path, rounds: int = 400) -> None:
             if number < 7:
                 events.landed(stage, 70 - number)
                 events.landed(stage, 70 - number, "queue.landed")
-        write_round(where, f"proj-a/round-{index:03d}", events)
+        paths.append(write_round(where, f"proj-a/round-{index:03d}", events))
+    return paths
 
 
-def test_the_figures_over_four_hundred_rounds_take_under_two_seconds(world):
-    many_rounds(world)
+def figures(settings) -> build_count.Count:
+    return build_count.count(build_count.read(settings), REPO, members=(),
+                             since=SIX_HOURS_BACK, now=NOW)
+
+
+def calls_of(work) -> int:
+    """How many calls, of Python and of C functions, `work()` makes in this thread: the
+    same number however fast or busy the machine is."""
+    calls = 0
+
+    def counting(_frame, event, _arg):
+        nonlocal calls
+        if event in ("call", "c_call"):
+            calls += 1
+
+    before = sys.getprofile()
+    # A collection may run other code's callbacks inside the count.
+    gc.disable()
+    sys.setprofile(counting)
+    try:
+        work()
+    finally:
+        sys.setprofile(before)
+        gc.enable()
+    return calls
+
+
+def test_the_figures_open_each_log_once_and_work_the_projects_out_once(world, monkeypatch):
+    paths = many_rounds(world, 20)
     settings = own.load()
-    times_s = []
-    for _try in range(3):
-        start = time.perf_counter()
-        logs = build_count.read(settings)
-        found = build_count.count(logs, REPO, members=(), since=SIX_HOURS_BACK, now=NOW)
-        times_s.append(time.perf_counter() - start)
-    assert found.not_completed == 800 and len(logs.builds) == 3200 and not logs.unread
-    print(f"figures over 400 rounds: {', '.join(f'{one:.2f}s' for one in times_s)}")
-    assert min(times_s) < 2.0
+    opens: Counter[str] = Counter()
+    asked: list[str] = []
+    real_open = io.open
+
+    def counted_open(file, *args, **kwargs):
+        opens[str(file)] += 1
+        return real_open(file, *args, **kwargs)
+
+    def counted_ask(name):
+        real = getattr(folders, name)
+
+        def ask(*args, **kwargs):
+            asked.append(name)
+            return real(*args, **kwargs)
+        return ask
+
+    for name in ("home", "homes"):
+        monkeypatch.setattr(folders, name, counted_ask(name))
+    with monkeypatch.context() as patched:
+        patched.setattr(io, "open", counted_open)
+        patched.setattr("builtins.open", counted_open)
+        found = figures(settings)
+    assert found.not_completed == 40 and not found.unread
+    assert {str(path): opens[str(path)] for path in paths} == {str(path): 1 for path in paths}
+    assert asked == ["homes"]
+
+
+def test_the_figures_work_grows_no_faster_than_the_rounds_and_stays_near_a_plain_read(world):
+    """The figures are to take under 2 seconds over 400 rounds of this size. That was
+    measured on a Linux workstation under load (a load average of 25), where they took
+    0.5 s. Seconds say as much about the machine as about the code, so this counts calls:
+    four times the rounds make at most four times the calls, and the figures make fewer
+    than twice the calls that only reading the same logs makes."""
+    settings = own.load()
+    many_rounds(world, 20)
+    figures(settings)  # what the first read alone does, an import say, is not counted
+    few = calls_of(lambda: figures(settings))
+    paths = many_rounds(world, 80)
+    many = calls_of(lambda: figures(settings))
+    plain = calls_of(lambda: [log.read_round(path) for path in paths])
+    print(f"calls: {few} over 20 rounds, {many} over 80, {plain} to read those 80")
+    assert many <= 4 * few
+    assert many < 2 * plain
