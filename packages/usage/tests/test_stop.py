@@ -1925,6 +1925,31 @@ def test_a_stop_mark_on_a_price_row_that_gives_no_mark_makes_the_judge_raise(whe
                         turns_call=True))
 
 
+def test_a_later_request_whose_mark_works_out_ends_the_fault(where):
+    """The newest request decides: one that couldn't be judged raises, and a priced one
+    under its mark after it lets the next call run."""
+    from moxi_usage.ceiling import Unchecked
+
+    model = "claude-small-window"
+    transcript = unpriced_record(reads=False, row=f'''[[model]]
+id = "{model}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 100000
+''')
+    asked = call(where, env=marked_env(where), record_path=str(transcript.path),
+                 turns_call=True)
+    with pytest.raises(Unchecked):
+        stop.judge(asked)
+    for _ in range(4):
+        transcript.user("go")
+        transcript.assistant("ok", usage=sessions.testing.usage(
+            input_tokens=20_000, cache_read=20_000, cache_write=0), model=model)
+    transcript.flush()
+    assert stop.judge(asked) is None
+
+
 def test_a_stop_mark_on_a_price_row_that_does_not_read_makes_the_judge_raise(where):
     from moxi.config import ConfigError
     from moxi.paths import Layout
