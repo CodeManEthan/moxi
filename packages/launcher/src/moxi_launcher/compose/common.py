@@ -875,7 +875,8 @@ def option_stamps(values: Mapping[str, object], *,
     hand-off file) stamps its mark, the queue way out and that file under usage's
     variables; otherwise a stop (`stop_holds`) stamps its mark and the launch's handoff
     folder. The lead_fleet row, on, stamps 1 under fleet's variable, which makes the
-    session the fleet lead."""
+    session the fleet lead. The usage_cli row's level, `off` included, is stamped under
+    usage's `CLI_ENV` on every launch where the installed usage offers it."""
     env: dict[str, str] = {}
     from .. import parent_refuse
 
@@ -903,6 +904,8 @@ def option_stamps(values: Mapping[str, object], *,
                                  create=False, create_own=False)))
     if values.get("lead_fleet") is True:
         _stamp(env, "fleet", 1, "LEAD_ENV", "1")
+    _stamp(env, "usage", catalog.CLI_USAGE_INTERFACE, "CLI_ENV",
+           str(values.get(catalog.USAGE_CLI) or "off"))
     return env
 
 

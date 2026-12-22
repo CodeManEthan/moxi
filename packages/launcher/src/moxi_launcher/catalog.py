@@ -2682,6 +2682,10 @@ class StopMark(Refused):
 STOP_AT = "stop_at"
 #: usage's interface that has the stop: its stamps' names and `cost_multiple`.
 STOP_USAGE_INTERFACE = 3
+#: The row naming which usage commands a launched agent may run: off, own or all.
+USAGE_CLI = "usage_cli"
+#: usage's interface that has `CLI_ENV`, the name a launch stamps `usage_cli` under.
+CLI_USAGE_INTERFACE = 16
 #: The hint of a `stop_at` on a launch that warns at no mark.
 STOP_WARN_HINT = "set warn_at first (1x, 1.5x or 2x), then a stop_at past it"
 #: The hint of a `stop_at` that is not a multiple `<k>x`.

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A new launch row, `usage_cli` (`off`, the default, `own` or `all`), says which usage
+  commands a launched agent may run. Every launch stamps its level under usage's
+  `MOXI_USAGE_CLI` once the installed usage offers interface 16, and a launch made inside
+  a session takes none of its parent's. Interface 9 adds `own_sessions`, the session ids
+  of the caller's launch and of every run of its queued job, read from the launch log.
 - On Codex, the expiry and keep-warm asks, the watch's unread keep-warm cache check,
   `moxi launcher show` and Home's Sessions row read a session's cache with a read-only drift
   store, so `gpt-5.6-sol` and other models on a measured row read warm or cold instead of

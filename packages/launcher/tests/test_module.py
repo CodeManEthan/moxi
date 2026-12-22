@@ -29,9 +29,9 @@ def test_the_launcher_loads_present(found):
 
 
 def test_the_launcher_offers_its_stage_jobs_on_interface_7(found):
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8}
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9}
     assert modules.load("launcher", interface=7).api is api
-    assert not modules.load("launcher", interface=9).ok
+    assert not modules.load("launcher", interface=10).ok
     assert callable(api.stage_jobs)
     assert "stage_jobs" in api.__all__
     assert callable(api.usage_state_home)
@@ -93,7 +93,7 @@ def test_session_env_names_the_exact_stamps_not_the_prefix(found):
                                      "MOXI_LAUNCHER_QUEUE_JOB",
                                      "MOXI_LAUNCHER_KEEP_WARM",
                                      "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY",
-                                     "MOXI_USAGE_ACCOUNT",
+                                     "MOXI_USAGE_ACCOUNT", "MOXI_USAGE_CLI",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
                                      "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFF",
                                      "MOXI_USAGE_STOP_HANDOFFS", "MOXI_USAGE_STOP_ROOT",
