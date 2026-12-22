@@ -40,6 +40,9 @@ export interface LimitRow {
   /** `resets Wed 23:58`; on a `reset` row `reset 21:34`, or `reset` when the reading
    * gave no time. */
   resets: string | null;
+  /** `reset early Fri 22:01 from 88%, ahead of Tue 00:52`: the window's period began
+   * with a reset ahead of schedule. */
+  early: string | null;
   /** `read 18:40`, the row's last words, when it was read at another minute than the
    * one its group's heading says. */
   read: string | null;
@@ -178,10 +181,22 @@ function drawn(source: Window, place: number, now: number, today: string | null,
     resets: fresh ? (resets === null ? null : `resets ${whenWord(resets, today, clock)}`)
       : notReported ? (observed === null ? "not reported" : `not reported since ${whenWord(observed, today, clock)}`)
       : resets === null ? "reset" : `reset ${whenWord(resets, today, clock)}`,
+    early: earlyWords(source, today, clock),
     read: null,
     route: fresh && minutes !== null ? limitRoute(source.harness, source.limit_id, minutes) : null,
   };
   return { row, harness: source.harness, observed, full, resets, notReported, place };
+}
+
+/** A row's reset ahead of schedule in words, or null. */
+export function earlyWords(source: Window, today: string | null, clock: Clock): string | null {
+  const early = source.unscheduled_reset;
+  if (!early) return null;
+  const seen = seconds(early.observed_at);
+  const scheduled = seconds(early.scheduled_reset_at);
+  if (seen === null || scheduled === null) return null;
+  return `reset early ${whenWord(seen, today, clock)} from ${percentWords(early.before_percent)}, `
+    + `ahead of ${whenWord(scheduled, today, clock)}`;
 }
 
 const soonest = (rows: Drawn[]): number =>

@@ -46,6 +46,14 @@ Then one row per window, a window being `(harness, limit_id, window_minutes)`:
   period's first reading, and for a window at 0% whose period holds one reading. An
   unused Codex window reports a reset that moves with the clock, and both cases catch it.
 
+* **An unscheduled reset.** A row carries `unscheduled_reset`, the newest reset its
+  account window had ahead of schedule in the row's period (`readings` records them),
+  or None. It is of the row's period when it was observed no later than the row's
+  reading and, for a window of known length with a reset time, no earlier than one
+  window and `EARLY_RESET_SLACK_S` before that reset time (a window that reset early
+  resets again a window after it, or keeps its reset time), else no earlier than one
+  window before the row's reading.
+
 Readings older than `limits.history_days` are pruned here when the last prune is over an
 hour old. `room()` answers whether a harness has room under a limit rule, from these
 same rows, so its pull and its prune are this one's. A mark is over by one test, which
@@ -116,6 +124,10 @@ DAY_S = 86_400.0
 #: An older reading never wins on percent, since a counter can be cleared mid-window
 #: without its reset time moving.
 TIE_WINDOW_S = 15 * 60.0
+#: Seconds before a window's start, as its reset time gives it, at which a reset ahead of
+#: schedule still counts as the start of the row's period: a window that reset early
+#: names its next reset a window after the reset, give or take a little.
+EARLY_RESET_SLACK_S = 3600.0
 #: Where a key splits into words: an underscore, a hyphen, or a lower-case letter
 #: followed by a capital.
 _WORDS = re.compile(r"[_-]|(?<=[a-z])(?=[A-Z])")
@@ -149,7 +161,8 @@ class Row:
     are None when there is nothing to say; `note` says why no newer reading came when one
     was wanted.
     `extra` holds what else the reading said (a spend limit's dollars, say);
-    `dollars(extra)` picks the dollar figures out of it.
+    `dollars(extra)` picks the dollar figures out of it. `unscheduled_reset` is the
+    reset of the row's period that came ahead of schedule, or None (module doc).
     """
 
     harness: str
@@ -178,6 +191,7 @@ class Row:
     source_root: str | None = None
     plan_epoch_id: int | None = None
     signin_state: str | None = None
+    unscheduled_reset: store.UnscheduledReset | None = None
 
     @property
     def window(self) -> tuple[str, str, Any]:
@@ -209,6 +223,7 @@ class Row:
             "source_root": self.source_root,
             "plan_epoch_id": self.plan_epoch_id,
             "signin_state": self.signin_state,
+            "unscheduled_reset": _reset_dict(self.unscheduled_reset),
         }
         unknown = [name for name, value in out.items() if value is UNKNOWN]
         for name in unknown:
@@ -216,6 +231,26 @@ class Row:
         if unknown:
             out["unknown"] = unknown
         return out
+
+
+def _reset_dict(reset: store.UnscheduledReset | None) -> dict[str, Any] | None:
+    if reset is None:
+        return None
+    return {"observed_at": iso(reset.observed_at), "used_percent": reset.used_percent,
+            "before_observed_at": iso(reset.before_observed_at),
+            "before_percent": reset.before_percent,
+            "scheduled_reset_at": iso(reset.scheduled_reset_at)}
+
+
+def unscheduled_reset_words(row: Row, *, now: float) -> str | None:
+    """A row's unscheduled reset in words, or None: `Weekly reset early at Fri 22:01,
+    88% used before, ahead of Tue 00:52`."""
+    reset = row.unscheduled_reset
+    if reset is None:
+        return None
+    return (f"{row.label} reset early at {format_reset(reset.observed_at, now)}, "
+            f"{reset.before_percent:.0f}% used before, ahead of "
+            f"{format_reset(reset.scheduled_reset_at, now)}")
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -411,6 +446,8 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
                 conn, targets, now=now, days=days, settings=settings, env=env,
                 notes=notes)
         found = _stored(conn, targets, store.cutoff(now, days))
+        resets = store.unscheduled_resets(conn, since=store.cutoff(now, days),
+                                          usage_account_ids=[a.id for a in targets])
     finally:
         conn.close()
     turns = _turns_available()
@@ -463,8 +500,30 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
         rows = [replace(row, signin_state=signin_by_account.get(row.usage_account_id))
                 if row.usage_account_id in signin_by_account else row
                 for row in rows]
+    if resets:
+        rows = [_with_unscheduled_reset(row, resets) for row in rows]
     return Limits(now=now, rows=tuple(rows), pull=pulled, notes=tuple(notes),
                   projection_minutes=projection_minutes)
+
+
+def _with_unscheduled_reset(row: Row, resets: list[store.UnscheduledReset]) -> Row:
+    """``row`` with the newest of ``resets`` that is of its period (module doc)."""
+    if row.observed_at is UNKNOWN:
+        return row
+    minutes = None if row.window_minutes is UNKNOWN else row.window_minutes
+    if minutes is not None and row.resets_at is not UNKNOWN:
+        since = row.resets_at - minutes * 60 - EARLY_RESET_SLACK_S
+    elif minutes is not None:
+        since = row.observed_at - minutes * 60
+    else:
+        since = float("-inf")
+    found = [reset for reset in resets
+             if reset.account_window == (row.usage_account_id, row.harness, row.limit_id,
+                                         minutes)
+             and since <= reset.observed_at <= row.observed_at]
+    if not found:
+        return row
+    return replace(row, unscheduled_reset=max(found, key=lambda reset: reset.observed_at))
 
 
 def window(harness: str, limit_id: str, minutes: int, *, now: float | None = None,

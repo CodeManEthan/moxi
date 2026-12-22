@@ -310,6 +310,19 @@ for the newest period whose reset passed since the previous check, provided the 
 was used and its readings establish when it opened. That leaves out unused windows and
 Codex's moving zero-percent reset.
 
+An `unscheduled-reset` row tells a window that reset ahead of schedule: two consecutive
+readings of one account's window, both filed under it, the earlier at 5% used or more and
+the later at 1% or less, seen before the earlier one's reset time. The readings store
+records each such reset when the later reading is stored (readings already stored are
+never checked), and `moxi usage limits`, its `--json` and the page show the reset of a
+window's current period: when it was seen, the percent before and the reset it came ahead
+of. The row takes no `percent` and an optional `usage_account` (without it, every account
+of the harness); its `text` may use `{account}`, `{window}`, `{percent}` (used before the
+reset), `{seen}` and `{reset}`. It fires once for each reset seen after the row's first
+check. Before telling, the timer reads at once the sign-in of an account with a reset seen
+since its last read, so a reading filed under the wrong account, which can look like a
+reset, is taken off it with its reset and nobody is told. With no such row nobody is told.
+
 `to` names comms recipients. `tell_live_agents` adds every live agent holding a session,
 `tell_directors` adds comms' policy directors, and `tell_queue_owner` adds comms' queue
 owner (`[policy] queue_owner`, the one name set to handle the queue); at least one of the

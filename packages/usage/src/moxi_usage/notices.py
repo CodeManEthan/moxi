@@ -1,9 +1,13 @@
 """The five-minute limit-notice pass and `STATE/usage/notices.json`.
 
 Each pass reads the limits store without a pull. A mark uses room's window-key parser
-and mark-over test. A reset uses limits' period and opened rules. The firing is written
-under a lock before delivery, so a process that stops after the write never sends that
-firing again.
+and mark-over test. A reset uses limits' period and opened rules. An `unscheduled-reset`
+row fires once for each reset ahead of schedule that the readings store recorded for its
+window and account (every account of the harness without one), observed after the row's
+first check; before any row is decided, an account with such a reset observed since its
+last sign-in read is read again at once, so a reading filed under the wrong account
+(`readings.unattribute_span`) tells nobody. The firing is written under a lock before
+delivery, so a process that stops after the write never sends that firing again.
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ from moxi import files, times
 from moxi.paths import Layout
 
 from . import limits, settings
-from .settings import Notice
+from .settings import UNSCHEDULED_RESET, Notice
 
 MODULE = "usage"
 FILE = "notices.json"
@@ -91,6 +95,7 @@ def run(*, dry_run: bool = False, now: float | None = None,
         from . import signin
 
         signin.refresh_all(now=now, force=False, env=env)
+        _read_signins_after_resets(now=now, env=env)
     rows = settings.notices(current)
     default_age = int(current["limits.max_age_s"])
     found_comms = _comms()
@@ -105,36 +110,76 @@ def run(*, dry_run: bool = False, now: float | None = None,
     if not dry_run:
         _persist_pruning(now=now, env=env)
     for row in rows:
-        candidate = _candidate(row, now=now, env=env,
-                               max_age_s=(default_age if row.max_age_s is None
-                                          else row.max_age_s))
         comms = _comms_for(row, found_comms)
-        firing = _record(row, candidate, now=now, env=env, dry_run=dry_run,
-                         comms_absent=comms is None)
+        if row.kind == UNSCHEDULED_RESET:
+            firings = _record_resets(row, _early_resets(row, now=now, env=env), now=now,
+                                     env=env, dry_run=dry_run, comms_absent=comms is None)
+        else:
+            candidate = _candidate(row, now=now, env=env,
+                                   max_age_s=(default_age if row.max_age_s is None
+                                              else row.max_age_s))
+            firing = _record(row, candidate, now=now, env=env, dry_run=dry_run,
+                             comms_absent=comms is None)
+            firings = [] if firing is None else [firing]
         if comms is not None and not dry_run and row.copy_to:
             _send_owed_copies(comms, row, env=env, told_by_key=told_by_key)
-        if firing is None:
-            continue
-        if comms is None:
-            if dry_run:
-                say(f"would record {row.harness} {row.window} {row.kind}, but comms is "
-                    f"not available: {firing['text']}")
-            continue
-        told = _tell(comms, row, firing, dry_run=dry_run)
-        if dry_run:
-            for line in told.lines():
-                say(line)
-            if row.copy_to and _copy_ready(told, dry_run=True):
-                copy = _tell_copy(comms, row, firing, told, dry_run=True)
-                for line in copy.lines():
-                    say(line)
-            continue
-        _sync_told((told,), env=env)
-        told_by_key[tuple(told.key)] = told
-        if row.copy_to and _first_tries_finished(told):
-            copy = _tell_copy(comms, row, firing, told, dry_run=False)
-            _sync_told((copy,), env=env)
+        for firing in firings:
+            _deliver(comms, row, firing, env=env, dry_run=dry_run, say=say,
+                     told_by_key=told_by_key)
     return 0
+
+
+def _deliver(comms, row: Notice, firing: dict[str, Any], *, env: Mapping[str, str] | None,
+             dry_run: bool, say, told_by_key: dict[tuple[str, ...], Any]) -> None:
+    """Tell one recorded firing, and its copy once the first tries are done."""
+    if comms is None:
+        if dry_run:
+            say(f"would record {row.harness} {row.window} {row.kind}, but comms is "
+                f"not available: {firing['text']}")
+        return
+    told = _tell(comms, row, firing, dry_run=dry_run)
+    if dry_run:
+        for line in told.lines():
+            say(line)
+        if row.copy_to and _copy_ready(told, dry_run=True):
+            copy = _tell_copy(comms, row, firing, told, dry_run=True)
+            for line in copy.lines():
+                say(line)
+        return
+    _sync_told((told,), env=env)
+    told_by_key[tuple(told.key)] = told
+    if row.copy_to and _first_tries_finished(told):
+        copy = _tell_copy(comms, row, firing, told, dry_run=False)
+        _sync_told((copy,), env=env)
+
+
+def _read_signins_after_resets(*, now: float, env: Mapping[str, str] | None) -> None:
+    """Read at once the sign-in of each account that reads one and has an unscheduled
+    reset observed since its last read. One account's failed read stops nothing."""
+    from moxi import harnesses as core_harnesses
+
+    from . import accounts, readings, signin
+
+    since = readings.cutoff(now, readings.history_days(env))
+    newest: dict[str, float] = {}
+    for reset in readings.stored_unscheduled_resets(since=since, env=env):
+        newest[reset.usage_account_id] = max(newest.get(reset.usage_account_id, since),
+                                             reset.observed_at)
+    for account_id, seen in sorted(newest.items()):
+        try:
+            account = accounts.by_id(account_id, env=env)
+        except ValueError:
+            continue
+        facts = core_harnesses.built_in().get(account.harness)
+        if facts is None or facts.signin_status is None:
+            continue
+        last = signin.latest(account_id, env=env)
+        if last is not None and last.observed_at >= seen:
+            continue
+        try:
+            signin.refresh(account, now=now, force=True, env=env)
+        except Exception:  # noqa: BLE001 -- a failed read leaves the notices to run
+            continue
 
 
 def _comms():
@@ -195,7 +240,8 @@ def _send_owed_copies(comms, row: Notice, *, env: Mapping[str, str] | None,
     record = read_record(env)
     for firing in record["firings"]:
         if (firing.get("harness"), firing.get("window"), firing.get("kind"),
-                firing.get("percent")) != (row.harness, row.window, row.kind, row.percent):
+                firing.get("percent"), firing.get("usage_account")) != (
+                    row.harness, row.window, row.kind, row.percent, row.usage_account):
             continue
         if "copy_delivery" in firing:
             continue
@@ -255,6 +301,117 @@ def _reset_candidate(row: Notice, *, minutes: int, limit_id: str, now: float,
     return Candidate(float(winner.resets_at))
 
 
+def _early_resets(row: Notice, *, now: float, env: Mapping[str, str] | None) -> list[Any]:
+    """The recorded unscheduled resets of an `unscheduled-reset` row's window and
+    account, under the history cap, the oldest first."""
+    from . import readings
+
+    parsed = limits._window_limit(row.window)
+    if parsed is None:
+        return []
+    minutes, limit_id = parsed
+    limit_id = limit_id if limit_id is not None else limits.MAIN_LIMIT.get(row.harness)
+    since = readings.cutoff(now, readings.history_days(env))
+    return [reset for reset in readings.stored_unscheduled_resets(since=since, env=env)
+            if (reset.harness, reset.limit_id, reset.window_minutes) == (
+                row.harness, limit_id, minutes)
+            and row.usage_account in (None, reset.usage_account_id)]
+
+
+def _record_resets(row: Notice, resets: list[Any], *, now: float,
+                   env: Mapping[str, str] | None, dry_run: bool,
+                   comms_absent: bool) -> list[dict[str, Any]]:
+    """`_record` for an `unscheduled-reset` row: each new firing, recorded first."""
+    names = _account_names(resets, env)
+    if dry_run:
+        return _decide_resets(read_record(env), row, resets, names, now=now, write=False,
+                              comms_absent=comms_absent)[0]
+    with files.lock(lock_path(env), timeout_s=LOCK_WAIT_S):
+        record = read_record(env)
+        firings, changed = _decide_resets(record, row, resets, names, now=now, write=True,
+                                          comms_absent=comms_absent)
+        if changed:
+            files.atomic_write(path(env), json.dumps(record, indent=2, sort_keys=True) + "\n")
+        return firings
+
+
+def _decide_resets(record: dict[str, Any], row: Notice, resets: list[Any],
+                   names: Mapping[str, str], *, now: float, write: bool,
+                   comms_absent: bool) -> tuple[list[dict[str, Any]], bool]:
+    """`_decide` for an `unscheduled-reset` row: one firing for each reset observed after
+    the row's first check and not fired before; mutate `record` only when `write`."""
+    changed = _prune(record, now=now, write=write)
+    identity = _identity(row)
+    check = next((item for item in record["checks"]
+                  if item.get("identity") == identity), None)
+    first = None if check is None else check.get("first_checked_at")
+    if write:
+        if check is None:
+            record["checks"].append({"identity": identity, "checked_at": now,
+                                     "first_checked_at": now})
+        else:
+            check["checked_at"] = now
+        changed = True
+    if not _finite(first):
+        return [], changed
+    out: list[dict[str, Any]] = []
+    known = {tuple(item.get("key") or ()) for item in record["firings"]}
+    for reset in resets:
+        if reset.observed_at <= first:
+            continue
+        key = (row.harness, row.window, row.kind, reset.usage_account_id,
+               limits.iso(reset.observed_at))
+        if key in known:
+            continue
+        known.add(key)
+        firing = _reset_firing(row, reset, key,
+                               names.get(reset.usage_account_id, reset.usage_account_id),
+                               now=now)
+        if comms_absent and write:
+            firing["delivery"] = {"state": "comms-absent", "why": "", "reached": [],
+                                  "sends": []}
+        if write:
+            record["firings"].append(firing)
+        out.append(firing)
+    return out, changed
+
+
+def _reset_firing(row: Notice, reset: Any, key: tuple[str, ...], account: str, *,
+                  now: float) -> dict[str, Any]:
+    fields = {"harness": row.harness, "account": account,
+              "window": _window_words(row.window),
+              "percent": _whole(reset.before_percent),
+              "seen": _reset_words(reset.observed_at, now=now),
+              "reset": _reset_words(reset.scheduled_reset_at, now=now), "told": ""}
+    return {
+        "key": list(key),
+        "harness": row.harness,
+        "window": row.window,
+        "kind": row.kind,
+        "percent": None,
+        "usage_account": row.usage_account,
+        "account": reset.usage_account_id,
+        "seen_at": limits.iso(reset.observed_at),
+        "reset_at": limits.iso(reset.scheduled_reset_at),
+        "fired_at": limits.iso(now),
+        "fired_epoch": now,
+        "text": row.text.format_map(fields),
+        "copy_text": row.copy_text.format_map({**fields, "told": "{told}"}),
+    }
+
+
+def _account_names(resets: list[Any], env: Mapping[str, str] | None) -> dict[str, str]:
+    from . import accounts
+
+    out: dict[str, str] = {}
+    for account_id in {reset.usage_account_id for reset in resets}:
+        try:
+            out[account_id] = accounts.by_id(account_id, env=env).name or account_id
+        except ValueError:
+            out[account_id] = account_id
+    return out
+
+
 def _finite(value: Any) -> bool:
     return (not isinstance(value, bool) and isinstance(value, (int, float))
             and math.isfinite(value))
@@ -311,7 +468,8 @@ def _decide(record: dict[str, Any], row: Notice, candidate: Candidate | None, *,
 
 
 def _identity(row: Notice) -> list[Any]:
-    return [row.harness, row.window, row.kind, row.percent]
+    base = [row.harness, row.window, row.kind, row.percent]
+    return base + [row.usage_account] if row.kind == UNSCHEDULED_RESET else base
 
 
 def _percent_segment(value: float | None) -> str:

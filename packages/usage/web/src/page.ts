@@ -2027,7 +2027,7 @@ export class UsagePage extends LitElement {
         row.resets === null ? nothing : html`<span class="sep">·</span>${row.resets}`}</div>`;
     }
     const meter = row.meter;
-    const when = [row.fills === null ? null : html`<b>${row.fills}</b>`, row.resets]
+    const when = [row.fills === null ? null : html`<b>${row.fills}</b>`, row.resets, row.early]
       .filter((part) => part !== null);
     const cells = html`
       <span>${row.label}</span>
