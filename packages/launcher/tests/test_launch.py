@@ -1942,12 +1942,11 @@ def test_a_preview_refuses_a_slot_launch_the_rows_its_target_doesnt_take(toy_acp
 
 def test_a_replayed_option_row_is_judged_on_the_replayed_launchs_target(monkeypatch,
                                                                         toy_acp):
+    # `director`, since no ACP launch takes a cache-timer row, whatever its links.
     monkeypatch.setattr(slots, "links", lambda name: True)
-    monkeypatch.setattr(catalog, "CONDITIONS",
-                        {**catalog.CONDITIONS, "cache-timer": lambda harness: None})
-    values = {"keep_warm": "on"}
-    assert api._unoffered_option("toy", "acp", values, "keep_warm") is None
-    assert values == {"keep_warm": "on"}
-    said = api._unoffered_option("toy", "slot", values, "keep_warm")
-    assert said == "keep_warm on is not applied: keep_warm is not taken by toy launches"
-    assert values == {"keep_warm": "off"}
+    values = {"director": "ann"}
+    assert api._unoffered_option("toy", "acp", values, "director") is None
+    assert values == {"director": "ann"}
+    said = api._unoffered_option("toy", "slot", values, "director")
+    assert said == "director ann is not applied: director is not taken by toy launches"
+    assert values == {"director": catalog.row("toy", "director").default}
