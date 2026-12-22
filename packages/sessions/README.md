@@ -886,7 +886,9 @@ with the terminal record's `PATH` and `CLAUDE_CONFIG_DIR`. It fails, with the re
 the command, while copying is stopped. It is `off` while `cloud.enabled` is off. It warns when there is no terminal record or it can't be read,
 when no `claude` or no `git` is on the `PATH` the record holds, when `claude auth status` doesn't say
 it is signed in with claude.ai (a pull needs a claude.ai sign-in), when the `cloud` timer
-isn't written, when the newest pull failed, when a session is `failing`, when Claude Code
+isn't written, when the newest pull failed, when the newest pulls of two or more sessions
+all found no such session (the config folder may be signed in to another account), when a
+session is `failing`, when Claude Code
 won't copy a session into the empty repository, when one is set aside after twelve
 refusals, or when a pull's copy is still on disk. Otherwise it is `ok` with the sessions' counts by state, the
 newest pull's time, the sessions with gaps, and those set aside because the cloud has no

@@ -96,6 +96,7 @@ No check changes anything.
 
 from __future__ import annotations
 
+import itertools
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -500,8 +501,10 @@ def _timer_unwritten() -> tuple[str, str | None] | None:
     return f"the cloud timer isn't written, so nothing pulls on a schedule{why}", fix
 
 
-def _pulls_said(doc: dict) -> tuple[list[tuple[str, str | None]], list[str]]:
-    """The list's problems as (line, fix) pairs, and its `ok` words."""
+def _pulls_said(doc: dict, config_dir: str | None
+                ) -> tuple[list[tuple[str, str | None]], list[str]]:
+    """The list's problems as (line, fix) pairs, and its `ok` words. `config_dir` is the
+    folder the pulls are signed in with, None when that isn't known."""
     from moxi import times
 
     from . import cloud
@@ -517,6 +520,19 @@ def _pulls_said(doc: dict) -> tuple[list[tuple[str, str | None]], list[str]]:
         problems.append((f"the newest pull, of {entry['key']} at {times.near(at)}, answered "
                          f"failed" + (f": {line}" if line else ""),
                          "moxi sessions cloud list"))
+    not_found = list(itertools.takewhile(
+        lambda e: e.get("last_answer") == cloud.NOT_FOUND,
+        (e for _, e in sorted(pulled, key=lambda item: item[0], reverse=True))))
+    if len(not_found) > 1:
+        # One session gone is that session's; several in a row look like an account that
+        # never had them.
+        where = f"the config folder {config_dir}" if config_dir else "Claude Code"
+        problems.append((
+            f"the newest pulls, of {', '.join(e['key'] for e in not_found)}, all answered "
+            f"that the cloud has no such session: {where} may be signed in to another "
+            "account than theirs",
+            "claude auth status with that config folder names the account; sign in to the "
+            "one that has them, then moxi sessions cloud add SESSION for each set aside"))
     failing = [e["key"] for e in entries if e.get("state") == cloud.FAILING]
     if failing:
         problems.append((f"failing, after {cloud.IN_A_ROW} failed pulls in a row: "
@@ -582,7 +598,7 @@ def cloud_row(env=None, *, saved=None) -> Row:
                    "cloud pulls are off; turn them on with: moxi config set sessions "
                    "cloud.enabled true")
     problems: list[tuple[str, str | None]] = []
-    claude = None
+    claude = config_dir = None
     record, no_record = _read_terminal()
     if record is None:
         problems.append((f"{no_record}, so a timed pull may not find claude or its config "
@@ -603,12 +619,13 @@ def cloud_row(env=None, *, saved=None) -> Row:
             if not_in is not None:
                 problems.append((not_in, fix))
             else:
-                claude = (f"pulls run {found} with the config folder "
-                          f"{paths.claude_home(pull_env)}, signed in with claude.ai")
+                config_dir = str(paths.claude_home(pull_env))
+                claude = (f"pulls run {found} with the config folder {config_dir}, signed "
+                          "in with claude.ai")
     unwritten = _timer_unwritten()
     if unwritten is not None:
         problems.append(unwritten)
-    listed, said = _pulls_said(cloud.read_list())
+    listed, said = _pulls_said(cloud.read_list(), config_dir)
     problems += listed
     if problems:
         fixes = list(dict.fromkeys(fix for _, fix in problems if fix))

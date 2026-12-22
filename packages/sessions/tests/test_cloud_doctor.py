@@ -320,6 +320,24 @@ def test_sessions_set_aside_are_named(ready):
     assert row.state == "warn" and f"{KEY_B} (made-up words)" in row.detail
 
 
+def test_warn_when_the_newest_pulls_of_several_sessions_found_none(ready):
+    """What another account's folder answers for every session."""
+    add_pulled(KEY_A, cloud.NOT_FOUND, at=NOW)
+    assert doctor.cloud_row().state == "ok"
+    add_pulled(KEY_B, cloud.NOT_FOUND, at=NOW + 60)
+    row = doctor.cloud_row()
+    assert row.state == "warn"
+    assert f"{KEY_B}, {KEY_A}, all answered that the cloud has no such session" in row.detail
+    assert "may be signed in to another account" in row.detail
+    assert "moxi sessions cloud add SESSION" in row.fix
+
+
+def test_a_session_found_since_the_misses_is_no_warning(ready):
+    add_pulled(KEY_A, cloud.NOT_FOUND, at=NOW)
+    add_pulled(KEY_B, cloud.OK, at=NOW + 60)
+    assert doctor.cloud_row().state == "ok"
+
+
 # --- the unit's environment -------------------------------------------------------------
 
 def test_the_timers_env_takes_no_shell_configuration():
