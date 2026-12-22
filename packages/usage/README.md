@@ -996,6 +996,19 @@ launcher handoff dir` nor `moxi launcher relaunch --self`; the queue already sup
 the exact hand-off file and owns the way out. The self-relaunch mode and its configurable
 words are unchanged.
 
+When the stop can't check a call, its judge raises, and turns runs the call with one line
+to the model: `[turns] guard usage.stop could not check this call (it raised ...); it
+ran unchecked.`, the reason in the brackets. It raises when the session's record isn't
+found or doesn't read, when a mark can't be worked out (no price and no estimate, a
+price row that gives none, a request that doesn't say its input tokens), when a latch
+that is there can't be read, and on any other fault; the log says so once per kind and
+process. A fault that lasts lasts all session, so that line comes on every call. A latch
+already written keeps refusing with the record gone or usage's config unreadable (in its
+shipped words), and a session that passed its mark is refused even when its latch can't
+be written. A session whose launch set no stop mark, one not past its mark, a record
+with no request yet and the wrap-up calls are let through as before, and the commit
+switch, which compares `HEAD` with an earlier call's, doesn't act in a new process.
+
 ## The worker ceiling
 
 With turns installed, usage offers turns a guard, `usage.ceiling`, that stops a subagent
@@ -1061,6 +1074,29 @@ therefore run the fixed git reads, path-form add and non-rewriting commit forms 
 repository outside its working directory and `ceiling.work_roots`. It still can't amend,
 push or run another command that way. If a later Codex passes the directory, the guard
 holds it to the same rule.
+
+When the ceiling can't check a subagent's call, its judge raises, and turns runs the call
+with one line to the model: `[turns] guard usage.ceiling could not check this call (it
+raised ...); it ran unchecked.`, the reason in the brackets. It raises when usage's
+config doesn't read, when the session's or the agent's record can't be found or read,
+when a scope's mark can't be worked out (no price and no estimate, a price row that gives
+none or doesn't read), when a hard marker that is there can't be read, and on any other
+fault; the log says so once per kind and process. A fault that lasts lasts all session,
+so that line comes on every one of the agent's calls. An agent already refused stays
+refused when its record can't be read: this process's memory shows it, or the marker of
+`ceiling.hard_tokens` on disk. A scope's marker is named by a mark that only the record
+gives, so a new process refuses by it once the record reads. An agent the record shows past
+its hard mark is refused even when its marker can't be read or written. The ceiling off,
+both marks at 0, a return tool, the main session's own calls, an agent below its marks
+and a new agent whose record isn't written yet are let through as before: on Claude Code
+an agent counts as not written yet when the session's list of subagents reads whole, the
+agent isn't on it, this process hasn't read the agent before and no marker of it is on
+disk.
+
+The guard waits up to 2 seconds for a check. With `ceiling.scopes` a new process reads the
+agent's whole record, which takes about that long at 80 MB; past the limit the call runs
+unchecked, with turns' line. Without scopes only the end of the record is read, whatever its
+size.
 
 ## Settings
 

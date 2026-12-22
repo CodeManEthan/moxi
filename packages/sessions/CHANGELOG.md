@@ -42,6 +42,12 @@
   with the counts by state, the newest pull's time and the sessions with gaps. It checks
   the environment a timed pull uses, never the doctor's own shell's.
 - The announcement declares the stores `cloud`, `cloud-list` and `cloud-stop` and the timer `cloud`.
+- The transcript-read guard raises when it can't check a call, where it let it run with
+  nothing said: turns still runs it, with one line telling the model the guard could not
+  check it and why. It raises when sessions' config or the core's list of accounts can't
+  be read and when it can't reach turns for its path reader or its refusal; the log says
+  so once per kind and process. A call that isn't the guard's still passes with no line.
+  The guards file names the settings the guard reads, `SETTING_KEYS`.
 - The live chat and `Waiting on you` name the subagent a chat item or request came from:
   its title from the session's list of agents, or its id where there is none, after the
   item's label, in a request's heading and beside a waiting row's session link. The main
