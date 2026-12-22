@@ -267,7 +267,7 @@ cover the call there:
 
 **`read`, `glob`, `grep` and MCP tools aren't judged by a permission request**, because
 theirs carries no usable input or can't be told from one about a folder outside the project.
-**A subagent's calls send no request at all.** Only turns' OpenCode plugin judges those,
+**On 1.19.5 a subagent's calls send no request at all.** Only turns' OpenCode plugin judges those,
 before the call runs, with the whole input and by the guards of that session. The launch and
 `moxi doctor turns` name each tool a guard covers that only the plugin judges, or that
 nothing does.
@@ -286,6 +286,19 @@ plugin is placed can take a minute or more; the launch says so after five second
 needs the network once. A launch that isn't ready within 180 seconds ends and says why.
 The plugin has been seen to stop a subagent's calls on Linux, macOS and Windows, and the
 refusal has been tried on all three.
+
+OpenCode 2 adds two marks of its own to what it sends, read in its source; 1.19.5 sends
+neither. One says that an update or a permission request comes from a subagent, a child
+session: the host then lists the subagent in `agents` with its title, puts its chat items and
+requests under its `agent_id`, keeps its text out of the turn's answer, and judges its
+request as a subagent's call by the tool's own name, so the forced ask's "allow once" is
+never given for it and it reaches the guards, then you. A question goes under the subagent
+whose open call it names. A subagent reads `running` while a prompt runs; once the prompt's
+response comes it reads `unknown`, since OpenCode says nothing of a subagent's end and it may
+still run, and `unknown` doesn't keep the session busy. The other mark says OpenCode is
+retrying a failed model request: the chat shows one line that changes while it retries, and
+says how it ended. OpenCode can change either mark without warning; the session then reads as
+it does without it.
 
 Muse Code runs as `muse acp` (tested on 1.5.1). For each launch the host writes a
 hook file of its own and names it with `-c managed_hooks_path`, beside your hooks and the

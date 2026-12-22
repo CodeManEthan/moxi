@@ -396,6 +396,8 @@ CODEX_ROWS = {
           'sandbox_workspace_write.writable_roots=["/a", "/b"]']),
         ({"config": ["x.y=1"]},
          ["--sandbox", "workspace-write", *UPDATE_OPTION, "--option", "x.y=1"]),
+        ({"search": True},
+         ["--sandbox", "workspace-write", *UPDATE_OPTION, "--option", 'web_search="live"']),
         ({"trust_cwd": True},
          ["--sandbox", "workspace-write", *UPDATE_OPTION, "--option",
           'projects."/work".trust_level="trusted"']),
@@ -423,7 +425,7 @@ def test_each_codex_row_in_each_mode(mode, values, flags):
 
 @pytest.mark.parametrize("row, value, mode", [
     ("approval", "never", "exec"), ("approval", "never", "host"),
-    ("search", True, "exec"), ("search", True, "host"), ("profile", "fast", "host")])
+    ("search", True, "exec"), ("profile", "fast", "host")])
 def test_a_codex_row_its_mode_lacks_is_left_out_as_a_default_and_refused_when_chosen(
         row, value, mode):
     links = frozenset({"turns"}) if mode == "host" else frozenset()
@@ -557,6 +559,161 @@ def test_a_codex_launch_under_the_host_passes_extra_flags_unchanged():
                         ctx(session_id=None, modules=frozenset({"turns"}), host=HOST))
     assert list(got.argv) == [HOST, *HOST_HEAD, "--sandbox", "workspace-write",
                               *UPDATE_OPTION, "--option", "y=2", "--option", "x=1"]
+
+
+# -- live web search --------------------------------------------------------------------------
+
+LIVE = 'web_search="live"'
+
+
+def _searched(mode, *, brief="b", **values):
+    links, host, more = CODEX_MODES[mode]
+    return codex.compose(codex_values(**more, **values),
+                         ctx(session_id=None, modules=links, host=host, brief=brief))
+
+
+def _lines(got):
+    return got.warnings.count(codex.LIVE_SEARCH)
+
+
+def _option_pairs(argv):
+    return [i for i, word in enumerate(argv) if word == LIVE and argv[i - 1] == "--option"]
+
+
+@pytest.mark.parametrize("launch", ["window", "headless", "comms"])
+def test_the_search_row_under_the_host_is_one_option_and_one_line(launch):
+    values = codex_values(search=True)
+    fields = {"session_id": None, "modules": frozenset({"turns"}), "host": HOST,
+              "brief": "b"}
+    if launch == "headless":
+        values["target"] = "headless"
+        fields["mode"] = "host"
+    elif launch == "comms":
+        values["identity"] = "coder"
+        fields.update(modules=frozenset({"turns", "comms"}), comms_codex=True)
+    got = codex.compose(values, ctx(**fields))
+    assert got.mode == "host"
+    assert len(_option_pairs(got.argv)) == 1 and list(got.argv).count(LIVE) == 1
+    assert _lines(got) == 1
+    assert "--search" not in got.argv
+
+
+def test_the_search_row_in_the_window_is_its_flag_and_one_line():
+    got = _searched("interactive", search=True)
+    assert list(got.argv).count("--search") == 1 and _lines(got) == 1
+    with pytest.raises(catalog.NotTaken, match="search is not taken by"):
+        codex.compose(codex_values(target="headless", search=True),
+                      ctx(session_id=None, brief="b", chosen=frozenset({"search"})))
+
+
+def test_under_the_host_the_search_row_reads_back_as_live_search(tmp_path):
+    found = modules.load("turns", interface=compose.TURNS_INTERFACE)
+    if not found.ok:
+        pytest.skip("needs a turns that offers the interface the launcher calls")
+    got = codex.compose(codex_values(cwd=str(tmp_path), search=True,
+                                     config=['web_search="disabled"']),
+                        ctx(session_id=None, modules=frozenset({"turns"}), host=HOST))
+    read = found.api.codex.launch_args(list(got.argv[1:]))
+    assert read["options"]["config"]["web_search"] == "live"
+
+
+#: Each way an override can ask for live search, as its item.
+LIVE_ITEMS = ["web_search=live", 'web_search="live"', "web_search='live'",
+              'web_search = "live"', "web_search = 'live'", 'web_search="live" # x',
+              'web_search="live', "web_search=indexed", " web_search =indexed"]
+#: Each override item that asks for no live search.
+NO_LIVE_ITEMS = ["web_search=disabled", 'web_search="cached"', 'web_search="LIVE"',
+                 'web_search_x="live"', 'profiles.p.web_search="live"',
+                 "features.web_search_request=true", "tools.web_search=true"]
+#: How each mode's started program takes an override item, passed on.
+PASSED_FORMS = {
+    "interactive": [lambda item: ["-c", item], lambda item: [f"-c{item}"],
+                    lambda item: [f"-c={item}"], lambda item: ["--config", item],
+                    lambda item: [f"--config={item}"]],
+    "host": [lambda item: ["--option", item], lambda item: [f"--option={item}"]],
+}
+PASSED_FORMS["exec"] = PASSED_FORMS["interactive"]
+FORMS = [(mode, form) for mode, forms in PASSED_FORMS.items()
+         for form in range(len(forms))]
+
+
+@pytest.mark.parametrize("item", LIVE_ITEMS)
+@pytest.mark.parametrize("mode", list(CODEX_MODES))
+def test_a_config_item_asking_for_live_search_gives_the_line_once(mode, item):
+    assert _lines(_searched(mode, config=[item])) == 1
+
+
+@pytest.mark.parametrize("item", LIVE_ITEMS)
+@pytest.mark.parametrize(("mode", "form"), FORMS)
+def test_an_override_passed_on_asking_for_live_search_gives_the_line_once(mode, form,
+                                                                          item):
+    words = PASSED_FORMS[mode][form](item)
+    assert _lines(_searched(mode, extra_flags=words)) == 1
+
+
+@pytest.mark.parametrize("item", NO_LIVE_ITEMS)
+@pytest.mark.parametrize("mode", list(CODEX_MODES))
+def test_an_override_asking_for_no_live_search_gives_no_line(mode, item):
+    assert _lines(_searched(mode, config=[item])) == 0
+    words = PASSED_FORMS[mode][0](item)
+    assert _lines(_searched(mode, extra_flags=words)) == 0
+
+
+@pytest.mark.parametrize("mode", list(CODEX_MODES))
+def test_a_quoted_key_is_web_search_only_under_the_hosts_option(mode):
+    # Plain -c keeps the quotes as part of the key; the host reads a TOML dotted key.
+    got = _searched(mode, config=['"web_search"="live"'])
+    assert _lines(got) == (1 if mode == "host" else 0)
+
+
+@pytest.mark.parametrize("mode", list(CODEX_MODES))
+def test_no_line_for_a_launch_that_asks_for_no_live_search(mode):
+    assert _lines(_searched(mode)) == 0
+    assert _lines(_searched(mode, sandbox="danger-full-access")) == 0
+    brief = "run --search, or -c web_search=live, or --option web_search=\"live\""
+    assert _lines(_searched(mode, brief=brief)) == 0
+
+
+@pytest.mark.parametrize("mode", list(CODEX_MODES))
+def test_the_last_web_search_override_counts(mode):
+    assert _lines(_searched(mode, config=[LIVE, 'web_search="disabled"'])) == 0
+    assert _lines(_searched(mode, config=['web_search="disabled"', LIVE])) == 1
+    flag = PASSED_FORMS[mode][0]
+    assert _lines(_searched(mode, config=[LIVE],
+                            extra_flags=flag('web_search="cached"'))) == 0
+    assert _lines(_searched(mode, config=['web_search="cached"'],
+                            extra_flags=flag(LIVE))) == 1
+
+
+@pytest.mark.parametrize("words", [["--search", "-c", 'web_search="disabled"'],
+                                   ["-c", 'web_search="disabled"', "--search"]])
+def test_the_windows_search_beside_a_disabled_override_gives_the_line(words):
+    assert _lines(_searched("interactive", extra_flags=words)) == 1
+
+
+@pytest.mark.parametrize("mode", ["interactive", "host"])
+def test_the_search_row_beside_a_disabled_config_item_gives_the_line(mode):
+    assert _lines(_searched(mode, search=True, config=['web_search="disabled"'])) == 1
+
+
+def test_an_option_passed_on_after_the_search_row_wins_under_the_host():
+    got = _searched("host", search=True,
+                    extra_flags=["--option", 'web_search="disabled"'])
+    assert _option_pairs(got.argv) and _lines(got) == 0
+
+
+@pytest.mark.parametrize(("mode", "words"), [
+    ("host", ["--search"]), ("host", ["-c", LIVE]), ("host", ["--config", LIVE]),
+    ("exec", ["--search"])])
+def test_a_flag_the_started_program_does_not_take_gives_no_line(mode, words):
+    got = _searched(mode, extra_flags=words)
+    assert got.argv[-len(words):] == tuple(words) and _lines(got) == 0
+
+
+def test_a_word_after_a_double_dash_is_not_read_for_live_search():
+    # The launcher refuses a second `--`; the reader stops at one all the same.
+    assert not codex.live_search(["--", "--search"], "interactive")
+    assert not codex.live_search(["--", "-c", LIVE], "exec")
 
 
 @pytest.mark.parametrize("tail", [["--resume", "thread-1"], ["--no-window"],

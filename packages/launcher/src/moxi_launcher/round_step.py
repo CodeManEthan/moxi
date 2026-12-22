@@ -90,6 +90,16 @@ def brief_round(brief: str) -> BriefRound | None:
     return None
 
 
+def is_build_job(job: Any) -> bool:
+    """Whether `job` is a build job: an agent job whose brief's rounds line names the role
+    build or fix, and that carries a `hand_in_root` of its own. The round folder the tick
+    stamps by itself makes no job a build job."""
+    if job.is_command or not catalog.is_set(job.settings.get(catalog.HAND_IN_ROOT)):
+        return False
+    found = brief_round(job.brief or "")
+    return found is not None and found.role in ("build", "fix")
+
+
 @dataclass(frozen=True)
 class Step:
     """What rounds' `step_launch` gives for one step."""
@@ -252,5 +262,6 @@ __all__ = ["BriefRound", "NO_TIER_MODEL", "PLACE_ROWS", "ROUNDS_INTERFACE", "ROU
            "ROUND_STEP", "ROUND_TIER", "STAGE_BUILD_INTERFACE", "STEP_SCRATCH_INTERFACE",
            "Step", "StepRefused",
            "brief_round", "facts",
-           "from_json", "job_model", "no_tier_model", "place_typed", "refuse_place",
+           "from_json", "is_build_job",
+           "job_model", "no_tier_model", "place_typed", "refuse_place",
            "rounds_api", "stage_build_api", "step_scratch_api", "tier_model", "tier_of"]
