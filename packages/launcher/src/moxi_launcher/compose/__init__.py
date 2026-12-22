@@ -134,13 +134,14 @@ def context(values: Mapping[str, object], *, request_id: str,
     differs). `replay` holds the `Context` fields a replay sets (`posture`, `resume`,
     `fork_of`, `relaunched`, `extra_stamps`). `given` is the launch's settings as its
     resolver read them, which are read here only when it did not. A harness whose catalog names its `links`
-    sees only those of the installed modules."""
+    sees only those of the installed modules: the links of the launch's target
+    (`catalog.linked`), `terminal` when `values` name none."""
     env = dict(os.environ if env is None else env)
     child = env if child_env is None else dict(child_env)
     launch_env = common.launch_env(values, child)
     links = installed() if modules is None else frozenset(modules)
     harness = values.get("harness") or "claude"
-    own = catalog.linked(harness)
+    own = catalog.linked(harness, values.get("target") or "terminal")
     if own is not None:
         links = links & frozenset(own)
     who = by if by is not None else first.actor(launch_env)

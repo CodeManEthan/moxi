@@ -755,7 +755,8 @@ def test_the_presets_file_is_written_only_through_the_preset_api():
                "Layered", "ERROR", "DEFAULTS", "PRESET", "TWO_SPELLINGS", "mode_of",
                "off_posture_rows", "SHIPPED", "TYPED", "FILLED", "LEFT_OUT", "dir_place", "HOME",
                "projects_api", "INLINE_TEXT", "spelling", "UNSPELLED", "Unsaved",
-               "PresetChanged", "PLACE_ROWS", "ChildTable", "typed_child_values"}
+               "PresetChanged", "PLACE_ROWS", "ChildTable", "typed_child_values",
+               "target_of"}
     writers = {"save", "remove", "save_child", "remove_child"}
     here = f"{Path(__file__).name}::test_the_presets_file_is_written_only_through_the_preset_api"
     for module in (page, pagehandlers):
@@ -1224,3 +1225,57 @@ def test_a_terminal_launchs_command_names_the_terminal_where_the_defaults_pin_an
     # Pasted, the command starts in the terminal: the pinned target does not take it.
     _, composition = command_line_preview(said["command"].split()[3:])
     assert composition.target == "terminal"
+
+
+# -- the rows a page launch takes on its target --------------------------------------------
+
+@pytest.fixture
+def toy_acp(monkeypatch):
+    """The toy plain harness with an `acp` mode whose `links` add comms, with comms,
+    slots and projects installed."""
+    from test_catalog_fields import install_acp
+
+    install_acp(monkeypatch)
+    monkeypatch.setattr(slots, "links", lambda name: name in {"comms", "projects", "slots"})
+
+
+TOY_DIRECTOR_NOT_TAKEN = ("director is not taken by toy launches",
+                          "leave director out: a toy launch uses slots, projects")
+
+
+def test_a_page_launch_takes_a_row_its_own_target_takes(toy_acp, work):
+    values = {"harness": "toy", "target": "acp", "director": ["d"], "cwd": str(work)}
+    request, command = pagehandlers.launch_request({"values": values}, "r1")
+    assert request.typed["director"] == ["d"] and request.typed["target"] == "acp"
+    assert "--director=d" in command
+    with pytest.raises(catalog.NeedsModule) as caught:
+        pagehandlers.launch_request({"values": {**values, "target": "slot"}}, "r1")
+    assert (caught.value.problem, caught.value.hint) == TOY_DIRECTOR_NOT_TAKEN
+
+
+@pytest.mark.parametrize("table", ['[seat.s]\nharness = "toy"\ntarget = "{target}"\n',
+                                   '[defaults]\nharness = "toy"\ntarget = "{target}"\n'
+                                   '[seat.s]\n'])
+def test_a_page_launch_reads_the_target_its_layers_set(toy_acp, work, table):
+    body = {"seat": "s", "values": {"director": ["d"], "cwd": str(work)}}
+    write_presets(table.format(target="acp"))
+    request, _ = pagehandlers.launch_request(body, "r1")
+    assert request.typed["director"] == ["d"] and "target" not in request.typed
+    write_presets(table.format(target="slot"))
+    with pytest.raises(catalog.NeedsModule) as caught:
+        pagehandlers.launch_request(body, "r1")
+    assert (caught.value.problem, caught.value.hint) == TOY_DIRECTOR_NOT_TAKEN
+    # The request's own target wins over the layers'.
+    request, _ = pagehandlers.launch_request(
+        {"seat": "s", "values": {**body["values"], "target": "acp"}}, "r1")
+    assert request.typed["director"] == ["d"] and request.typed["target"] == "acp"
+
+
+def test_a_launch_made_again_keeps_a_row_its_acp_launch_took(toy_acp):
+    stored = {"director": ["d"], "target": "acp",
+              "sources": {"director": presets.TYPED, "target": presets.TYPED}}
+    launched = store.LaunchRow(**{**dict.fromkeys(store.COLUMNS), "request_id": "r1",
+                                  "harness": "toy", "target": "acp",
+                                  "values_json": json.dumps(stored)})
+    handed = pagehandlers.request_of(launched, pagehandlers._available())
+    assert handed["values"]["director"] == ["d"] and handed["not_offered"] == []
