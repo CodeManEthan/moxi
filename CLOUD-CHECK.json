@@ -1,0 +1,19 @@
+{
+  "tip": "d8d50d612cd8836fc54101432054f65967208ec9",
+  "base": "87d4d69cde5770602a1775846aa4f6ce2ec0c346",
+  "command": "uv run --locked moxi-dev check --base 87d4d69cde5770602a1775846aa4f6ce2ec0c346",
+  "exit": 0,
+  "packages": {
+    "moxi": "passed",
+    "repo": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 184,
+    "repo": 38
+  },
+  "duration_s": 899,
+  "notes": "All static steps and both suites passed (moxi 6437 passed, repo 847 passed). Git 2.43.0 (git-core PPA blocked by proxy), older than 2.54, so repo ran in fallback mode and git-dependent tests may have skipped; Chromium 1243 symlinked as 1248."
+}
