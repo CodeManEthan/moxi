@@ -4009,6 +4009,7 @@ rounds	packages/rounds/src/moxi_rounds/checking.py	seen_of	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/checking.py	write.Where(home.project, home.folder, slug), actor=by,	use	actor=	by=
 rounds	packages/rounds/src/moxi_rounds/checking.py	write.Where(home.project, home.folder, slug), actor=by,	use	home.folder	home.rounds_dir
 rounds	packages/rounds/src/moxi_rounds/checking.py	fields = {**check_line.me(), "round": held.name,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/cloud_send.py	fields = {**check_line.me(), "round": self.name, "stage": self.stage,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/ci.py	_json	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/cli.py	("--closed", args.closed),	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/cli.py	_cleanup_lines	name	folder	removed_dir

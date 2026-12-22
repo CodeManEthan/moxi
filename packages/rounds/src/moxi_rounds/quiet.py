@@ -31,6 +31,9 @@ other:
   more than that far ahead of now. Neither `announce` nor `wait_clear` waits for such a
   record; a process that works on with one says so once, in one line on stderr naming
   the record's file, its `since` and its age.
+- A gated process that only waits, as a check does for a cloud session, holds no ticket
+  meanwhile, so no update waits for it. It looks at the gate between its reads (`look`),
+  and starts again fresh as above once an update is pending or was made.
 - `moxi rounds quiet` takes `quiet.lock`, waits up to `--patience-minutes` (default 30)
   while any live ticket stands without writing `pending.json` (holding nobody back),
   checking every `POLL_S` (5 seconds). Once patience passes or no live ticket stands, it
@@ -620,19 +623,36 @@ def announce(verb: str, start_stamp: RecordStamp | None, *,
     ticket = write_ticket(verb, round_name=round_name, stage=stage, repo=repo, env=env)
     kept = False
     try:
-        if live_pending(env=env) is not None:
-            return None
-        current = record_stamp(prefix=prefix)
-        stalled = stalled_update(current, prefix=prefix)
-        if (_updating(current) and stalled is None) or current != start_stamp:
-            return None
-        if stalled is not None:
-            _tell_stalled(stalled)
-        kept = True
-        return ticket
+        kept = _clear(start_stamp, env=env, prefix=prefix)
+        return ticket if kept else None
     finally:
         if not kept:
             remove(ticket.path)
+
+
+def _clear(start_stamp: RecordStamp | None, *, env: Mapping[str, str] | None,
+           prefix: str | os.PathLike | None) -> bool:
+    """Whether a process that started on the install `start_stamp` records may work on
+    now, as `announce` says; a stalled update it works on past is said once."""
+    if live_pending(env=env) is not None:
+        return False
+    current = record_stamp(prefix=prefix)
+    stalled = stalled_update(current, prefix=prefix)
+    if (_updating(current) and stalled is None) or current != start_stamp:
+        return False
+    if stalled is not None:
+        _tell_stalled(stalled)
+    return True
+
+
+def look(start_stamp: RecordStamp | None, *, env: Mapping[str, str] | None = None,
+         prefix: str | os.PathLike | None = None) -> None:
+    """Raise `Blocked` where `announce` would give no ticket now, with no ticket written:
+    what a process that only waits, and so holds no update up, asks between its reads.
+    Inside a live ticket (`nested_ticket`), its own included, it looks at nothing, since
+    the update waits for that ticket."""
+    if nested_ticket() is None and not _clear(start_stamp, env=env, prefix=prefix):
+        raise Blocked
 
 
 def wait_clear(*, env: Mapping[str, str] | None = None,
