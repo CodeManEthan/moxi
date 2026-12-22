@@ -108,6 +108,25 @@ def test_the_build_is_made_once_and_passed_on():
     assert "attestations: true" in found["publish"]
 
 
+def test_the_siblings_test_runs_each_resolution_in_a_job_of_its_own():
+    found = jobs(release.template("release.yml").decode())
+    block = found["siblings"]
+    # A matrix over the resolution: a job for each, side by side, under one name.
+    assert re.search(r"^    strategy:\n      fail-fast: false\n      matrix:\n"
+                     r"        resolution: \[highest, lowest-direct\]\n", block, re.M), block
+    assert tuple(re.search(r"resolution: \[(.*)\]", block).group(1).split(", ")) == (
+        release.RESOLUTIONS)
+    # Each runs the suite once, at its own resolution, within the limit each job has.
+    (run,) = re.findall(r"^        run: (.*)$", block, re.M)
+    assert run == 'uv run --locked moxi publishing ci siblings "$TAG" --artifact dist ' \
+                  '--resolution "$RESOLUTION"'
+    assert "RESOLUTION: ${{ matrix.resolution }}" in block
+    assert re.search(r"^    timeout-minutes: 60$", block, re.M)
+    # verify needs the job, so it waits for every job of the matrix.
+    assert needs(found["verify"]) == "siblings"
+    assert [job for job, b in found.items() if "matrix" in b] == ["siblings"]
+
+
 def test_each_job_holds_only_the_permissions_it_needs():
     text = release.template("release.yml").decode()
     found = jobs(text)

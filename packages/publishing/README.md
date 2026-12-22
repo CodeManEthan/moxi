@@ -627,7 +627,10 @@ the run of `check-job` that the push of `main` starts.
 - `release.yml` runs on a pushed release tag, or on `gh workflow run release.yml --ref
   <tag>`. Its jobs run in order, each needing the one before: the gate; the public scan of
   the tagged tree; one build of the sdist and wheel, tested from a fresh install; the
-  published-siblings test of that build; the gate again, judging the files the index may
+  published-siblings test of that build, at the newest siblings admitted and at the
+  lowest set that resolves in two jobs side by side (`ci siblings --resolution`), neither
+  stopping the other, each within its own 60 minutes; the gate again, judging the files
+  the index may
   already hold against that build; the upload to the index, in the `pypi` environment;
   and the GitHub Release, with the CHANGELOG section and the excused jobs as its notes.
   The file's opening
@@ -660,7 +663,16 @@ The steps the workflow runs:
   with its reason: one whose latest attempt in main's run did not pass; then, under
   `### Siblings tested from the tagged tree`, each sibling `ci siblings` builds from the
   tagged tree, by name and version. An excuse of a job that went green on a rerun after
-  tagging is left out. GitHub is read only when the message excuses a job.
+  tagging is left out. GitHub is read only when the message excuses a job. Notes longer
+  than GitHub takes for a release (125,000 characters, less a room of 5,000, counted as
+  UTF-8 bytes with each line's end as two, at least what GitHub could count) are cut: the
+  section ends after the last whole entry that fits (a top-level bullet with its
+  continuation lines and nested bullets; no code fence left open, no subheading left
+  empty), closed by a line saying so that links the package's CHANGELOG at the tag on
+  `--github`'s repo or `moxi-publishing.github`'s, or names it when neither is set. The
+  excused jobs and the siblings after it stay whole. An entry too long by itself is cut
+  inside, at a line's end or within its first line; parts after the section too long by
+  themselves leave the section out and are cut the same way.
 - `moxi publishing ci siblings TAG --artifact DIR [--resolution highest|lowest-direct]`:
   the package's whole test suite from a fresh venv that holds only its wheel, its
   published siblings, its extras, and the tools of its own `dev` dependency group at the

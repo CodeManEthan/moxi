@@ -24,7 +24,9 @@ the CHANGELOG section, and `tag` makes no tag when its gate run would not take e
 excuse given. The `ci` steps are the release workflow's: `ci gate` runs the gate on a
 pushed tag, and in GitHub Actions lists each job it excused in the step's summary; `ci
 notes` prints the release's CHANGELOG section, then the jobs the tag's message excuses
-that the gate takes, then the siblings the release test builds from the tagged tree; and
+that the gate takes, then the siblings the release test builds from the tagged tree,
+cutting the section at an entry's end when the whole would be too long for a GitHub
+Release; and
 `ci siblings` tests the built package, from fresh venvs, against the sibling versions the
 package index has, and against each ready sibling an extra names at a version the index
 lacks, built from the tagged tree.
@@ -52,6 +54,10 @@ EXCUSED_HEADING = "### Excused jobs"
 #: The heading the siblings the release test builds from the tagged tree go under, in the
 #: step summary and the release notes.
 TREE_HEADING = "### Siblings tested from the tagged tree"
+#: The longest text GitHub takes as a release's notes, in its characters.
+NOTES_LIMIT_CHARS = 125_000
+#: The room `ci notes` leaves below `NOTES_LIMIT_CHARS`, in the same measure.
+NOTES_ROOM_CHARS = 5_000
 #: The push piece's setting that names the main branch.
 MAIN_KEY = "moxi-repo.piece.publishing/push.main"
 GITHUB_KEY = "moxi-publishing.github"
@@ -851,6 +857,130 @@ def _tree_markdown(tree) -> list[str]:
     return [TREE_HEADING, ""] + [f"- `{s.dist}` {s.version}" for s in tree]
 
 
+# -- release notes that fit GitHub's limit --------------------------------------------------
+
+def _notes_size(lines: list[str]) -> int:
+    """What `lines`, printed one to a line, count toward GitHub's limit on a release's
+    notes, at the most: their UTF-8 bytes, which are never fewer than their characters
+    or UTF-16 units, and two for each line's end, in case GitHub keeps it as CRLF."""
+    return sum(len(line.encode("utf-8", "surrogatepass")) + 2 for line in lines)
+
+
+def _open_fences(lines: list[str]) -> list[str | None]:
+    """For each of Markdown `lines`, the line that closes the code fence open after it, or
+    None when none is."""
+    import re
+
+    fence = None
+    after = []
+    for line in lines:
+        match = re.match(r"(\s*)(`{3,}|~{3,})(.*)$", line)
+        if fence is None:
+            if match and not (match.group(2)[0] == "`" and "`" in match.group(3)):
+                fence = match.group(1) + match.group(2)
+        elif (match and match.group(2)[0] == fence.lstrip()[0]
+              and len(match.group(2)) >= len(fence.lstrip()) and not match.group(3).strip()):
+            fence = None
+        after.append(fence)
+    return after
+
+
+def _cut_markdown(lines: list[str], budget: int) -> list[str]:
+    """The longest head of Markdown `lines` that ends at an entry's end and measures at
+    most `budget` (`_notes_size`), with no subheading left with nothing under it. An entry
+    is a top-level bullet with its continuation lines and nested bullets. When no entry
+    fits whole, the head goes on into the first one that doesn't, to a line's end, a code
+    fence open there closed after it; and when no line of it fits, into its first line,
+    which then ends with an ellipsis. A line that opens a code fence is never cut."""
+    import re
+
+    if budget < 0:
+        return []
+    after = _open_fences(lines)
+    before = [None, *after]
+    total = [0]
+    for line in lines:
+        total.append(total[-1] + _notes_size([line]))
+
+    def outside(i: int, pattern: str) -> bool:
+        return before[i] is None and re.match(pattern, lines[i]) is not None
+
+    def is_entry(i: int) -> bool:
+        return outside(i, r"(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)")
+
+    def is_heading(i: int) -> bool:
+        return outside(i, r" {0,3}#{1,6}(?:[ \t]|$)")
+
+    def kept(end: int) -> int:
+        """Where the head of `lines[:end]` stops, without the blank lines and subheadings
+        at its end."""
+        while end and (not lines[end - 1].strip() or is_heading(end - 1)):
+            end -= 1
+        return end
+
+    def size(end: int) -> int:
+        """What the head cut at `end` measures: kept, or closing the fence open there."""
+        if before[end]:
+            return total[end] + _notes_size([before[end]])
+        return total[kept(end)]
+
+    ends = [i for i in range(len(lines) + 1)
+            if i in (0, len(lines)) or is_entry(i) or is_heading(i)]
+    whole = max(i for i in ends if size(i) <= budget)
+    if whole == len(lines):
+        return [*lines, before[whole]] if before[whole] else lines[:kept(whole)]
+    if any(is_entry(i) for i in range(kept(whole))):
+        return lines[:kept(whole)]
+    end = max(i for i in range(whole, len(lines) + 1) if size(i) <= budget)
+    if before[end] and before[end - 1]:
+        return [*lines[:end], before[end]]
+    if not before[end] and (kept(end) > kept(whole) or after[end] is not None):
+        return lines[:kept(end)]
+    closer = [before[end]] if before[end] else []
+    room = budget - total[end] - _notes_size([*closer, "…"])
+    cut = 0
+    for char in lines[end]:
+        room -= len(char.encode("utf-8", "surrogatepass"))
+        if room < 0:
+            break
+        cut += 1
+    if not cut:
+        return [*lines[:end], *closer] if closer else lines[:kept(end)]
+    return [*lines[:end], lines[end][:cut] + "…", *closer]
+
+
+def _cut_note(github: str | None, path: str, name: str) -> str:
+    """The line that closes release notes `ci notes` cut: it names the CHANGELOG at
+    `path` at tag `name`, linked on GitHub repo `github` when that is OWNER/REPO."""
+    import re
+    from urllib.parse import quote
+
+    where = f"`{path}` at `{name}`"
+    if github and re.fullmatch(r"[\w.-]+/[\w.-]+", github):
+        url = (f"https://github.com/{github}/blob/{quote(name, safe='')}/"
+               f"{quote(path, safe='/')}")
+        where = f"[{where}]({url})"
+    return (f"*These notes are cut to fit GitHub's limit on a release's text; the "
+            f"version's whole CHANGELOG section is in {where}.*")
+
+
+def _fitted_notes(section: list[str], after: list[str], closing: str,
+                  budget: int) -> list[str]:
+    """The release notes `section` then `after` make, measuring at most `budget`
+    (`_notes_size`): `section` cut at an entry's end (`_cut_markdown`) and closed by the
+    line `closing`, then `after` whole. When `after` doesn't fit by itself, the section is
+    left out and `after` is cut the same way, the closing line after it."""
+    close = ["", closing]
+    room = budget - _notes_size(after) - _notes_size(close)
+    head = _cut_markdown(section, room) if room >= 0 else []
+    if head:
+        return [*head, *close, *after]
+    if _notes_size([closing, *after]) <= budget:
+        return [closing, *after]
+    head = _cut_markdown(after[1:], budget - _notes_size(close))
+    return [*head, *close] if head else [closing]
+
+
 def _step_summary(name: str, excused: dict[str, str]) -> list[str]:
     """Add `excused` to the end of the step summary GitHub Actions names; the lines to
     print, which say so only when the summary can't be written."""
@@ -887,7 +1017,9 @@ def ci_notes(path: str, name: str, *, github: str | None = None, remote: str = R
     each job the tag's message excuses that the gate takes, with its reason: one whose
     latest attempt in main's run did not pass; then each sibling the release test builds
     from the tagged tree (`tags.release_siblings`). GitHub is read only when the message
-    excuses a job, and the index only for the package's requirements on members."""
+    excuses a job, and the index only for the package's requirements on members. Notes
+    that would measure over `NOTES_LIMIT_CHARS` less `NOTES_ROOM_CHARS` (`_notes_size`)
+    are cut by `_fitted_notes`."""
     from moxi_publishing import flag, tags
 
     root = flag.work_tree(path)
@@ -916,11 +1048,16 @@ def ci_notes(path: str, name: str, *, github: str | None = None, remote: str = R
         tree = list(tags.release_siblings(ws, member, version, web).tree.values())
     except tags.ReleaseError as exc:
         raise Failure(f"{name}'s siblings can't be read from the index: {exc}", 1) from None
-    lines = section.split("\n")
+    after = []
     if excused:
-        lines += ["", *_excused_markdown(excused)]
+        after += ["", *_excused_markdown(excused)]
     if tree:
-        lines += ["", *_tree_markdown(tree)]
+        after += ["", *_tree_markdown(tree)]
+    lines = [*section.split("\n"), *after]
+    budget = NOTES_LIMIT_CHARS - NOTES_ROOM_CHARS
+    if _notes_size(lines) > budget:
+        closing = _cut_note(_github(root, github), member.file(tags.CHANGELOG), name)
+        lines = _fitted_notes(section.split("\n"), after, closing, budget)
     return Result(lines)
 
 
