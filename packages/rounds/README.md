@@ -586,6 +586,49 @@ no work. `show` lists it under Repairs, `digest of v8: 1a2b3c4d5e6f to 0f9e8d7c6
 record ...`, and its versions line gives the re-stamped digest with `(re-stamped from
 1a2b3c4d5e6f)`.
 
+Every design names what exists already. For each mechanism it adds, an `[[exists]]` row
+names the existing code or command that does the same or nearly the same, and whether
+the design reuses it, extends it, or builds anew and why. `exists_at`, at the top of the
+block, is the commit the rows were read at:
+
+```toml
+exists_at = "9234723c6"      # the commit the rows were read at; per repo key where a design spans repos
+
+[[exists]]
+id = "E1"
+mechanism = "mark a ready step for the queue"
+found = ["src/tool/workers.py:254"]   # repo paths with a line, a command, or [] for none
+use = "reuse"                # reuse | extend | new
+why = ""                     # for new, why not what exists; for extend, what is added
+stages = ["B9"]
+```
+
+An entry of `found` that ends in `:<line>` is a path from the repo's top, with `/`
+between its parts and the line from 1 up; any other entry of two or more words is a
+command (`make lint`), taken as written. A row's `stages` names one or more stages of the
+block. `exists_at` is a commit of 7 to 64 hex digits, never a branch or a tag: as text
+where the block's build stages are all in one repo, as a table by project key (`{ alpha
+= "9234723c6", beta = "1a2b3c4d5" }`) where they span repos. It is needed only where a
+row names a path. A row with `use = "new"` over something found that no question's option
+names is the lead's call, argued in its `why`.
+
+`fold` refuses a block, with the line and the fix of each problem, all at once, where:
+
+- the project's `exists_check` is on (the default) and a build stage the block declares,
+  not finished and not left, is named by no row; one refusal names every such stage and
+  gives the row to add;
+- a row with `use = "new"` found something and gives no `why`;
+- a path is not a file of the tree of its repo at `exists_at`, or the file is shorter
+  than its line. It is read from git's objects, never the work tree, in the repos of
+  the row's own stages first and then the other repos `exists_at` names; a project key
+  that names no project, a folder that can't be read and a commit git does not have
+  each refuse it too. A command is not checked;
+- a question's option named in `rebuilds` does not say "rebuild" (see Questions);
+- a row names a stage the block does not declare.
+
+A round in work meets the first at its next fold, a version frozen as records only
+included.
+
 ### Verifying it
 
 A checker reads the frozen version, writes a report in the round's folder and records
@@ -633,6 +676,16 @@ unchanged keeps the standing it had, whatever that was, and a verdict for a vers
 whose text is the current one's gives the standing: it belongs to the text a pass
 read. Only the version before counts, so the text of an older version is a change.
 
+Where the version a pass reads declares `[[exists]]` rows, the verification's group in
+`next` carries a `brief:` line of rounds' own, before the config's: search the code once
+for each mechanism the design adds, its rows and any it adds with no row; on a re-check,
+only for the rows and the stages the diff added or changed. The checker searches; no
+code does. An existing feature the block missed is a `major` finding that names it in
+`missed`, its path with its line or the command; `missed` on any other severity is
+refused, in whatever state. A report of a full pass over such a version says `exists =
+"searched"` at the top of its block, and `verdict` refuses it without; a re-check, or a
+version with no rows, may say it or leave it out. The verdict's event keeps both.
+
 ### How many passes
 
 Verification is bounded, so that passes do not feed themselves:
@@ -650,8 +703,9 @@ Verification is bounded, so that passes do not feed themselves:
    PTR`, with a pointer to where the lead wrote what changed. It is refused when the
    block's questions, its stages, what a question holds up or what a stage waits for
    differ from the version before. A question since ruled or withdrawn that the
-   block leaves out is no difference: no gate reads it. The design keeps the standing
-   it had.
+   block leaves out is no difference: no gate reads it, and no gate reads the
+   `[[exists]]` rows, `exists_at` or `rebuilds` either, so a verified design may gain
+   its rows by a records-only version. The design keeps the standing it had.
 5. After two verdicts in a row that send the design back, no pass is asked for. `next`
    says what to do instead: state the rule the findings break, write the section again
    from it and freeze the design; then `mark ROUND thread:NAME --close --record PTR`,
@@ -1560,7 +1614,12 @@ for each due step the lead owes, with its mark command.
 
 A question is one sentence on one line. It may offer two to four options, each a line
 under a short key; a key keeps its line, and a retired key is never used again, so to
-correct a line retire its key and add the right one under a new key. A question is open,
+correct a line retire its key and add the right one under a new key. A design's
+`[[question]]` says of an option that builds again what an `[[exists]]` row found with
+`rebuilds = { b = ["E4"] }`: each key an option the question gives in the same block
+(its `options`, or with none, the options its prepared answer gives with a text), each
+with the row ids, and `fold` refuses it unless the option's text says "rebuild", in
+any case. A question is open,
 parked, ruled, withdrawn or moved.
 
 A question may carry references: `--see PTR`, given once for each, pointers of the
@@ -3575,6 +3634,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `levels` | five levels | the urgency levels a build can stand at, `[levels.<name>]`; see "Urgency levels and kinds" below |
 | `kinds` | seven kinds | the kinds of build and the level each gives, `[kinds.<name>]`; see below |
 | `defaults.trace` | `false` | run the trace check when a design is frozen |
+| `defaults.exists_check` | `true` | ask a design for an `[[exists]]` row naming every build stage it has still to finish, read at each freezing for the round's home project; a project turns it off with `exists_check = false` in its `[projects.<key>]` table |
 | `defaults.small_fixes` | `"any"` | `"grouped"` keeps a project's small fixes on its list: a round in a flow with no design step is opened and commissioned only by a group, or with `--broken` and `--proof`, and the notice timer's pass makes the due groups; `moxi config set` run by an agent can't set it back to `"any"` (see Small fixes) |
 | `defaults.small_fixes_files` | `15` | the most different files the small fixes of one group name; at least 1 |
 | `defaults.small_fixes_most` | `10` | the most small fixes one group holds; at least 1 |

@@ -238,7 +238,7 @@ def check(settings):
 # --- a setting, for a round or for a build ----------------------------------------------
 
 #: The keys read for a round, from its home project.
-ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
+ROUND_KEYS = ("flow", "dir", "ratify", "trace", "exists_check", "idle_days", "dormant_days",
               "slice_minutes", "sitting_at", "stall_notice_minutes",
               "ready_notice_days",
               "small_fixes",

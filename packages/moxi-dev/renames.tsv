@@ -9346,6 +9346,11 @@ launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	"chosen": True, "fo
 launcher	packages/launcher/tests/test_browser_home_options.py	home_dir = str(ui_shell.env["HOME"])	keep	HOME	HOME
 launcher	packages/launcher/tests/test_browser_home_options.py	backup = str(ui_shell.env["HOME"]) + "/backup-account"	keep	HOME	HOME
 launcher	packages/launcher/tests/test_page.py	return [(a["id"], a["name"], a["marks"], a["chosen"], a["folder"])	keep	folder	folder
+rounds	packages/rounds/src/moxi_rounds/exists.py	if "round" not in stage and isinstance(stage.get("repo"), str):	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/exists.py	if stage.round is None and stage.id not in done and stage.id not in named]	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/exists.py	if stage.round is None and stage.repo}	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/exists.py	if stage.id in row.stages and stage.round is None and stage.repo]	keep	round	round
+rounds	packages/rounds/tests/design_kit.py	if isinstance(one, dict) and "repo" in one and "round" not in one	keep	round	round
 moxi	packages/moxi/src/moxi/cli.py	"""The refusal of a `set` or `unset` that only the person at the keyboard may make,	keep	set	set
 moxi	packages/moxi/src/moxi/config.py	if module == names.HARNESS or op not in ("set", "unset"):	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	@pytest.mark.parametrize("argv", [("set", "demo", "name", "x"), ("unset", "demo", "name")],	keep	set	set
