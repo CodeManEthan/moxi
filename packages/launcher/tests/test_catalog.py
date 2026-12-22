@@ -45,8 +45,9 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "pr
                  "posture", "target", "slot", "extra_flags", "name", "notes_dir", "warn_at",
                  "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at",
                  "stop_at", "headless_exit", "subconscious", "subconscious_route",
-                 "lead_fleet", "tool_limit", "tool_limit_list", "run_limit_s",
-                 "run_limit_calls", "skills", "hand_in_root", "stop_at_commit"}
+                 "lead_fleet", "tool_limit", "tool_limit_list", "usage_cli",
+                 "run_limit_s", "run_limit_calls", "skills", "hand_in_root",
+                 "stop_at_commit"}
 
 
 def test_each_shipped_catalog_holds_exactly_its_rows():

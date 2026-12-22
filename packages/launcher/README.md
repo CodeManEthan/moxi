@@ -957,6 +957,32 @@ row it composes (`--permission-mode` or `--allowed-tools` on Claude Code, `--too
 Pi). A child that owes a report always has `command:moxi turns report` added to its list,
 so a Pi child's composed set keeps `bash` and a limit never stops it reporting.
 
+### Usage commands
+
+`usage_cli` says which `moxi usage` commands an agent the launcher starts may run: `off`
+(none, the default), `own` (only those naming a session of its own launch, or of its
+queued job's runs) or `all` (every one). It resolves as any row does: the default `off`, then `[defaults]`, then the
+named preset, then a typed `--usage-cli`, so `usage_cli = "own"` in `[defaults]` sets it
+for every launch. A fork keeps its parent's level. Like every launch setting it applies
+at launch; a session already running keeps the level it started with.
+
+The launch stamps the level, `off` included, under the name usage exports for it
+(`MOXI_USAGE_CLI`), on every launch, resume, relaunch and queued run, and a launch made
+inside a session takes its own preset's level, never its parent's. A run outside a
+launch, such as your own terminal or an agent you opened by hand, carries no stamp and
+is never limited. Nothing is stamped until the installed usage offers interface 16, the
+one that names the stamp; with an older usage the row is kept and stamps nothing. The
+launcher only stamps the level and refuses no usage command itself: reading the stamp
+is left to usage.
+
+The row is stamped on a plain harness's launch too (Grok, Muse in plain mode,
+Antigravity), though such a launch otherwise composes as if no module it doesn't link
+were installed: the stamp is read by `moxi usage`, which runs in that session's shell
+wherever usage is installed, not by the harness. So the row needs no module.
+
+The stamp is a guard on honest agents, not a security boundary: an agent can change its
+own environment.
+
 ### Run limits
 
 A child preset may set `run_limit_s`, the most seconds one turn may run, and
@@ -1645,6 +1671,16 @@ The read opens an existing launch log read-only and does not migrate it. With no
 log, or one from before the queue existed, it returns an empty tuple and creates no file
 or folder. A log held past `timeout_s` (1 second) raises `Busy`, and a log written by a
 newer launcher raises `moxi.store.StoreTooNew`.
+
+Interface 9 says which sessions are the caller's own. `own_sessions(env=None)` reads the
+launch's request stamp (`MOXI_LAUNCHER_REQUEST`) from `env`, this process's environment by
+default, and returns a frozenset of every session id the launch log holds for that
+launch: the id minted at launch, a resume's id, and each id learned later (after a
+`/clear`, or a host's). When the launch is a run of a queued job, it adds every id of
+every run of that job. It is empty when the stamp is absent or blank, there is no launch
+log, or no launch holds the request id. It reads the launch log and nothing else, and
+writes nothing but an older log's schema update; a log held past `timeout_s` (1 second)
+raises `Busy`, and a log written by a newer launcher raises `moxi.store.StoreTooNew`.
 
 ## Handoffs
 
