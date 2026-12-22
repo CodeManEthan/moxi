@@ -15,7 +15,7 @@ import pytest
 import fake_codex
 import listener_targets
 import moxi_turns
-from moxi import times
+from moxi import proc, times
 from moxi_turns import codex_appserver, doctor
 from moxi_turns import codex_protocol as proto
 from moxi_turns.client import Session
@@ -24,8 +24,20 @@ from moxi_turns.endpoint import Endpoint
 from moxi_turns.listeners import Listener, Registry
 from test_codex_host import FakeAppServer, FakeClient
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
+#: The tests that open a Codex host, whose hook server listens on a Unix socket.
+needs_host = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: the Codex host's hook server needs "
+                                       "Python's AF_UNIX")
+
+
+def _app_server_ended(records) -> bool:
+    """Whether the one app-server the stub recorded has ended. On POSIX it says so itself;
+    Windows ends it outright, so there its process is looked for."""
+    if sys.platform != "win32":
+        return len(fake_codex.events(records, "app-server-exit")) == 1
+    [started] = fake_codex.events(records, "app-server")
+    found = proc.identity(started["pid"])
+    return found is None or not proc.alive(found)
 
 
 def _registry():
@@ -78,6 +90,7 @@ def _reads(client):
 
 # -- the host's feed ------------------------------------------------------------------------
 
+@needs_host
 def test_each_accepted_load_reads_the_limits_once_and_tells_the_rows(turns_env):
     endpoint, harness, made = _host(turns_env)
     try:
@@ -97,6 +110,7 @@ def test_each_accepted_load_reads_the_limits_once_and_tells_the_rows(turns_env):
         endpoint.stop("the test ended")
 
 
+@needs_host
 def test_a_push_reaches_the_rows_unparsed_as_updated(turns_env):
     endpoint, harness, made = _host(turns_env)
     try:
@@ -117,6 +131,7 @@ def test_a_push_reaches_the_rows_unparsed_as_updated(turns_env):
         endpoint.stop("the test ended")
 
 
+@needs_host
 def test_a_load_whose_read_fails_still_loads_and_tells_no_row(turns_env):
     endpoint, harness, made = _host(
         turns_env, limits_error=proto.CodexError(-32603, "not available"))
@@ -130,6 +145,7 @@ def test_a_load_whose_read_fails_still_loads_and_tells_no_row(turns_env):
         endpoint.stop("the test ended")
 
 
+@needs_host
 def test_usage_codex_limits_on_the_hosts_endpoint(turns_env):
     endpoint, harness, made = _host(turns_env, limits={"rateLimits": {}, "planType": "x"})
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
@@ -162,7 +178,10 @@ def bare_path(monkeypatch, tmp_path):
     empty = tmp_path / "empty-bin"
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
-    short = Path(tempfile.mkdtemp(prefix="mtl"))
+    # One letter in the test's own short folder: on Windows the pull's socket path, with two
+    # random folder names more, must still stay under 108 bytes.
+    short = Path(tempfile.gettempdir()) / "l"
+    short.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(short))
     yield empty
     shutil.rmtree(short, ignore_errors=True)
@@ -180,6 +199,7 @@ def stub_codex(bare_path, monkeypatch, tmp_path):
     return records
 
 
+@needs_host
 def test_the_pull_reads_a_live_hosts_limits(turns_env, bare_path):
     endpoint, harness, made = _host(turns_env)
     try:
@@ -199,10 +219,11 @@ def test_with_no_host_the_pull_starts_an_app_server_of_its_own(turns_env, stub_c
     assert [c["method"] for c in fake_codex.calls(stub_codex)] == [
         "initialize", "account/rateLimits/read"]
     assert len(fake_codex.events(stub_codex, "app-server")) == 1
-    assert len(fake_codex.events(stub_codex, "app-server-exit")) == 1
+    assert _app_server_ended(stub_codex)
     assert list(Path(tempfile.gettempdir()).iterdir()) == []
 
 
+@needs_host
 def test_a_host_that_cannot_read_passes_the_pull_to_an_app_server(turns_env, stub_codex):
     endpoint, harness, made = _host(
         turns_env, limits_error=proto.CodexError(-32603, "not available"))
@@ -225,7 +246,7 @@ def test_the_pull_is_none_when_the_app_server_errs(turns_env, stub_codex, monkey
     caplog.set_level("INFO", logger="moxi.turns.codex.appserver")
     assert moxi_turns.codex_rate_limits(timeout_s=10) is None
     assert "not available" in caplog.text
-    assert len(fake_codex.events(stub_codex, "app-server-exit")) == 1
+    assert _app_server_ended(stub_codex)
 
 
 def test_the_pull_is_none_past_its_timeout(turns_env, stub_codex):
@@ -246,6 +267,7 @@ def test_the_doctor_row_with_no_live_codex_session(turns_env, bare_path):
     assert (row.state, row.detail) == ("ok", "no live Codex session")
 
 
+@needs_host
 def test_the_doctor_row_names_the_last_reading_a_live_host_saw(turns_env, bare_path):
     endpoint, harness, made = _host(turns_env)
     try:
@@ -260,6 +282,7 @@ def test_the_doctor_row_names_the_last_reading_a_live_host_saw(turns_env, bare_p
         endpoint.stop("the test ended")
 
 
+@needs_host
 def test_the_doctor_row_before_a_hosts_first_reading(turns_env, bare_path):
     endpoint, harness, made = _host(
         turns_env, limits_error=proto.CodexError(-32603, "not available"))

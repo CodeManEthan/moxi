@@ -868,6 +868,36 @@ def test_the_watch_does_not_read_a_launch_keep_warm_is_off_for():
     assert cache.reads == 0
 
 
+class DriftOnlyCache(FakeCache):
+    """A cache that reads a session warm only through a drift store, else unknown."""
+
+    def __init__(self):
+        super().__init__(kind="warm")
+        self.opened, self.stores = [], []
+
+    def open_store(self, *, learn):
+        made = SimpleNamespace(learn=learn)
+        self.opened.append(made)
+        return made
+
+    def read(self, harness, session_id, **options):
+        self.stores.append(options.get("store"))
+        clock = super().read(harness, session_id, **options)
+        if options.get("store") is None:
+            clock.kind, clock.code = "unknown", "no-store"
+        return clock
+
+
+def test_the_watch_reads_a_codex_cache_with_a_read_only_drift_store():
+    comms = teller(watch.OPERATOR_INTERFACE)
+    cache = DriftOnlyCache()
+    launch(harness="codex")
+    watch.run(now=NOW, comms=comms, rounds_api=None, cache=cache)
+    assert [made.learn for made in cache.opened] == [False]
+    assert cache.stores == cache.opened
+    assert spells() == [] and comms.api.tells == [] and comms.api.operators == []
+
+
 def unread_cache():
     cache = FakeCache(kind="unknown")
     cache.code, cache.reason = "read-failed", "the transcript is unreadable"

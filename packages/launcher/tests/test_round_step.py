@@ -298,6 +298,21 @@ def test_any_is_checked_against_the_harnesses_in_rotation_at_add(rounds, brief, 
     assert add(brief, tmp_path, round="p/r", stage="B2", step="build").harnesses is None
 
 
+@pytest.mark.parametrize("harness", ["grok,claude", None])
+def test_a_harness_the_job_skips_needs_no_tier_model(rounds, brief, tmp_path, harness):
+    """Grok takes no add_dir, so the job skips it and the tier's missing model for it
+    bears on no run; a harness left without a model is still refused."""
+    write_rotation(("g1", "grok", 1), ("c1", "claude", 1))
+    flags = {"round": "p/r", "stage": "B2", "step": "build", "harness": harness,
+             "add_dir": (str(tmp_path),)}
+    job = add(brief, tmp_path, **flags)
+    assert job.settings["round_tier"]["models"]["claude"] == "opus"
+    rounds.models = {"codex": "sol"}
+    with pytest.raises(round_step.StepRefused) as caught:
+        add(brief, tmp_path, **flags)
+    assert caught.value.code == "no-tier-model" and "claude" in caught.value.problem
+
+
 def test_an_again_copy_reads_its_step_from_rounds_again(rounds, brief, tmp_path):
     write_rotation(("c1", "claude", 1), ("x1", "codex", 1))
     job = add(brief, tmp_path, job_id="s", round="p/r", stage="B2", step="build",

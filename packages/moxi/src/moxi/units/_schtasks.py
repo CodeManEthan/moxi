@@ -66,8 +66,8 @@ from ._fence import Fence, Ran, default_runner, task_refs_env
 from ._hold import place, settle_hold, take_off
 from ._home import home_tag
 from ._types import (
-    TASK_STATUS_CODES, Acted, DeclarationError, Definition, PathSource, SearchPath,
-    UnitChange, UnitState, Wrapped)
+    TASK_STATUS_CODES, Acted, DeclarationError, Definition, PathSource, Program, PutBack,
+    SearchPath, UnitChange, UnitState, Wrapped, Written)
 
 #: The task folder that is moxi's namespace on this backend.
 TASK_DIR = "\\Moxi\\"
@@ -140,6 +140,60 @@ def _xml_scheduled(root: ET.Element) -> bool:
 def _xml_name(tag) -> str:
     """An ElementTree tag's local name, or empty for a comment or instruction."""
     return tag.rpartition("}")[2] if isinstance(tag, str) else ""
+
+
+def _task_argv(text: str) -> tuple[str, ...] | None:
+    """The first Exec action's command and Windows-split arguments."""
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return None
+    action = next((node for node in root.iter() if _xml_name(node.tag) == "Exec"), None)
+    if action is None:
+        return None
+    fields = {_xml_name(node.tag): node.text or "" for node in action}
+    command = fields.get("Command")
+    if not command:
+        return None
+    return (command, *_windows_argv(fields.get("Arguments", "")))
+
+
+def _windows_argv(line: str) -> tuple[str, ...]:
+    """Split the command line form emitted by ``subprocess.list2cmdline``."""
+    out: list[str] = []
+    word: list[str] = []
+    have = quoted = False
+    place = 0
+    while place < len(line):
+        char = line[place]
+        if char == "\\":
+            end = place
+            while end < len(line) and line[end] == "\\":
+                end += 1
+            count = end - place
+            if end < len(line) and line[end] == '"':
+                word.append("\\" * (count // 2))
+                if count % 2:
+                    word.append('"')
+                    end += 1
+                place, have = end, True
+                continue
+            word.append("\\" * count)
+            place, have = end, True
+            continue
+        if char == '"':
+            quoted, have = not quoted, True
+        elif char in " \t" and not quoted:
+            if have:
+                out.append("".join(word))
+            word, have = [], False
+        else:
+            word.append(char)
+            have = True
+        place += 1
+    if have:
+        out.append("".join(word))
+    return tuple(out)
 
 
 class SchtasksBackend:
@@ -720,6 +774,66 @@ class SchtasksBackend:
         if not text:
             return Definition(ref, self.name, problem=f"`{ran.command}` printed no XML")
         return Definition(ref, self.name, ((task, "xml", _definition_xml(text)),))
+
+    def program(self, ref: str, fence: Fence, written: Written | None) -> Program:
+        """The task action, split by Windows' command-line rules, past the recorded gate."""
+        from ._written import past_gate
+
+        task = _path(ref)
+        ran = fence.run("/query", task, "/xml")
+        if not ran.ok:
+            return Program(ref, self.name, problem=ran.failure())
+        argv = _task_argv(ran.stdout)
+        if argv is None:
+            return Program(ref, self.name, problem=f"{task} has no readable Exec action")
+        recorded = None
+        if written is not None:
+            for path, text in written.files:
+                if path.suffix == ".xml":
+                    recorded = _task_argv(text)
+                    break
+        return Program(ref, self.name, past_gate(argv, recorded))
+
+    def put_back(self, written: Written, keep: Path, fence: Fence) -> PutBack:
+        """Copy the exported task XML, then register the whole recorded task again."""
+        from ._fence import FenceError
+        from ._written import copy_before, past_gate, restore
+
+        task = self.ids(written.module, written.name, written.kind)[0]
+        saved = next(((path, text) for path, text in written.files if path.suffix == ".xml"),
+                     None)
+        if saved is None:
+            return PutBack(written.module, written.name, self.name,
+                           problem="the write record has no task XML")
+        saved_path, saved_text = saved
+        ran = fence.run("/query", task, "/xml")
+        if not ran.ok:
+            return PutBack(written.module, written.name, self.name, problem=ran.failure())
+        current = _task_argv(ran.stdout)
+        recorded = _task_argv(saved_text)
+        if current is None or recorded is None:
+            return PutBack(written.module, written.name, self.name,
+                           problem=f"{task} has no readable Exec action")
+        if past_gate(current, recorded) == written.program:
+            return PutBack(written.module, written.name, self.name)
+        copies, problem = copy_before(((saved_path, ran.stdout.encode("utf-16")),), keep)
+        if problem is not None:
+            return PutBack(written.module, written.name, self.name, copies=copies,
+                           problem=problem)
+        changed, left, problem = restore([(saved_path, saved_text.encode("utf-16"))],
+                                         mode=0o600)
+        if problem is not None:
+            return PutBack(written.module, written.name, self.name, copies, changed, left,
+                           problem)
+        try:
+            ran = fence.run("/create", task, str(saved_path))
+        except FenceError as exc:
+            return PutBack(written.module, written.name, self.name, copies, changed,
+                           problem=f"/create {task}: {exc}")
+        if not ran.ok:
+            return PutBack(written.module, written.name, self.name, copies, changed,
+                           problem=ran.failure())
+        return PutBack(written.module, written.name, self.name, copies, changed)
 
     # -- holding a foreign daemon -----------------------------------------------------------
 

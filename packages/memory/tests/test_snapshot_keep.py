@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 import tomllib
@@ -58,6 +59,19 @@ def plant(session=SESSION, word="quillabrent"):
 
 def cut(name="p5", **kw):
     return snapshot.add(snapshot.Ask(name=name, at=AT, **kw))
+
+
+def commit(repo, name, when):
+    """Commit a file `name` in `repo`, made a git repository first, dated `when`."""
+    env = os.environ | {"GIT_AUTHOR_DATE": f"{int(when)} +0000",
+                        "GIT_COMMITTER_DATE": f"{int(when)} +0000"}
+    repo.mkdir(exist_ok=True)
+    (repo / name).write_text(f"{name}\n")
+    for args in (("init", "-q", "-b", "main"), ("add", name),
+                 ("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                  "commit", "-q", "-m", name)):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, env=env)
+    return repo
 
 
 def run(argv, capsys):
@@ -199,8 +213,9 @@ def test_remove_takes_the_snapshots_dir_with_its_runs_and_keeps_the_ledger(capsy
 
 def test_remove_refuses_while_a_run_holds_its_lock_unless_forced(capsys, tmp_path):
     plant()
-    added = cut()
-    with snapshot_seat.make_snapshot_run("p5", launch_id="launch-1", work_dir=tmp_path):
+    repo = commit(tmp_path / "proj", "readme.md", START)
+    added = cut(repo_dirs=(str(repo),))
+    with snapshot_seat.make_snapshot_run("p5", launch_id="launch-1", work_dir=repo):
         code, _, err = run(["snapshot", "remove", "p5"], capsys)
         assert code == 3
         assert "1 runs of the memory snapshot p5 still hold their lock: launch-1" in err
@@ -373,6 +388,28 @@ def test_like_takes_the_lists_the_first_cut_recorded_not_todays_config(capsys, t
     assert p6["params"]["exclude_notes"] == p5["params"]["exclude_notes"] == ["drafts/**"]
     assert [f["path"] for f in p6["markers"]["files"]] == [str(first_markers)]
     assert [f["live"] for f in p6["notes"]["folders"]][1:] == [str(first_notes)]
+
+
+def test_like_cuts_each_repo_the_first_cut_cloned_and_show_names_it(capsys, tmp_path):
+    plant()
+    named, listed, later = (commit(tmp_path / name, "a.md", START)
+                            for name in ("named", "listed", "later"))
+    config = Layout("memory").config_file()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(f"[snapshot]\nrepo_dirs = ['{listed}']\n")
+    cut(repo_dirs=(str(named),))
+    config.write_text(f"[snapshot]\nrepo_dirs = ['{later}']\n")
+    commit(named, "b.md", AT + 50)
+
+    code, out, err = run(["snapshot", "add", "p6", "--like", "p5"], capsys)
+
+    assert code == 0, err
+    p5, p6 = manifest_of("p5"), manifest_of("p6")
+    assert [Path(f["live"]).name for f in p6["repos"]["folders"]] == ["listed", "named"]
+    assert p6["repos"] == p5["repos"]
+    code, out, _ = run(["snapshot", "show", "p6"], capsys)
+    for held in p6["repos"]["folders"]:
+        assert f"  repo: {held['live']}: commit {held['commit'][:12]}\n" in out
 
 
 def test_add_takes_either_at_or_like(capsys):

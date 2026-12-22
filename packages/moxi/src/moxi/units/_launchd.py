@@ -76,7 +76,8 @@ from ._fence import Fence, Ran
 from ._fence import argv as _argv
 from ._hold import place, settle_hold, take_off
 from ._home import home_tag
-from ._types import Acted, Definition, SearchPath, UnitChange, UnitState, Wrapped
+from ._types import (Acted, Definition, Program, PutBack, SearchPath, UnitChange, UnitState,
+                     Wrapped, Written)
 
 #: The mark's comment, around `<module>/<name>`.
 MARK = "<!-- moxi unit: {} -->"
@@ -604,6 +605,60 @@ class LaunchdBackend:
             (ref, key, json.dumps(body[key], sort_keys=True, ensure_ascii=False,
                                   separators=(",", ":"), default=_plain))
             for key in sorted(body)))
+
+    def program(self, ref: str, fence: Fence, written: Written | None) -> Program:
+        """The plist's ``ProgramArguments``, with Moxi's recorded gate removed."""
+        from ._written import past_gate
+
+        path = self.plist(ref)
+        if not path.is_file():
+            return Program(ref, self.name, problem=f"{ref} has no plist at {path}")
+        body = _load(path)
+        if body is None:
+            return Program(ref, self.name,
+                           problem=f"the plist at {path} can't be read as a plist")
+        argv = body.get("ProgramArguments")
+        if not isinstance(argv, list) or not argv or not all(isinstance(v, str) for v in argv):
+            return Program(ref, self.name, problem=f"{ref} has no readable ProgramArguments")
+        recorded = None
+        if written is not None:
+            import plistlib
+
+            for saved, text in written.files:
+                if saved.suffix != ".plist":
+                    continue
+                try:
+                    old = plistlib.loads(text.encode("utf-8"))
+                except (ValueError, TypeError):
+                    break
+                value = old.get("ProgramArguments") if isinstance(old, dict) else None
+                if isinstance(value, list) and all(isinstance(v, str) for v in value):
+                    recorded = tuple(value)
+                break
+        return Program(ref, self.name, past_gate(tuple(argv), recorded))
+
+    def put_back(self, written: Written, keep: Path, fence: Fence) -> PutBack:
+        """Copy and restore the whole plist when its program changed."""
+        from ._written import copy_before, restore
+
+        ref = self.ids(written.module, written.name, written.kind)[0]
+        current = self.program(ref, fence, written)
+        if not current.ok:
+            return PutBack(written.module, written.name, self.name, problem=current.problem)
+        if current.argv == written.program:
+            return PutBack(written.module, written.name, self.name)
+        saved = next((text for path, text in written.files if path.suffix == ".plist"), None)
+        if saved is None:
+            return PutBack(written.module, written.name, self.name,
+                           problem="the write record has no launchd plist")
+        path = self.plist(ref)
+        copies, problem = copy_before(((path, None),), keep)
+        if problem is not None:
+            return PutBack(written.module, written.name, self.name, copies=copies,
+                           problem=problem)
+        changed, left, problem = restore([(path, saved.encode("utf-8"))], mode=0o644)
+        return PutBack(written.module, written.name, self.name, copies, changed, left,
+                       problem)
 
     # -- holding a foreign daemon -----------------------------------------------------------
 

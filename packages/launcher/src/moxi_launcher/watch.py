@@ -74,7 +74,9 @@ pass still writes its record, then exits non-zero, so its own run line reads as 
 **An unread keep-warm cache.** Every pass also reads the newest session of each live
 launch keep-warm is on for. An unknown read, or cache's API not loading, opens and tells
 the unread spell that `keepwarm.unread` keeps in the launch log. A successful read closes
-the spell. A plain harness and a launch keep-warm is off for are not read. comms is
+the spell. A Codex session is read with a read-only drift store, as the keep-warm ask
+reads it, so a model on a measured row reads warm or cold here too. A plain harness and a
+launch keep-warm is off for are not read. comms is
 looked up at its operator interface when a fault is to be told, whatever the watch's
 settings. A dry run says the tells the fault would make (`keepwarm.unread_tells`).
 
@@ -1003,7 +1005,8 @@ def _keep_warm(current: Settings, *, now: float, env: Mapping[str, str] | None,
             word = code = reason = None
             try:
                 clock = recycle.cache_read(recycle.LOOK if cache is LOOK else cache, row,
-                                           session_id, read_env, now=now, strict=True)
+                                           session_id, read_env, now=now, strict=True,
+                                           store=recycle.LOOK)
             except recycle.CacheUnloadable as exc:
                 word = code = "cache-unloadable"
                 reason = str(exc)

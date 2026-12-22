@@ -279,12 +279,15 @@ SESSION_ENV = {
                           "usage installed",
     "MOXI_USAGE_STOP_AT": "usage's stop mark, set from stop_at; scrubbed even without usage "
                           "installed",
+    "MOXI_USAGE_STOP_AT_COMMIT": "usage's commit switch, set from stop_at_commit; scrubbed "
+                                 "even without usage installed",
     "MOXI_USAGE_STOP_HANDOFF": "a queued run's exact hand-off file, set with its stop_at; "
                                "scrubbed even without usage installed",
     "MOXI_USAGE_STOP_HANDOFFS": "the handoff folder a stopped session may still write in, "
                                 "set with stop_at; scrubbed even without usage installed",
-    "MOXI_USAGE_STOP_ROOT": "a marked queued run's confirmed round folder; scrubbed even "
-                            "without usage installed",
+    "MOXI_USAGE_STOP_ROOT": "the round folder a stopped session may still write in, set "
+                            "from hand_in_root or a marked queued run's confirmed "
+                            "round; scrubbed even without usage installed",
     "MOXI_USAGE_STOP_WAY_OUT": "queue on a queued run whose stop's way out is the queue's "
                                "next run; scrubbed even without usage installed",
 }

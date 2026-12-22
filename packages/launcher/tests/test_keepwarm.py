@@ -1139,3 +1139,35 @@ def test_a_released_hold_blocks_no_clear_and_no_keep_warm(conn):
     store.release_hold(conn, "r1", "port-cache")
     got = ask(conn, session=FakeSession())
     assert got.verdict.word == "idle"
+
+
+class DriftCache(FakeCache):
+    """A warm cache that also opens drift stores, each one recorded with its `learn`."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.opened = []
+
+    def open_store(self, *, learn):
+        made = SimpleNamespace(learn=learn)
+        self.opened.append(made)
+        return made
+
+
+def test_a_codex_ask_reads_both_times_with_one_read_only_drift_store(conn):
+    launched(conn, request_id="c1", session_id=NEW, harness="codex", target="headless")
+    store.learn_session(conn, "c1", NEW, "sender")
+    cache = DriftCache()
+    session = FakeSession(agents=[agent("a1", description="tests")])
+    session.session_id = NEW
+    got = ask(conn, session=session, cache=cache, which=NEW, request_id="c1")
+    assert got.verdict.outcome == "nudged", got.verdict
+    assert [made.learn for made in cache.opened] == [False]
+    assert len(cache.reads) == 2
+    assert all(read[2]["store"] is cache.opened[0] for read in cache.reads)
+
+
+def test_a_claude_ask_opens_no_drift_store(conn):
+    cache = DriftCache()
+    assert ask(conn, cache=cache).verdict.outcome == "nudged"
+    assert cache.opened == [] and all("store" not in read[2] for read in cache.reads)
