@@ -15,6 +15,7 @@ from moxi.paths import home
 from moxi_dev.setting_keys import Sample, check_setting_keys
 
 from moxi_rounds import guards, paths, watching
+from moxi_rounds import settings as own
 
 turns = pytest.importorskip("moxi_turns")
 
@@ -36,53 +37,28 @@ NO_VERDICT = ("the guard never refuses, so what a project's watched_paths match 
 CHECKED = ("read by rounds' config check only; the guard never refuses, so it moves no "
            "verdict")
 
-#: The keys the guard reads that it doesn't name, with the reason.
-LEFT_OUT = {
-    "projects": NO_VERDICT,
-    **{key: CHECKED for key in (
-        # keep-sorted start
-        "check_lock.at_once",
-        "check_lock.between_checks_s",
-        "check_lock.disk_need_mib",
-        "check_lock.growth_mib",
-        "check_lock.hold_spacing_max_s",
-        "check_lock.load_wait_max_s",
-        "check_lock.need_mib",
-        "check_lock.pass_max_s",
-        "check_lock.peak_min_runs",
-        "check_lock.peak_runs",
-        "check_lock.reserve_mib",
-        "check_lock.stall_notice_minutes",
-        "check_lock.start_free_mib",
-        "check_lock.start_spacing_s",
-        "check_lock.workers_max",
-        "defaults.batches_at_once",
-        "defaults.ci_server_error_minutes",
-        "defaults.director",
-        "defaults.disposable",
-        "defaults.landed_to",
-        "defaults.let_finish_minutes",
-        "defaults.render.dark_widths",
-        "defaults.render.enabled",
-        "defaults.render.max_pages",
-        "defaults.render.pages",
-        "defaults.render.paths",
-        "defaults.render.timeout_s",
-        "defaults.render.widths",
-        "defaults.role_brief",
-        "defaults.sitting_at",
-        "defaults.stage_files",
-        "defaults.stage_packages",
-        "defaults.stall_notice_minutes",
-        "flows",
-        "kinds",
-        "lanes",
-        "levels",
-        "sweep.grace_hours",
-        "tiers",
-        # keep-sorted end
-    )},
-}
+
+class KeysRead:
+    """Settings that keep the name of each key read from them, in `keys`."""
+
+    def __init__(self, settings):
+        self._settings, self.keys = settings, set()
+
+    def __getitem__(self, key):
+        self.keys.add(key)
+        return self._settings[key]
+
+    def __getattr__(self, name):
+        return getattr(self._settings, name)
+
+
+def left_out() -> dict[str, str]:
+    """The keys the guard reads that it doesn't name, each with the reason. Those that
+    rounds' check of its config reads are taken from the check itself, so a setting added
+    to it needs no line here."""
+    read = KeysRead(own.load())
+    own.check(read)
+    return {**dict.fromkeys(read.keys - {watching.SWITCH}, CHECKED), "projects": NO_VERDICT}
 
 
 def write(where: str, *, tool: str = "Write", harness: str = "claude"):
@@ -117,7 +93,7 @@ def test_the_guard_names_the_settings_it_reads():
             Sample("pass", write("packages/core/README.md", tool="Edit")),
             Sample("pass", write("/pyproject.toml")),
         ],
-    }, left_out={watching.NAME: LEFT_OUT})
+    }, left_out={watching.NAME: left_out()})
 
 
 def test_the_guards_load_with_a_loader_that_knows_only_guards():

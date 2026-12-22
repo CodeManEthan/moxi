@@ -9,11 +9,10 @@ whose launch set `MOXI_MEMORY_SNAPSHOT` while memory's `guard.snapshot_read` rea
 there. It fails closed, as the judge itself does: a break refuses the call.
 
 `SETTING_KEYS` beside `GUARDS` names, per guard, memory's settings that can move its
-verdict. `in_seat` reads `guard.snapshot_read` through `settings.read`, which runs memory's
-own check of its config, and a config that check refuses turns the guard on: so each key
-that check reads is named too, but for the paths (`export.dirs` and the lists of
-`settings.PATH_LISTS`), places on this machine. The launch's stamp is no setting, and the
-judge reads none of memory's settings.
+verdict: `guard.snapshot_read`, which `in_seat` reads. It reads it through
+`settings.read`, which checks the whole config, so memory's other keys are read too, but
+only to say whether the config is valid; one that isn't turns the guard on. The launch's
+stamp is no setting, and the judge reads none of memory's settings.
 
 turns' loader is the only importer of this module.
 """
@@ -22,7 +21,7 @@ from __future__ import annotations
 
 from moxi_turns import Guard
 
-from .snapshot_guard import CALLS, GUARD_NAME
+from .snapshot_guard import CALLS, GUARD_NAME, SETTING
 
 GUARDS = (
     Guard(name=GUARD_NAME, calls=CALLS, judge="moxi_memory.snapshot_guard:judge",
@@ -35,25 +34,7 @@ GUARDS = (
 
 #: memory's settings that can move each guard's verdict, by the guard's name.
 SETTING_KEYS = {
-    GUARD_NAME: (
-        # keep-sorted start
-        "export.sets",
-        "guard.snapshot_read",
-        "harnesses",
-        "index.tail_chars",
-        "prompt_note.wait_ms",
-        "recall.chat.drop_after_s",
-        "recall.chat.running_max",
-        "recall.max_points",
-        "recall.prefetch_hits",
-        "redact.sets",
-        "snapshot.flag_share",
-        "snapshot.marker_min_words",
-        "snapshot.near_hours",
-        "snapshot.review_days",
-        "snapshot.review_shown",
-        # keep-sorted end
-    ),
+    GUARD_NAME: (SETTING,),
 }
 
 __all__ = [

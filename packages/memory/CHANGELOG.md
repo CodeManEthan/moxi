@@ -27,11 +27,10 @@
   canary, and a shell call that set `dangerouslyDisableSandbox` and ran, and
   lists the shell calls, the harness versions, protected places made after launch and
   settings files changed since it.
-- memory's guards file names, beside `GUARDS`, the settings the snapshot-read guard's
-  verdict depends on (`SETTING_KEYS`): `guard.snapshot_read` and each key memory's own
-  check of its config reads but for its paths, since a config that check refuses turns
-  the guard on in a seat. turns reads them to carry the guard to a Claude Code cloud
-  session; a turns that knows no `SETTING_KEYS` loads the file as before.
+- memory's guards file names, beside `GUARDS`, the setting the snapshot-read guard's
+  verdict depends on (`SETTING_KEYS`): `guard.snapshot_read`. turns reads it to carry the
+  guard to a Claude Code cloud session; a turns that knows no `SETTING_KEYS` loads the
+  file as before.
 - `moxi memory export` and `moxi memory import` run on Windows too; they no longer
   refuse there.
 - On Windows an archive folder that lists nothing is no longer taken as answering when

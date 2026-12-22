@@ -3,7 +3,8 @@ where turns knows no such name.
 
 Each sample is a call in a snapshot seat: a run folder whose protected paths name a live
 notes folder, stamped into the call's environment as a launch stamps it. `in_seat` reads
-memory's settings through its whole check, so the keys that check reads are read too."""
+memory's settings through its whole check, so the keys that check reads are read too; they
+stay out, each with its reason."""
 
 from __future__ import annotations
 
@@ -20,11 +21,35 @@ from moxi_memory import guards, settings, snapshot_guard, snapshot_seat
 turns = modules.load("turns").api
 
 
-#: The keys the guard reads that stay out: memory's config check reads each, and refuses
-#: one that is not an absolute path, which turns the guard on; but each is a place on the
-#: operator's own machine, and another machine has its own.
-PLACES = {key: "a place on this machine, read by memory's config check"
-          for key in ("export.dirs", *settings.PATH_LISTS)}
+#: Why a key that only memory's own check of its config reads stays out: the check says
+#: whether the config is valid, and the guard is on where it isn't, whichever key is wrong.
+CHECKED = ("read by memory's config check only, to say whether the config is valid; one "
+           "that isn't turns the guard on")
+#: The same for a key that names places.
+PLACE = "a place on this machine, read by memory's config check only"
+
+#: The keys the guard reads that it doesn't name, with the reason.
+LEFT_OUT = {
+    **{key: PLACE for key in ("export.dirs", *settings.PATH_LISTS)},
+    **{key: CHECKED for key in (
+        # keep-sorted start
+        "export.sets",
+        "harnesses",
+        "index.tail_chars",
+        "prompt_note.wait_ms",
+        "recall.chat.drop_after_s",
+        "recall.chat.running_max",
+        "recall.max_points",
+        "recall.prefetch_hits",
+        "redact.sets",
+        "snapshot.flag_share",
+        "snapshot.marker_min_words",
+        "snapshot.near_hours",
+        "snapshot.review_days",
+        "snapshot.review_shown",
+        # keep-sorted end
+    )},
+}
 
 
 def seat(env: dict[str, str], *, guard_on: bool = True
@@ -80,7 +105,7 @@ def test_the_guard_names_the_settings_it_reads():
             Sample("refuse", codex("curl http://127.0.0.1:8080/")),
             Sample("pass", claude("Read", "", "work", guard_on=False)),
         ],
-    }, left_out={snapshot_guard.GUARD_NAME: PLACES})
+    }, left_out={snapshot_guard.GUARD_NAME: LEFT_OUT})
 
 
 def test_the_guards_load_with_a_loader_that_knows_only_guards():
