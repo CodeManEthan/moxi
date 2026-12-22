@@ -347,6 +347,29 @@ def test_a_standing_estimate_caps_the_notice_by_the_assumed_window_and_not_the_s
         f"{stop.stop_text(env)} The mark for {NOBODY} is {STANDING}.")
 
 
+def test_one_mark_for_the_notice_and_the_stop_caps_only_the_notice_by_the_assumed_window():
+    env = {"MOXI_USAGE_WARN_AT": "2x", "MOXI_USAGE_STOP_AT": "2x"}
+    start, prefix = 90_000, 10_000             # a start so large that 2x is past the cap
+    stops = math.ceil(thresholds.mark_exact(start, prefix, G, 1.25, 0.1, "2x"))
+    s = Session()
+    for _ in range(4):
+        s.context(start, read=prefix, model=NOBODY)
+    assert mark.on_tool(s.event(env=env)) is None
+    assert mark.on_tool(s.event(env=env)) is None
+    assert stops > 180_000 and mark.floor(s.event(env=env)) == (start + 180_000) // 2
+    s.context(180_000 - 1, model=NOBODY)
+    assert mark.on_tool(s.event(env=env)) is None
+    s.context(180_000, model=NOBODY)
+    assert mark.on_tool(s.event(env=env)) == (
+        f"context 180k: past the 2x mark for {NOBODY} ({STANDING})")
+    assert api.mark(SESSION, live=False).purpose("notice").threshold == 180_000
+    s.context(stops - 1, model=NOBODY)
+    assert mark.on_tool(s.event(env=env)) is None
+    s.context(stops, model=NOBODY)
+    assert mark.on_tool(s.event(env=env)) == (
+        f"{stop.stop_text(env)} The mark for {NOBODY} is {STANDING}.")
+
+
 def test_an_agent_on_an_estimate_is_warned_and_its_parent_hears_the_same():
     write_config(CONFIG + QUILL)
     s = Session()

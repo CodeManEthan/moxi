@@ -991,6 +991,14 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
     if found is not None:
         bound_thresholds(found, hard_mark=stop, reported_window=reader.context_window,
                          provider=reader.provider, env=_env(event))
+    live = dict(found.marks) if found is not None else {}
+    if stop in wanted.values() and estimate_words(found) is not None:
+        # One mark is the stop and the notice or crossing: an assumed window caps the
+        # latter two and never the stop, so they have a threshold of their own.
+        apart = thresholds.point(state, marks=[stop])
+        bound_thresholds(apart, hard_mark=None, reported_window=reader.context_window,
+                         provider=reader.provider, env=_env(event))
+        live[stop] = apart.marks[stop]
     if found is not None and not catching:
         tokens = state.last_context
         shown = found.model or thresholds.base_model(state.model) or state.model
@@ -998,7 +1006,7 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
         with session.lock:
             for name, mark in wanted.items():
                 held = reader.purpose(name, mark)
-                limit = found.marks[mark].tokens
+                limit = live[mark].tokens
                 if held.fired_at is not None:
                     fired_at = held.threshold if held.threshold is not None else limit
                     if fired_at is not None and tokens < fired_at:
@@ -1024,8 +1032,8 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
                             found.marks[stop].tokens,
                             found if found.estimate is not None else None,
                             reader.provider)
-    floors = ({} if found is None else
-              {mark: thresholds.floor_of(each, state) for mark, each in found.marks.items()})
+    # `live` holds the lower of a shared mark's two thresholds, so no firing is skipped.
+    floors = {mark: thresholds.floor_of(each, state) for mark, each in live.items()}
     with session.lock:
         reader.caught_up = state.calls > 0 and not catching
         reader.settled = state.is_settled
