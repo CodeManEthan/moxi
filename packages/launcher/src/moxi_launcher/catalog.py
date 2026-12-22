@@ -3067,7 +3067,9 @@ def build_parser(harness: str, *, available: Callable[[str], bool] | None = None
 
 
 def _add_option(parser: argparse.ArgumentParser, row_: Row) -> None:
-    common = {"dest": row_.name, "default": None, "help": row_.doc}
+    # argparse reads a help text as a format: a bare percent sign in it fails, on some
+    # Python versions as soon as the option is added.
+    common = {"dest": row_.name, "default": None, "help": row_.doc.replace("%", "%%")}
     if row_.type == "bool":
         parser.add_argument(row_.option, action=argparse.BooleanOptionalAction, **common)
     elif row_.optional_value:

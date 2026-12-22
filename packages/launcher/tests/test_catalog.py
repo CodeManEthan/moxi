@@ -503,6 +503,15 @@ def test_the_parser_reads_typed_rows_and_leaves_the_rest_none():
     assert parsed.unknown == () and parsed.extra == () and parsed.warning is None
 
 
+@pytest.mark.parametrize("harness", catalog.HARNESSES)
+def test_a_percent_sign_in_a_rows_text_reaches_the_flags_help_as_written(harness):
+    parser = catalog.build_parser(harness, available=everything)
+    shown = " ".join(parser.format_help().split())
+    offered = harness not in ("antigravity", "grok", "muse")
+    assert ("--warn-at" in shown) is offered
+    assert ("such as 30%, or off" in shown) is offered
+
+
 def test_a_bool_row_can_be_turned_off_over_a_preset():
     parsed = catalog.parse(["--no-trust-cwd"], "codex", available=everything)
     assert dict(parsed.values) == {"trust_cwd": False}
