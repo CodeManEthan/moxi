@@ -31,17 +31,19 @@ def is_free(lock_path: Path) -> bool:
 class Update:
     """An update of the install (`start`), on a system whose fresh start is a child of the
     waiting process (`windows`) or takes its place. The wait for it ends it. `held` holds
-    what the process still had at the wait and at the fresh start: nothing, each time."""
+    what the process still had at the wait and at the fresh start: nothing, each time.
+    `words` holds the command line of each fresh start."""
 
     CHILD_CODE = 99
 
     def __init__(self, monkeypatch, *, windows: bool):
         self.pending: quiet.Pending | None = None
         self.held: list[tuple[str, dict]] = []
+        self.words: list[list[str]] = []
         self.locks = [checking.lock_file()]
         monkeypatch.setattr(quiet, "_WINDOWS", windows)
         monkeypatch.setattr(quiet, "wait_clear", self._wait_clear)
-        monkeypatch.setattr(quiet, "_exec", lambda _argv, _env: self._note("exec"))
+        monkeypatch.setattr(quiet, "_exec", self._exec)
         monkeypatch.setattr(quiet, "_run_child", self._run_child)
         self.code = self.CHILD_CODE if windows else 0
         self.steps = ["wait", "child" if windows else "exec"]
@@ -66,7 +68,12 @@ class Update:
         self._note("wait")
         self.end()
 
-    def _run_child(self, _argv, _env) -> int:
+    def _exec(self, argv, _env) -> None:
+        self.words.append(argv)
+        self._note("exec")
+
+    def _run_child(self, argv, _env) -> int:
+        self.words.append(argv)
         self._note("child")
         return self.CHILD_CODE
 
@@ -84,6 +91,19 @@ def update(fenced, request, monkeypatch):
     found = Update(monkeypatch, windows=request.param)
     yield found
     found.end()
+
+
+def begun_as(monkeypatch, *words: str) -> None:
+    """Have this process be one that was started as `moxi rounds check` with `words`."""
+    monkeypatch.setattr(sys, "orig_argv",
+                        ["python", "-m", "moxi", "rounds", "check", *words])
+
+
+def started_again_as(update: Update, *words: str) -> bool:
+    """Whether the one fresh start after `update` was `moxi rounds check` with `words`."""
+    [started] = update.words
+    assert started[1:] == ["-m", "moxi", "rounds", "check", *words]
+    return True
 
 
 def comes_with_the_place(monkeypatch, update: Update) -> None:

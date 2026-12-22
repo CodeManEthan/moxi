@@ -19,7 +19,7 @@ from test_lane_check import SCRIPT, UNREACHABLE
 from test_lane_send import Lane
 from test_quiet_places import met
 
-from moxi_rounds import check_line, check_places, checking, cloud_send, sending, write
+from moxi_rounds import check_line, check_places, checking, cloud_send, quiet, sending, write
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
 
@@ -132,6 +132,41 @@ def test_a_lane_that_is_not_ready_is_out_and_the_next_place_is_tried(build, plac
     event = the_run(build)
     assert event["place"] == "second" and list(over(event)) == ["first"]
     assert len(places.first.relayed()) == 1
+
+
+@pytest.mark.parametrize("order", [None, ALL], ids=["no list", "a list"])
+@pytest.mark.parametrize("wait", [True, False])
+def test_a_place_lost_before_the_build_is_sent_leaves_no_ticket_of_the_gate(
+        build, places, holder, monkeypatch, order, wait):
+    """The lane says it has a place, and the check's ticket no longer owns the lane."""
+    places.set(order)
+    holder(checking.lock_file())
+    if wait:
+        holder(places.second.lock)
+    place_away, look = check_line.place_away, checking._look_at_gate
+    placed: list[int] = []
+    looks: list[int] = []
+
+    def lost_once(*args):
+        placed.append(len(quiet.live_tickets()))
+        return None if len(placed) == 1 else place_away(*args)
+
+    def looking(held) -> None:
+        if placed:
+            looks.append(len(quiet.live_tickets()))
+        look(held)
+
+    monkeypatch.setattr(check_line, "place_away", lost_once)
+    monkeypatch.setattr(checking, "_look_at_gate", looking)
+    assert check(wait=wait).passed
+    assert placed == [1, 1] and looks and set(looks) == {0}
+    event = the_run(build)
+    # Waiting, it asks the same lane again; else it goes on to the next one.
+    assert event["place"] == ("first" if wait else "second")
+    if order is not None:
+        assert over(event) == ({} if wait else {
+            "first": "lane first lost its place before the bundle"})
+    assert nothing_left() and quiet.live_tickets() == []
 
 
 def test_a_silent_lane_holds_this_machine_back_until_its_time_is_up(
