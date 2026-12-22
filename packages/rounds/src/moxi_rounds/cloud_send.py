@@ -69,8 +69,10 @@ request's state and acts on it, again and again until it ends:
 - unsent: it takes the project's turn (`turn_lock`, a line of its own, one check at a time
   in the order they came), waits there until fewer than `cloud_check.at_once` sessions are
   going, and tries. A refusal worth trying again is, after what the service said or
-  `POLL_S`, until `wait_s` has passed since the first of the refusals in a row
-  (`refused_since`).
+  `POLL_S`, until `wait_s` has passed since the first of the refusals in a row. The check
+  measures that from its own first refusal of the request on the monotonic clock, and
+  counts the time before it only where the log has an earlier run's refusals in the same
+  row (`refused_since`).
 - running: it reads again in `POLL_S`.
 - answered: it records the result (`cloud_check`).
 - done or unusable: it says so and ends.
@@ -286,9 +288,11 @@ def sessions_file(repo: str, env=None) -> Path:
 
 class Sessions:
     """The cloud sessions of the project `repo` this machine has going, one row for each
-    branch: when it was counted and when its wait ends, in seconds since the epoch. A row
-    past that time counts for nothing. A file that can't be read counts none: it is only
-    the bound, and nothing else is decided by it."""
+    branch: when its wait ends, in seconds since the epoch. A row past that time counts for
+    nothing, and none counts for longer than `wait_s` from now: a row that ends later was
+    counted while the clock was ahead, or `wait_s` was longer, and is written down to that.
+    A file that can't be read counts none: it is only the bound, and nothing else is
+    decided by it."""
 
     def __init__(self, repo: str, env=None) -> None:
         self.file = sessions_file(repo, env)
@@ -304,13 +308,23 @@ class Sessions:
                 (rows.items() if isinstance(rows, dict) else ())
                 if isinstance(until_s, int | float) and until_s > now_s}
 
-    def others(self, branch: str) -> int:
+    @classmethod
+    def _bounded(cls, raw: bytes | None, wait_s: float) -> dict[str, float]:
+        """The rows of `raw`, none ending more than `wait_s` seconds from now."""
+        latest_s = _now() + wait_s
+        return {branch: min(until_s, latest_s) for branch, until_s in cls._rows(raw).items()}
+
+    def others(self, branch: str, *, wait_s: float) -> int:
         """How many sessions are going, that of `branch` left out."""
         try:
             raw = self.file.read_bytes()
         except OSError:
             return 0
-        return len(set(self._rows(raw)) - {branch})
+        rows = self._rows(raw)
+        if any(until_s > _now() + wait_s for until_s in rows.values()):
+            files.update(self.file, lambda raw: json.dumps(
+                self._bounded(raw, wait_s)).encode())
+        return len(set(rows) - {branch})
 
     def add(self, branch: str, *, wait_s: float, at_once: int) -> bool:
         """Count the session of `branch` for `wait_s` seconds, unless `at_once` others are
@@ -319,7 +333,7 @@ class Sessions:
 
         def change(raw: bytes | None) -> bytes:
             nonlocal added
-            rows = self._rows(raw)
+            rows = self._bounded(raw, wait_s)
             rows.pop(branch, None)
             added = len(rows) < at_once
             if added:
@@ -509,6 +523,9 @@ class Checked:
         #: wait for the turn.
         self._mine: set[int] = set()
         self._joined: Standing | None = None
+        #: The request whose sends are refused, by its line in the log, and when its row of
+        #: refusals began on the monotonic clock.
+        self._refused: tuple[int, float] | None = None
         self._said: set[object] = set()
         self._waiting_words: str | None = None
 
@@ -570,7 +587,12 @@ class Checked:
         the log under the round's lock, then the request's branch with no lock held."""
         view = write.look(self.where, wait_s=self.lock_wait_s, env=self.env)
         self.read_build(view)
-        return self.stand(view.state, self.newest(view.state)), view.state
+        newest = self.newest(view.state)
+        if self._joined is not None and (
+                newest is None or newest["n"] != self._joined.request["n"]):
+            # What it waited on is replaced, also where the newer one can't be read now.
+            self._joined = None
+        return self.stand(view.state, newest), view.state
 
     def stand(self, state: states.State, request: Mapping | None) -> Standing:
         """Where `request` stands by `state` and its branch, read now."""
@@ -843,9 +865,16 @@ class Checked:
         if found.state != UNSENT or found.request["n"] != request["n"]:
             raise _Moved
 
+    def _at_limit(self, branch: str) -> bool:
+        """Whether as many of the project's other sessions are going as it may have."""
+        table = self.table()
+        return Sessions(self.repo, self.env).others(
+            branch, wait_s=float(table["wait_s"])) >= int(table["at_once"])
+
     def _say_waiting(self, branch: str, ahead: int) -> None:
-        going = Sessions(self.repo, self.env).others(branch)
-        most = int(self.table()["at_once"])
+        table = self.table()
+        most = int(table["at_once"])
+        going = Sessions(self.repo, self.env).others(branch, wait_s=float(table["wait_s"]))
         words = (f"waiting to send: {going} of {self.repo}'s cloud sessions going, at most "
                  f"{most} at once; {ahead} {'check' if ahead == 1 else 'checks'} ahead")
         if words != self._waiting_words:
@@ -897,8 +926,7 @@ class Checked:
     def _send_in_turn(self, request: Mapping) -> None:
         branch = str(request["branch"])
         while True:
-            counted = Sessions(self.repo, self.env)
-            while counted.others(branch) >= int(self.table()["at_once"]):
+            while self._at_limit(branch):
                 self._say_waiting(branch, 0)
                 self._pause(POLL_S)
                 self._still_unsent(request)
@@ -913,21 +941,30 @@ class Checked:
                                      f"{answer.fix}, then {self.command} --wait")])
             self._wait_to_try(request, answer)
 
+    def _row_began_s(self, request: Mapping, wait_s: float) -> float:
+        """When the row of refusals `request` is in began, on the monotonic clock: at this
+        check's own first one, or as long before it as an earlier run's in the same row
+        (`refused_since`). Read from the log once, so what the later ones' times say never
+        starts the row again."""
+        if self._refused is None or self._refused[0] != request["n"]:
+            view = write.look(self.where, wait_s=self.lock_wait_s, env=self.env)
+            first = refused_since(view.state, self.stage, request, wait_s=wait_s)
+            passed_s = 0.0 if first is None else self.clock.passed_s(first)
+            self._refused = (request["n"], _monotonic() - passed_s)
+        return self._refused[1]
+
     def _wait_to_try(self, request: Mapping, answer: Answer) -> None:
         """Wait after a refusal worth trying again, reading the request at each `POLL_S`."""
-        view = write.look(self.where, wait_s=self.lock_wait_s, env=self.env)
         wait_s = float(self.table()["wait_s"])
-        first = refused_since(view.state, self.stage, request, wait_s=wait_s)
-        left_s = wait_s - (0.0 if first is None else self.clock.passed_s(first))
-        if left_s <= 0:
+        now_s = _monotonic()
+        ends_s = self._row_began_s(request, wait_s) + wait_s
+        if ends_s <= now_s:
             raise NoResult(f"the check could not be sent for {wait_s:g} s: {answer.why}",
                            f"{self.command} --wait tries again")
-        left_s = min(left_s, float(answer.retry_after_s or POLL_S))
-        self.say(f"not sent: {answer.why}; trying again in {left_s:.0f} s")
-        while left_s > 0:
-            step_s = min(left_s, POLL_S)
-            self._pause(step_s)
-            left_s -= step_s
+        until_s = min(ends_s, now_s + float(answer.retry_after_s or POLL_S))
+        self.say(f"not sent: {answer.why}; trying again in {until_s - now_s:.0f} s")
+        while (left_s := until_s - _monotonic()) > 0:
+            self._pause(min(left_s, POLL_S))
             self._still_unsent(request)
 
     # -- the wait ----------------------------------------------------------------------
@@ -972,6 +1009,8 @@ class Checked:
         """Read the newest request's state and act on it once; what the check ended with,
         or None to go on."""
         found, _state = self.see()
+        if found.state != RUNNING:
+            self._joined = None
         if found.state == RUNNING:
             self._join(found)
             self._pause(POLL_S)

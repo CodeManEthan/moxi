@@ -5,10 +5,12 @@ count of sessions and the wait, an install meanwhile, and asking afresh."""
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -219,9 +221,14 @@ def start_set(write_config, configure):  # noqa: F811 -- configure is a fixture
                          {"start": "check", "wait_s": 1000, **table}.items())
         write_config(f'[projects.proj-a]\nland = "queue"\ncheck_by = "cloud"\n'
                      f"cloud_check = {{ {said} }}\n"
-                     'check = { command = "true", scoped = "false" }\n')
+                     f"check = {{ command = {toml(PASSES)}, scoped = {toml(FAILS)} }}\n")
 
     return write
+
+
+#: Commands that pass and fail wherever the tests run.
+PASSES, FAILS = (shlex.join([Path(sys.executable).as_posix(), "-c", f"raise SystemExit({code})"])
+                 for code in (0, 1))
 
 
 def toml(value) -> str:
@@ -684,14 +691,40 @@ def test_a_session_counts_until_it_is_removed_or_its_wait_ends(monkeypatch):
     assert counted.add("a", wait_s=100, at_once=2) and counted.add("b", wait_s=500, at_once=2)
     assert not counted.add("c", wait_s=100, at_once=2)
     assert counted.add("a", wait_s=100, at_once=2)  # its own row never counts against it
-    assert (counted.others("a"), counted.others("c")) == (1, 2)
+
+    def others(branch):
+        return counted.others(branch, wait_s=500)
+
+    assert (others("a"), others("c")) == (1, 2)
     counted.remove("b")
-    assert counted.others("c") == 1
+    assert others("c") == 1
     now[0] += 100
-    assert counted.others("c") == 0
+    assert others("c") == 0
     counted.file.write_text("not json")
-    assert counted.others("c") == 0 and counted.add("c", wait_s=1, at_once=1)
-    assert cloud_send.Sessions("proj-b").others("c") == 0
+    assert others("c") == 0 and counted.add("c", wait_s=1, at_once=1)
+    assert cloud_send.Sessions("proj-b").others("c", wait_s=500) == 0
+
+
+def test_a_session_counted_while_the_clock_was_ahead_counts_no_longer_than_its_wait(
+        monkeypatch):
+    now = [1000.0 + 30 * 86400]
+    monkeypatch.setattr(cloud_send, "_now", lambda: now[0])
+    counted = cloud_send.Sessions("proj-a")
+    counted.add("a", wait_s=100, at_once=2)
+    now[0] = 1000.0  # the clock is put right
+
+    assert counted.others("b", wait_s=100) == 1
+    now[0] += 60
+    assert counted.others("b", wait_s=100) == 1
+    now[0] += 40
+    assert counted.others("b", wait_s=100) == 0
+
+    now[0] += 30 * 86400
+    counted.add("a", wait_s=100, at_once=2)
+    now[0] = 1000.0
+    counted.add("b", wait_s=100, at_once=2)  # an add writes it down too
+    now[0] += 100
+    assert counted.others("c", wait_s=100) == 0
 
 
 # -- a waiting check ---------------------------------------------------------------------------
@@ -699,14 +732,15 @@ def test_a_session_counts_until_it_is_removed_or_its_wait_ends(monkeypatch):
 @pytest.fixture
 def waits(monkeypatch, made, start_set, cloud, tmp_path, repo):  # noqa: F811 -- made, repo
     """A build with nothing asked, and a clock that moves by each sleep of a wait, which
-    then calls `on_sleep(n)`. `run()` is a waiting check; `answer(**fields)` pushes a result
+    then calls `on_sleep(n)`, by `read_s` seconds at each read of the round's log, and by
+    no real time, so what a test sees doesn't hang on how fast the machine is. `run()` is a waiting check; `answer(**fields)` pushes a result
     to the branch of the newest start, or to `branch`."""
     path, tree, bare = made()
     start_set()
     passed, sleeps, said = [0.0], [], []
     one = SimpleNamespace(path=path, tree=tree, bare=bare, cloud=cloud, said=said,
-                          passed=passed, sleeps=sleeps, on_sleep=lambda n: None)
-    began, wall = time.time(), time.time
+                          passed=passed, sleeps=sleeps, on_sleep=lambda n: None, read_s=0.0)
+    began = float(int(time.time()))  # a record's time holds whole seconds
 
     def sleep(wait_s):
         passed[0] += wait_s
@@ -714,11 +748,16 @@ def waits(monkeypatch, made, start_set, cloud, tmp_path, repo):  # noqa: F811 --
         assert len(sleeps) < 400, "the check waits without end"
         one.on_sleep(len(sleeps))
 
-    stamp = log.stamp
-    monkeypatch.setattr(cloud_send, "_now", lambda: wall() + passed[0])
+    def look(where, **options):
+        passed[0] += one.read_s
+        return real_look(where, **options)
+
+    real_look, stamp = write.look, log.stamp
+    monkeypatch.setattr(write, "look", look)
+    monkeypatch.setattr(cloud_send, "_now", lambda: began + passed[0])
     monkeypatch.setattr(log, "stamp", lambda when_s=None: stamp(
-        wall() + passed[0] if when_s is None else when_s))
-    monkeypatch.setattr(cloud_send, "_monotonic", lambda: wall() - began + passed[0])
+        began + passed[0] if when_s is None else when_s))
+    monkeypatch.setattr(cloud_send, "_monotonic", lambda: passed[0])
     monkeypatch.setattr(cloud_send, "_sleep", sleep)
 
     def run(**options):
@@ -756,7 +795,7 @@ def test_one_waiting_check_asks_sends_waits_and_records(waits, fields, state, ki
     assert [line for line in waits.said if LINK in line] == [
         line for line in waits.said if "waiting for the result" in line]
     assert len([line for line in waits.said if LINK in line]) == 1
-    assert cloud_send.Sessions("proj-a").others("") == 0
+    assert cloud_send.Sessions("proj-a").others("", wait_s=WAIT_S) == 0
 
     again = waits.run()
     assert (again.state, again.already, len(waits.cloud.fires)) == (state, True, 1)
@@ -809,12 +848,109 @@ def test_a_service_that_puts_every_start_off_ends_with_75_after_wait_s(waits, ca
     assert main(["check", ROUND, "B1", "--wait"]) == 75
 
     assert "busy" in capsys.readouterr().err
-    assert 950 < waits.passed[0] <= 1000  # never past what is left of wait_s
+    assert waits.passed[0] == 1000  # never past what is left of wait_s
     assert len(waits.cloud.fires) == 3 and len(events(waits.path, cloud_check.REQUESTED)) == 1
     waits.cloud.answers = []
     waits.on_sleep = at_sleep(len(waits.sleeps) + 1, waits.answer)
     assert waits.run().state == "green"
     assert len(events(waits.path, cloud_check.REQUESTED)) == 1
+
+
+@pytest.mark.parametrize("retry_after_s", [700, 1000, 5000])
+@pytest.mark.parametrize("read_s", [0, 2, 40])
+def test_a_service_that_puts_every_start_off_ends_in_wait_s_whatever_it_says(
+        waits, retry_after_s, read_s):
+    waits.read_s = read_s
+    waits.cloud.answers = [lambda: answer(status=429, retry_after_s=retry_after_s,
+                                          refused="busy")] * 99
+
+    with pytest.raises(cloud_send.NoResult, match="could not be sent"):
+        waits.run()
+
+    # Past wait_s it makes its last try, whose own reads take time too.
+    assert 1000 <= waits.passed[0] < 1000 + 20 * read_s + 60
+    assert len(waits.cloud.fires) <= 3
+    assert check_line.holder(cloud_send.turn_lock("proj-a")) is None
+
+
+def test_an_earlier_run_s_refusals_in_the_same_row_count_and_its_older_ones_don_t(waits):
+    def cut_at(n):
+        def ended():
+            raise Killed
+        waits.on_sleep = at_sleep(len(waits.sleeps) + n, ended)
+        with pytest.raises(Killed):
+            waits.run()
+        waits.on_sleep = lambda _n: None
+
+    waits.cloud.answers = [lambda: answer(status=429, refused="busy")] * 99
+    cut_at(5)
+    waits.passed[0] += 100
+    began = waits.passed[0]
+    with pytest.raises(cloud_send.NoResult):
+        waits.run()
+    assert waits.passed[0] - began == 600  # 400 of the row had passed
+
+    waits.passed[0] += 5000
+    cut_at(1)
+    waits.passed[0] += 1001
+    began = waits.passed[0]
+    with pytest.raises(cloud_send.NoResult):
+        waits.run()
+    assert waits.passed[0] - began == 1000
+
+
+def test_a_read_that_fails_after_a_newer_request_is_not_measured_by_the_older_one_s_time(
+        waits, monkeypatch):
+    real, broken = cloud_check.read_result, [False]
+
+    def read_(*args, **options):
+        if broken[0]:
+            broken[0] = False
+            raise cloud_check.ReadFailed(["git", "ls-remote"], "no route")
+        return real(*args, **options)
+
+    def slept(n):
+        if n == 16:
+            checking.check(ROUND, "B1", by="coder", ask_again=True)
+        if n == 18:
+            waits.answer()
+
+    def slow_start():
+        waits.passed[0] += 100
+        broken[0] = True  # the read right after it fails
+        return started()
+
+    waits.cloud.answers = [started(), slow_start]
+    monkeypatch.setattr(cloud_check, "read_result", read_)
+    waits.on_sleep = slept
+
+    done = waits.run()
+
+    assert done.state == "green" and waits.passed[0] > 1000
+    assert len(waits.cloud.fires) == 2
+
+
+def test_a_read_that_fails_once_another_check_asked_afresh_is_measured_afresh(
+        waits, monkeypatch):
+    real, broken = cloud_check.read_result, [0]
+
+    def read_(*args, **options):
+        if broken[0]:
+            broken[0] -= 1
+            raise cloud_check.ReadFailed(["git", "ls-remote"], "no route")
+        return real(*args, **options)
+
+    def slept(n):
+        if n == 15:
+            checking.check(ROUND, "B1", by="coder", ask_again=True)
+            broken[0] = 5
+        if n == 22:
+            waits.answer()
+
+    monkeypatch.setattr(cloud_check, "read_result", read_)
+    waits.on_sleep = slept
+
+    assert waits.run().state == "green" and waits.passed[0] > 1000
 
 
 @pytest.mark.parametrize("given", [answer(status=401, refused="a bad token"),
@@ -845,7 +981,7 @@ def test_an_old_refusal_never_ends_a_fresh_one_s_tries(waits):
     with pytest.raises(cloud_send.NoResult):
         waits.run()
 
-    assert 950 < first <= 1000 and 950 < sum(waits.sleeps) - first <= 1000
+    assert (first, sum(waits.sleeps) - first) == (1000, 1000)
 
 
 def test_no_result_in_wait_s_ends_with_75_and_three_requests_are_the_most(waits, capsys):
@@ -1154,7 +1290,7 @@ def test_an_install_during_the_wait_goes_first_and_the_session_is_joined(waits, 
 
     sent = ["check.requested", "check.sending", "check.sent"]
     assert install.kinds == [sent] and len(waits.sleeps) == 2
-    assert cloud_send.Sessions("proj-a").others("") == 1  # its session still goes on
+    assert cloud_send.Sessions("proj-a").others("", wait_s=WAIT_S) == 1  # its session still goes on
     finish_after(waits)
     assert waits.run().state == "green"
     assert waits.kinds() == [*sent, "check.ran"] and len(waits.cloud.fires) == 1
@@ -1205,7 +1341,7 @@ def test_an_install_while_a_check_waits_for_a_free_session_goes_first(waits, ins
 
     install.through()
 
-    assert waits.kinds() == ["check.requested"] and counted.others("") == 2
+    assert waits.kinds() == ["check.requested"] and counted.others("", wait_s=WAIT_S) == 2
 
 
 HOLDER = """
