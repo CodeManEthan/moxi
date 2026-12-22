@@ -9,6 +9,7 @@ import time
 import types
 from pathlib import Path
 
+import moxi.modules
 import moxi.paths
 import pytest
 from moxi_repo.api import Prepared, saved_spec
@@ -72,6 +73,52 @@ def test_the_spec_is_built_from_config(notes):
     built = spec.build()
     assert built.author == ("sample-bot", "bot@example.invalid")
     assert (built.min_interval_s, built.push, built.max_bytes) == (300, "origin", 2 * 2**20)
+
+
+def test_the_spec_says_what_runs_it(notes):
+    built = spec.build()
+    assert (built.doc, built.timer) == ("commits your notes on its own", None)
+    configure(snapshot__push="origin", snapshot__timer=True)
+    built = spec.build()
+    assert (built.doc, built.timer) == ("commits and pushes your notes on its own",
+                                        "notes/snapshot")
+    # The timer alone still snapshots on its own.
+    configure(snapshot__session_end=False)
+    assert spec.build().doc == "commits and pushes your notes on its own"
+    # With neither, only `moxi notes snapshot` commits: no line, and no timer.
+    configure(snapshot__timer=False)
+    assert (spec.build().doc, spec.build().timer) == (None, None)
+
+
+def test_the_spec_names_the_timer_notes_declares():
+    from moxi_notes import module
+
+    assert spec.TIMER == f"notes/{next(iter(module.TIMERS))}"
+
+
+def test_a_timer_switched_on_saves_the_spec_again(notes):
+    assert spec.ensure_saved(spec.build()) is True
+    configure(snapshot__timer=True)
+    assert spec.ensure_saved(spec.build()) is True
+    assert saved_spec(notes, "notes/snapshot").timer == "notes/snapshot"
+
+
+def test_repo_reads_the_spec_words_from_live_config(notes):
+    [entry] = [ext for ext in moxi.modules.extensions("moxi.repo.specs")
+               if ext.name == "notes.snapshot"]
+    words = entry.load()
+    assert words is spec.words
+    configure(snapshot__push="origin", snapshot__timer=True)
+    spec.ensure_saved(spec.build())
+    assert words(str(notes), "notes/snapshot") == {
+        "doc": "commits and pushes your notes on its own", "timer": "notes/snapshot"}
+    configure(snapshot__session_end=False, snapshot__timer=False)
+    saved = saved_spec(notes, "notes/snapshot")
+    assert (saved.doc, saved.timer) == ("commits and pushes your notes on its own",
+                                        "notes/snapshot")
+    assert words(str(notes), "notes/snapshot") == {"doc": None, "timer": None}
+    assert words(str(notes.parent), "notes/snapshot") is None
+    assert words(str(notes), "notes/other") is None
 
 
 def test_the_spec_is_saved_only_when_it_differs(notes):

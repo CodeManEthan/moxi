@@ -319,7 +319,7 @@ def test_an_auto_commit_says_what_it_committed_and_what_it_pushed(
     expect(lines).to_have_count(2)
     expect(lines.nth(0)).to_have_text(
         f"last commit {last[:7]} at {kit.shown_when(committed, ui_times)}")
-    expect(lines.nth(1)).to_have_text(f"main pushed {pushed[:7]}")
+    expect(lines.nth(1)).to_have_text(re.compile(rf"^main pushed {pushed[:7]} at .+$"))
     ui_times.check(panel)
 
 
