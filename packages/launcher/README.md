@@ -2663,7 +2663,8 @@ What you run yourself is not held. These checks guide agents that follow their r
 they are not a security boundary. In particular, a quote in a chat's reply proves only that
 the chat's identity sent it. The launcher can't tell when the chat's model made the quote
 up, or when an agent signed in to the same Claude account wrote the reply through the
-connector's tools.
+connector's tools. Nor does it catch an agent that quotes only part of your answer:
+"Yeah" out of "Yeah, no, don't launch it" turns your no into a yes.
 
 ## The run queue
 
