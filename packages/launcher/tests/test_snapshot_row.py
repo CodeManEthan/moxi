@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import itertools
 import json
 import os
 import shutil
@@ -588,19 +589,28 @@ def test_on_windows_this_terminal_waits_and_the_launcher_keeps_the_lock_itself(
 def test_the_lock_reads_held_through_the_hand_off_to_the_holder(
         snap, harness, monkeypatch):
     """The run's lock read in a tight loop from the moment the run is made, through the
-    hand-off, until the launch returns: it never reads free for longer than the holder's
-    spin takes to see the release."""
+    hand-off, until the launch returns: it reads free at most once, for the take itself,
+    since the holder already waits for it when the launcher lets go. How long that take
+    lasts is the machine's load, so no time is asserted."""
     fake_turns.hide(monkeypatch)
-    samples: list[tuple[float, bool]] = []
+    samples: list[bool] = []
     stop = threading.Event()
+    waited: list[bool] = []
     real = memory_seat.make_run
 
     def make_run(*args, **kwargs):
         run = real(*args, **kwargs)
+        release = run.made.release
+
+        def let_go():
+            waited.append("waits for the run lock" in first.run_log("h1", None).read_text())
+            release()
+
+        monkeypatch.setattr(run.made, "release", let_go)
 
         def probe():
             while not stop.is_set():
-                samples.append((time.perf_counter(), files.lock_held(run.lock_path)))
+                samples.append(files.lock_held(run.lock_path))
 
         threading.Thread(target=probe, daemon=True).start()
         return run
@@ -611,14 +621,10 @@ def test_the_lock_reads_held_through_the_hand_off_to_the_holder(
     finally:
         stop.set()
     assert len(samples) > 100
-    longest, since = 0.0, None
-    for when, locked in samples:
-        if not locked and since is None:
-            since = when
-        elif locked and since is not None:
-            longest, since = max(longest, when - since), None
-    assert since is None, "the lock read free when the launch returned"
-    assert longest < 0.025, f"the lock read free for {longest * 1000:.1f} ms"
+    assert samples[-1], "the lock read free when the launch returned"
+    gaps = sum(before and not after for before, after in itertools.pairwise(samples))
+    assert gaps <= 1, f"the lock read free {gaps} times"
+    assert waited[:1] == [True], "the launcher let the lock go before the holder waited for it"
     assert got.state in ("started", "ready"), got.line
     held = (first.run_log("h1", None)).read_text()
     assert "waits for the run lock" in held and "holds the run lock" in held

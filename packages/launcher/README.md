@@ -690,8 +690,9 @@ slot, so the holder takes the lock as for a started session; when the session's 
 can't be found, the launcher keeps the lock while its own process lives and says so. A
 start that fails before any process began, or whose process is gone, lets the lock go.
 
-Each run works in a new folder, its own clone, so Claude Code asks whether to trust the
-folder at every launch on a snapshot, even when the live folder is trusted.
+Each run works in a new folder, its own clone, so in a slot Claude Code asks whether to
+trust the folder at every launch on a snapshot, even when the live folder is trusted. The
+launcher answers it where `startup.trust_dialog` is on; a headless launch is never asked.
 
 A launch from inside a seat that names no snapshot takes the caller's, and works in the
 caller's clone; another name is refused there. Before anything is written a launch is
