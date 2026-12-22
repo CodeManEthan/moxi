@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The lander orders and takes queue members by level, from a join's `level`, `as_set`
+  and `rank` or a new queue `level` event: a member at a level that runs alone by
+  itself, only while no batch runs (its batch recorded `alone`); then members marked
+  urgent with no level, as before; then the batched levels in level order, rank and join
+  order; never a member at the level that never runs, which keeps no lander running and
+  no doctor row. While paused, only urgent members and levels that land while paused are
+  taken. Stacks, batches beside a hunt and source groups never take a member that runs
+  alone. No command writes a level yet, so every queue lands as before.
 - A check in a queued command job of the launcher tells the run queue when it waits
   for the check lock and when it runs (launcher interface 8), so with the launcher's
   `queue.run_waits_max` above 0 it waits outside `queue.commands_max`. It first tries

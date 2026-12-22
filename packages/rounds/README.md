@@ -2000,7 +2000,8 @@ target moves; the director was told when the base was given up, so a lander that
 not exit then is waiting on that, not stuck.
 
 **A batch.** Each minute the lander takes the members that wait (the urgent ones alone
-when there are any) and merges each one's joined tip, in turn and with `--no-ff`, onto
+when there are any; by level where members carry one, see Urgency levels and kinds) and
+merges each one's joined tip, in turn and with `--no-ff`, onto
 the target's head on a branch `queue-<M12>-<n>` in its own worktree, `<worktree_dir>/
 <repo>/.queue`. A member that conflicts is ejected with the member before it that it
 conflicts with, one a commit hook refuses with the hook's output, and one whose branch
@@ -4001,8 +4002,30 @@ rounds reads no environment variable but the ones that place its directories,
 build, each giving a level. Both are configuration: a table you set replaces the whole
 shipped default, and nothing in rounds reads a level's or a kind's name to decide what
 to do, only what the table declares. `moxi config rounds init` writes both defaults.
-This version ships the tables, their check and two reads in the read API (interface
-11); no command sets a build's level yet, so every build stands where it stood before.
+This version ships the tables, their check, two reads in the read API (interface
+11) and the lander's order by level; no command sets a build's level yet, so every
+build stands where it stood before.
+
+**The lander's order.** A queue member carries the level its join, or a later `level`
+event in the queue file, records, with the `as_set` it was recorded with and its rank;
+a member with neither stands at the plain level, rank 0. A member marked urgent
+(`finish --urgent`) with no level on record is old urgent and keeps the place it had
+before levels; once a member has a level, an urgent mark moves nothing. The lander
+takes waiting members in four bands: a member at a level that runs alone, the first
+one by itself and only while no batch runs, built on the target's head and recorded
+`alone`; then the old urgent members, together, as before (with any whose `as_set`
+keeps the urgent place); then every member at a batched level, merged in level order,
+then rank (higher first), then join order, so a conflict ejects the later, lower one;
+a member at the level that never runs is never taken, and a lander with only such
+members stops, with no doctor row. While the queue is paused, only old urgent members
+and levels that land while paused are taken. A stack, a batch beside a hunt and a stack
+beside one never take a member that runs alone; a stack beside a hunt takes the old
+urgent members with those at a batched level before the plain one. A source group
+leaves out a member that runs alone or never, which waits in its place; a group of one
+member that runs alone is built alone, only in a pass that started with no batch
+running; and a group goes before the first waiting member outside every group only when
+it holds a member at that member's level or a higher one. With no member at a level,
+every order and take is what it was before levels.
 
 The shipped levels, in order: `critical` (runs alone through CI, first; lands while the
 queue is paused; asks the operator first), `priority`, `normal` (the plain level),

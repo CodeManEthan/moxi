@@ -24,10 +24,14 @@ def _reference_apply(queue, event, line):
             name=str(event.get("round")), stage=str(event.get("stage")),
             tip=str(event.get("tip")), main=event.get("main"),
             urgent=bool(event.get("urgent")), by=event.get("by"),
-            joined_at=event.get("at"), line=line)
+            joined_at=event.get("at"), line=line, **_reference_level(event))
     elif kind == queue_file.URGENT and member is not None and member.waiting \
             and event.get("tip") == member.tip:
         member.urgent, member.urgent_by = True, event.get("by")
+    elif kind == queue_file.LEVEL and member is not None and member.waiting:
+        found = _reference_level(event)
+        member.level, member.as_set, member.rank = (found["level"], found["as_set"],
+                                                    found["rank"])
     elif kind in (queue_file.LEFT, queue_file.LANDED, queue_file.EJECTED) \
             and member is not None and event.get("tip") in (None, member.tip) and (
                 member.waiting or queue_file._landed_late(member, event)):
@@ -47,7 +51,7 @@ def _reference_apply(queue, event, line):
             source=(tuple(event["source"]) if event.get("source") else None),
             on=event.get("on"), target=event.get("target"), role=event.get("role"),
             group_id=event.get("group_id"), comparison=event.get("comparison"),
-            beside=bool(event.get("beside")))
+            beside=bool(event.get("beside")), alone=bool(event.get("alone")))
         queue.batches.append(batch)
         queue.waiting_on = None
         for name, stage, tip in batch.members:
@@ -115,6 +119,13 @@ def _reference_apply(queue, event, line):
             batch.regroup_ids.append(event.get("group_id"))
 
 
+def _reference_level(event):
+    if not event.get("level"):
+        return {"level": None, "as_set": {}, "rank": 0}
+    return {"level": event["level"], "as_set": dict(event.get("as_set") or {}),
+            "rank": event.get("rank") or 0}
+
+
 def _reference_fold(repo, events):
     queue = queue_file.Queue(repo=repo, events=list(events))
     for line, event in enumerate(events, start=1):
@@ -147,12 +158,18 @@ def _random_events(seed: int, count: int) -> list[dict]:
         if pick == 0 or index < 4:
             joins += 1
             tips[(name, stage)] = f"tip-{name}-{joins}"
-            events.append({"event": queue_file.JOIN, "at": AT, "round": name,
-                           "stage": stage, "tip": tips[(name, stage)], "main": "m0",
-                           "urgent": rng.random() < 0.3, "by": "tester"})
-        elif pick == 1:
+            event = {"event": queue_file.JOIN, "at": AT, "round": name,
+                     "stage": stage, "tip": tips[(name, stage)], "main": "m0",
+                     "urgent": rng.random() < 0.3, "by": "tester"}
+            if rng.random() < 0.3:
+                event.update(_random_level(rng))
+            events.append(event)
+        elif pick == 1 and rng.random() < 0.5:
             events.append({"event": queue_file.URGENT, "at": AT, "round": name,
                            "stage": stage, "tip": tips[(name, stage)], "by": "tester"})
+        elif pick == 1:
+            events.append({"event": queue_file.LEVEL, "at": AT, "round": name,
+                           "stage": stage, **_random_level(rng)})
         elif pick == 2:
             batch_id = (batch_ids[rng.randrange(len(batch_ids))]
                         if batch_ids and rng.random() < 0.25 else f"B-{len(batch_ids)}")
@@ -162,7 +179,8 @@ def _random_events(seed: int, count: int) -> list[dict]:
             events.append({"event": queue_file.BATCH, "at": AT, "state": "built",
                            "id": batch_id, "n": len(batch_ids), "main": "m0",
                            "branch": f"queue-{batch_id}", "members": members,
-                           "candidate": f"cand-{batch_id}"})
+                           "candidate": f"cand-{batch_id}",
+                           **({"alone": True} if rng.random() < 0.2 else {})})
         elif pick == 3 and batch_ids:
             batch_id = batch_ids[rng.randrange(len(batch_ids))]
             why = queue_file.HALVED if rng.random() < 0.4 else "red"
@@ -219,6 +237,13 @@ def _random_events(seed: int, count: int) -> list[dict]:
             events.append({"event": queue_file.TOLD, "at": AT, "key": f"k-{index}",
                            "delivery": "live"})
     return events
+
+
+def _random_level(rng: random.Random) -> dict:
+    level, runs = [("critical", "alone"), ("priority", "batched"), ("low", "batched"),
+                   ("parked", "never")][rng.randrange(4)]
+    return {"level": level, "as_set": {"runs": runs, "side": "before"},
+            "rank": rng.randrange(-2, 3)}
 
 
 def test_the_fold_matches_the_scan_fold_event_by_event():
