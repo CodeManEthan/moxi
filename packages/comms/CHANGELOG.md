@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The connector's `send` tool and a session's comms `send` and `reply` tools take the
+  operator's words as `words` (1 to 8 quotes, each exactly as heard) and `asked` (the
+  question as it was put), which go on the message's `::words` line after its text and
+  questions. `api.send` and `api.check` take them as keywords, and the page's send box
+  sends its text as the operator's words, one quote per line, unless it is over 8 lines
+  or 1,800 characters. `moxi comms send` and `reply` take none. Words that can't go on
+  the line, `asked` without `words` among them, are refused (`words-shape`).
 - Home's Comms row sends the count of messages waiting as its figure `waiting`, in the
   shape ui's `docs/home.md` sets out, and no items.
 - `moxi comms acp` (also `moxi-comms-acp`) starts an ACP session with a comms name,
