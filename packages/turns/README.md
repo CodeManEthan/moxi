@@ -124,12 +124,40 @@ copy it was handed: the file the harness loaded, which Claude Code's runner and 
 extension name to their endpoint, else the copy placed for it (OpenCode's host, or a
 runner from before that name). That copy reads as old only when a restart would load a
 newer one. The socket's `session` answer includes `code`: `current`, `old` or
-`unknown`, the packages that changed, the update time, why an answer is unknown, and
-`asked`, which stays empty for now. The answer never waits for installed files to be
-compared, so the first read after an update can be `unknown` while they are, and a read a
-moment later settles it. `moxi doctor turns` warns only for old code, or for an endpoint
-from before this reading existed that started before the last update, and says how to
-restart the session; an unknown reading stays healthy and says why it cannot be judged.
+`unknown`, the packages that changed, the update time, why an answer is unknown, `asks`,
+true while the process holds an old-code line for its session (below), and `asked`, the
+Unix times it counted that line as given, at most two. The answer never waits for
+installed files to be compared, so the first read after an update can be `unknown` while
+they are, and a read a moment later settles it. `moxi doctor turns` warns only for old
+code, or for an endpoint from before this reading existed that started before the last
+update, and says how to restart the session; an unknown reading stays healthy and says
+why it cannot be judged. Where the process holds a line, the warning also says whether
+the session will be asked, was asked once, or was asked twice and still runs.
+
+A launcher that wants an old session to finish, write its handoff and restart stamps the
+request's text in the session's environment as `OLD_CODE_LINE_ENV`
+(`MOXI_TURNS_OLD_CODE_LINE`, interface 10; a per-launch stamp a launcher scrubs from what
+a new launch inherits). turns only gives the text; restarting is the launcher's. Once
+the process's code reads old, the line is owed to the main agent: it goes, last, with the
+next prompt answer (any prompt, not only one turns sent) or main-agent tool result, never
+to a subagent. It opens no turn and wakes nobody, so an idle session hears it with the
+next thing it is given. While it is owed the floor map names `OLD_CODE_FLOOR_ROW`
+(`turns.old-code`) at 0, so the runner makes the after-tool trip at any size of context;
+an ask that names the row asks no listener. The line counts as given only once the process
+knows its answer went out: a prompt answer the runner polls for holds it on loan until the
+runner fetches it, and one that is late, abandoned, cancelled or failed puts it back; a
+tool result takes it only while the runner still waits, by the same test as wake items.
+Pi's endpoint and the Codex and headless Claude hosts answer a prompt in one request whose
+loss they can't see, and the ACP host sends it in the prompt request itself, which an
+agent may read before it fails; there the line counts as given when the answer returns in
+time. The OpenCode host puts it back when the delivery it rode is not posted, and the ACP
+host never gives it with a stop reason, whose answer it does not pass on. A session still old two
+hours after the first line, and at work then, is given it once more, and never a third
+time. A process started inside another agent's session (from that session's shell) drops
+the inherited line: it looks above its session's own harness as it starts, and a process
+tree it can't read keeps the line. Unset or empty, the line is never given. One edge
+remains: a tool result that leaves just inside the runner's wait and is lost on the way
+counts as given, since the runner sends nothing back for it; the second line covers it.
 
 ACP sessions run under `moxi-turns-acp-host`. The host starts one agent process per
 session, speaks newline-framed JSON-RPC over its standard input and output, and serves the
