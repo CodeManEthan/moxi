@@ -7,29 +7,34 @@ session, and nothing at all when the launcher's API can't be loaded.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
+import logging
 import os
+import uuid
 import subprocess
 import sys
 from types import SimpleNamespace
 
 import pytest
+from conftest import write_config
 from conftest import LIVE_S, clock_reads_warm, wait_until
 from fake_turns import FakeSession, fake_find
 from opencode_host_kit import hosted_adapter
 
 from moxi import modules
 from moxi_comms import client as client_mod
-from moxi_comms import codex_threads, paths
+from moxi_comms import codex_threads, name_holders, paths, wire
 from moxi_comms.adapters import respawn
 from moxi_comms.adapters.acp import AcpAdapter, AcpAgent
 from moxi_comms.adapters.codex import CodexAdapter
 from moxi_comms.adapters.codex_roster import CodexAgent
 from moxi_comms.adapters.pi_adapter import PiAdapter, PiAgent
 from moxi_comms.claimhold import CLAIM_SOCKET_ENV, ClaimServer
-from moxi_comms.client import DaemonClient, LauncherRequest
+from moxi_comms.client import DaemonClient, DaemonError, LauncherRequest
 from moxi_comms.constants import NAME_ENV
 from moxi_comms.membership import DEFAULT_PROC, TREE
+from moxi_comms.paths import daemon_socket
 
 #: The launcher's stamp, as a launch writes it into the session's environment.
 REQUEST_ENV = "MOXI_LAUNCHER_REQUEST"
@@ -174,6 +179,8 @@ def test_an_adapter_that_cant_load_the_launcher_sends_no_launch(rig, binds, monk
 
 def test_a_reconnect_loads_nothing_and_sends_the_same_launch(rig, binds, loads,
                                                             monkeypatch):
+    # The daemon runs in this process: its own seat question is left out of the count.
+    monkeypatch.setattr(name_holders, "seat_answer", lambda *a, **k: name_holders.PLAIN)
     monkeypatch.setenv(REQUEST_ENV, "req-again")
     s = rig.shim(name="planner", scope="proj-a", start=False)
     assert s._connect_once()
@@ -233,3 +240,237 @@ def test_a_replaced_claude_adapter_reads_the_sessions_own_launch(tmp_path):
         proc.wait()
         proc.stdout.close()
     assert LauncherRequest(got).value() == "req-session"
+
+
+# ------------------------------------------------------------------ the daemon's decision
+
+SEAT = "planner"
+
+
+class Launcher:
+    """A stand-in for the launcher's API at interface 10: `seat_name` answers `answer`
+    (a `SeatName`-shaped value, None, or an exception to raise) and keeps each question."""
+
+    REQUEST_ENV = REQUEST_ENV
+
+    def __init__(self, answer=None, *, unlaunched=None):
+        self.answer, self.unlaunched, self.asked = answer, unlaunched, []
+
+    def seat_name(self, name, scope=None, request_id=None, *, timeout_s=1.0):
+        self.asked.append((name, scope, request_id))
+        answer = self.unlaunched if request_id is None and self.unlaunched else self.answer
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+def seat(launched_as, launched_name=None, seats=(SEAT,)):
+    return SimpleNamespace(seats=tuple(seats), launched_as=launched_as,
+                           launched_name=launched_name)
+
+
+def launcher_answers(monkeypatch, stand_in, *, state=modules.PRESENT) -> Launcher:
+    real = modules.load
+
+    def load(name, *args, **kwargs):
+        if name == "launcher":
+            return SimpleNamespace(state=state, api=stand_in if state == modules.PRESENT
+                                   else None)
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(modules, "load", load)
+    return stand_in
+
+
+@contextlib.contextmanager
+def bound(**kw):
+    """One bind on its own connection, held open while the block runs: its answer."""
+    c = DaemonClient(daemon_socket()).connect()
+    try:
+        yield c.bind(**kw)
+    finally:
+        c.close()
+
+
+def refused(**kw) -> DaemonError:
+    with pytest.raises(DaemonError) as caught, bound(**kw):
+        pass
+    return caught.value
+
+
+def mark_of(rig, q):
+    return rig.daemon.bindings[q].mark
+
+
+def test_a_name_no_seat_takes_binds_as_before(rig, monkeypatch):
+    stand_in = launcher_answers(monkeypatch, Launcher(None))
+    with bound(name="helper", scope="proj-a", launch="req-1"):
+        assert mark_of(rig, "helper@proj-a") is None
+    assert stand_in.asked == [("helper", "proj-a", "req-1")]
+
+
+def test_the_seats_own_launch_binds_with_no_mark(rig, monkeypatch):
+    launcher_answers(monkeypatch, Launcher(seat("same", SEAT)))
+    with bound(name=SEAT, launch="req-seat") as answer:
+        assert answer["identity"]["qualified"] == SEAT
+        assert mark_of(rig, SEAT) is None
+
+
+@pytest.mark.parametrize(("launched", "words"), [
+    ("builder", "was launched as builder"),
+    (None, "was launched with no comms name"),
+])
+def test_a_launch_under_another_name_is_refused(rig, monkeypatch, launched, words):
+    launcher_answers(monkeypatch, Launcher(seat("other", launched, seats=(SEAT, "zeta"))))
+    exc = refused(name=SEAT, launch="req-other")
+    assert exc.code == wire.NAME_RESERVED
+    assert str(exc) == (f"{SEAT} is the name of seat {SEAT}, and this session {words}. "
+                        f"Start the seat with: moxi launcher run --seat {SEAT}")
+    assert SEAT not in rig.daemon.bindings
+
+
+def test_the_refusal_names_the_qualified_name(rig, monkeypatch):
+    launcher_answers(monkeypatch, Launcher(seat("other", "builder@team")))
+    exc = refused(name=SEAT, scope="team", launch="req-other")
+    assert str(exc).startswith(f"{SEAT}@team is the name of seat {SEAT}, and this session "
+                               "was launched as builder@team.")
+
+
+@pytest.mark.parametrize(("answer", "launch", "reason"), [
+    (seat("unlaunched"), "", name_holders.BY_HAND),
+    (seat("unknown"), "req-gone", name_holders.NOT_LOGGED),
+    (seat("unlaunched"), None, name_holders.NO_LAUNCH),
+])
+def test_a_seats_name_with_no_proof_binds_with_a_mark(rig, monkeypatch, answer, launch,
+                                                      reason):
+    launcher_answers(monkeypatch, Launcher(answer))
+    with bound(name=SEAT, launch=launch):
+        mark = mark_of(rig, SEAT)
+    assert mark == name_holders.SeatMark(SEAT, reason)
+    assert mark.text == f"not launched as seat {SEAT}: {reason}"
+
+
+def test_the_marks_reasons_are_the_agent_lists_words():
+    assert name_holders.BY_HAND == "started outside the launcher"
+    assert name_holders.NO_LAUNCH == "its wrapper sent no launch; relaunch it"
+    assert name_holders.NOT_LOGGED == "its launch is not in the launch log"
+
+
+@pytest.mark.parametrize("state", [modules.ABSENT, modules.BROKEN])
+def test_no_launcher_or_an_older_one_binds_with_no_mark(rig, monkeypatch, state):
+    launcher_answers(monkeypatch, None, state=state)
+    with bound(name=SEAT, launch="req-1"):
+        assert mark_of(rig, SEAT) is None
+
+
+def busy():
+    from moxi.store import StoreError
+
+    class Busy(StoreError):
+        pass
+
+    return Busy("the launch log is held")
+
+
+def too_new():
+    from moxi.store import StoreTooNew
+    return StoreTooNew("launcher.db", 99, 1)
+
+
+@pytest.mark.parametrize("error", [busy, too_new], ids=["busy", "too-new"])
+def test_a_log_that_cant_be_read_binds_with_a_mark(rig, monkeypatch, caplog, error):
+    stand_in = launcher_answers(monkeypatch, Launcher(error(), unlaunched=seat("unlaunched")))
+    with caplog.at_level(logging.WARNING, logger="comms.name_holders"), \
+            bound(name=SEAT, launch="req-1"):
+        assert mark_of(rig, SEAT) == name_holders.SeatMark(SEAT, name_holders.LOG_UNREAD)
+    assert stand_in.asked == [(SEAT, "global", "req-1"), (SEAT, "global", None)]
+    assert "the launch log can't be read" in caplog.text
+
+
+def test_presets_that_cant_be_read_bind_with_no_mark_and_a_log_line(rig, monkeypatch,
+                                                                     caplog):
+    from moxi.config import ConfigError
+
+    launcher_answers(monkeypatch, Launcher(ConfigError("presets.toml", "seat", "not a table", "fix it")))
+    with caplog.at_level(logging.WARNING, logger="comms.name_holders"), \
+            bound(name=SEAT, launch="req-1"):
+        assert mark_of(rig, SEAT) is None
+    assert "presets can't be read" in caplog.text
+
+
+def test_any_other_failure_of_the_launcher_binds_with_no_mark(rig, monkeypatch):
+    launcher_answers(monkeypatch, Launcher(RuntimeError("boom")))
+    with bound(name=SEAT, launch="req-1"):
+        assert mark_of(rig, SEAT) is None
+
+
+def test_a_connector_bind_and_an_auto_named_one_are_not_asked(rig, monkeypatch):
+    stand_in = launcher_answers(monkeypatch, Launcher(seat("other", "builder")))
+    with bound(name=SEAT, adapter="connector", launch="req-1"):
+        assert SEAT in rig.daemon.bindings
+    with bound(name="auto", launch="req-1") as answer:
+        assert answer["identity"]["tier"] == "ephemeral"
+    assert stand_in.asked == []
+
+
+def test_a_name_held_for_the_connector_is_decided_by_its_own_rule(rig, monkeypatch):
+    real = modules.announced
+    monkeypatch.setattr(modules, "announced", lambda name: (
+        SimpleNamespace(name=name, state=modules.PRESENT)
+        if name == name_holders.CONNECTOR_MODULE else real(name)))
+    write_config(None, f'[connector]\nidentity = "{SEAT}"\n')
+    stand_in = launcher_answers(monkeypatch, Launcher(seat("other", "builder")))
+    exc = refused(name=SEAT, launch="req-1")
+    assert str(exc) == name_holders.bind_refusal(SEAT)
+    assert stand_in.asked == []
+
+
+@pytest.mark.parametrize(("scope", "global_", "asked"), [
+    (None, False, "global"), ("", False, "global"), ("proj-a", True, "global"),
+    ("proj-a", False, "proj-a")])
+def test_the_question_names_the_scope_the_bind_binds_in(rig, monkeypatch, scope, global_,
+                                                        asked):
+    stand_in = launcher_answers(monkeypatch, Launcher(None))
+    with bound(name=SEAT, scope=scope, global_=global_, launch=""):
+        pass
+    assert stand_in.asked == [(SEAT, asked, None)]
+
+
+def test_a_second_session_with_the_seats_own_stamp_is_refused_as_already_bound(
+        rig, monkeypatch):
+    launcher_answers(monkeypatch, Launcher(seat("same", SEAT)))
+    with bound(name=SEAT, launch="req-seat"):
+        exc = refused(name=SEAT, launch="req-seat")
+        assert exc.code == wire.NAME_HELD
+        assert mark_of(rig, SEAT) is None
+
+
+# ------------------------------------------------------------------ the real launcher
+
+def test_the_launchers_own_answer_decides_the_bind(rig):
+    found = modules.load("launcher", interface=name_holders.LAUNCHER_INTERFACE)
+    if not found.ok:
+        pytest.skip(f"the launcher at interface 10 isn't installed: {found.reason}")
+    presets = pytest.importorskip("moxi_launcher.presets")
+    store = pytest.importorskip("moxi_launcher.store")
+    where = presets.path()
+    where.parent.mkdir(parents=True, exist_ok=True)
+    where.write_text(f'[seat.{SEAT}]\nharness = "claude"\nidentity = "{SEAT}"\n',
+                     encoding="utf-8")
+    conn = store.connect()
+    try:
+        for rid, identity in (("req-seat", SEAT), ("req-builder", "builder")):
+            store.insert(conn, request_id=rid, by="ann", harness="claude", target="headless",
+                         cwd=os.getcwd(), values={"identity": identity, "scope": ""},
+                         argv=["claude"], env={}, posture="", preset_kind="seat",
+                         preset_name=SEAT, identity=identity, scope=None,
+                         session_id=str(uuid.uuid4()))
+    finally:
+        conn.close()
+    with bound(name=SEAT, launch="req-seat"):
+        assert mark_of(rig, SEAT) is None
+    assert "builder" in str(refused(name=SEAT, launch="req-builder"))
+    with bound(name=SEAT, launch=""):
+        assert mark_of(rig, SEAT) == name_holders.SeatMark(SEAT, name_holders.BY_HAND)
+    with bound(name=SEAT, launch="req-nowhere"):
+        assert mark_of(rig, SEAT) == name_holders.SeatMark(SEAT, name_holders.NOT_LOGGED)
