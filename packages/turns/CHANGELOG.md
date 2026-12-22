@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi_turns.cloud_guards()` (interface 10) reads which guards are on for Claude Code and
+  gives a cloud setup script what they need in the session: the modules, each setting the
+  guards name, the user's own guard files, and the expectations, a digest of each. It
+  refuses, with every reason, a guard that hasn't said which settings it depends on, a
+  setting whose path isn't under the home folder, and a machine where no guard judges
+  calls before they run. The cloud check compares those expectations, kept as the seal in
+  turns' state folder, with what is loaded at each call.
 - `moxi-turns-ping --guards-only --harness claude` judges one Claude Code call in a cloud
   session, before it runs (`--point pre`) or when Claude Code would ask the person
   (`--point ask`). It refuses as the guards do. It allows a call only in a cloud session

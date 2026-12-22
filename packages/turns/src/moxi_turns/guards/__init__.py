@@ -34,7 +34,7 @@ Guards come from two places:
 
 Beside its `GUARDS` a module's file may hold `SETTING_KEYS`, a dict from a guard's name to
 the dotted names of the module's settings that can move its verdict. The loader never
-reads it.
+reads it; `setting_keys` does, for the cloud setup script and its seal.
 
 A guard runs only when its id or its file is on `guards.run`, or its `switch` passes the
 core's switch check and reads true, or its `sessions` function says yes for the session.
@@ -614,7 +614,8 @@ class Found:
     module: str | None = None
     #: The custom file, as the list names it; None for a module's guard.
     path: str | None = None
-    #: A custom `.py` file's own namespace, where `":fn"` judges resolve.
+    #: What its `GUARDS` was read from: the offering module's object, or a custom `.py`
+    #: file's own namespace, where `":fn"` judges resolve. None for a `.toml` file.
     space: object = field(default=None, repr=False, compare=False)
 
 
@@ -742,7 +743,7 @@ def load(on: Iterable[str] | None = None, *, entries: Iterable | None = None,
             continue
         loaded_modules.add(module)
         found.extend(_named(rows, module, problems, source="module",
-                            prefix=f"{module}.", path=None, space=None))
+                            prefix=f"{module}.", path=None, space=target))
     known = {f.id for f, _ in found}
     for entry in listed:
         module = entry.partition(".")[0]
@@ -833,6 +834,16 @@ def _file_guards(entry: str, problems: list[Problem]) -> list[tuple[Found, list[
 #: The fields a `.toml` guard may set: every field but `judge`, which is refused with a
 #: word on why.
 _TOML_FIELDS = frozenset(f for f in Guard.__dataclass_fields__) - {"judge"}
+
+
+def setting_keys(found: Found) -> tuple[str, ...] | None:
+    """The settings module guard `found` says it depends on (its file's `SETTING_KEYS`),
+    or None when the file doesn't say, or says it in another form."""
+    names = getattr(found.space, "SETTING_KEYS", None) if found.source == "module" else None
+    keys = names.get(found.guard.name) if isinstance(names, Mapping) else None
+    if not isinstance(keys, (tuple, list)) or not all(isinstance(k, str) and k for k in keys):
+        return None
+    return tuple(dict.fromkeys(keys))
 
 
 def _toml_guards(data: Mapping) -> list[Guard]:
@@ -1129,5 +1140,5 @@ __all__ = ["GROUP", "ON_KEY", "MAX_WAIT_KEY", "HARNESSES", "WHO", "WANTS", "ON_E
            "Allow", "Deny", "Guard", "Found", "On", "Problem", "Loaded", "SwitchReader",
            "SessionsReader", "regex_problem", "compile_match", "is_file_entry", "load",
            "read_switch", "read_sessions", "TOUCH_KINDS", "TouchedFile", "touched_files",
-           "judge_of", "REMOVAL_MATCH", "KILL_MATCH", "NO_NESTED_AGENTS_DENY", "GUARDS",
+           "judge_of", "setting_keys", "REMOVAL_MATCH", "KILL_MATCH", "NO_NESTED_AGENTS_DENY", "GUARDS",
            "LISTENERS", "SETTING_KEYS"]

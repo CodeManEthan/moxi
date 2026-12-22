@@ -537,12 +537,11 @@ class ClaudePing(Ping):
 
     def _holds(self, runner) -> bool:
         """Whether the guards loaded with nothing wrong and the seal holds."""
-        loaded = runner.loaded
-        if not (runner.config_ok and runner.load_ok) or loaded is None \
-                or loaded.problems or runner.stand_in or runner.unloaded:
-            return False
+        from .claude_cloud import table_problems
+
         try:
-            return self._sealed(runner, env=self.placed).ok is True
+            return (not table_problems(runner)
+                    and self._sealed(runner, env=self.placed).ok is True)
         except Exception:  # noqa: BLE001 - a seal that can't be read doesn't hold
             log.exception("the check could not read the seal")
             return False

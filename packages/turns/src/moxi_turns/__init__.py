@@ -179,6 +179,13 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # at OpenCode's calls for env's environment, read from the
                               # plugin placed there (both true only for this turns' own
                               # copy naming this environment's ping)
+    c = turns.cloud_guards(*, env=None, made=None)   # CloudGuards(guards, modules, settings,
+                              # files, expectations): what the guards that are on for
+                              # Claude Code need in a cloud session, for the setup script:
+                              # each CarriedSetting(module, key, text) for `moxi config
+                              # set`, each CarriedFile(source, path, text) under turns'
+                              # config folder, and the text `moxi turns cloud-hook enable
+                              # --expect -` reads. Raises CloudGuardsError(reasons)
     s.invocation(invocation)  # {state, end} of a child firing this session holds
     turns.command_word_index(command, *, dialect="sh")   # the index of the word naming
                               # what a command runs, past assignments (PowerShell's too),
@@ -267,6 +274,8 @@ _WHERE = {
                      "codex_host_refusal"), "codex_host"),
     "codex_command_lookup": "codex_shell",
     "claude_host_refusal": "claude_host",
+    **dict.fromkeys(("cloud_guards", "CloudGuards", "CloudGuardsError", "CarriedFile",
+                     "CarriedSetting"), "claude_cloud"),
     **dict.fromkeys(("codex_rate_limits", "CodexLimits"), "codex_appserver"),
     "FORK_OF_ENV": "fork_context",
     **dict.fromkeys(("start_plan", "StartPlan", "StartEntry", "SMALLEST_START_CHARS"),
@@ -301,6 +310,11 @@ __all__ = [
     "acp_command",
     "acp_profile",
     "adapter_capabilities",
+    "CarriedFile",
+    "CarriedSetting",
+    "CloudGuards",
+    "CloudGuardsError",
+    "cloud_guards",
     "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex",
     "codex_extra_installed",
     "codex_host_available", "claude_host_refusal",

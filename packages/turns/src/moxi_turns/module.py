@@ -14,7 +14,8 @@ read-only.
 #: `acp_profile` and `acp_command`, the ACP host's profile and command as it reads them;
 #: interface 8 adds `restart_limit` on `Session.steer`, `Delivery.limit_restarted` and
 #: `Session.renew_life`; interface 9 adds the shell-path reader, `shell_paths` and
-#: `glob_links`.
+#: `glob_links`; interface 10 adds `cloud_guards`, what the guards that are on need in a
+#: Claude Code cloud session.
 INTERFACES = frozenset({
     2,
     3,
@@ -24,6 +25,7 @@ INTERFACES = frozenset({
     7,
     8,
     9,
+    10,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
@@ -146,6 +148,9 @@ DOCTOR = "moxi_turns.doctor:check"
 #: A hook may cost the agent at most twice the floor, `python -I -c pass`.
 BUDGETS = {"hook_ms": 2.0}
 STORES = {
+    "cloud-seal": {"root": "state", "path": "cloud-seal.json", "kind": "file",
+                   "private": True, "retention": "keep", "rebuildable": False,
+                   "lazy": True},
     "commands": {"root": "state", "path": "commands", "kind": "dir", "private": True,
                  "retention": "14d", "rebuildable": False, "lazy": True},
     "hook-times": {"root": "state", "path": "hook-times.jsonl", "kind": "jsonl",
