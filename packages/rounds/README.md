@@ -2439,8 +2439,8 @@ has started when it has an open build, or when its lead recorded a start and its
 commission is ready. A round's own step (`design`, `verify-design`, a step of the
 user's own) has started when the round has a claim of it, or a frozen design; `retro`
 is never told. A switch the lead owes has started once its build has landed. A stage
-nobody commissioned or gave a start is not a stall: once it has read ready for a week
-it is in the ready list (below).
+nobody commissioned or gave a start is not a stall: once it has read ready for
+`defaults.ready_notice_days` it is in the ready list (below).
 
 Started work is not told while a queue job of it is open, a launch runs in its
 worktree (a round's own step: in the round's folder), the merge queue has it waiting
