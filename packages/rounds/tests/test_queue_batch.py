@@ -49,7 +49,8 @@ class FakeCi:
     `landed_word`, when set, for the target's head as `main_of()` gives it, by run 202;
     `read_full`, the target's full run, reads `full_word` by run 303 where it is set and
     else the same, each commit it reads kept in `full_reads`), what a push says
-    (`refusal`, None for a push that goes), the local run's exit code (`local_code`, or
+    (`refusal` for every push, or `refuse_push(commit, ref)` for one; None for a push
+    that goes), the local run's exit code (`local_code`, or
     `local_codes` by commit), and a red run's failures (`failed`, or `failed_at` by
     commit), each commit they are read at kept in `failure_reads`. While `going`, when
     set, reads true, the run is unfinished as GitHub sees it: a rerun is refused
@@ -75,6 +76,7 @@ class FakeCi:
         self.main_of = None
         self.words: dict[str, str] = {}
         self.refusal: str | None = None
+        self.refuse_push = None
         self.local_code = 0
         self.local_codes: dict[str, int] = {}
         self.local_refusal: str | None = None
@@ -128,6 +130,9 @@ class FakeCi:
         self.pushes.append((commit, ref))
         if self.refusal is not None:
             return queue_ci.Said(1, self.refusal)
+        refused = None if self.refuse_push is None else self.refuse_push(commit, ref)
+        if refused is not None:
+            return queue_ci.Said(1, refused)
         return queue_ci.Said(0, "")
 
     def remove(self, place, ref, *, timeout_s=None):
