@@ -1286,6 +1286,73 @@ def test_a_records_clear_hint_quotes_a_key_with_a_space(d):
     assert row.fix == f"disable it, then: moxi doctor --clear demo {quoted}"
 
 
+def refuse_for_demo(tmp_path, monkeypatch):
+    """A checkout refused one step of a store, by code of module `demo`."""
+    from moxi import _store_claim, store
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    path = tmp_path / "demo.db"
+    conn = store.connect(path)
+    conn.execute("PRAGMA user_version = 1")
+    conn.close()
+    monkeypatch.setattr(_store_claim, "source",
+                        lambda: _store_claim.Source("checkout", str(checkout)))
+    monkeypatch.setattr(_store_claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(_store_claim, "_checkout_store_upgrade", False)
+    namespace = {"__name__": "moxi_demo.store", "store": store, "path": str(path)}
+    exec(textwrap.dedent("""
+        def open_store():
+            conn = store.connect(path)
+            try:
+                store.migrate(conn, ["SELECT 1", "SELECT 2"])
+            finally:
+                conn.close()
+    """), namespace)
+    with pytest.raises(store.StoreUpgradeRefused) as caught:
+        namespace["open_store"]()
+    return caught.value
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_a_refused_store_upgrade_is_a_fail_row_with_the_command_and_the_answer(
+        d, tmp_path, monkeypatch, windows):
+    from moxi import store
+
+    d.module(settings=None)
+    monkeypatch.setattr(sys, "orig_argv", ["python", "-m", "moxi_demo", "two words"])
+    refused = refuse_for_demo(tmp_path, monkeypatch)
+    monkeypatch.setattr(_run, "_WINDOWS", windows)
+
+    got = d.rows()
+    row = got[("demo", f"store refused {refused.path}")]
+    assert row.state == "fail"
+    assert row.detail.startswith(str(refused) + " (last refused ")
+    words = " ".join(_run._command_word(word) for word in sys.orig_argv)
+    if windows:
+        assert row.fix.startswith(f"cd {_run._command_word(os.getcwd())}; ")
+        assert ("$env:MOXI_CHECKOUT_STORE_UPGRADE='1'; & " + words) in row.fix
+        assert row.fix.endswith("; Remove-Item Env:MOXI_CHECKOUT_STORE_UPGRADE")
+    else:
+        assert row.fix == (f"cd {_run._command_word(os.getcwd())} && "
+                           f"MOXI_CHECKOUT_STORE_UPGRADE=1 {words}")
+    assert not any(name.startswith("store refused") for _, name in d.rows("moxi"))
+
+    conn = store.connect(refused.path)
+    conn.execute("PRAGMA user_version = 2")
+    conn.close()
+    assert not any(name.startswith("store refused") for _, name in d.rows())
+
+
+def test_a_refusal_with_no_command_names_the_answer(d, tmp_path, monkeypatch):
+    d.module(settings=None)
+    monkeypatch.setattr(sys, "orig_argv", [])
+    refused = refuse_for_demo(tmp_path, monkeypatch)
+    row = d.rows("demo")[("demo", f"store refused {refused.path}")]
+    assert row.fix == ("run the refused command again with "
+                       "MOXI_CHECKOUT_STORE_UPGRADE=1 set")
+
+
 # -- 10. placements ------------------------------------------------------------------------------
 
 @pytest.fixture

@@ -59,6 +59,15 @@
   stdin: on Windows a shim that inherited its root's command pipe could block before
   it ran, so the second session never registered.
 - A send to a session whose cache reads limit-blocked is held for it, not refused.
+- A message can carry the operator's exact words on its last line, `::words {"said": [...],
+  "asked": "..."}`. Comms API interface 8 adds `operator_words(message_id)`, which returns
+  them when the sender may carry them, and otherwise says why not: they count from the
+  connector's names (`connector.identity` and `connector.identities`) and the names in the
+  new setting `words.from` (empty by default), each
+  only for a message it sent while bound as a standing identity, and from the operator's
+  own message. No command, tool or page writes the line in this version.
+- A send whose text ends in a `::words` line is refused (`words-line`), and nothing is
+  sent.
 
 ## 0.3.3 (2026-12-19)
 
