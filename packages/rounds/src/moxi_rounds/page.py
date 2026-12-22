@@ -236,6 +236,8 @@ ROUND = lb.Out("table", items={
                                                   "state": TEXT}),
     "counts": lb.Out("table", items={"open": lb.Out("int", nullable=True),
                                      "parked": lb.Out("int", nullable=True)}),
+    "on_hold": _list(lb.Out("table", items={"stage": TEXT, "whose": TEXT, "record": _s(),
+                                            "by": _s(), "at": _s(), "said": TEXT})),
     "stalls": _list(lb.Out("table", items={"name": TEXT, "scope": TEXT, "step": TEXT,
                                              "since": _s(), "delivery": _list(
                                                  lb.Out("table", items={

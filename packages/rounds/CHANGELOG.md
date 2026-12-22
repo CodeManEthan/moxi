@@ -73,9 +73,9 @@
 - `moxi rounds mark ROUND B<n> --hold|--release --record PTR` records that one
   stage waits on purpose, and the project form covers every stage in the project,
   including ones added later. A stage's own mark wins over the project's, and a
-  commission releases the stage. `next`, the list and `show` show `on hold`, the
-  ruling pointer and whose mark it is, and `show` lists each mark in the round's
-  history.
+  commission releases the stage. `next`, the list, `show` and the page show `on
+  hold`, the ruling pointer and whose mark it is, and `show` lists each mark in the
+  round's history.
   The new `hold.marked` log event is ignored by older rounds versions, which keep
   reading the rest of the log and show no hold.
 - Open install steps belong to the project's director, or the round lead when no
