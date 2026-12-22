@@ -310,7 +310,7 @@ TYPES = _types(
                "output", "pick", "pick_folder", "pushed", "candidate", "batch",
                "check_lock", "available_mib", "need_mib", "estimate_mib", "reserved_mib",
                "measure", "places_held", "cap_mib", "cap_end", "lane", "lane_host", "lane_check_lock", "workers",
-               "first_commit_at", "precheck", "fingerprint", "passed", "settings")),
+               "first_commit_at", "full", "precheck", "fingerprint", "passed", "settings")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
     # run's url, and for one read by its jobs each job's reading and url (with the

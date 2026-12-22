@@ -977,10 +977,11 @@ class Ran:
 
 @dataclass(frozen=True)
 class NotRun:
-    """What `check` with `if_due` did when it found the stage checked already: nothing
-    ran and nothing was recorded. `commit` is the tip it read (None where it read none),
-    `run` the `check.ran` it yielded to at the tip, or for a `finished`
-    build with none there its build's newest (None with none at all)."""
+    """What `check` did when it found the stage checked already, with `if_due`, or by a
+    run recorded while it waited (`while_waiting`): nothing ran and nothing was recorded.
+    `commit` is the tip it read (None where it read none), `run` the `check.ran` it
+    yielded to at the tip, or for a `finished` build with none there its build's newest
+    (None with none at all)."""
 
     name: str
     stage: str
@@ -988,6 +989,7 @@ class NotRun:
     commit: str | None
     run: dict | None
     finished: bool = False
+    while_waiting: bool = False
 
     @property
     def exit_code(self) -> int | None:
@@ -1004,8 +1006,9 @@ class NotRun:
         if self.run is not None and self.run.get("commit") == self.commit:
             code = self.run.get("exit_code")
             exit_word = "none, ended at its time limit" if code is None else code
-            return (f"{where} already checked at {self.commit[:12]} (run "
-                    f"{self.run.get('n')}, exit {exit_word})")
+            found = (f"at {self.commit[:12]} (run {self.run.get('n')}, exit {exit_word})")
+            return (f"{where} was checked while this check waited, {found}"
+                    if self.while_waiting else f"{where} already checked {found}")
         if self.run is None:
             return f"{where} is already finished, with no {self.step} run on record"
         code = self.run.get("exit_code")
@@ -1015,8 +1018,8 @@ class NotRun:
 
 
 class _AlreadyChecked(Exception):
-    """Raised inside a check with `if_due` that finds the stage checked already, so that
-    nothing runs; `check` catches it and gives its `NotRun`."""
+    """Raised inside a check that finds the stage checked already, with `if_due` or while
+    it waited, so that nothing runs; `check` catches it and gives its `NotRun`."""
 
     def __init__(self, found: NotRun) -> None:
         super().__init__(found.line)
@@ -1437,12 +1440,16 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
 
     settings = own.load() if settings is None else settings
     with check_driver.Driver(name, stage, by=by, env=env) as driver:
-        found = _check_run(
-            name, stage, by=by, step=step, full=full, timeout_s=timeout_s,
-            settings=settings, wait_s=wait_s, at=at, env=env, wait=wait, say=say,
-            urgent=urgent, lane=lane, if_due=if_due, ask_again=ask_again,
-            wait_for_result=wait_for_result, local=local, early=early, first=first,
-            driver=driver)
+        try:
+            found = _check_run(
+                name, stage, by=by, step=step, full=full, timeout_s=timeout_s,
+                settings=settings, wait_s=wait_s, at=at, env=env, wait=wait, say=say,
+                urgent=urgent, lane=lane, if_due=if_due, ask_again=ask_again,
+                wait_for_result=wait_for_result, local=local, early=early, first=first,
+                driver=driver)
+        except quiet.Blocked as exc:
+            exc.env.update(driver.carried())
+            raise
         if step is None:
             done_when_after(found, by=by, settings=settings, wait_s=wait_s, at=at, env=env,
                             wait=wait, say=say, on_done_when=on_done_when, if_due=if_due)
@@ -1474,7 +1481,9 @@ def done_when_after(found, *, by: str, settings, wait_s: float = write.WAIT_S,
     the check passed at the tip, where the stage's record names `done_run`: at once
     after a run, a read of CI or of a cloud session, or a run on a lane that passed
     there; and after a check with `if_due` that yielded to a pass at the tip, only
-    while no `done-when` run is recorded at that tip. It runs here, as `check --step
+    while no `done-when` run is recorded at that tip. A check that ended with a result
+    recorded while it waited leaves it to the command that recorded it, which runs it
+    itself. It runs here, as `check --step
     done-when` does, so it takes a command step's worktree, scratch, moved-tip rules,
     time limit and output file; where those refuse it (a worktree on another machine,
     one that is not clean), nothing runs, and it is left to be run by hand. Gives
@@ -1488,7 +1497,7 @@ def done_when_after(found, *, by: str, settings, wait_s: float = write.WAIT_S,
     reads it."""
     from . import cloud_check
     tip, now = _passed_at(found)
-    if tip is None:
+    if tip is None or (isinstance(found, NotRun) and found.while_waiting):
         return None
     project, slug = folders.split(found.name)
     home = folders.home(project, settings)
@@ -1589,7 +1598,9 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
     In a project that sets `check_places`, a check that names no place of its own drives
     its build (`driver`): it holds the build's lock from before the parts to the end of
     the command, and waits for a run of this check that was left with nobody to record it
-    (`check_driver`).
+    (`check_driver`). A run of the whole check that is recorded at the tip after the
+    command began ends it, whatever it waits for: nothing runs, and it gives a `NotRun`
+    with that run; with `full`, only another full run does.
 
     Where an update of the install is pending or was made, before a place is asked for, at
     a poll of a wait or as the place is given, it lets go of everything it holds, waits
@@ -1662,10 +1673,15 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
                     limits=LockLimits(settings), quiet_gate=gate, count=count)
     if driver is not None and not (step is not None or early or urgent or local
                                    or lane is not None or ask_again or wait_for_result):
-        driver.begin(name, where, settings, wait_s=wait_s)
-        if driver.drives:
+        driver.begin(name, where, settings, full=full, wait_s=wait_s)
+    drives = driver is not None and driver.drives
+    if drives:
+        waiting = dataclasses.replace(waiting, on_look=driver.poll)
+        try:
             with _count_kept(count):
                 driver.take(waiting, first=first)
+        except _AlreadyChecked as exc:
+            return exc.found
     if if_due and step is None:
         from . import precheck_owed
 
@@ -1685,7 +1701,7 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
         finally:
             # A driver that left the count for its build's lock comes back into it with
             # its place in hand, not here.
-            if count is not None and not (goes_on and driver is not None and driver.drives):
+            if count is not None and not (goes_on and drives):
                 count.end()
         if stopped is not None:
             return stopped
@@ -1718,11 +1734,14 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
     if ask_again or wait_for_result:
         raise BadArgument("--again and --wait read a check in a cloud session, and this "
                           "build's check is not one", "leave them out")
-    if driver is not None and driver.drives:
-        with _count_kept(count):
-            driver.wait_for_left_run(waiting, timeout_s=_check_limit(
-                where, stage, name=name, settings=settings, full=full, given_s=timeout_s,
-                wait_s=wait_s, env=env))
+    if drives:
+        try:
+            with _count_kept(count):
+                driver.wait_for_left_run(waiting, timeout_s=_check_limit(
+                    where, stage, name=name, settings=settings, full=full,
+                    given_s=timeout_s, wait_s=wait_s, env=env))
+        except _AlreadyChecked as exc:
+            return exc.found
     run_as = CHECK if step is None else step
     again = (f"moxi rounds check {name} {stage}" + ("" if step is None else f" --step {step}")
              + (" --local" if local else ""))
@@ -1761,12 +1780,16 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
             raise _AlreadyChecked(found)
 
     def on_held() -> None:
-        checked(write.look(where, wait_s=wait_s, env=env).state)
+        state = write.look(where, wait_s=wait_s, env=env).state
+        if drives:
+            driver.look(state)
+        if if_due:
+            checked(state)
 
     held = _Held(wait=wait, say=say, again=again, env=env, name=name, step=run_as,
                  limits=LockLimits(settings), on_poll=alert,
-                 on_held=on_held if if_due else None, standing=standing,
-                 quiet_gate=gate, count=count)
+                 on_held=on_held if if_due or drives else None, standing=standing,
+                 quiet_gate=gate, count=count, on_look=driver.poll if drives else None)
     ran_argv: list = []
 
     gated: list[dict] = []
@@ -1827,9 +1850,12 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
             **_pick_fields(before),
             **(_lane_fields(taken, settings, before) if on_lane else lock_fields(taken)),
             **cap,
+            **({"full": True} if before.full else {}),
             **_first_at(before), **gate, **handed})
 
     def gate_and_keep(view):
+        if drives:
+            driver.look(view.state)
         found = look(view)
         if not looks:
             looks.append(found)
@@ -1942,6 +1968,9 @@ class _Held:
     #: The run's asks of the launcher's command count (`queue_count.Count`), or None
     #: when it is no queued run that waits.
     count: queue_count.Count | None = None
+    #: Called with no argument wherever the run looks at the quiet gate, so at each poll of
+    #: every wait; it may raise to end the wait, all that is held let go. None for none.
+    on_look: Callable[[], None] | None = None
 
 
 def _not_inside(held: _Held) -> None:
@@ -1967,7 +1996,10 @@ def _now_held(held: _Held) -> None:
 
 def _look_at_gate(held: _Held) -> None:
     """Raise `quiet.Blocked` where an update of the install is pending or was made: what a
-    run asks, holding no ticket, before it asks for a place and at each poll of a wait."""
+    run asks, holding no ticket, before it asks for a place and at each poll of a wait.
+    `held.on_look` is called first, where one is given."""
+    if held.on_look is not None:
+        held.on_look()
     if held.quiet_gate is not None:
         held.quiet_gate.look()
 

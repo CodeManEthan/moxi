@@ -111,11 +111,14 @@ class Blocked(Exception):
     back its slot), calls `wait_clear`, then `restart`. A verb under `restarts` lets this
     pass through everything it holds, and the two follow there. `done` names the options
     of the command that are carried out already and must not be again: the fresh start
-    leaves them out."""
+    leaves them out. `env` holds the variables the fresh start is given on top of this
+    process's own; whoever the exception passes through may add to it."""
 
-    def __init__(self, *, done: Iterable[str] = ()) -> None:
+    def __init__(self, *, done: Iterable[str] = (),
+                 env: Mapping[str, str] | None = None) -> None:
         super().__init__()
         self.done = tuple(done)
+        self.env = dict(env or {})
 
 
 class Restarted(Exception):
@@ -230,8 +233,8 @@ def _without(options: Sequence[str]) -> list[str]:
 def restarts(verb: Callable) -> Callable:
     """Decorate `verb`: where `Blocked` comes out of it, wait until the update is through
     (`wait_clear`, with the `env` the verb was given by name) and start this process again
-    fresh (`restart`), without the options `Blocked.done` names, raising `Restarted` where
-    a child ran in its place.
+    fresh (`restart`), without the options `Blocked.done` names and with the variables of
+    `Blocked.env`, raising `Restarted` where a child ran in its place.
 
     Every block of the verb has ended by then, so each lock, ticket and session it held is
     let go before the wait. That must hold: on Windows the fresh start is a child of this
@@ -241,9 +244,10 @@ def restarts(verb: Callable) -> Callable:
         try:
             return verb(*args, **options)
         except Blocked as exc:
-            done = exc.done
+            done, more = exc.done, exc.env
         wait_clear(env=options.get("env"))
-        raise Restarted(restart(_without(done) if done else None))
+        raise Restarted(restart(_without(done) if done else None,
+                                env={**os.environ, **more} if more else None))
 
     return gated
 

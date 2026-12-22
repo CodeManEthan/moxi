@@ -17,12 +17,20 @@ and holds no ticket. Both leave the launcher's command count at their first wait
 wait raises goes through the block that holds the lock, so the lock is free before the
 check waits for an update of the install and starts again.
 
+A run of the whole check that somebody records at the tip while the check waits, for this
+or for a place, ends it with that run's result (`Driver.poll`, and `Driver.look` once
+more before anything runs): red or green, but no cut (`checking.is_cut`), and for a full
+check only a full run. It counts from the last event in the round's log as the command
+began, and that number goes with it when it starts again after an update (`BEGAN_ENV`).
+
 `--local`, `--lane` and `--urgent` name the place, so such a check drives nothing: it
 takes no lock and waits for no other check of its build.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import time
 from collections.abc import Mapping
 from contextlib import ExitStack
@@ -30,8 +38,9 @@ from pathlib import Path
 
 from moxi import files
 
-from . import builds, check_line, check_places, checking, paths, write
-from .errors import Refused, Unmet
+from . import builds, check_line, check_places, checking, log, paths, places, write
+from . import state as states
+from .errors import Refused, RoundsError, Unmet
 
 #: The folder of the locks folder that holds each build's check lock, by project and round.
 LOCKS_DIR = "build-checks"
@@ -40,9 +49,16 @@ POLL_S = 1.0
 #: How often a check looks whether a run nobody drives is gone, in seconds: each look
 #: reads every process.
 LEFT_RUN_POLL_S = 5.0
+#: How often a waiting check reads the round's log for a result, in seconds.
+RESULT_POLL_S = 15.0
+#: The variable that gives a check started again after an update of the install the round,
+#: the stage and the last event's number of its first start, as a JSON list. A check takes
+#: it out of its environment as it starts, so nothing it runs inherits it.
+BEGAN_ENV = "MOXI_ROUNDS_CHECK_BEGAN"
 #: What the launcher's queue says the check waits on, out of its command count.
 WAITS_ON = "another check of its build"
-#: The clocks and the sleep of the two waits, which a test that fakes them patches.
+#: The clocks and the sleep of the waits, which a test that fakes them patches.
+_monotonic = time.monotonic
 _sleep = time.sleep
 _wall = time.time
 
@@ -62,26 +78,86 @@ class Driver:
         self.name, self.stage, self.by, self.env = name, stage, by, env
         self.where: write.Where | None = None
         self.drives = False
+        self.full = False
+        #: The number of the round's last event as the command began.
+        self.began = 0
+        self._carried: str | None = None
+        self._next_poll_s = 0.0
         self._lock = ExitStack()
 
     def __enter__(self) -> Driver:
+        self._carried = os.environ.pop(BEGAN_ENV, None)
         return self
 
     def __exit__(self, *_exc) -> None:
         self._lock.close()
 
-    def begin(self, name: str, where: write.Where, settings, *,
+    def begin(self, name: str, where: write.Where, settings, *, full: bool = False,
               wait_s: float = write.WAIT_S) -> None:
         """Read the round `name`, whose log is at `where`, and drive the stage's build
-        when it is open and its project sets `check_places`. Nothing is read where no
-        project sets it."""
-        self.name, self.where = name, where
+        when it is open and its project sets `check_places`; `full` says that the check is
+        the project's full one. Nothing is read where no project sets it."""
+        self.name, self.where, self.full = name, where, full
         if not check_places.any_order(settings):
             return
         view = write.look(where, wait_s=wait_s, env=self.env)
         build = builds.current(view.state, self.stage)
         self.drives = (build is not None and build.ended is None
                        and check_places.order(settings, build.repo) is not None)
+        if self.drives:
+            self.began = self._began_before()
+            if self.began is None:
+                self.began = max((one["n"] for one in view.state.history), default=0)
+            self._carried = json.dumps([name, self.stage, self.began])
+            self._next_poll_s = _monotonic() + RESULT_POLL_S
+
+    def _began_before(self) -> int | None:
+        """The number this command was given as it started again, None with none for this
+        check."""
+        try:
+            name, stage, began = json.loads(self._carried or "")
+        except (TypeError, ValueError):
+            return None
+        return began if (name, stage) == (self.name, self.stage) and type(began) is int \
+            else None
+
+    def carried(self) -> dict[str, str]:
+        """The variables a fresh start of this command after an update is given."""
+        return {} if self._carried is None else {BEGAN_ENV: self._carried}
+
+    def poll(self) -> None:
+        """At a poll of a wait: read the round's log, no lock taken and at most every
+        `RESULT_POLL_S`, and end the wait where it holds a result (`look`). A read that
+        fails is left to the next."""
+        now_s = _monotonic()
+        if now_s < self._next_poll_s:
+            return
+        self._next_poll_s = now_s + RESULT_POLL_S
+        try:
+            state = states.fold(log.read_round(self.where.round_log))
+        except (RoundsError, OSError):
+            return
+        self.look(state)
+
+    def look(self, state: states.State) -> None:
+        """Raise `checking._AlreadyChecked` where `state` holds a run of the build's whole
+        check at its tip that was recorded after this command began and ran to its end."""
+        new = [one for one in checking.runs(state, self.stage, checking.CHECK)
+               if one["n"] > self.began and not checking.is_cut(one)
+               and (one.get("full") is True or not self.full)]
+        if not new:
+            return
+        build = builds.current(state, self.stage)
+        worktree = checking.commission_of(state, build).get("worktree") or ""
+        try:
+            tip = checking.read_tip(Path(places.expand_home(worktree)), build.branch).tip
+        except (RoundsError, OSError):
+            return
+        run = checking.decides(new, tip=tip)
+        if run is not None:
+            raise checking._AlreadyChecked(checking.NotRun(
+                name=self.name, stage=self.stage, step=checking.CHECK, commit=tip, run=run,
+                while_waiting=True))
 
     def take(self, held: checking._Held, *, first: bool = False) -> None:
         """Take the build's lock, waiting while another check holds it, or refused at
@@ -176,10 +252,12 @@ class Driver:
 
 __all__ = [
     # keep-sorted start
+    "BEGAN_ENV",
     "Driver",
     "LEFT_RUN_POLL_S",
     "LOCKS_DIR",
     "POLL_S",
+    "RESULT_POLL_S",
     "WAITS_ON",
     "build_lock",
     # keep-sorted end
