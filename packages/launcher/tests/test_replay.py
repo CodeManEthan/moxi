@@ -1231,6 +1231,72 @@ def test_a_seat_row_with_no_mark_of_its_own_replays_with_none(work, harness, no_
     assert can(new)
 
 
+
+#: Texts that name no warning mark.
+BAD_MARKS = ("0%", "91%", "30", "3x", "95%")
+#: The hint of a `warn_at` that names no mark.
+WARN_MARK_HINT = ("set it to 1x, 1.5x or 2x, to a whole percent of the context window "
+                  "from 1% to 90% such as 30%, or to off")
+
+
+def resumed_row(old):
+    """The resume of `old` as its row records it, as `replayed_row` gives a relaunch's."""
+    replay = ReplayRequest(old, resume_of="r1", request_id="r2", actor="ann")
+    replayed = api._replayed(replay)
+    values = api._recorded(replay, replayed, dict(replayed.values))
+    return replayed, dataclasses.replace(old, values_json=json.dumps(values))
+
+
+def mark_said(replayed):
+    return [said for said in replayed.warnings if "warn_at" in said]
+
+
+@pytest.mark.parametrize("replay", [replayed_row, resumed_row])
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_row_recorded_at_no_mark_comes_back_unset_with_one_warning(
+        work, harness, no_exec, recyclable, replay, mark):
+    old = slot_row(work, warn_at=mark, recycle_at_limit="relaunch",
+                   sources={"recycle_at_limit": "preset"})
+    replayed, new = replay(old)
+    assert replayed.values["warn_at"] == "" and new.values["warn_at"] == ""
+    assert mark_said(replayed) == [
+        f"warn_at {mark} is not applied: it names no mark the usage here warns at; "
+        f"{WARN_MARK_HINT}"]
+    assert "usage" not in replayed.links
+    assert "MOXI_USAGE_CROSSING_AT" not in common.option_stamps(replayed.values)
+    # Still set to relaunch, and armed.
+    assert replayed.values["recycle_at_limit"] == "relaunch" and can(new)
+    again, _ = replay(new)
+    assert mark_said(again) == []
+
+
+@pytest.mark.parametrize("replay", [replayed_row, resumed_row])
+def test_a_row_recorded_at_a_percent_replays_at_it(work, harness, no_exec, recyclable,
+                                                   replay):
+    old = slot_row(work, warn_at="30%", recycle_at_limit="relaunch",
+                   sources={"recycle_at_limit": "preset"})
+    replayed, new = replay(old)
+    assert new.values["warn_at"] == "30%" and "usage" in replayed.links
+    assert mark_said(replayed) == []
+    assert common.option_stamps(replayed.values) == {"MOXI_USAGE_CROSSING_AT": "30%"}
+
+
+def test_a_percent_the_usage_here_is_too_old_for_is_left_out(work, harness, no_exec,
+                                                             recyclable, monkeypatch):
+    old = slot_row(work, warn_at="30%", recycle_at_limit="relaunch",
+                   sources={"recycle_at_limit": "preset"})
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=False, api=None) if name == "usage" and kw.get("interface") == 20
+        else real(name, **kw)))
+    replayed, new = replayed_row(old)
+    assert new.values["warn_at"] == ""
+    assert mark_said(replayed) == [
+        "warn_at 30% is not applied: it names no mark the usage here warns at; set it to "
+        "1x, 1.5x, 2x or off; a percent of the context window needs a newer usage: "
+        "upgrade moxi-usage"]
+
+
 # -- the model pin ------------------------------------------------------------------------
 
 

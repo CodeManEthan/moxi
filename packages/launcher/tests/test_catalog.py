@@ -1420,6 +1420,85 @@ def test_a_usage_without_the_stop_refuses_any_stop_mark(monkeypatch):
     assert caught.value.hint == "upgrade moxi-usage, or leave stop_at out"
 
 
+
+# -- the warn-at mark ---------------------------------------------------------------------
+
+#: Texts that name no warning mark.
+BAD_MARKS = ("0%", "91%", "30", "3x", "95%")
+#: The hint of a `warn_at` that names no mark.
+WARN_MARK_HINT = ("set it to 1x, 1.5x or 2x, to a whole percent of the context window "
+                  "from 1% to 90% such as 30%, or to off")
+
+
+@pytest.mark.parametrize("values", [{}, {"warn_at": None}, {"warn_at": ""},
+                                    {"warn_at": "off"}, {"warn_at": "1x"},
+                                    {"warn_at": "1.5x"}, {"warn_at": "2x"},
+                                    {"warn_at": "30%"}])
+def test_a_warn_at_mark_off_or_unset_is_taken(values):
+    catalog.refuse_warn_mark(values)
+    catalog.refuse_values("claude", values, chosen=values)
+
+
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_warn_at_that_names_no_mark_is_refused(mark):
+    for refuse in (catalog.refuse_warn_mark,
+                   lambda values: catalog.refuse_values("claude", values, chosen=values)):
+        with pytest.raises(catalog.WarnMark) as caught:
+            refuse({"warn_at": mark})
+        assert caught.value.code == "warn-mark" and caught.value.exit_code == 3
+        assert caught.value.row == "warn_at"
+        assert caught.value.problem == f"warn_at cannot be {mark!r}"
+        assert caught.value.hint == WARN_MARK_HINT
+
+
+def test_a_usage_without_percent_marks_refuses_a_percent_with_its_own_hint(monkeypatch):
+    from types import SimpleNamespace
+
+    from moxi import modules
+
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=False, api=None) if name == "usage" and kw.get("interface") == 20
+        else real(name, **kw)))
+    catalog.refuse_warn_mark({"warn_at": "2x"})
+    with pytest.raises(catalog.WarnMark) as caught:
+        catalog.refuse_warn_mark({"warn_at": "30%"})
+    assert caught.value.problem == "warn_at cannot be '30%'"
+    assert caught.value.hint == ("set it to 1x, 1.5x, 2x or off; a percent of the context "
+                                 "window needs a newer usage: upgrade moxi-usage")
+
+
+def test_a_stop_after_a_percent_warn_at_is_refused_in_its_own_words():
+    values = {"warn_at": "30%", "stop_at": "2.5x"}
+    for refuse in (catalog.refuse_stop_mark,
+                   lambda values: catalog.refuse_values("claude", values, chosen=values)):
+        with pytest.raises(catalog.StopMark) as caught:
+            refuse(values)
+        assert caught.value.code == "stop-mark" and caught.value.row == "stop_at"
+        assert caught.value.problem == (
+            "stop_at needs a warn_at multiple before it, and warn_at 30% is a percent of the "
+            "context window: which comes first isn't known before the session runs")
+        assert caught.value.hint == catalog.STOP_WARN_HINT
+
+
+def test_a_stop_after_a_warn_at_that_names_no_mark_meets_the_warn_marks_refusal():
+    values = {"warn_at": "95%", "stop_at": "2.5x"}
+    for refuse in (catalog.refuse_stop_mark,
+                   lambda values: catalog.refuse_values("claude", values, chosen=values)):
+        with pytest.raises(catalog.WarnMark) as caught:
+            refuse(values)
+        assert caught.value.code == "warn-mark" and caught.value.row == "warn_at"
+    # A stop of a wrong form is still named first.
+    with pytest.raises(catalog.StopMark, match="stop_at cannot be 'soon'"):
+        catalog.refuse_stop_mark({"warn_at": "95%", "stop_at": "soon"})
+
+
+def test_the_warn_at_row_is_still_a_string_at_2x():
+    found = catalog.launcher()["warn_at"]
+    assert found.type == "string" and found.default == "2x"
+    found.check("30%")
+
+
 WRAPPER_HARNESSES = tuple(h for h in catalog.HARNESSES
                           if catalog.traits(h).identity == "wrapper")
 
