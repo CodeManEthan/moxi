@@ -137,11 +137,15 @@ LONG = 400
 SAID_MAX_CHARS = 2000
 
 #: How a command line asks for a sentence: with the operator's words beside it, which
-#: a ruling given with a sentence needs.
-TEXT_AND_SAID = " --text TEXT --said SAID"
+#: a ruling given with a sentence needs, from the comms message `PTR` names or else
+#: given with `--said`.
+TEXT_AND_SAID = corrections.TEXT_AND_SAID
 
 #: A stage's id.
 STAGE = questions.STAGE
+
+# What `PTR` is, for a fix that names it in a sentence and shows no `--record PTR`.
+_PTR_IS = ", where PTR is the pointer given to --record"
 
 # A project's key, as the projects list writes one.
 _KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -565,7 +569,7 @@ def _plain(asked: Asked) -> Form:
     """A plain ruling: a sentence of substance that rules no item."""
     if asked.text is None or not asked.text.strip():
         raise BadArgument("a ruling needs its sentence",
-                          f"say what was ruled with{TEXT_AND_SAID}")
+                          f"say what was ruled with{TEXT_AND_SAID}{_PTR_IS}")
     fields: dict[str, object] = {"text": asked.text}
     if not asked.standing:
         fields["stages"] = EVERY_STAGE if asked.stages is None else list(asked.stages)
@@ -671,8 +675,8 @@ def _answer(item: str, asked: Asked) -> Form | None:
     chose = asked.chose
     if asked.text is None and chose is None:
         raise BadArgument("an answer needs its sentence",
-                          f"say what the operator answered with{TEXT_AND_SAID}, or name "
-                          "the option the operator chose with --chose K")
+                          f"say what the operator answered with{TEXT_AND_SAID}{_PTR_IS}, "
+                          "or name the option the operator chose with --chose K")
     if asked.text is not None and not asked.text.strip():
         raise BadArgument("--text says nothing",
                           "give the sentence" + ("" if chose is None else

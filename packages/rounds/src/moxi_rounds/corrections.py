@@ -74,6 +74,11 @@ UNAFTER = questions.UNAFTER
 #: The thing a ruling that stands on its own rules: any such ruling may replace another.
 ALONE = ""
 
+#: How a printed command asks for a sentence and the operator's words beside it, where
+#: `PTR` is the pointer `--record` gives: `rule` copies the words from a comms message
+#: itself, and takes `--said` beside any other pointer.
+TEXT_AND_SAID = " --text TEXT [--said SAID unless PTR is comms:<digits>]"
+
 #: The id of a ruling: `C<n>` in a round's log, `S<n>` in a project's.
 ID = re.compile(r"[CS]([1-9][0-9]*)")
 
@@ -150,7 +155,7 @@ def _move_it_back(ruling: states.Ruling, state: states.State, name: str) -> Unme
 def _rule_it_again(ruling: states.Ruling, state: states.State, name: str) -> Unmet:
     first = find(state, ruling.revokes or "")
     item = "ITEM" if first is None else first.rules
-    said = "" if first is not None and first.text is None else " --text TEXT --said SAID"
+    said = "" if first is not None and first.text is None else TEXT_AND_SAID
     return Unmet(
         f"{ruling.id} took {ruling.revokes} back, and a taking back is not itself "
         f"taken back: what {ruling.revokes} ruled is ruled again",
@@ -403,7 +408,7 @@ def _said(rules: str | None) -> str:
 
 __all__ = ["REVOKE", "MOVE", "PARK", "NARROW", "WITHDRAW", "SKIP",
            "SKIP_ACTION", "SKIP_PRECHECK", "FLOW", "CREDIT", "UNSTAGE", "UNAFTER",
-           "ALONE", "ID", "Kind",
+           "ALONE", "TEXT_AND_SAID", "ID", "Kind",
            "KINDS", "kind_of", "item_of", "stands", "live", "find", "newest_replacing",
            "standing", "put_by",
            "ended", "can_be_taken_back", "taking_back", "replaces"]

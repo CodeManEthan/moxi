@@ -590,7 +590,7 @@ def test_a_taking_back_is_not_itself_taken_back_or_replaced(rounds):
 
     assert "C2 took C1 back, and a taking back is not itself taken back" in str(
         refused.value)
-    assert "run: moxi rounds rule proj-a/a-round Q1 --text TEXT --said SAID --record PTR" in str(
+    assert "run: moxi rounds rule proj-a/a-round Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR" in str(
         refused.value)
     with pytest.raises(Refused, match="a ruling of revoke:C1 is not ruled a second"):
         rule(text=SAID, said="the operator's words", supersedes="C2")
@@ -658,7 +658,7 @@ def test_a_correction_needs_the_operators_pointer(rounds, capsys):
     assert ("run: moxi rounds rule proj-a/a-round revoke:C1 --record PTR"
             in capsys.readouterr().err)
     assert main(["rule", ROUND, "--text", SAID, "--said", "the operator's words", "--supersedes", "C1"]) == 3
-    assert ("run: moxi rounds rule proj-a/a-round --text TEXT --said SAID --record PTR"
+    assert ("run: moxi rounds rule proj-a/a-round --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR"
             in capsys.readouterr().err)
     assert logs(rounds) == before
 
@@ -683,11 +683,11 @@ def test_a_correction_that_cant_be_read_is_a_usage_error(rounds, capsys, target,
 
 @pytest.mark.parametrize("target, argv, fix", [
     (ROUND, ["--text", SAID, "--said", "the operator's words", "--supersedes", "S1"],
-     "moxi rounds rule proj-a --text TEXT --said SAID --supersedes S1 --record PTR"),
+     "moxi rounds rule proj-a --text TEXT [--said SAID unless PTR is comms:<digits>] --supersedes S1 --record PTR"),
     (ROUND, ["--text", SAID, "--said", "the operator's words", "--standing", "--supersedes", "C1"],
-     "moxi rounds rule proj-a/a-round --text TEXT --said SAID --supersedes C1 --record PTR"),
+     "moxi rounds rule proj-a/a-round --text TEXT [--said SAID unless PTR is comms:<digits>] --supersedes C1 --record PTR"),
     ("proj-a", ["--text", SAID, "--said", "the operator's words", "--supersedes", "C1"],
-     "moxi rounds rule proj-a/<slug> --text TEXT --said SAID --supersedes C1 --record PTR"),
+     "moxi rounds rule proj-a/<slug> --text TEXT [--said SAID unless PTR is comms:<digits>] --supersedes C1 --record PTR"),
     (ROUND, ["revoke:S1"], "moxi rounds rule proj-a revoke:S1 --record PTR"),
     ("proj-a", ["revoke:C1"], "moxi rounds rule proj-a/<slug> revoke:C1 --record PTR")])
 def test_a_correction_naming_a_ruling_of_the_other_log_is_refused(rounds, capsys,
