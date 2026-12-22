@@ -67,6 +67,7 @@ DEFAULTS = {
     "defaults.dormant_days": 30,
     "defaults.slice_minutes": 45,
     "defaults.stall_notice_minutes": 60,
+    "defaults.ready_notice_days": 7,
     "defaults.sitting_at": 10,
     "defaults.small_fixes": "any",
     "defaults.small_fixes_days": 7,
@@ -124,6 +125,7 @@ TYPES = {
     "defaults.idle_days": "int",
     "defaults.dormant_days": "int", "defaults.slice_minutes": "int",
     "defaults.stall_notice_minutes": "int",
+    "defaults.ready_notice_days": "int",
     "defaults.sitting_at": "int",
     "defaults.small_fixes": "enum",
     "defaults.small_fixes_days": "int",
@@ -241,6 +243,7 @@ def test_moxi_config_prints_one_line_per_key(config_file):
                  "defaults.dormant_days = 30    [default]",
                  "defaults.slice_minutes = 45    [default]",
                  "defaults.stall_notice_minutes = 60    [default]",
+                 "defaults.ready_notice_days = 7    [default]",
                  "defaults.sitting_at = 10    [default]",
                  "defaults.stage_files = 0    [default]",
                  "defaults.stage_packages = 0    [default]"):
@@ -270,6 +273,7 @@ def test_moxi_config_shows_each_key_with_a_label_and_the_words_of_each_enum_valu
     assert {name: row["unit"] for name, row in rows.items() if row["unit"]} == {
         "defaults.idle_days": "days", "defaults.dormant_days": "days",
         "defaults.slice_minutes": "minutes", "defaults.stall_notice_minutes": "minutes",
+        "defaults.ready_notice_days": "days",
         "defaults.sitting_at": "open questions",
         "defaults.small_fixes_days": "days",
         "defaults.small_fixes_files": "files",
@@ -405,6 +409,19 @@ def test_the_schema_refuses_a_value_of_the_wrong_shape(write_config, text, key, 
 
 
 # -- the module's own check --------------------------------------------------------------
+
+@pytest.mark.parametrize("days", [0, 7, 90])
+def test_the_ready_notice_days_take_each_whole_number_from_0_through_90(days):
+    assert settings.check_text(f"[defaults]\nready_notice_days = {days}\n") is None
+
+
+@pytest.mark.parametrize("value", ["-1", "91", "true", '"7"'])
+def test_the_ready_notice_days_refuse_any_other_value(value):
+    with pytest.raises(config.ConfigError) as caught:
+        settings.check_text(f"[defaults]\nready_notice_days = {value}\n")
+    assert caught.value.key == "defaults.ready_notice_days"
+    if value.lstrip("-").isdigit():
+        assert "from 0 through 90" in caught.value.problem
 
 def test_the_modules_check_accepts_a_valid_config():
     import textwrap
