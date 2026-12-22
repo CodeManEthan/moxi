@@ -281,7 +281,7 @@ UNJUDGED_FLAGS = {
     },
     "codex": {
         "--dangerously-bypass-hook-trust", "--disable", "--enable", "--ignore-rules",
-        "--ignore-user-config", "--search", "--trust",
+        "--ignore-user-config", "--trust",
     },
     "grok": {
         "--agents", "--tools",
@@ -459,6 +459,7 @@ PASSTHROUGH_FLAG_CLASSES = {
         "--output-schema": "one",
         "--remote": "one",
         "--remote-auth-token-env": "one",
+        "--search": "none",
         "--strict-config": "none",
         "--thread-source": "one",
         "--trust": "none",
@@ -626,7 +627,9 @@ PASSTHROUGH_REASONS = {
         }),
     },
     "codex": {
-        "tried": frozenset(),
+        "tried": frozenset({
+            "--search",
+        }),
         "narrows": frozenset({
             "--color", "--local-provider", "--output-last-message", "--strict-config",
             "-o",
@@ -3651,7 +3654,10 @@ def _passthrough_classes(harness: str) -> Mapping[str, str]:
     for row_ in load(harness):
         class_ = _row_flag_class(row_)
         for spelling in row_.modes.values():
-            add(spelling.flag, class_)
+            # A switch spelled with a value (the host's `--option web_search=...`) is a
+            # flag that takes that one value.
+            valued = row_.type == "bool" and spelling.value is not None
+            add(spelling.flag, "one" if valued else class_)
             if spelling.flag == row_.flag:
                 for alias in row_.aliases:
                     add(alias, class_)
