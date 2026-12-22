@@ -1,0 +1,14 @@
+{
+  "tip": "b3267010f99c1264fd4849a55aa04377614eb98c",
+  "base": "87d4d69cde5770602a1775846aa04377614eb98c",
+  "command": "uv run --locked moxi-dev check --base '87d4d69cde5770602a1775846aa04377614eb98c'",
+  "exit": 2,
+  "packages": {},
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "failure_text": {},
+  "duration_s": 28,
+  "notes": "BASE 87d4d69c is not available: absent after fetching the branch and refs/heads/ci/*, repo not shallow, and fetching the sha directly gives 'not our ref'. Check not run; tree of HEAD equals TIP and HEAD^ is TIP."
+}
