@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- `moxi config set`, `unset` and `answer` now refuse to turn a timer on from any run that
+  fails the person test (`moxi.terminal.person()`): an agent session, a run with no
+  terminal, or a window Moxi started. The same holds for a daemon's switch (its `switch`
+  and its login switch) and for the switch of a foreign timer a module wrapped. Turning
+  off, and every other change, is never refused. The refusal names `moxi services enable
+  MODULE/NAME`, which asks the operator's approval, when services is installed; else it
+  says the turn-on is the operator's, at their own terminal. The Settings page's own
+  write passes for a page signed in at the person's terminal: its child carries
+  `MOXI_UI_PERSON=1`, which counts only when no agent is above it and ui's shell is the
+  first Moxi program or unit the process walk meets.
+- `moxi install`'s "Turn it on?" for a new timer, its install questions whose key is a
+  timer switch, and the `--units-only` hold now ask only a run that passes the person
+  test. A held timer's line names the way to it: with services installed, `moxi install
+  MODULE`, which writes it off, then `moxi services enable MODULE/NAME`; for a timer with
+  no switch, or without services, the operator running the units-only write at their own
+  terminal. An install with no terminal behaves as before: a new timer is written off with
+  the line that turns it on, and `--units-only` holds a timer that would run (exit 3).
 - New `moxi.files.windows_retry(step)`: calls `step`, and on Windows tries it again while
   it raises `PermissionError`, for as long as `replace` does, so a read of a file another
   process replaces waits out the replace there. Elsewhere it calls `step` once.

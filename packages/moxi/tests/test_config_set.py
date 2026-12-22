@@ -1051,34 +1051,65 @@ def test_check_text_refuses_as_the_reader_does_naming_no_file(text, key, words):
 @pytest.fixture
 def timed(site, tmp_path, monkeypatch):
     """`demo` with two timers, one behind `block`, one behind the switch-table entry
-    `rows.nightly`; and a fake agent test that names no harness until told."""
-    from moxi import terminal
+    `rows.nightly`, and a daemon behind `rows.relay`; and fake reads under the person test
+    and the page's mark, which pass as a person's own terminal until told otherwise:
+    `terminal` (both streams), `harness` (the agent test), `found` (the walk), `first`
+    (the first Moxi program or unit above the run) and `env` (the start environment)."""
+    from moxi import _mark, terminal
+    from moxi.terminal import _person, _walk
 
     site.write("moxi_demo/settings.toml", SCHEMA)
     site.module("demo", SETTINGS="'settings.toml'", TIMERS=(
         "{'sweep': {'command': 'moxi-demo-sweep', 'switch': 'block', 'every': '5m'}, "
         "'nightly': {'command': 'moxi-demo-nightly', 'switch': 'rows.nightly', "
-        "'at': ['03:00']}}"))
+        "'at': ['03:00']}}"),
+        DAEMONS="{'relay': {'command': 'moxi-demo-relay', 'switch': 'rows.relay'}}")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("MOXI_DEMO_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("MOXI_HOME", str(tmp_path / "core"))
-    agent = {"harness": None}
-    monkeypatch.setattr(terminal, "agent", lambda *a, **k: agent["harness"])
+    state = {"terminal": True, "harness": None, "found": None, "first": None, "env": {}}
+    monkeypatch.setattr(_person, "_stream_terminal", lambda *a, **k: state["terminal"])
+    monkeypatch.setattr(terminal, "agent", lambda *a, **k: state["harness"])
+    monkeypatch.setattr(_walk, "agent", lambda *a, **k: state["harness"])
+    monkeypatch.setattr(_walk, "walk", lambda *a, **k: state["found"])
+    monkeypatch.setattr(_walk, "first_module", lambda *a, **k: state["first"])
+    monkeypatch.setattr(_mark, "start_env", state["env"])
     monkeypatch.setattr(config, "apply_units", lambda *a, **k: [])
-    return agent, tmp_path / "config" / "demo" / "config.toml"
+    return state, tmp_path / "config" / "demo" / "config.toml"
 
 
-REFUSAL = ("Turning a timer on is for the person at the keyboard, and this command runs "
-           "inside an agent session (claude). Ask them to run it, or to turn it on from "
-           "the services page.")
+def with_services(site):
+    from moxi import modules
+
+    site.module("services")
+    modules.reset()
 
 
+#: The refusal without services installed.
+REFUSAL = "Turning a timer on is for the operator, at their own terminal."
+#: Anything Moxi started above the run: the walk's finding, of any kind.
+MOXI_WINDOW = object()
+
+
+def refuse_as(state, who: str) -> None:
+    """Make the fake reads say `who`: an agent's session (its tool holding a terminal),
+    a run with no terminal, or a window Moxi started."""
+    if who == "agent":
+        state["harness"] = "claude"
+    elif who == "no terminal":
+        state["terminal"] = False
+    else:
+        state["found"] = MOXI_WINDOW
+
+
+@pytest.mark.parametrize("who", ["agent", "no terminal", "window"])
 @pytest.mark.parametrize("argv", [("block", "true"), ("rows.nightly", "yes"),
                                   ("rows", '{nightly = true}')],
                          ids=["switch", "entry", "table"])
-def test_an_agent_turning_a_timer_on_is_refused_and_writes_nothing(timed, capsys, argv):
-    agent, path = timed
-    agent["harness"] = "claude"
+def test_a_timer_turned_on_by_anyone_but_the_person_is_refused_and_writes_nothing(
+        timed, capsys, argv, who):
+    state, path = timed
+    refuse_as(state, who)
     code, out, err = run(capsys, "config", "set", "demo", *argv)
     assert code == 3 and not path.exists()
     assert err.strip() == f"moxi: config set demo {argv[0]}: {REFUSAL}"
@@ -1088,24 +1119,132 @@ def test_an_agent_turning_a_timer_on_is_refused_and_writes_nothing(timed, capsys
     assert not path.exists()
 
 
+@pytest.mark.parametrize("argv, text", [
+    (("block", "true"), "Turning a timer on from here goes through `moxi services enable "
+                        "demo/sweep`, which asks the operator's approval."),
+    (("rows.relay", "true"), "Turning a daemon on from here goes through `moxi services "
+                             "enable demo/relay`, which asks the operator's approval."),
+    (("rows", "{nightly = true, relay = true}"),
+     "Turning a timer and a daemon on from here goes through `moxi services enable "
+     "demo/nightly demo/relay`, which asks the operator's approval."),
+], ids=["timer", "daemon", "both"])
+def test_with_services_the_refusal_names_its_enable(timed, site, capsys, argv, text):
+    state, path = timed
+    with_services(site)
+    state["harness"] = "codex"
+    code, out, err = run(capsys, "config", "set", "demo", *argv)
+    assert code == 3 and not path.exists()
+    assert err.strip() == f"moxi: config set demo {argv[0]}: {text}"
+
+
+@pytest.mark.parametrize("who", ["agent", "no terminal", "window", "person"])
+def test_a_daemon_switch_takes_the_person_test(timed, capsys, who):
+    state, path = timed
+    if who != "person":
+        refuse_as(state, who)
+    code, out, err = run(capsys, "config", "set", "demo", "rows.relay", "true")
+    if who == "person":
+        assert code == 0, err
+        assert read(path)["rows"] == {"relay": True}
+    else:
+        assert code == 3 and not path.exists()
+        assert err.strip() == ("moxi: config set demo rows.relay: Turning a daemon on is "
+                               "for the operator, at their own terminal.")
+
+
+@pytest.mark.parametrize("who", ["agent", "no terminal", "window", "person"])
+def test_a_wrapped_foreign_timer_s_switch_takes_the_person_test(
+        timed, site, capsys, monkeypatch, who):
+    from moxi.units import _types, _wrap
+
+    state, path = timed
+    with_services(site)
+    monkeypatch.setattr(_wrap, "wraps", lambda module: {
+        "backup.timer": _types.Wrapped("demo", "rows.backup", "backup")}
+        if module == "demo" else {})
+    if who != "person":
+        refuse_as(state, who)
+    code, out, err = run(capsys, "config", "set", "demo", "rows.backup", "true")
+    if who == "person":
+        assert code == 0, err
+        assert read(path)["rows"] == {"backup": True}
+    else:
+        assert code == 3 and not path.exists()
+        assert err.strip() == ("moxi: config set demo rows.backup: Turning a timer on "
+                               "from here goes through `moxi services enable "
+                               "demo/backup`, which asks the operator's approval.")
+
+
+def test_a_wraps_read_that_fails_counts_no_wrapped_timer(timed, capsys, monkeypatch):
+    from moxi.units import _wrap
+
+    state, path = timed
+    state["harness"] = "claude"
+
+    def broken(module):
+        raise OSError("unreadable drop-in")
+
+    monkeypatch.setattr(_wrap, "wraps", broken)
+    assert run(capsys, "config", "set", "demo", "rows.backup", "true")[0] == 0
+
+
+def test_answer_takes_the_person_test_as_set_does(timed, site, capsys):
+    state, path = timed
+    site.module("demo", SETTINGS="'settings.toml'", QUESTIONS="{'block': 'Block sends'}",
+                TIMERS="{'sweep': {'command': 'moxi-demo-sweep', 'switch': 'block', "
+                       "'every': '5m'}}")
+    from moxi import modules
+
+    modules.reset()
+    state["terminal"] = False
+    code, out, err = run(capsys, "config", "answer", "demo", "block", "on")
+    assert code == 3 and not path.exists()
+    assert err.strip() == f"moxi: config answer demo block: {REFUSAL}"
+    state["terminal"] = True
+    assert run(capsys, "config", "answer", "demo", "block", "on")[0] == 0
+    assert read(path)["block"] is True
+
+
+@pytest.mark.parametrize("harness, first, env, passes", [
+    (None, "ui", {"MOXI_UI_PERSON": "1"}, True),
+    ("claude", "ui", {"MOXI_UI_PERSON": "1"}, False),
+    (None, None, {"MOXI_UI_PERSON": "1"}, False),
+    (None, "slots", {"MOXI_UI_PERSON": "1"}, False),
+    (None, "ui", {"MOXI_UI_PERSON": "yes"}, False),
+    (None, "ui", {}, False),
+], ids=["page", "agent-sets-it", "bash-parent", "other-module", "not-1", "no-mark"])
+def test_the_page_s_mark_counts_only_from_ui_with_no_agent(timed, capsys, harness, first,
+                                                           env, passes):
+    state, path = timed
+    state.update(terminal=False, found=MOXI_WINDOW, harness=harness, first=first)
+    state["env"].update(env)
+    code, out, err = run(capsys, "config", "set", "demo", "block", "true", "--by", "ui")
+    if passes:
+        assert code == 0, err
+        assert read(path)["block"] is True
+    else:
+        assert code == 3 and not path.exists()
+        assert err.strip() == f"moxi: config set demo block: {REFUSAL}"
+
+
 def test_turning_a_timer_off_or_a_key_no_timer_reads_is_never_refused(timed, capsys):
-    agent, path = timed
-    agent["harness"] = "codex"
+    state, path = timed
+    state["harness"] = "codex"
     for argv in (("block", "false"), ("rows.nightly", "false"), ("name", "x"),
                  ("local.retain_days", "3")):
         code, out, err = run(capsys, "config", "set", "demo", *argv)
         assert code == 0, err
     # Setting an on switch on again turns nothing on.
-    agent["harness"] = None
+    state["harness"] = None
     assert run(capsys, "config", "set", "demo", "block", "true")[0] == 0
-    agent["harness"] = "codex"
+    state["harness"] = "codex"
     assert run(capsys, "config", "set", "demo", "block", "true")[0] == 0
     # Unset of a switch whose default is off turns nothing on.
     assert run(capsys, "config", "unset", "demo", "block")[0] == 0
 
 
-def test_with_no_agent_a_timer_is_turned_on_as_before(timed, capsys):
-    agent, path = timed
+def test_the_person_turns_a_timer_on_as_before(timed, capsys):
+    state, path = timed
     code, out, err = run(capsys, "config", "set", "demo", "block", "true")
     assert code == 0, err
     assert read(path)["block"] is True

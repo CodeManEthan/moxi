@@ -1418,24 +1418,11 @@ def _config_answer(argv: list[str]) -> int:
 
 
 def _timer_fence(module: str, key: str, op: str, value) -> str | None:
-    """The refusal of a `set` or `unset` that would turn one of the module's timers on
-    from inside an agent's session (`moxi.terminal.agent()`), else None. A change the
-    key refuses, or one that turns nothing on, is left to the change itself."""
-    from . import config
+    """The refusal of a `set` or `unset` that would turn one of the module's timers or
+    daemons on from a run that isn't the person's own (`moxi.units._turn_on`), else None."""
+    from .units import _turn_on
 
-    if module == names.HARNESS or op not in ("set", "unset"):
-        return None
-    from . import terminal, units
-
-    try:
-        if not units.timer_turned_on(module, key, op, value):
-            return None
-    except config.ConfigError:
-        return None
-    harness = terminal.agent()
-    if harness is None:
-        return None
-    return units.TIMER_ON_REFUSED.format(harness=harness)
+    return _turn_on.refusal(module, key, op, value)
 
 
 def _change_refused(args, exc) -> int:
