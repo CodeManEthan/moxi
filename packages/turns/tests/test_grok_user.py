@@ -28,6 +28,8 @@ from moxi_turns.guards.run import GuardRunner
 
 ME = __name__
 RM = "cd build && rm -rf *"
+#: The length of the long path each refusal has to name whole.
+LONG_PATH = 120
 POSIX = pytest.mark.skipif(os.name == "nt", reason="the POSIX script runs under sh")
 WINDOWS = pytest.mark.skipif(os.name != "nt", reason="the .cmd script runs under cmd")
 
@@ -279,24 +281,88 @@ def test_a_half_done_placing_or_removal_refuses_nothing(tmp_path):
     assert run_hook(env).returncode == 1
 
 
+def long_env(root: Path, **extra) -> tuple[dict, str]:
+    """An environment whose hook file has a path of `LONG_PATH` characters, and that path."""
+    stem = str(root / "x" / ".grok" / "hooks" / "moxi-turns.json")
+    pad = LONG_PATH - len(stem)
+    assert pad >= 0
+    env = {**os.environ, grok_user.GROK_HOME_ENV: str(root / ("x" * (pad + 1)) / ".grok"),
+           **extra}
+    Path(env[grok_user.GROK_HOME_ENV]).mkdir(parents=True)
+    hook = str(grok_user.hook_path(env))
+    assert len(hook) == LONG_PATH
+    return env, hook
+
+
+def assert_named_early(line: str, hook: str) -> None:
+    assert line.index(hook) + len(hook) <= grok_user.NAMED_WITHIN_CHARS <= 200, line
+
+
+def test_each_text_names_a_long_file_path_within_200_characters():
+    hook = "/" + "x" * (LONG_PATH - 1)
+    for text in (grok_user.REFUSAL, grok_user.UNCHECKED, grok_user.BROKEN):
+        for quote in ("", '"'):
+            named = f"{quote}{hook}{quote}"
+            assert_named_early(text.format(file=named, ping="/p", why="w"), hook)
+
+
 @POSIX
-def test_the_refusal_holds_an_80_character_file_path_within_250(tmp_path):
+@pytest.mark.parametrize("removal_on", [True, False])
+def test_the_script_names_a_long_file_path_within_200_characters(removal_on):
     from moxi_dev.testing import short_dir
 
     with short_dir("gk-") as root:
-        stem = str(root / "x" / ".grok" / "hooks" / "moxi-turns.json")
-        pad = 80 - len(stem)
-        assert pad > 0
-        env = {**os.environ, grok_user.GROK_HOME_ENV: str(root / ("x" * (pad + 1)) / ".grok")}
-        Path(env[grok_user.GROK_HOME_ENV]).mkdir(parents=True)
-        hook = str(grok_user.hook_path(env))
-        assert len(hook) == 80
+        env, hook = long_env(root)
         grok_user.place(env, ping=str(root / "no-ping"), windows=False)
-        record(removal_on=True, nested_on=False, env=env)
-        line = first_line(run_hook(env))
-        assert line.index(hook) + len(hook) <= grok_user.FIRST_LINE_CHARS
-        assert "may be off now" in line and "moxi install turns" in line
-        assert str(root / "no-ping") in line
+        record(removal_on=removal_on, nested_on=False, env=env)
+        done = run_hook(env)
+        assert done.returncode == (2 if removal_on else 1)
+        line = first_line(done)
+        assert_named_early(line, hook)
+        assert "moxi install turns" in line and str(root / "no-ping") in line
+        assert ("may be off now" in line) is removal_on
+        grok_user.script_path(env).unlink()
+        gone = run_hook(env)
+        assert gone.returncode == 1
+        assert_named_early(first_line(gone), hook)
+
+
+@pytest.mark.parametrize(("broken", "why"), [
+    ("config", seen.STAND_IN_REASONS["removal"]),
+    ("config-spawn", seen.STAND_IN_REASONS["no_nested_agents"]),
+    ("judge", "turns could not check this call with guard turns.removal"),
+    ("persons", "turns could not check this call with guard mine.guard"),
+    ("wall", guards_ping.CANNOT_CHECK)])
+def test_each_refusal_of_a_broken_turns_names_a_long_file_path_within_200_characters(
+        turns_env, broken, why):
+    from moxi_dev.testing import short_dir
+
+    release = threading.Event()
+    data, given = RM_CALL, {}
+    with short_dir("gk-") as root:
+        env, hook = long_env(root)
+        env.pop(grok_user.HOST_ENV, None)
+        record(removal_on=True, nested_on=True)
+        if broken.startswith("config"):
+            write_config(turns_env, "[guards\n")
+            if broken == "config-spawn":
+                data = payload("spawn_subagent", {"prompt": "p"}, session_id="child-1",
+                               sessionId="child-1", subagentType="general")
+        elif broken == "judge":
+            given["guards"] = stub(removal_like(f"{ME}:judge_raise"))
+        elif broken == "persons":
+            given["guards"] = stub(persons(f"{ME}:judge_raise"))
+        else:
+            given.update(guards=stub(load_s=10, release=release), wait_s=1.5)
+        try:
+            reason = refusal(ping(data, env=env, **given))
+        finally:
+            release.set()
+            for worker in threading.enumerate():
+                if worker.name == "turns-guards-ping":
+                    worker.join(5)
+        assert_named_early(reason, hook)
+        assert why in reason and "moxi install turns" in reason
 
 
 @POSIX
@@ -390,20 +456,29 @@ def test_the_cmd_script_runs_under_each_code_page(tmp_path, monkeypatch, page):
     script = grok_user.script_path(env)
     assert script.read_bytes().isascii()
 
-    def run():
-        return subprocess.run(["cmd", "/c", f'chcp {page} >nul && call "{script}"'],
-                              input=json.dumps(payload("run_terminal_command")),
-                              capture_output=True, text=True, timeout=60, env=env,
-                              check=False)
+    codec = {"437": "cp437", "65001": "utf-8"}[page]
+    # What cmd can print of the path: a letter the code page lacks comes out as `?`.
+    hook = str(grok_user.hook_path(env)).encode(codec, "replace").decode(codec)
 
-    assert run().returncode == 0 and marker.exists()
+    def run() -> tuple[int, str]:
+        # One string, so cmd gets the inner quotes as they are; /s takes the outer pair off.
+        done = subprocess.run(f'cmd /d /s /c "chcp {page} >nul && "{script}""',
+                              input=json.dumps(payload("run_terminal_command")).encode(),
+                              capture_output=True, timeout=60, env=env, check=False)
+        return done.returncode, done.stderr.decode(codec, "replace")
+
+    code, said = run()
+    assert code == 0 and marker.exists(), said
     ping.unlink()
-    record(removal_on=True, nested_on=False, env=env)
-    done = run()
-    assert done.returncode == 2
-    assert str(grok_user.hook_path(env)) in first_line(done)
-    seen.record_path(env).unlink()
-    assert run().returncode == 1
+    for ping_path in (ping, Path(sys.executable)):
+        # A ping that is missing, then a program that is there and ends badly.
+        grok_user.place(env, ping=str(ping_path))
+        record(removal_on=True, nested_on=False, env=env)
+        code, said = run()
+        assert code == 2 and hook in said.splitlines()[0], said
+        seen.record_path(env).unlink()
+        code, said = run()
+        assert code == 1 and hook in said.splitlines()[0], said
 
 
 # -- the ping on Grok's payload ------------------------------------------------------------
@@ -548,7 +623,7 @@ def test_with_the_mark_a_broken_judge_lets_the_call_run(turns_env, tmp_path, mak
     env = {**marked(on=False), grok_user.GROK_HOME_ENV: str(tmp_path / "g")}
     reason = refusal(ping(RM_CALL, guards=make(), env=env))
     assert reason is not None and str(tmp_path / "g" / "hooks" / "moxi-turns.json") in reason
-    assert reason.startswith("turns could not check this call")
+    assert "Why: turns could not check this call" in reason
 
 
 def test_with_the_mark_a_judges_own_refusal_holds(turns_env):
@@ -566,7 +641,7 @@ def test_with_the_mark_a_config_that_wont_read_and_its_stand_ins_pass(turns_env,
     assert refusal(ping(RM_CALL, env=marked(on=True))) is None
     env = {**marked(on=False), grok_user.GROK_HOME_ENV: str(tmp_path / "g")}
     reason = refusal(ping(RM_CALL, env=env))
-    assert reason.startswith(seen.STAND_IN_REASONS["removal"])
+    assert reason.endswith(f"Why: {seen.STAND_IN_REASONS['removal']}")
     assert str(tmp_path / "g" / "hooks" / "moxi-turns.json") in reason
 
 
@@ -579,7 +654,7 @@ def test_with_the_mark_the_wall_lets_the_call_run(turns_env):
                             guards=stub(load_s=10, release=release))) is None
         reason = refusal(ping(RM_CALL, wait_s=1.5, env=marked(on=False),
                               guards=stub(load_s=10, release=release)))
-        assert reason.startswith(guards_ping.CANNOT_CHECK)
+        assert reason.endswith(f"Why: {guards_ping.CANNOT_CHECK}")
         assert "moxi-turns.json" in reason
         assert time.monotonic() - t0 < 8
     finally:
@@ -652,6 +727,7 @@ def test_setup_without_grok_or_old_files_writes_nothing_and_makes_no_hook_dir(
     monkeypatch.setenv(grok_user.GROK_HOME_ENV, str(base))
     assert harness_setup._grok_step() is False
     assert f"turns: {grok_user.SKIPPED}" in capsys.readouterr().out
+    assert "no Grok guards hook placed" in grok_user.SKIPPED
     assert not base.exists() and not base.parent.exists()
 
 
@@ -660,7 +736,9 @@ def test_setup_with_grok_but_no_grok_dir_yet_makes_no_hook(tmp_path, monkeypatch
     monkeypatch.setenv(grok_user.GROK_HOME_ENV, str(base))
     monkeypatch.setattr(grok_user, "find_program", lambda env=None: "/bin/grok")
     assert harness_setup._grok_step() is False
-    assert "run grok once" in capsys.readouterr().out.lower()
+    out = capsys.readouterr().out
+    assert "no Grok guards hook placed" in out and "Run grok once" in out
+    assert "runs the ping" not in out
     assert not base.exists()
 
 

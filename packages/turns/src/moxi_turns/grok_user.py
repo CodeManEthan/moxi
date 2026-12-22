@@ -26,8 +26,10 @@ answer stands. When the ping is missing or ends badly: with the hook file beside
 script gone, or `HOST_ENV` set, it exits 0 and says nothing; when the record says the
 removal or no-nested-agents guard is on, it prints one line and exits 2, a refusal; else
 it prints one line saying Moxi's guards can't run and the call goes on, and exits 1, which
-Grok reads as a hook that failed and runs the call. Each line names the one file to delete
-(the hook file) within its first `FIRST_LINE_CHARS` characters, which is all Grok shows.
+Grok reads as a hook that failed and runs the call. Grok shows only the first line, cut at
+about 250 characters, so each line, and each refusal the ping makes because turns is
+broken (`way_out`), names the one file to delete (the hook file) first: a path of up to
+120 characters stands whole within the first `NAMED_WITHIN_CHARS`.
 
 The Windows script is ASCII only, whatever the console's code page: each path in it is
 written as it is when it is ASCII, else through `%USERPROFILE%`, `%LOCALAPPDATA%` or
@@ -84,8 +86,9 @@ TIMEOUT_S = 20
 SHELL = "/bin/sh"
 #: The name `$0` takes in the POSIX hook's `-c` text.
 SHELL_NAME = "moxi-turns"
-#: How much of a failing hook's first stderr line Grok shows, in characters.
-FIRST_LINE_CHARS = 250
+#: Where the path of the file to delete ends at the latest in each line that names it, in
+#: characters, for a path of up to 120: Grok cuts a hook's line at about 250.
+NAMED_WITHIN_CHARS = 200
 #: The ping's console script, and the words that make it Grok's guards-only ping.
 PING_SCRIPT = "moxi-turns-ping"
 PING_WORDS = ("--guards-only", "--harness", "grok")
@@ -104,8 +107,8 @@ _FIX = "moxi install turns"
 #: How each doctor row that speaks of Grok's hook says Grok isn't here (`installed`).
 NOT_INSTALLED = "Grok is not installed here"
 #: The line setup says when it skips Grok's step.
-SKIPPED = ("Grok is not installed; skipped its guards hook. Run moxi install turns "
-           "again once Grok is installed to place it.")
+SKIPPED = ("no Grok guards hook placed: Grok is not installed (no grok on PATH or in the bin "
+           "folder under Grok's own). Run moxi install turns again once it is.")
 #: What setup says Grok does once the hook is there.
 TRUST_LINE = "Grok now asks once in each new folder whether you trust it"
 #: What the doctor's row can't see.
@@ -317,12 +320,15 @@ def wanted_hook(env: Mapping[str, str] | None = None, *, windows: bool | None = 
 
 
 #: The two lines the script prints, `{file}` and `{ping}` given as the shell or cmd has
-#: them. The refusal names the file early, so the whole path stands in what Grok shows.
-REFUSAL = ("Moxi's guards can't run; when last checked they were on (they may be off "
-           "now). Call refused. To go on, the person here deletes {file} or runs moxi "
-           "install turns to check again. Can't run: {ping}")
-UNCHECKED = ("Moxi's guards can't run, so this call goes on unchecked. To end this line, "
+#: them, and the ping's refusal of a call turns is too broken to judge, `{why}` its
+#: reason. Each names the file first (`NAMED_WITHIN_CHARS`).
+REFUSAL = ("Moxi's guards can't run; call refused. To go on, the person here deletes {file} "
+           "or runs moxi install turns to check again. The guards were on when last checked "
+           "and may be off now. Can't run: {ping}")
+UNCHECKED = ("Moxi's guards can't run; this call goes on unchecked. To end this line, "
              "delete {file} or run moxi install turns. Can't run: {ping}")
+BROKEN = ("Moxi's guards can't fully run; call refused. To go on, the person here deletes "
+          "{file} or runs moxi install turns to check again. Why: {why}")
 
 
 def posix_script(ping: str, seen: str) -> str:
@@ -349,6 +355,15 @@ def posix_script(ping: str, seen: str) -> str:
         "exit 1",
         "",
     ])
+
+
+def way_out(why: str, env: Mapping[str, str] | None = None) -> str:
+    """The refusal of a call turns is too broken to judge (`BROKEN`): the hook file to
+    delete, then `why`. `why` alone when Grok's folder can't be found."""
+    try:
+        return BROKEN.format(file=hook_path(env), why=why)
+    except LookupError:
+        return why
 
 
 def _sh_text(text: str) -> str:
@@ -873,13 +888,14 @@ def rows():
     return [row(), run_row()]
 
 
-__all__ = ["CHECK_TOOL", "CMD_FILE", "EVENT", "FILES", "FIRST_LINE_CHARS", "GROK_HOME_ENV",
+__all__ = ["BROKEN", "CHECK_TOOL", "CMD_FILE", "EVENT", "FILES", "GROK_HOME_ENV",
            "GrokHookError", "HOOK_FILE", "HOOKS_DIR", "HOST_ENV", "INSPECT_EVENT",
-           "NOT_INSTALLED", "REFUSAL", "ROW", "RUN_ROW", "SCRIPT_FILE", "SKIPPED",
-           "TIMEOUT_S", "UNCHECKED", "check_payload", "cmd_path", "cmd_script",
-           "find_program", "grok_dir", "grok_points", "hook_command", "hook_path",
-           "hooks_dir", "inspect", "installed", "is_placed", "left_out", "listed", "managed_only",
-           "matcher", "names", "patterns", "place", "placed_any", "placed_matcher",
-           "placed_ping", "points", "posix_script", "remove", "row", "rows", "run_check",
-           "run_hook", "run_row", "script_bytes", "script_name", "script_path", "selects",
-           "unnamed", "wanted_hook"]
+           "NAMED_WITHIN_CHARS", "NOT_INSTALLED", "REFUSAL", "ROW", "RUN_ROW",
+           "SCRIPT_FILE", "SKIPPED", "TIMEOUT_S", "UNCHECKED", "check_payload",
+           "cmd_path", "cmd_script", "find_program", "grok_dir", "grok_points",
+           "hook_command", "hook_path", "hooks_dir", "inspect", "installed",
+           "is_placed", "left_out", "listed", "managed_only", "matcher", "names",
+           "patterns", "place", "placed_any", "placed_matcher", "placed_ping", "points",
+           "posix_script", "remove", "row", "rows", "run_check", "run_hook", "run_row",
+           "script_bytes", "script_name", "script_path", "selects", "unnamed",
+           "wanted_hook", "way_out"]

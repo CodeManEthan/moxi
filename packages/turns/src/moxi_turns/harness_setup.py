@@ -162,8 +162,9 @@ def _grok_step() -> bool:
     try:
         base = grok_user.grok_dir()
         if not base.is_dir():
-            print(f"turns: Grok's folder {base} isn't there yet, so turns placed no Grok "
-                  "hook. Run grok once, then moxi install turns again to place it.")
+            print(f"turns: no Grok guards hook placed: Grok's folder {base} isn't there "
+                  "yet, so Grok runs every call unguarded. Run grok once, then moxi install "
+                  "turns again to place it.")
             return False
         print(f"turns: {grok_user.place()}")
     except (grok_user.GrokHookError, OSError, LookupError) as exc:

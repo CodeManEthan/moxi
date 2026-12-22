@@ -965,16 +965,17 @@ ask. A slot launch trusts its folder for that launch alone (the launcher's
 `GROK_FOLDER_TRUST=0`), and nothing is written.
 
 **When the ping can't run.** If the ping is missing or fails (a broken or half-removed
-Moxi), the script decides by the record of the last guard table: while it says the
-removal or no-nested-agents guard was on, the call is refused; otherwise the call goes on
-unchecked. Either way the first line Grok shows (all it shows, about 250 characters) says
-Moxi's guards can't run and names the one file to delete to end it: `moxi-turns.json` in
-Grok's hooks folder. The record is the last working ping's, so a guard you have turned off
-since may still refuse: delete that file, or run `moxi install turns` to check again. With
-no record, an unreadable one, the hook file gone or the script gone, the call runs. A guard
-of your own isn't in the record, so it doesn't hold while the ping can't run. A refusal the
-ping makes because turns itself is broken (a guard on that didn't load, a config that
-doesn't read, the ping's 8 s wall) names the same file as the way out.
+Moxi), the script decides by the record of the last guard table: while it says the removal
+or no-nested-agents guard was on, the call is refused; otherwise the call goes on
+unchecked. Grok shows only the first line, cut at about 250 characters. Either way that
+line says Moxi's guards can't run and then names the one file to delete to end it,
+`moxi-turns.json` in Grok's hooks folder, before anything else. The record is the last
+working ping's, so a guard you have turned off since may still refuse: delete that file, or
+run `moxi install turns` to check again. With no record, an unreadable one, the hook file
+gone or the script gone, the call runs. A guard of your own isn't in the record, so it
+doesn't hold while the ping can't run. A refusal the ping makes because turns itself is
+broken (a guard on that didn't load, a config that doesn't read, the ping's 8 s wall) names
+the same file first, then the reason.
 
 **What doesn't run there.** Question mode, tool lists, run limits and the kill guard don't
 run in Grok's terminal hook. Grok's other tool names, its Cursor preset's `Shell` and its

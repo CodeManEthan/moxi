@@ -27,13 +27,13 @@ A Grok call (`grok_user`). Grok's payload carries each field in camel case too, 
 subagent's call carries `subagentType` (or `agent_type`) and the child's own `session_id`,
 which is then the call's agent id; there is never an `agent_id`. The ping drops an
 inherited `MOXI_TURNS_RUN_LIMIT`, `MOXI_TURNS_TOOLS` and `MOXI_TURNS_REFUSE` before any
-guard reads them: they belong to the session whose shell started this Grok. A payload
-with no tool name ends the ping with a non-zero code and no answer, so the hook's script
+guard reads them: they belong to the session whose shell started this Grok. A payload with
+no tool name ends the ping with a non-zero code and no answer, so the hook's script
 decides. A refusal made because turns itself is broken (a stand-in's, a broken guard's
-`on_error = "deny"`, the wall's) keeps its reason and adds the one way out: the hook file
-to delete. With `grok_user.HOST_ENV` set (turns' ACP host) the ping still judges, but
-passes every call no judge refused: no stand-in, no `on_error` refusal and no
-`CANNOT_CHECK`, whether the guard is turns' or the person's own.
+`on_error = "deny"`, the wall's) names the one way out first, the hook file to delete, and
+then its reason (`grok_user.way_out`). With `grok_user.HOST_ENV` set (turns' ACP host) the
+ping still judges, but passes every call no judge refused: no stand-in, no `on_error`
+refusal and no `CANNOT_CHECK`, whether the guard is turns' or the person's own.
 
 The wall. Everything (the read, the load, the judging) runs on a thread of its own, and
 the ping waits for it at most `--wait-s` seconds from its start, which is held under the
@@ -290,16 +290,11 @@ class Ping:
         return out
 
     def way_out(self, reason: str) -> str:
-        """A Grok refusal made because turns is broken, with the one way out: the hook
-        file to delete."""
+        """A Grok refusal made because turns is broken: the hook file to delete, then
+        `reason` (`grok_user.way_out`)."""
         from . import grok_user
 
-        try:
-            path = grok_user.hook_path(self.env)
-        except LookupError:
-            return reason
-        return (f"{reason} Moxi's guards can't fully run here: to go on, the person here "
-                f"deletes {path} or runs moxi install turns to check again.")
+        return grok_user.way_out(reason, self.env)
 
     def _judge_grok(self, runner, data: Mapping[str, Any], tool: str,
                     agent_id: str | None, given: Mapping[str, Any]) -> str | None:
