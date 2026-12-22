@@ -292,6 +292,14 @@ class Profile:
     open_timeout_s: float | None = None
     #: The subagent an update belongs to, where the harness marks it on the update.
     agent_of: Callable[[Mapping[str, object]], str | None] | None = None
+    #: The subagent record an update or a tool call carries, where the harness marks one:
+    #: the subagent's id, its title or None, and the id of the session that spawned it.
+    child_of: Callable[[Mapping[str, object]],
+                       tuple[str, str | None, str] | None] | None = None
+    #: What an update says of the harness's retry of a failed model request: None for no
+    #: such mark, `over` once the retry is under way, or the attempt's number and the
+    #: failure's message.
+    retry_of: Callable[[Mapping[str, object]], tuple[int, str] | str | None] | None = None
     #: Whether a tool call starts a subagent that may outlive it.
     starts_background: Callable[[Mapping[str, object]], bool] | None = None
     #: Why a launch is refused, from its values and its sign-in kind, or None.
