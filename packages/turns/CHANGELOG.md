@@ -32,6 +32,20 @@
   goes as typed. A name it can't look up is written plain too. The launch and
   `moxi doctor turns` no longer say that such a file is attached. It needs a core with
   `moxi.mentions`; with an older one, each text goes as given.
+- A guard that names one name of an OpenCode tool covers it under both, on every version:
+  `bash` and `shell`, `task` and `subagent`, and `apply_patch` and `patch` (`TOOL_NAMES`,
+  `tool_names`). A guard that names only `shell`, only `subagent` or only `patch` now covers
+  1.x's `bash`, `task` or `apply_patch`, so it needs
+  turns' OpenCode plugin there too, and a launch without the plugin is refused. A guard
+  naming a tool OpenCode doesn't list is named at launch and by `moxi doctor turns`. On
+  OpenCode 2 the host sets a forced ask under that version's permission name, read with
+  `opencode --version`, and refuses a launch whose `initialize` reports another major
+  version; waits, with the session open and unannounced, for the plugin's mark until the
+  start's deadline; and answers a subagent's forced ask only where every agent of the
+  session allows the whole permission and every guard judged the call. It reads the agents'
+  rules there from `opencode --standalone debug agents`, since 2.x has no `agent list`, and
+  gives an edit's and a write's path, `path` on 2.x, to guards as `filePath` too. A guard
+  that matches a field 2.x's requests don't carry is named at launch and by the doctor.
 - A Grok Build session names itself `moxi` to Grok, so an "always allow" given in Moxi is
   saved apart from Grok's own terminal (those saved before still apply); takes the start
   context and the instructions as its rules on a new session and a clear; opens in the
