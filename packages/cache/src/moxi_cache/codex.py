@@ -385,7 +385,7 @@ def _no_record(scan: Scan, thread_id, turned) -> Clock:
 #: The lines a new thread writes before its first response, by sessions' `raw_kind`, that
 #: are fresh whatever they hold.
 FRESH_KINDS = ("turn_context", "world_state", "event_msg/task_started",
-               "event_msg/user_message")
+               "event_msg/user_message", "response_item/additional_tools")
 
 
 def _fresh_kind(rec, thread_id) -> bool:

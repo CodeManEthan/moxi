@@ -20,6 +20,7 @@ from moxi_cache import clock as _clock
 from moxi_dev.testing import short_dir
 from moxi_sessions.api import codex as rollouts
 from moxi_sessions.api import opencode as oc_reader
+from moxi_sessions.api import testing
 from conftest import SPELLINGS, CodexRollout, deny_reading, spelled, token_usage
 
 NOW = 1_791_300_000.0                    # a fixed "now" for the pure reads
@@ -448,6 +449,138 @@ def test_a_cli_version_the_reader_was_not_checked_against_is_unknown(tmp_path):
     assert codex_read(root, turned=False).kind == "warm"
 
 
+# ------------------------------------------------------------- Codex 0.172.0's shape
+
+#: Line 1's keys Codex 0.172.0 adds; the builder writes the first two in its shape.
+NEWER_KEYS = {"creator_user_id": "user-made-up-1", "creator_account_id": "acct-made-up-1"}
+
+
+def shaped(version, age, *, settings=False) -> Rollout:
+    """One turn whose request ended `age` seconds before NOW, in `version`'s shape: for
+    0.172.0 the four new line-1 keys, `additional_tools` after `task_started`, and
+    `metadata` on every response item. Without `settings` the read goes back to line 1."""
+    newer = version == "0.172.0"
+    r = Rollout(cli_version=version, **(NEWER_KEYS if newer else {}))
+    t = NOW - age - 5
+    r.start("t1", t)
+    if newer:
+        r.at(t + 0.001).additional_tools()
+    r.context("t1", t + 0.01)
+    if settings:
+        r.tsa(t + 0.015)
+    r.event("item_completed", t + 0.02, item={"type": "UserMessage", "id": "u"})
+    r.at(t + 0.02).user("hello")
+    r.at(t + 4.99).reasoning()
+    r.record("t1", t + 5)
+    r.at(t + 5.01).assistant()
+    r.b.turn_id = "t1"
+    r.at(t + 5.02).turn_end()
+    return r
+
+
+def fresh_shaped(version) -> Rollout:
+    """A new thread before its first response, in `version`'s shape."""
+    newer = version == "0.172.0"
+    r = Rollout(cli_version=version, **(NEWER_KEYS if newer else {})).start("t1", NOW - 10)
+    if newer:
+        r.at(NOW - 9.95).additional_tools()
+    r.item("message", NOW - 9.9, role="developer", content=[])
+    r.item("message", NOW - 9.8, role="user", content=[])
+    r.add("world_state", NOW - 9.7, {"full": True, "state": {}})
+    r.context("t1", NOW - 9.6)
+    r.tsa(NOW - 9.5)
+    r.event("item_completed", NOW - 9.4, item={"type": "UserMessage", "id": "u"})
+    return r
+
+
+def test_the_shape_of_0_172_0_is_written_as_seen(tmp_path):
+    path = shaped("0.172.0", 60).write(sessions_root(tmp_path))
+    lines = [json.loads(text) for text in path.read_text(encoding="utf-8").splitlines()]
+    assert {"account_scoped", "runtime_workspace_roots", *NEWER_KEYS} <= set(
+        lines[0]["payload"])
+    assert lines[2]["payload"]["type"] == "additional_tools"
+    assert all("metadata" in line for line in lines if line["type"] == "response_item")
+
+
+@pytest.mark.parametrize("age", [60, 3600], ids=["warm", "cold"])
+@pytest.mark.parametrize("settings", [True, False], ids=["settings", "to-line-1"])
+def test_a_thread_in_0_172_0s_shape_reads_as_in_0_153_0s(tmp_path, age, settings):
+    clocks = []
+    for version in ("0.153.0", "0.172.0"):
+        root = sessions_root(tmp_path / version)
+        shaped(version, age, settings=settings).write(root)
+        clocks.append(codex_read(root))
+    older, newer = clocks
+    assert older.kind == ("warm" if age == 60 else "cold")
+    assert (newer.kind, newer.code, newer.age_s, newer.key, newer.ttl_s) == (
+        older.kind, older.code, older.age_s, older.key, older.ttl_s)
+
+
+def test_a_new_thread_in_0_172_0s_shape_is_fresh(tmp_path):
+    for version in ("0.153.0", "0.172.0"):
+        root = sessions_root(tmp_path / version)
+        fresh_shaped(version).write(root)
+        assert codex_read(root, turned=False).kind == "fresh", version
+
+
+@pytest.mark.parametrize("line", [
+    ("response_item", {"type": "configuration_update", "reasoning": {"effort": "high"}}),
+    ("retained_context", {"type": "verified_answer", "question_id": "q-1"}),
+], ids=["configuration-update", "retained-context"])
+def test_lines_0_172_0_adds_leave_a_thread_readable(tmp_path, line):
+    root = sessions_root(tmp_path)
+    r = shaped("0.172.0", 60).add(line[0], NOW - 30, line[1])
+    r.write(root)
+    for turned in (True, False):
+        assert codex_read(root, turned=turned).kind == "warm", turned
+
+
+def test_a_dynamic_tools_update_is_unrecognised(tmp_path):
+    root = sessions_root(tmp_path)
+    r = shaped("0.172.0", 60).add("dynamic_tools_updated", NOW - 30,
+                                  {"thread_id": TID, "tools": []})
+    r.write(root)
+    clock = codex_read(root)
+    assert (clock.kind, clock.code) == ("unknown", "unrecognised")
+
+
+@pytest.mark.parametrize("inherited", [False, True], ids=["own-turns", "parents-turns"])
+def test_a_spawned_thread_of_0_172_0_is_not_whole(tmp_path, inherited):
+    """Line 1 of a spawned thread holds the root thread's id at `session_id` and keys that
+    stay off `META_KEYS`; with its parent's turns it also starts from them."""
+    meta = {**NEWER_KEYS, **testing.spawn_meta(OTHER, agent_path="/root/look")}
+    if not inherited:
+        meta.update(forked_from_id=None, subagent_history_start_ordinal=None)
+    else:
+        meta["subagent_history_start_ordinal"] = 21
+    r = Rollout(cli_version="0.172.0", **meta)
+    if inherited:
+        parent = CodexRollout(Path(), thread_id=OTHER, cli_version="0.172.0")
+        r.b.lines.append(parent.lines[0])
+    r.turn("t1", NOW - 65)
+    r.write(sessions_root(tmp_path))
+    for turned in (True, False):
+        clock = codex_read(sessions_root(tmp_path), turned=turned)
+        assert (clock.kind, clock.code) == ("unknown", "not-whole"), turned
+
+
+@pytest.mark.parametrize("key,value", [
+    ("forked_from_id", OTHER), ("forked_from_ordinal_exclusive", 4),
+    ("attached_thread", True), ("parent_thread_id", OTHER), ("agent_nickname", "Hopper"),
+    ("agent_role", "explorer"), ("agent_path", "/root/look"),
+    ("history_base", {"thread_id": OTHER, "end_ordinal_exclusive": 3}),
+    ("subagent_history_start_ordinal", 21), ("dynamic_tools", []),
+    ("selected_capability_roots", ["/work/caps"]), ("memory_mode", "disabled"),
+])
+def test_each_key_off_the_list_alone_on_line_1_is_not_whole(tmp_path, key, value):
+    root = sessions_root(tmp_path)
+    r = Rollout(cli_version="0.172.0", **NEWER_KEYS, **{key: value})
+    r.turn("t1", NOW - 65).write(root)
+    assert key not in rollouts.META_KEYS
+    clock = codex_read(root)
+    assert (clock.kind, clock.code) == ("unknown", "not-whole")
+
+
 @pytest.mark.parametrize("where", ["before", "after", "none"])
 @pytest.mark.parametrize("bad", [
     "not json {",
@@ -529,7 +662,8 @@ def test_the_lists_are_pinned():
     too."""
     assert rollouts.TOP_KINDS == ("session_meta", "turn_context", "world_state",
                                   "token_usage_record", "compacted", "event_msg",
-                                  "response_item", "inter_agent_communication_metadata")
+                                  "response_item", "inter_agent_communication_metadata",
+                                  "retained_context")
     assert set(rollouts.EVENT_KINDS) == {
         "item_completed", "token_count", "thread_goal_updated", "thread_rolled_back",
         "turn_aborted", "task_started", "task_complete", "thread_settings_applied",
@@ -541,13 +675,15 @@ def test_the_lists_are_pinned():
         "message", "agent_message", "reasoning", "local_shell_call", "function_call",
         "tool_search_call", "function_call_output", "tool_search_output",
         "custom_tool_call", "custom_tool_call_output", "web_search_call",
-        "image_generation_call", "compaction", "context_compaction"}
+        "image_generation_call", "compaction", "context_compaction", "additional_tools",
+        "configuration_update"}
     assert set(rollouts.META_KEYS) == {
         "session_id", "id", "timestamp", "cwd", "originator", "cli_version", "source",
         "thread_source", "model_provider", "base_instructions", "history_mode",
-        "multi_agent_version", "context_window", "git"}
+        "multi_agent_version", "context_window", "git", "account_scoped",
+        "creator_account_id", "creator_user_id", "runtime_workspace_roots"}
     assert rollouts.HISTORY_MODES == ("legacy", "paginated")
-    assert rollouts.CHECKED_VERSIONS == ("0.153.0",)
+    assert rollouts.CHECKED_VERSIONS == ("0.153.0", "0.172.0")
     assert oc_reader.CHECKED_VERSIONS == ("1.18.34",)
     assert oc_reader.TOTALS == ("tokens_input", "tokens_output", "tokens_reasoning",
                                 "tokens_cache_read", "tokens_cache_write", "cost")
