@@ -418,7 +418,7 @@ def migrate(conn: sqlite3.Connection, *, offline: Iterable[str] = (), force: boo
     `steps` raises `moxi.store.StoreTooNew`.
 
     Before the steps, `repair_carried` gives a store numbered past `CARRIED_STEP` the
-    carried columns it lacks.
+    carried columns it lacks, behind the same gate as the steps.
     """
     import moxi.store
 
@@ -443,12 +443,19 @@ def repair_carried(conn: sqlite3.Connection, *, known: int = INDEX_VERSION) -> b
 
     A store a build numbered differently can sit at version 4 or 5 without them, and no
     step past its version adds them. A store below
-    `CARRIED_STEP`, or past `known` (a newer usage's), is left alone."""
+    `CARRIED_STEP`, or past `known` (a newer usage's), is left alone.
+
+    The repair asks the core's gate first (`moxi.store.may_change`), as a schema step
+    does: loose code that may not change this store raises
+    `moxi.store.StoreUpgradeRefused` and touches nothing. A core older than the gate
+    has none, and the repair runs in a plain transaction there."""
     import moxi.store
 
     if not _needs_carried(conn, known):
         return False
-    with moxi.store.transaction(conn):
+    may_change = getattr(moxi.store, "may_change", None)
+    with (moxi.store.transaction(conn) if may_change is None
+          else may_change(conn, known=known)):
         if not _needs_carried(conn, known):         # another process repaired it first
             return False
         if "carried" not in _columns(conn, "requests"):

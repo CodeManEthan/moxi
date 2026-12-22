@@ -1192,6 +1192,10 @@ comms	packages/comms/tests/test_wire.py	digest (`open_digest`, then `injected` n
 comms	packages/comms/tests/test_wire.py	line.notify("injected", {"identity": MAIN, "digest": digest, "text": "digest",	keep	injected	injected
 comms	packages/comms/tests/test_wire.py	line.notify("injected", {"identity": PLANNER, "digest": opened, "text": "the digest",	keep	injected	injected
 comms	packages/comms/tests/test_wire.py	line.send({"id": 99, "method": "max_id", "params": ["not", "an", "object"]})	keep	fail	fail
+comms	packages/comms/tests/test_words.py	assert (got.outcome, got.refusal.code, got.message_id) == ("refused", "words-line", None)	keep	refused	refused
+comms	packages/comms/tests/test_words.py	code, out = rig.send(R, TYPED, *flags, sender=PLANNER)	keep	fail	fail
+comms	packages/comms/tests/test_words.py	code, out = rig.send(R, TYPED, *flags, sender=PLANNER)	keep	interrupt	interrupt
+comms	packages/comms/tests/test_words.py	code, out = rig.send(R, f"{TYPED}\nThat is the line.", sender=PLANNER)	keep	fail	fail
 comms	packages/comms/tests/turns_endpoint.py	"""Settle a recorded delivery by hand (a `refused` or `lost` value)."""	keep	refused	refused
 comms	packages/comms/tests/turns_endpoint.py	refs.append({"id": delivery, "ref": d["ref"], "how": "opened"})	keep	opened	opened
 comms	packages/comms/tests/turns_endpoint.py	refuse(reason)        the answer carries `refused` (the endpoint's own record decided)	keep	refused	refused
@@ -8225,6 +8229,7 @@ rounds	packages/rounds/tests/test_check_run_ends.py	with check_line.slot(checkin
 rounds	packages/rounds/tests/test_check_slots.py	"pid": held.own_pid, "created": ident.started, "round": name, "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_check_slots.py	"round": "proj-a/gone", "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_check_slots.py	assert check_line.orphan(path)["round"] == "proj-a/gone"	keep	round	round
+rounds	packages/rounds/tests/test_check_slots.py	if not run.stdin.closed:	keep	closed	closed
 rounds	packages/rounds/tests/test_check_slots.py	return check_line.Held(k, {"round": f"r{k}", "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_check_slots.py	return {**check_line.me(), "round": name, "stage": "B1", "step": "check",	keep	round	round
 rounds	packages/rounds/tests/test_doctor.py	"pid": dead.pid, "created": time.time() - 50, "round": "proj-a/gone",	keep	round	round
