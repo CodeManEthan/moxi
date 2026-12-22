@@ -26,13 +26,15 @@ def by_name(found):
 
 def test_no_store_is_ok_and_creates_nothing(fake, store_path):
     found = list(doctor.rows())
-    assert [(r.name, r.state) for r in found] == [("store", "ok"), ("alerts", "off")]
+    assert [(r.name, r.state) for r in found] == [
+        ("store", "ok"), ("alerts", "off"), ("schedule guard", "off")]
     assert not store_path.exists()
 
 
 def test_a_store_newer_than_the_code_fails(fake, too_new):
     found = list(doctor.rows())
-    assert [(r.name, r.state) for r in found] == [("store", "fail"), ("alerts", "off")]
+    assert [(r.name, r.state) for r in found] == [
+        ("store", "fail"), ("alerts", "off"), ("schedule guard", "off")]
     assert "newer than" in found[0].detail and "moxi install services" in found[0].fix
 
 
@@ -40,7 +42,8 @@ def test_an_unreadable_store_fails(fake, store_path):
     store_path.parent.mkdir(parents=True, exist_ok=True)
     store_path.write_bytes(b"this is no database, not even close" * 100)
     found = list(doctor.rows())
-    assert [(r.name, r.state) for r in found] == [("store", "fail"), ("alerts", "off")]
+    assert [(r.name, r.state) for r in found] == [
+        ("store", "fail"), ("alerts", "off"), ("schedule guard", "off")]
 
 
 def test_a_busy_store_warns(fake, monkeypatch):
@@ -48,8 +51,8 @@ def test_a_busy_store_warns(fake, monkeypatch):
         raise Busy()
 
     monkeypatch.setattr(store, "read_rows", busy)
-    assert [(r.name, r.state) for r in doctor.rows()] == [("store", "warn"),
-                                                          ("alerts", "off")]
+    assert [(r.name, r.state) for r in doctor.rows()] == [
+        ("store", "warn"), ("alerts", "off"), ("schedule guard", "off")]
 
 
 def test_each_user_row_is_its_verdict(fake):
@@ -129,7 +132,8 @@ def test_a_timer_inventory_that_fails_is_one_warning_that_says_why(fake):
     fake.armed_problem = "inventory denied"
     found = list(doctor.rows())
     assert [(row.name, row.state) for row in found] == [
-        ("store", "ok"), ("timer inventory", "warn"), ("alerts", "off")]
+        ("store", "ok"), ("timer inventory", "warn"), ("alerts", "off"),
+        ("schedule guard", "off")]
     assert "not all read" in found[1].detail and "inventory denied" in found[1].detail
 
 
@@ -142,7 +146,7 @@ def test_a_timer_inventory_read_in_part_keeps_the_timers_it_found(fake):
 
 
 def test_a_timer_inventory_read_in_full_with_nothing_to_tell_adds_no_row(fake):
-    assert [row.name for row in doctor.rows()] == ["store", "alerts"]
+    assert [row.name for row in doctor.rows()] == ["store", "alerts", "schedule guard"]
 
 
 def test_the_limits_fit_inside_the_doctors():

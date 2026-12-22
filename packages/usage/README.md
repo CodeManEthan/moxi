@@ -310,6 +310,20 @@ for the newest period whose reset passed since the previous check, provided the 
 was used and its readings establish when it opened. That leaves out unused windows and
 Codex's moving zero-percent reset.
 
+An `unscheduled-reset` row tells a window that reset ahead of schedule: two consecutive
+readings of one account's window, both filed under it, the earlier at 5% used or more and
+the later at 1% or less, seen before the earlier one's reset time. The readings store
+records each such reset when the later reading is stored (readings already stored are
+never checked), and `moxi usage limits`, its `--json` and the page show the reset of a
+window's current period: when it was seen, the percent before and the reset it came ahead
+of. The row takes no `percent` and an optional `usage_account` (without it, every account
+of the harness); its `text` may use `{account}`, `{window}`, `{percent}` (used before the
+reset), `{seen}` and `{reset}`. It fires once for each reset seen after the row's first
+check, as long as it was seen within the eight days a firing is kept. Before telling, the
+timer reads at once the sign-in of an account with a reset seen since its last read, so a
+reading filed under the wrong account, which can look like a reset, is taken off it with
+its reset and nobody is told. With no such row nobody is told.
+
 `to` names comms recipients. `tell_live_agents` adds every live agent holding a session,
 `tell_directors` adds comms' policy directors, and `tell_queue_owner` adds comms' queue
 owner (`[policy] queue_owner`, the one name set to handle the queue); at least one of the
@@ -1271,7 +1285,9 @@ limits' own pieces.
 - The head names the leading window, `38% left of Claude's week`, then `Resets today at
   11:00 PM, in 16 h 51 m. Fills at 6:20 PM at the last hour's pace. Read today 6:06 AM from
   <session>.` (the fill clause only when its row has a fill time before the reset; `Read`
-  is when those figures were last reported), and
+  is when those figures were last reported; before it, in a period that began with an
+  unscheduled reset, `Reset early Fri 10:01 PM from 88% used, ahead of Tue 12:52 AM.`,
+  which another window's line says too), and
   `how this is worked out`, which opens the window's working under it: its start and
   reset, its readings and the session the last one came from, why it has no fill time,
   and, on a harness's main limit, this machine's sessions that used it (the ten dearest,
@@ -1540,8 +1556,9 @@ whose folder was never on the machine; and the `daily`, `terms` and `session/<id
 addresses of the page before it.
 
 Two blocks go under usage's Components on the shell's Modules page: the limits, one
-meter per window, and the cost of today and the last 7 days, with how old the index
-behind it is, flagged once its last pass is over 10 minutes old. Without the extra, nothing of usage changes.
+meter per window (with its reset ahead of schedule, when its period began with one), and
+the cost of today and the last 7 days, with how old the index behind it is, flagged once
+its last pass is over 10 minutes old. Without the extra, nothing of usage changes.
 
 **On the Projects page.** With projects' page in the shell too, usage places a
 `project-facts` component on the Projects page. A project's closed row says what it cost

@@ -689,7 +689,7 @@ def _stored_rows(env: Mapping[str, str] | None, *, harness: str | None = None,
         raise
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version != len(readings.STEPS):
+        if not readings.SPANS_STEP <= version <= len(readings.STEPS):
             return []
         query, args = _STORED, ()
         if usage_account_id is not None:

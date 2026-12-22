@@ -195,12 +195,40 @@ def test_a_green_check_by_ci_pushes_and_records_the_read_and_a_check_ran_by_ci(
     assert [one["path"] for one in read["workflows"]] == [BUILD]
     assert (ran["step"], ran["by"], ran["commit"], ran["merge_base"], ran["exit_code"]) == (
         checking.CHECK, checking.BY_CI, tree.rev(), repo.rev("main"), 0)
+    assert ran["place"] == "ci" and "declared" not in ran
     assert (ran["run"], ran["pushed"], ran["workflows"]) == ([77], pushed,
                                                              read["workflows"])
     assert "argv" not in ran
     assert done.passed and done.ran == ran and done.local is None
     assert not (tmp_path / "scoped-ran").exists() and not (tmp_path / "local-ran").exists()
     assert check_step(path).state == steps.DONE
+
+
+def test_a_run_by_ci_is_read_by_its_own_gate_beside_runs_here(made, stub):
+    from moxi_rounds import api
+
+    path, tree, _bare = made()
+    at(stub, tree.rev())
+    checking.check(ROUND, "B1", by="coder")
+    [green] = events(path, checking.RAN)
+
+    def record(**fields) -> None:
+        log.append(path, checking.RAN, {
+            **{key: value for key, value in green.items()
+               if key not in (*log.events.ENVELOPE, "by", "place")}, **fields},
+            by="coder")
+
+    # A red run here takes no green by CI away, and a later red by CI hides both a green
+    # by CI and one here.
+    record(argv=["make"], exit_code=1)
+    assert check_step(path).state == steps.DONE
+    record(**{"by": checking.BY_CI}, exit_code=1)
+    assert check_step(path).state != steps.DONE
+    assert api.check_due(ROUND, "B1")["reason"] == "check-passed-at-tip"
+    assert checking.check(ROUND, "B1", by="coder", full=True).passed
+    assert check_step(path).state == steps.DONE
+    record(**{"by": checking.BY_CI}, exit_code=1)
+    assert check_step(path).state != steps.DONE
 
 
 def test_a_red_check_by_ci_records_exit_1_and_leaves_the_check_owed(made, stub):

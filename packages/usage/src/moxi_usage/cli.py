@@ -25,7 +25,9 @@ JSON object.
 
 `limits` prints one line per harness: each window's percent used, when it resets and,
 when it is filling, when it reaches 100% at the recent rate, then the age of the oldest
-reading on the line. A window it cannot state says why. It exits 0 whatever the states.
+reading on the line. A window it cannot state says why. Under the line, a window that
+reset ahead of schedule in its current period says when, from what percent, and ahead
+of which reset. It exits 0 whatever the states.
 
 `room HARNESS` prints whether that harness has room under the marks given, and `wrap`
 on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there
@@ -403,6 +405,8 @@ def limits_lines(result: Any) -> list[str]:
     it, then any note under it."""
     from moxi_sessions.api import UNKNOWN
 
+    from .limits import unscheduled_reset_words
+
     lines = []
     groups = dict.fromkeys((row.usage_account_id, row.harness) for row in result.rows)
     named = []
@@ -423,6 +427,8 @@ def limits_lines(result: Any) -> list[str]:
         lines.append(line)
         for note in dict.fromkeys(row.note for row in rows if row.note):
             lines.append(f"{'':<{width}}   {note}")
+        lines.extend(f"{'':<{width}}   {words}" for words in (
+            unscheduled_reset_words(row, now=result.now) for row in rows) if words)
     for note in result.notes:
         lines.append(f"note: {note}")
     return lines

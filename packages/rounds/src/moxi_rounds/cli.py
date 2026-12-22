@@ -276,8 +276,8 @@ duration; when the tip moved or the worktree changed while it ran, nothing is
 recorded. Run with no round in a build's worktree, it checks that build. A check
 counts for a gate only at the tip being finished, with the command the repo declares
 then.
-`check --if-due` runs nothing when the check already ran at the tip; else it runs every
-part the build's pre-check still owes, then the check. Where the project waits for a
+`check --if-due` runs nothing when a run of the check stands at the tip, green or red;
+else it runs every part the build's pre-check still owes, then the check. Where the project waits for a
 verdict it runs only the parts allowed before one until the build's verification counts,
 and `--early` runs those alone, never the check. `--first` puts the run's tickets ahead
 of every check waiting in the line.
@@ -613,8 +613,9 @@ def _left(opened) -> list[str]:
 
 def _declare_rule(verbs) -> None:
     said = ("Record a ruling of the operator's: one plain sentence, with a pointer to "
-            "where the operator said it and, in --said, the operator's own words and "
-            "the ask they answered; a sentence given with --text is refused without "
+            "where the operator said it and the operator's own words with the ask "
+            "they answered: copied from the message for a comms pointer, given in "
+            "--said for any other; a sentence given with --text is refused without "
             "them. On a round it is the round's own; with --standing, or on "
             "a project, it goes in the project's register and outlasts the round. With "
             "an ITEM it rules a question: answers it, parks it, narrows what it holds "
@@ -673,10 +674,12 @@ def _declare_rule(verbs) -> None:
     parser.add_argument("--text", metavar="TEXT",
                         help="the ruling, in a sentence or a few that read on their own")
     parser.add_argument("--said", metavar="SAID", help=(
-        "the operator's words, and the ask they answered where no question on record holds "
-        "it, copied unchanged as whoever heard them wrote them, as "
-        "'Asked: \"...\" Said: \"...\"'; up to 2,000 characters, a quote and not a "
-        "transcript; any ruling takes it, and one given with --text is refused without it"))
+        "for a --record that is not a comms message: the operator's words, and the ask "
+        "they answered where no question on record holds it, copied unchanged as whoever "
+        "heard them wrote them, as 'Asked: \"...\" Said: \"...\"'; up to 2,000 "
+        "characters, a quote and not a transcript. A comms pointer's words come from the "
+        "message, copied by rounds, and --said beside one is refused. A ruling given with "
+        "--text is refused without the operator's words"))
     parser.add_argument("--chose", metavar="K",
                         help="with Q<n>, the key of the option the operator chose, one the "
                              "question offers now; with no --text the option's line "
@@ -738,6 +741,8 @@ def _rule(args, out) -> int:
         print(f"{args.prog} {args.verb}: note: {ruled.name} was {ruled.ended} and "
               f"stays as it ended; {ruled.id} is recorded, and what follows from it "
               "is new work, in a new round", file=sys.stderr)
+    if ruled.note is not None:
+        print(f"{args.prog} {args.verb}: note: {ruled.note}", file=sys.stderr)
     _warn_of(ruled.failed, args.prog, args.verb)
     return codes.OK
 
@@ -2453,10 +2458,14 @@ def _declare_check(verbs) -> None:
                              "the proof run of the build's tip on those systems and "
                              "record the read, which the check step and finish need")
     parser.add_argument("--if-due", action="store_true", dest="if_due",
-                        help="run nothing and record nothing when a run is already "
-                             "recorded at the tip, of any result, or the build is "
-                             "finished, read before it takes its place in the check "
-                             "line and again once it holds the check lock; it then says "
+                        help="run nothing and record nothing when the build is finished "
+                             "or a run recorded at the tip stands, green or red: the "
+                             "newest that ran to its end, or the newest of all where "
+                             "every one was cut, but no green here that a change of the "
+                             "project's command has ended; with --step and for a check "
+                             "by CI, the newest run there, a cut included. It is read "
+                             "before the check takes its place in the check line and "
+                             "again once it holds the check lock; it then says "
                              "so and exits with that run's exit code (0 for a finished "
                              "build with no run at the tip). Else run every part the "
                              "build's pre-check owes, each in a place of its own in the "
