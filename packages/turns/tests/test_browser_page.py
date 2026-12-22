@@ -332,10 +332,10 @@ def test_the_name_typed_in_claude_code_names_its_row(panel, records, make_endpoi
                                       session_id=SID)
     # The same process's record names another session id: not this one's name.
     other, _ = make_endpoint(harness("/srv/work/parser", name="claude"), session_id=SID2)
-    records(named_fake.pid, SID, "billing-export")
+    # The session is listed and read before its name is typed. It is idle, so no event tells
+    # of the name: the next scan reads it, and the page redraws when it comes.
     panel.listed({key_of(named), key_of(other)})
-    # The name is read in the same pass as the facts, just after them; the page redraws
-    # when it comes.
+    records(named_fake.pid, SID, "billing-export")
     launches = None if panel.is_small else [launch(SID, "kestrel-builder")]
     _, root = open_panel(panel, ui_contexts, times=ui_times, launches=launches)
     # The typed name comes first, before a launch's; the launch still says where it runs.
@@ -344,8 +344,8 @@ def test_the_name_typed_in_claude_code_names_its_row(panel, records, make_endpoi
         expect(row(root, key_of(named))).to_have_attribute("where", "slot 2 · kestrel-web")
     expect(row(root, key_of(other))).to_have_attribute("name", started("parser", ui_times))
 
-    # A name Claude Code made from the folder is not one typed: at the next read, which the
-    # turn's start brings, the row goes back to its launch's name, or its folder's.
+    # A name Claude Code made from the folder is not one typed: at the next read, the row
+    # goes back to its launch's name, or its folder's.
     records(named_fake.pid, SID, "kestrel-web", source="derived")
     named_fake.start_turn()
     expect(row(root, key_of(named))).to_have_attribute(

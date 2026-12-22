@@ -3,8 +3,25 @@ trash log retry, the `scratch` timer, and the `scratch list` / `scratch remove` 
 
 Each launch or queue job gets one folder directly under `<launcher cache dir>/scratch/`,
 marked with `.moxi-scratch` JSON naming its owner, its own folder name, this machine's
-host and when it was made. This module reads those folders and removes one only when
-every check holds, read in order, the first that fails keeping the folder:
+host and when it was made. `make` makes it, the last step before a launch's harness or
+a command job's command starts, after every check that can refuse the launch: a queue
+job's is `job-<seq>-<created_at digits>`, shared by every run of the job, and any other
+launch's `launch-<request id>`. The session finds its path in `SCRATCH_ENV`
+(`MOXI_LAUNCHER_SCRATCH`). A folder that can't be made ends the launch `failed` with
+`no-scratch`; something at the place that is not this job's own folder ends it
+`scratch-taken`, and is left as it is. The folder is made as `making-<name>-<8 hex>`
+beside its place, its marker written there, and then renamed into its place in one step
+that never replaces anything, so a folder under its own name always holds its marker.
+Making a folder never removes anything but that unfinished folder, when it can't finish.
+
+An unfinished folder a crash left (`making_of`) is the sweep's when it is a real folder
+holding nothing but regular files named as its marker or the marker's temp files, the
+marker (if there) naming its folder on this host; anything else in it makes it not ours.
+It is listed `unfinished`, and removed like any other once nothing under it changed for
+`scratch.keep_days` (and `scratch.quiet_hours`) and no process uses it.
+
+This module reads those folders and removes one only when every check holds, read in
+order, the first that fails keeping the folder:
 
 - D0. Every record was read: the launcher's store opens read-only without creating it,
   and both the launches and queue tables are readable. While it is missing or unreadable,
@@ -44,8 +61,12 @@ have passed since the run began.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import dataclasses
+import errno
 import json
 import os
+import re
 import socket
 import sqlite3
 import stat
@@ -72,6 +93,14 @@ SCRATCH_DIR = "scratch"
 TRASH_DIR = "trash"
 #: Marker file written inside every owned scratch folder.
 MARKER_NAME = ".moxi-scratch"
+#: The prefix of a folder `make` is still making, beside the place it will take.
+MAKING_PREFIX = "making-"
+#: The variable a launched session finds its scratch folder's absolute path in.
+SCRATCH_ENV = "MOXI_LAUNCHER_SCRATCH"
+#: The reasons a launch ends `failed` with when its scratch folder can't be made, or
+#: something else is at its place.
+NO_SCRATCH = "no-scratch"
+SCRATCH_TAKEN = "scratch-taken"
 #: Lock and sweep log files in the launcher's state directory.
 LOCK_FILE = "scratch.lock"
 LOG_FILE = "scratch-sweep.jsonl"
@@ -107,6 +136,7 @@ STATE_ENDED = "ended"
 STATE_OWNER_GONE = "owner gone"
 STATE_NOT_OURS = "not ours"
 STATE_UNKNOWN = "unknown"
+STATE_UNFINISHED = "unfinished"
 
 #: Check codes.
 D0 = "D0"
@@ -198,6 +228,17 @@ def job_dir_name(seq: int, created_at: str) -> str:
 def launch_dir_name(request_id: str) -> str:
     """The folder name of a non-queue launch: `launch-<request_id>`."""
     return f"launch-{request_id}"
+
+
+_MAKING = re.compile(r"making-((?:job|launch)-.+)-[0-9a-f]{8}")
+_MARKER_TEMP = re.compile(re.escape(f".{MARKER_NAME}.") + r"[0-9a-f]{8}\.tmp")
+
+
+def making_of(name: str) -> str | None:
+    """The folder name an unfinished folder `name` (`making-<name>-<8 hex>`) was being
+    made for, or None when `name` is not one."""
+    found = _MAKING.fullmatch(name)
+    return found.group(1) if found is not None else None
 
 
 def _created_digits(created_at: str) -> str:
@@ -358,8 +399,11 @@ class Kept:
         return f"{self.check}: {self.why}{listed}"
 
 
-def read_marker(place: Path, *, expected_host: str | None = None) -> Marker | Kept:
-    """D2: read and validate `<place>/.moxi-scratch` without following links."""
+def read_marker(place: Path, *, expected_host: str | None = None,
+                named: str | None = None) -> Marker | Kept:
+    """D2: read and validate `<place>/.moxi-scratch` without following links. The marker
+    names the folder `named`, by default `place`'s own name (an unfinished folder's
+    marker names the folder it is being made for)."""
     marker_path = place / MARKER_NAME
     try:
         found = os.lstat(marker_path)
@@ -384,8 +428,9 @@ def read_marker(place: Path, *, expected_host: str | None = None) -> Marker | Ke
     name = data.get("name")
     if not isinstance(name, str) or not name:
         return Kept(place, D2, f"{MARKER_NAME} has no folder name")
-    if name != place.name:
-        return Kept(place, D2, f"{MARKER_NAME} names {name!r}, not {place.name!r}")
+    own_name = place.name if named is None else named
+    if name != own_name:
+        return Kept(place, D2, f"{MARKER_NAME} names {name!r}, not {own_name!r}")
     marker_host = data.get("host")
     if not isinstance(marker_host, str) or not marker_host:
         return Kept(place, D2, f"{MARKER_NAME} has no host")
@@ -422,6 +467,190 @@ def read_marker(place: Path, *, expected_host: str | None = None) -> Marker | Ke
                     f"launch name {expected_name!r}")
     return Marker(kind=KIND_LAUNCH, name=name, host=marker_host, made_at=made_at,
                   made_at_s=made_at_s, request_id=request_id)
+
+
+# -- making a folder ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class JobOwner:
+    """The queue job a launch runs for, as its scratch folder and marker name it."""
+
+    seq: int
+    job_id: str
+    created_at: str
+
+
+class NotMade(Exception):
+    """A launch's scratch folder could not be made (`NO_SCRATCH`), or something is
+    already at its place that is not this job's own folder (`SCRATCH_TAKEN`)."""
+
+    def __init__(self, code: str, place: Path, problem: str):
+        self.code = code
+        self.place = place
+        self.problem = problem
+        super().__init__(problem)
+
+
+def place_of(request_id: str, job: JobOwner | None = None,
+             env: Mapping[str, str] | None = None) -> Path:
+    """Where the scratch folder of launch `request_id` goes: its queue job's
+    `job-<seq>-<digits>` when it runs for one (`job`), else `launch-<request id>`,
+    directly under `scratch_root(env)`. `env` is the launcher's own environment."""
+    name = (job_dir_name(job.seq, job.created_at) if job is not None
+            else launch_dir_name(request_id))
+    return scratch_root(env) / name
+
+
+def _marker_text(place: Path, request_id: str, job: JobOwner | None) -> str:
+    owner: dict[str, object] = (
+        {"kind": KIND_JOB, "seq": job.seq, "job_id": job.job_id,
+         "created_at": job.created_at} if job is not None
+        else {"kind": KIND_LAUNCH, "request_id": request_id})
+    data = {**owner, "name": place.name, "host": host(), "made_at": _iso(_now())}
+    return json.dumps(data, sort_keys=True) + "\n"
+
+
+def _job_scratch_dir(place: Path, job: JobOwner) -> str | None:
+    """Why what is at `place` is not job `job`'s own folder on this host, or None when
+    it is: a real directory whose marker names this job's seq, id and creation time."""
+    try:
+        found = os.lstat(place)
+    except OSError as exc:
+        return f"it can't be read: {exc.strerror or exc}"
+    if stat.S_ISLNK(found.st_mode) or owned.is_reparse_point(found):
+        return "it is a link or reparse point"
+    if not stat.S_ISDIR(found.st_mode):
+        return "it is not a directory"
+    marker = read_marker(place)
+    if isinstance(marker, Kept):
+        return marker.why
+    if (marker.kind != KIND_JOB or marker.seq != job.seq or marker.job_id != job.job_id
+            or marker.created_at != job.created_at):
+        return f"its {MARKER_NAME} names {marker.owner_label()}, not job {job.job_id}"
+    return None
+
+
+def make(request_id: str, job: JobOwner | None = None, *,
+         env: Mapping[str, str] | None = None) -> Path:
+    """Make launch `request_id`'s scratch folder (`place_of`) and its marker, and return
+    its path. The root is made private (`files.private_dir`). The folder is made private
+    under a name of its own beside the place, `making-<name>-<8 hex>`, its marker written
+    whole there (`files.atomic_write`), and it then takes its name in one rename that
+    never replaces anything (`_rename_new`): a folder under a launch's or job's name
+    always holds its marker. A crash before the rename leaves only the unfinished folder,
+    which the sweep removes after the usual keep.
+
+    A queue job's folder is shared by every run of the job: one already at the place is
+    reused when it is a real directory whose marker names this job on this host. Anything
+    else there, and anything at all at a launch's place, raises `NotMade` with
+    `SCRATCH_TAKEN`, and is left as it is. A folder that can't be made raises `NotMade`
+    with `NO_SCRATCH`, and the unfinished folder is taken back, its marker and the
+    marker's temp file by name, then the empty folder. Nothing else is ever removed."""
+    place = place_of(request_id, job, env)
+    root = place.parent
+    try:
+        files.private_dir(root)
+        found = os.lstat(root)
+        if stat.S_ISLNK(found.st_mode) or owned.is_reparse_point(found):
+            raise PermissionError(f"{root} is a link or reparse point")
+    except OSError as exc:
+        raise NotMade(NO_SCRATCH, place, f"the scratch root {root} can't be made: "
+                                         f"{exc}") from exc
+    if os.path.lexists(place):
+        return _already_there(place, job)
+    making = root / f"{MAKING_PREFIX}{place.name}-{os.urandom(4).hex()}"
+    try:
+        os.mkdir(making, 0o700)
+    except OSError as exc:
+        raise NotMade(NO_SCRATCH, place, f"{place} can't be made: {exc}") from exc
+    marker_path = making / MARKER_NAME
+    try:
+        files.private_dir(making)
+        files.atomic_write(marker_path, _marker_text(place, request_id, job), mode=0o600)
+    except OSError as exc:
+        _take_back(making)
+        raise NotMade(NO_SCRATCH, place, f"the marker {place / MARKER_NAME} can't be "
+                                         f"written: {exc}") from exc
+    try:
+        _rename_new(making, place)
+    except OSError as exc:
+        _take_back(making)
+        if exc.errno in (errno.EEXIST, errno.ENOTEMPTY) or os.path.lexists(place):
+            return _already_there(place, job)
+        raise NotMade(NO_SCRATCH, place, f"{place} can't be made: {exc}") from exc
+    return place
+
+
+def _already_there(place: Path, job: JobOwner | None) -> Path:
+    """`place` when what is there is job `job`'s own folder; else `NotMade`
+    (`SCRATCH_TAKEN`), leaving it as it is."""
+    if job is None:
+        raise NotMade(SCRATCH_TAKEN, place,
+                      f"{place} is already there, and a launch's folder is always new")
+    why = _job_scratch_dir(place, job)
+    if why is not None:
+        raise NotMade(SCRATCH_TAKEN, place,
+                      f"{place} is already there and is not this job's folder: {why}")
+    return place
+
+
+def _take_back(making: Path) -> None:
+    """Remove the unfinished folder `make` just made: its marker and the marker's temp
+    files by name, then the folder if it is empty. Never a tree delete."""
+    with contextlib.suppress(OSError):
+        for name in os.listdir(making):
+            if name == MARKER_NAME or _MARKER_TEMP.fullmatch(name):
+                with contextlib.suppress(OSError):
+                    os.unlink(making / name)
+    with contextlib.suppress(OSError):
+        os.rmdir(making)
+
+
+def _rename_new(src: Path, dst: Path) -> None:
+    """Rename folder `src` to `dst`, raising `FileExistsError` when anything is at
+    `dst`, so the rename never replaces what is there. Windows' rename never replaces;
+    on Linux and macOS it is the kernel's own no-replace rename (`_no_replace_rename`);
+    where the system has none, `dst` is looked at first and then renamed onto."""
+    if sys.platform != "win32":
+        renamed = _no_replace_rename(src, dst)
+        if renamed is not None:
+            if renamed:
+                raise OSError(renamed, os.strerror(renamed), str(src), None, str(dst))
+            return
+    if os.path.lexists(dst):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(dst))
+    os.rename(src, dst)
+
+
+def _no_replace_rename(src: Path, dst: Path) -> int | None:
+    """The kernel's no-replace rename of `src` to `dst`: 0 when done, its errno when it
+    failed, or None when this system or file system doesn't offer it."""
+    import ctypes
+    import ctypes.util
+
+    if sys.platform.startswith("linux"):
+        name, last = "renameat2", 1  # RENAME_NOREPLACE
+    elif sys.platform == "darwin":
+        name, last = "renamex_np", 0x4  # RENAME_EXCL
+    else:
+        return None
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        call = getattr(libc, name)
+    except (OSError, AttributeError):
+        return None
+    if name == "renameat2":
+        at_cwd = -100  # AT_FDCWD
+        done = call(at_cwd, os.fsencode(src), at_cwd, os.fsencode(dst), last)
+    else:
+        done = call(os.fsencode(src), os.fsencode(dst), last)
+    if done == 0:
+        return 0
+    failed = ctypes.get_errno()
+    if failed in (errno.ENOSYS, errno.EINVAL, getattr(errno, "ENOTSUP", errno.EINVAL)):
+        return None
+    return failed
 
 
 # -- D0: read-only store open ------------------------------------------------------------
@@ -745,6 +974,8 @@ class Entry:
         """One human-readable line for `scratch list` or `scratch remove`."""
         if self.not_ours:
             owner = STATE_NOT_OURS
+        elif self.owner_state == STATE_UNFINISHED:
+            owner = f"the making of {making_of(self.name)}"
         elif self.marker is not None:
             owner = self.marker.owner_label(agent=self.agent)
         else:
@@ -1000,6 +1231,9 @@ def _judge_entry(conn: sqlite3.Connection, place: Path, raw_place: Path,
     if d1 is not None:
         return Entry(name=place.name, path=place, fate=KEPT,
                      owner_state=STATE_NOT_OURS, kept=d1, not_ours=True)
+    if making_of(place.name) is not None:
+        return _judge_unfinished(place, raw_place, cfg, processes, now=now,
+                                 expected_host=expected_host)
 
     parsed = read_marker(place, expected_host=expected_host)
     if isinstance(parsed, Kept):
@@ -1060,6 +1294,9 @@ def _remove_entry(judged: Entry, raw_place: Path, real_root: Path, root_dev: int
                   env: Mapping[str, str] | None, now: float,
                   include_owner_gone: bool, expected_host: str | None) -> Entry:
     """Re-read D0, D5 and D6, then D1 and D2 just before renaming to trash and deleting."""
+    if judged.owner_state == STATE_UNFINISHED:
+        return _remove_unfinished(judged, raw_place, real_root, root_dev, cfg, tlog,
+                                  now=now, expected_host=expected_host)
     assert judged.marker is not None
     place = judged.path
     marker = judged.marker
@@ -1140,6 +1377,100 @@ def _remove_entry(judged: Entry, raw_place: Path, real_root: Path, root_dev: int
                  owner_gone=judged.owner_gone)
 
 
+def _unfinished_problem(place: Path, *, expected_host: str | None) -> Kept | None:
+    """D2 for an unfinished folder `make` left (`making_of`): it holds nothing but
+    regular files named as its marker or the marker's temp files, and a marker there
+    names the folder it was being made for, on this host. Anything else is not ours."""
+    try:
+        names = sorted(os.listdir(place))
+    except OSError as exc:
+        return Kept(place, D2, f"it can't be listed: {exc.strerror or exc}")
+    for name in names:
+        if name != MARKER_NAME and not _MARKER_TEMP.fullmatch(name):
+            return Kept(place, D2, f"an unfinished folder holds only its {MARKER_NAME} "
+                                   f"marker, and this one holds {name!r}")
+        try:
+            found = os.lstat(place / name)
+        except OSError as exc:
+            return Kept(place, D2, f"{name} can't be read: {exc.strerror or exc}")
+        if (stat.S_ISLNK(found.st_mode) or owned.is_reparse_point(found)
+                or not stat.S_ISREG(found.st_mode)):
+            return Kept(place, D2, f"{name} is not a regular file")
+    if MARKER_NAME in names:
+        marker = read_marker(place, expected_host=expected_host,
+                             named=making_of(place.name))
+        if isinstance(marker, Kept):
+            return marker
+    return None
+
+
+def _judge_unfinished(place: Path, raw_place: Path, cfg: Settings,
+                      processes: owned.Processes, *, now: float,
+                      expected_host: str | None) -> Entry:
+    """An unfinished folder whose place D1 passed: ours by D2 (`_unfinished_problem`),
+    its making taken as its end, so it is kept `scratch.keep_days` after its last change
+    and while anything under it changed within `scratch.quiet_hours` (D4, D5), and
+    while a process uses it (D6)."""
+    d2 = _unfinished_problem(place, expected_host=expected_host)
+    if d2 is not None:
+        return Entry(name=place.name, path=place, fate=KEPT,
+                     owner_state=STATE_NOT_OURS, kept=d2, not_ours=True)
+    latest = _latest_entry_s(place)
+    if latest is None:
+        return Entry(name=place.name, path=place, fate=KEPT,
+                     owner_state=STATE_UNFINISHED,
+                     kept=Kept(place, D5, "its last change can't be read"))
+    quiet_s = cfg.quiet_hours * 3600.0
+    keep_until = latest + cfg.keep_days * 86400.0
+    removable_s = max(keep_until, latest + quiet_s)
+    timing = {"ended_at": _iso(latest), "removable_at": _iso(removable_s)}
+    if now - latest < quiet_s:
+        within = f"within {cfg.quiet_hours} hour{'' if cfg.quiet_hours == 1 else 's'}"
+        return Entry(name=place.name, path=place, fate=KEPT,
+                     owner_state=STATE_UNFINISHED, **timing,
+                     kept=Kept(place, D5, f"it changed {within}"))
+    if now < keep_until:
+        unit = "day" if cfg.keep_days == 1 else "days"
+        return Entry(name=place.name, path=place, fate=KEPT,
+                     owner_state=STATE_UNFINISHED, **timing,
+                     kept=Kept(place, D4, f"kept until {times.moment(keep_until)} "
+                                          f"({cfg.keep_days} {unit} after its making "
+                                          "stopped)"))
+    d6 = _check_in_use(place, raw_place, processes)
+    if d6 is not None:
+        return Entry(name=place.name, path=place, fate=KEPT,
+                     owner_state=STATE_UNFINISHED, **timing, kept=d6)
+    return Entry(name=place.name, path=place, fate=REMOVABLE,
+                 owner_state=STATE_UNFINISHED, **timing,
+                 waited_over_day=(now - removable_s) > OVERDUE_S)
+
+
+def _remove_unfinished(judged: Entry, raw_place: Path, real_root: Path, root_dev: int,
+                       cfg: Settings, tlog: owned.TrashLog, *, now: float,
+                       expected_host: str | None) -> Entry:
+    """Read D1 and the unfinished folder's checks again, then rename it into the trash
+    and delete it there, as any other folder."""
+    place = judged.path
+    d1 = _check_place(place, real_root, root_dev)
+    if d1 is not None:
+        return Entry(name=judged.name, path=place, fate=KEPT,
+                     owner_state=STATE_NOT_OURS, kept=d1, not_ours=True)
+    again = _judge_unfinished(place, raw_place, cfg, owned.Processes(), now=now,
+                              expected_host=expected_host)
+    if again.fate != REMOVABLE:
+        return again
+    fields = {"kind": STATE_UNFINISHED, "name": making_of(place.name)}
+    moved = owned.move_to_trash(place, tlog.trash_dir, place.name,
+                                **tlog.callbacks(place, fields))
+    if isinstance(moved, owned.NotMoved):
+        return dataclasses.replace(again, fate=KEPT, kept=Kept(
+            place, REMOVAL, f"could not be moved to trash: {moved.why}"))
+    if os.path.lexists(moved):
+        return dataclasses.replace(again, fate=LEFT, kept=Kept(
+            moved, REMOVAL, "parts of it could not be deleted; a later run tries again"))
+    return dataclasses.replace(again, fate=REMOVED)
+
+
 # -- timer entry point -------------------------------------------------------------------
 
 
@@ -1182,6 +1513,7 @@ __all__ = [
     "DONE_KEEP_DAYS_DEFAULT",
     "EVERY",
     "Entry",
+    "JobOwner",
     "KEEP_DAYS",
     "KEEP_DAYS_DEFAULT",
     "KEPT",
@@ -1196,6 +1528,8 @@ __all__ = [
     "MARKER_NAME",
     "MODULE",
     "Marker",
+    "NO_SCRATCH",
+    "NotMade",
     "OVERDUE_S",
     "QUIET_HOURS",
     "QUIET_HOURS_DEFAULT",
@@ -1203,6 +1537,8 @@ __all__ = [
     "REMOVAL",
     "REMOVED",
     "SCRATCH_DIR",
+    "SCRATCH_ENV",
+    "SCRATCH_TAKEN",
     "STATE_ENDED",
     "STATE_NOT_OURS",
     "STATE_OWNER_GONE",
@@ -1223,6 +1559,8 @@ __all__ = [
     "lock_path",
     "log_file",
     "main",
+    "make",
+    "place_of",
     "read_marker",
     "read_settings",
     "scratch_root",

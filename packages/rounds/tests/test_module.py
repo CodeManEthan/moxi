@@ -27,6 +27,7 @@ def test_the_announcement_names_the_command_the_settings_and_their_check():
     assert found.cli == "moxi_rounds.cli:main"
     assert found.settings == "settings.toml"
     assert found.config_check == "moxi_rounds.settings:check_text"
+    assert found.config_fence == "moxi_rounds.small_fixes:rule_taken_off"
     assert found.summary and "\n" not in found.summary
 
 

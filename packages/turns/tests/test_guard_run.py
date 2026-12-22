@@ -217,6 +217,25 @@ def test_allow_with_a_line_none_and_deny(rig):
     assert got.to_leg() == {"deny": "not here", "lines": ["x"], "broken": []}
 
 
+def test_a_refusal_is_handed_over_as_its_judge_returns_and_changes_no_answer(rig):
+    gate, told = rig.gate(), []
+
+    def heard(reason: str) -> None:
+        told.append(reason)
+        gate.set()
+
+    # `slow` lets the call through only once the refusal was handed over.
+    r = rig(judged("slow", lambda c: Allow("x") if gate.wait(5) else None, deadline_ms=6000),
+            judged("no", lambda c: Deny("not here")), max_wait=6000)
+    got = r.runner.ask(r.call(), ["t.slow", "t.no"], on_refused=heard)
+    assert told == ["not here"] and got.lines == ("x",)
+    assert r.ask() == got
+    # An allow and a broken judge hand over nothing.
+    r = rig(judged("a", lambda c: Allow("x")), judged("b", _raise, on_error="deny"))
+    assert r.runner.ask(r.call(), ["t.a", "t.b"], on_refused=heard) == r.ask()
+    assert told == ["not here"]
+
+
 def test_a_data_only_guard_asked_by_id_refuses_with_its_text(rig):
     r = rig(data_only("no", "no shell here"))
     assert r.ask().deny == "no shell here"

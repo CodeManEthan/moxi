@@ -21,7 +21,7 @@ import { leftOf, recentWords, windowWord } from "./frame-model.ts";
 import type { SessionKey } from "./address-model.ts";
 import { resumeOf } from "./cache-model.ts";
 import type { CacheState } from "./cache-model.ts";
-import { harnessName, percentWords } from "./limits-model.ts";
+import { earlyWords, harnessName, percentWords } from "./limits-model.ts";
 import { priceable } from "./price-form-model.ts";
 import { LAST_MARK, markName, pastLast } from "./marks-model.ts";
 import { fmtCost, fmtTokens } from "./views.ts";
@@ -87,7 +87,9 @@ export interface Head {
   left: string;
   of: string;
   /** `Resets today at 11:00 PM, in 16 h 51 m. Fills at 6:20 PM at the last hour's pace.
-   * Read today 6:06 AM from planner.` */
+   * Read today 6:06 AM from planner.` In a period that began with a reset ahead of
+   * schedule, `Reset early Fri 10:01 PM from 88% used, ahead of Tue 12:52 AM.` comes
+   * before the last. */
   sub: string;
 }
 
@@ -115,6 +117,8 @@ export function headModel(facts: HeadFacts, clock: Clock ): Head {
     const pace = facts.recentMinutes === null ? "" : ` at ${recentWords(facts.recentMinutes)} pace`;
     parts.push(`Fills ${atWords(full, today, clock)}${pace}.`);
   }
+  const early = earlyWords(lead, today, clock);
+  if (early !== null) parts.push(`${capital(early)}.`);
   if (observed !== null) {
     parts.push(`Read ${whenWord(observed, today, clock, true)}${facts.reader === null ? "" : ` from ${facts.reader}`}.`);
   }
@@ -417,7 +421,8 @@ export interface OtherLine {
   left: string | null;
   /** `of the week`, `of the weekly Opus`. */
   of: string;
-  /** `resets 10:50 PM, fills at 9:10 PM`, or for an ended period `reset 9:00 PM`. */
+  /** `resets 10:50 PM, fills at 9:10 PM`, then the period's reset ahead of schedule
+   * (`earlyWords`) when it had one, or for an ended period `reset 9:00 PM`. */
   when: string | null;
   /** `flat since Sat`: the percent has not moved for longer than the recent pace runs. */
   flat: string | null;
@@ -453,7 +458,8 @@ export function otherLines(rows: Window[], readings: Map<string, Readings | null
     const full = seconds(row.full_at);
     const early = full !== null && (resets === null || full < resets);
     const when = [resets === null ? null : `resets ${whenWord(resets, today, clock)}`,
-                  early ? `fills ${atWords(full, today, clock)}` : null].filter((part) => part !== null).join(", ");
+                  early ? `fills ${atWords(full, today, clock)}` : null,
+                  earlyWords(row, today, clock)].filter((part) => part !== null).join(", ");
     const read = readings.get(key) ?? null;
     const level = seconds(read?.level_since ?? null);
     const at = seconds(read?.at ?? null);
