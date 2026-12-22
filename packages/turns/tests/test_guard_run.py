@@ -1601,7 +1601,8 @@ def _on(calls) -> On:
 
 @pytest.mark.parametrize(("named", "both"), [
     ("bash", ("bash", "shell")), ("shell", ("bash", "shell")),
-    ("task", ("task", "subagent")), ("subagent", ("task", "subagent"))])
+    ("task", ("task", "subagent")), ("subagent", ("task", "subagent")),
+    ("apply_patch", ("apply_patch", "patch")), ("patch", ("apply_patch", "patch"))])
 def test_a_guard_on_one_name_of_an_opencode_tool_covers_it_under_both(named, both):
     entry = entry_for(_on({"opencode": (named,)}), "opencode", 3000)
     assert entry.calls == (named, *(n for n in both if n != named))

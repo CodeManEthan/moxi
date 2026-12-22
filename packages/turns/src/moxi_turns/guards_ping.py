@@ -189,6 +189,11 @@ class Ping:
 
         data = read_event(stream, on_error=lambda exc, where: log.warning(
             "the guards-only ping could not read its payload (%s): %s", where, exc))
+        given = data.get("tool_input") if isinstance(data, dict) else None
+        if self.harness == "opencode" and isinstance(given, Mapping):
+            from .guards import opencode_input
+
+            data["tool_input"] = opencode_input(data.get("tool_name"), given)
         self.data = data
         return data
 

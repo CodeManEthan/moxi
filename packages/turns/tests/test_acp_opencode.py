@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fake_opencode import debug_agents, permission_rows_2
 
 from moxi_turns import additions, doctor, guards_ping, opencode, opencode_plugin
 from moxi_turns.acp import opencode as profile_of
@@ -38,7 +39,8 @@ def entry(calls, **more):
 
 
 class Cli:
-    """`opencode agent list`: each agent's built-in rules, then its own permission table
+    """`opencode agent list`, or on a 2.x `version`, which has none, `opencode
+    --standalone debug agents`: each agent's built-in rules, then its own permission table
     with the launch's config merged into it as OpenCode merges objects, key by key."""
 
     def __init__(self, agents, *, code=0, after=None, version="1.19.5"):
@@ -59,6 +61,10 @@ class Cli:
         self.runs.append((binary, list(args), config, cwd, timeout_s, waiting))
         if self.code:
             return self.code, ""
+        v2 = self.version is not None and self.version.startswith("2.")
+        if list(args)[-3:] != ["--standalone", "debug", "agents"] if v2 \
+                else list(args)[-2:] != ["agent", "list"]:
+            return 1, "the general help"
         out = []
 
         def rows_of(table):
@@ -75,12 +81,18 @@ class Cli:
             merged = {key: dict(value) for key, value in own.items()}
             for key, value in given.items():
                 merged.setdefault(key, {}).update(value)
-            rows = [*rules, *rows_of(top), *rows_of(merged)]
+            own_rows = [tuple(r.values()) for r in permission_rows_2(merged)] if v2 \
+                else rows_of(merged)
+            rows = [*rules, *rows_of(top), *own_rows]
             if given and self.after:
                 rows = self.after(rows)
+            if v2:
+                out.append({"id": name, "mode": mode, "hidden": False, "permissions": [
+                    {"action": p, "resource": q, "effect": a} for p, q, a in rows]})
+                continue
             listed = [{"permission": p, "pattern": q, "action": a} for p, q, a in rows]
             out.append(f"{name} ({mode})\n  {json.dumps(listed, indent=2)}")
-        return 0, "\n".join(out) + "\n"
+        return 0, json.dumps(out) if v2 else "\n".join(out) + "\n"
 
 
 def made(monkeypatch, agents, *entries, argv=ARGV, launch_env=None, plugin=True, **cli):
@@ -1648,7 +1660,7 @@ RM_GUARD = {"command": r"\brm\b"}
 
 
 def shell_rules(version, *more):
-    """`agent list`'s rules with the shell permission under the name `version` asks by."""
+    """An agent's rules with the shell permission under the name `version` asks by."""
     return [*BASE, ("shell" if version == V2_VERSION else "bash", "*", "allow"), *more]
 
 
@@ -1664,6 +1676,8 @@ def test_a_guard_on_either_shell_name_forces_the_permission_the_running_version_
     asked = "shell" if version == V2_VERSION else "bash"
     config, ran = made(monkeypatch, {"build": ("primary", shell_rules(version), {})},
                        entry({"opencode": (named,)}, match=RM_GUARD), version=version)
+    assert [run[1] for run in ran.runs] == [
+        ["--standalone", "debug", "agents"] if version == V2_VERSION else ["agent", "list"]] * 2
     assert config.forced == {"build": frozenset({asked})}
     assert list(permission(config)[asked].items()) == [("*", "ask")]
     assert not config.unforced and config.guard_warning is None
@@ -1737,7 +1751,8 @@ def test_initialize_after_a_1x_version_refuses_the_launch_before_any_session(
     assert methods(log) == ["initialize"]
 
 
-@pytest.mark.parametrize(("printed", "v2"), [(V2_VERSION, True), (None, False)])
+@pytest.mark.parametrize(("printed", "v2"), [(f"opencode v{V2_VERSION}", True),
+                                             (None, False)])
 def test_the_version_is_read_from_the_launchs_own_opencode(
         monkeypatch, tmp_path, printed, v2):
     import fake_opencode
@@ -1748,7 +1763,12 @@ def test_the_version_is_read_from_the_launchs_own_opencode(
     env.pop(CONFIG_ENV, None)
     config = process_config(ProcessLaunch(argv=(str(stub), "acp"), cwd=str(tmp_path),
                                           env=env, runtime_dir=tmp_path, guards=(BASH,)))
-    # The stub answers no `agent list`, so nothing is forced, but the check stands.
+    # The 1.x stub answers no `agent list`, so nothing is forced, but the check stands. The
+    # 2.x one answers `debug agents` as 2.4.5 does, whose agents all allow the shell.
+    shell = frozenset({"shell"})
+    assert config.forced == ({"build": shell, "plan": shell} if v2 else {})
+    assert config.free == (shell if v2 else frozenset())
+    assert config.unforced == ({} if v2 else {"bash": profile_of.UNREAD})
     assert (config.initialize_check({"version": V2_VERSION}) is None) is v2
     assert (config.initialize_check({"version": "1.18.34"}) is None) is not v2
 
@@ -1797,6 +1817,152 @@ def test_a_list_of_agents_that_cant_be_read_forces_nothing_and_frees_nothing(
     assert not config.forced and config.free == frozenset()
     assert config.unforced == {asked: profile_of.UNREAD}
     assert not profile_of.policy_allows(config, asked, "execute", subagent=True)
+
+
+@pytest.mark.parametrize("text", [
+    "", "the general help", "{}", "[]", '{"id": "build"}', "[1]", '[{"id": "build"}]',
+    '[{"id": "build", "mode": "primary"}]',
+    '[{"id": "build", "mode": "other", "permissions": []}]',
+    '[{"id": 1, "mode": "primary", "permissions": []}]',
+    '[{"id": "build", "mode": "primary", "permissions": [{"action": "*"}]}]',
+    '[{"id": "build", "mode": "primary", "permissions": '
+    '[{"action": "*", "resource": "*", "effect": "maybe"}]}]'])
+def test_v2_output_that_is_not_the_list_of_agents_is_unread(text):
+    assert profile_of.parse_debug_agents(text) is None
+
+
+def test_v2_the_real_list_of_agents_reads_as_their_modes_and_rules():
+    agents = profile_of.parse_debug_agents(debug_agents({}))
+    assert {name: agent.mode for name, agent in agents.items()} == {
+        "build": "primary", "explore": "subagent", "general": "subagent", "plan": "primary",
+        "title": "primary"}
+    assert agents["plan"].rules[3:6] == (
+        ("question", "*", "allow"), ("edit", "*", "deny"),
+        ("edit", "/h/.opencode/plan/*", "allow"))
+    # `plan` denies the edits outside its folder and `explore` all of them.
+    assert profile_of.forced(agents["plan"].rules, "edit", v2=True) == {
+        "*": "deny", "/h/.opencode/plan/*": "ask"}
+    assert not profile_of._free(agents, "edit", v2=True)  # noqa: SLF001
+    assert profile_of._free(agents, "shell", v2=True)  # noqa: SLF001
+
+
+@pytest.mark.parametrize("version", [V1_VERSION, V2_VERSION])
+def test_a_call_no_rule_matches_is_an_ask_on_2x_alone(monkeypatch, version):
+    v2 = version == V2_VERSION
+    name = "shell" if v2 else "bash"
+    part = [(name, "git *", "allow")]
+    config, _ = made(monkeypatch, {"build": ("primary", part, {})}, BASH, version=version)
+    assert config.forced == ({} if v2 else {"build": frozenset({"bash"})})
+    assert ("build agent already asks" in config.unforced.get(name, "")) is v2
+    # And so for a subagent with no rule for it: the host answers none of its calls.
+    config, _ = made(monkeypatch, {"build": ("primary", shell_rules(version), {}),
+                                   "mine": ("subagent", [("read", "*", "allow")], {})},
+                     BASH, version=version)
+    assert config.forced == {"build": frozenset({name})}
+    assert config.free == (frozenset() if v2 else frozenset({name}))
+
+
+# A `bash` rule of the person's on 2.x: in an agent's `permission` OpenCode reads it as
+# `shell`; in its own `permissions` list it stays `bash` and decides nothing.
+
+
+def test_v2_a_bash_ask_in_an_agents_permission_is_the_persons_own(monkeypatch):
+    mine = {"agent": {"build": {"permission": {"bash": {"rm *": "ask"}}}}}
+    config, _ = made(monkeypatch, {"build": ("primary", shell_rules(V2_VERSION), {})}, BASH,
+                     launch_env={CONFIG_ENV: json.dumps(mine)}, version=V2_VERSION)
+    assert not config.forced and config.free == frozenset()
+    assert config.unforced == {"shell": "the build agent already asks for it"}
+    for child in (False, True):
+        assert not profile_of.policy_allows(config, "shell", "execute", subagent=child)
+
+
+@pytest.mark.parametrize(("guard", "rule", "tool", "kind"), [
+    ("bash", "bash", "shell", "execute"), ("shell", "ba*", "bash", "execute"),
+    ("edit", "write", "edit", "edit"), ("write", "apply_patch", "patch", "edit")])
+def test_v2_an_ask_under_a_name_2x_does_not_read_is_never_answered_by_the_host(
+        monkeypatch, guard, rule, tool, kind):
+    agents = {"build": ("primary", [*BASE, (rule, "rm *", "ask"), (rule, "ls", "allow")], {})}
+    config, _ = made(monkeypatch, agents, entry({"opencode": (guard,)}), version=V2_VERSION)
+    assert not config.forced and config.free == frozenset()
+    assert "the build agent has an ask for it under another name of the tool" \
+        in "; ".join(config.unforced.values())
+    for child in (False, True):
+        assert not profile_of.policy_allows(config, tool, kind, subagent=child)
+
+
+def test_v2_a_bash_rule_hides_no_shell_rule_and_frees_nothing(monkeypatch):
+    # A `bash` allow after the person's `shell` ask doesn't lift the ask.
+    config, _ = made(monkeypatch, {"build": ("primary", [
+        *BASE, ("shell", "*", "ask"), ("bash", "*", "allow")], {})}, BASH, version=V2_VERSION)
+    assert not config.forced
+    # A subagent's `bash` deny leaves the main agent's ask forced, and the permission not free.
+    config, _ = made(monkeypatch, {
+        "build": ("primary", BASE, {}),
+        "general": ("subagent", [*BASE, ("bash", "*", "deny")], {})}, BASH, version=V2_VERSION)
+    assert config.forced == {"build": frozenset({"shell"})} and config.free == frozenset()
+    # A rule for every tool is no rule under another name.
+    config, _ = made(monkeypatch, {"build": ("primary", [
+        ("*", "*", "ask"), ("shell", "*", "allow")], {})}, BASH, version=V2_VERSION)
+    assert config.forced == {"build": frozenset({"shell"})} and not config.unforced
+
+
+# OpenCode 1's `apply_patch` is `patch` on 2.x, and 2.x's calls name their fields otherwise.
+
+
+@pytest.mark.parametrize("version", [V1_VERSION, V2_VERSION])
+@pytest.mark.parametrize("named", ["apply_patch", "patch", "pat*"])
+def test_a_guard_on_either_patch_name_forces_the_edit_permission(monkeypatch, version, named):
+    agents = {"build": ("primary", BASE, {})}
+    guard = entry({"opencode": (named,)})
+    config, _ = made(monkeypatch, agents, guard, version=version)
+    assert config.forced == {"build": frozenset({"edit"})}
+    assert not config.unforced and config.guard_warning is None
+    for tool in ("apply_patch", "patch"):
+        assert profile_of.policy_allows(config, tool, "edit")
+        assert profile_of.tool_kind(tool) == "edit"
+    with pytest.raises(ValueError, match="needs turns' OpenCode plugin"):
+        made(monkeypatch, agents, guard, version=version, plugin=False)
+
+
+GONE = ("guard t.g matches {}, which OpenCode 2 gives neither in its permission request nor "
+        "in the call, so it covers none there")
+LACKS = "guard t.g matches {}, which its permission request does not carry"
+
+
+@pytest.mark.parametrize(("tool", "field", "v1", "v2"), [
+    ("edit", "filePath", None, None), ("write", "filePath", None, None),
+    ("edit", "path", LACKS, None), ("write", "path", LACKS, None),
+    ("edit", "oldString", LACKS, None), ("edit", "newString", None, None),
+    ("write", "content", None, None), ("apply_patch", "patchText", LACKS, None),
+    ("edit", "diff", None, GONE), ("write", "diff", None, GONE),
+    ("edit", "filepath", None, GONE), ("apply_patch", "filePath", None, GONE),
+    ("bash", "description", LACKS, None), ("bash", "workdir", LACKS, LACKS)])
+def test_a_guards_field_is_judged_by_what_the_running_versions_request_carries(
+        monkeypatch, tool, field, v1, v2):
+    for version, said in ((V1_VERSION, v1), (V2_VERSION, v2)):
+        config, _ = made(monkeypatch, {"build": ("primary", BASE, {})},
+                         entry({"opencode": (tool,)}, match={field: "x"}), version=version)
+        name = {"apply_patch": "patch", "bash": "shell"}.get(tool, tool) \
+            if version == V2_VERSION else tool
+        assert config.unforced == ({} if said is None else {name: said.format(field)})
+        assert bool(config.forced) is (said is None)
+
+
+def test_the_doctor_reads_the_fields_of_the_version_that_is_installed(monkeypatch):
+    from moxi import proc
+
+    monkeypatch.setattr(profiles, "_load", lambda: None)
+    monkeypatch.setattr(profiles, "_PROFILES", {"opencode": PROFILE})
+    monkeypatch.setattr(doctor, "_found_command", lambda _word: "/x/opencode")
+    monkeypatch.setattr(opencode_plugin, "points", lambda _env=None: {"pre": True})
+    monkeypatch.setattr("moxi_turns.guards.load", lambda env=None: Loaded(
+        on=(found({"opencode": ("edit",)}, match={"diff": "x"}),)))
+    for printed, named in ((V1_VERSION, False), (f"opencode v{V2_VERSION}", True)):
+        monkeypatch.setattr(proc, "run", lambda _argv, _said=printed, **_k: SimpleNamespace(
+            returncode=0, stdout=_said.encode(), stderr=b""))
+        [row] = [r for r in doctor._acp_rows({}, [])  # noqa: SLF001
+                 if r.name == "ACP opencode guards"]
+        assert (GONE.format("diff") in row.detail) is named
 
 
 # The plugin's mark, by the version `initialize` reports.
@@ -1855,6 +2021,30 @@ def test_v2_a_wrong_plugin_mark_refuses_at_once(hosted):
     assert time.monotonic() - began < 10
 
 
+@pytest.mark.parametrize("first", ["", "right-"], ids=["empty", "half"])
+def test_v2_a_plugin_mark_still_being_written_is_not_there_yet(
+        hosted, tmp_path, monkeypatch, first):
+    told = announced(monkeypatch)
+    began = time.monotonic()
+    env = {**V2, "FAKE_ACP_PLUGIN_CONTACT_FIRST": first}
+    host, _, _ = hosted(contact="two-steps", start_timeout_s=10.0,
+                        agent_env={**env, "FAKE_ACP_PLUGIN_CONTACT_DELAY": "0.5"})
+    assert host.session_id and told and told[0] - began >= 0.5
+    assert not (tmp_path / "contact-0").exists()
+    # One that never gets whole refuses at the deadline, and its file goes.
+    with pytest.raises(ValueError, match="did not load"):
+        hosted(contact="two-steps", start_timeout_s=1.0, agent_env=env)
+    assert not list(tmp_path.glob("contact-*"))
+
+
+def test_on_1x_a_half_written_mark_refuses_as_before(hosted, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    with pytest.raises(ValueError, match="did not load"):
+        hosted(contact="two-steps", agent_env={**version_env(V1_VERSION),
+                                               "FAKE_ACP_LOG": str(log)})
+    assert methods(log) == ["initialize"]
+
+
 def test_on_1x_a_mark_not_there_at_initialize_refuses_before_any_session(hosted, tmp_path):
     log = tmp_path / "agent.jsonl"
     with pytest.raises(ValueError) as caught:
@@ -1868,15 +2058,17 @@ def test_on_1x_a_mark_not_there_at_initialize_refuses_before_any_session(hosted,
 
 
 def asked(hosted, log, *, version=V2_VERSION, deny=(), forced=None, free=frozenset(),
-          tool="shell", kind="execute", command="ls", child=True, session=None):
+          tool="shell", kind="execute", command="ls", child=True, session=None, raw=None):
     """One permission request for a `tool` call running `command`: a subagent's (marked)
-    with `child`, else the main agent's, from `session` where given. The option the host
+    with `child`, else the main agent's, from `session` where given; `raw` is its input
+    where it isn't a command. The option the host
     chose for the person, or "person" where the request waits for one."""
     host, endpoint, delivery = held(hosted, deny=deny, forced=forced, free=free,
                                     agent_env={**version_env(version),
                                                "FAKE_ACP_LOG": str(log)})
     call = {"toolCallId": "ses_child:call_1" if child else "call_1", "title": command,
-            "kind": kind, "name": tool, "rawInput": {"command": command}}
+            "kind": kind, "name": tool,
+            "rawInput": {"command": command} if raw is None else raw}
     if child:
         call["_meta"] = child_mark(host.session_id)
     else:
@@ -1912,6 +2104,22 @@ def test_v2_a_guard_on_either_shell_name_stops_rm_and_lets_ls_run(
         log = tmp_path / f"agent-{number}.jsonl"
         assert asked(hosted, log, deny=guard, forced=V2_FORCED, free=V2_FREE,
                      command=command, child=child) == wanted
+
+
+@pytest.mark.parametrize(("named", "match", "tool", "field"), [
+    ("apply_patch", {"patchText": r"\.env"}, "patch", "patchText"),
+    ("patch", {"patchText": r"\.env"}, "patch", "patchText"),
+    ("edit", {"filePath": r"\.env$"}, "edit", "path"),
+    ("write", {"path": r"\.env$"}, "write", "path")])
+@pytest.mark.parametrize("child", [False, True], ids=["main", "subagent"])
+def test_v2_a_guard_reads_an_edits_request_by_either_versions_names(
+        hosted, tmp_path, named, match, tool, field, child):
+    edit = frozenset({"edit"})
+    guard = [found({"opencode": (named,)}, match=match)]
+    for number, (path, wanted) in enumerate(((".env", "no"), ("a.txt", "once"))):
+        assert asked(hosted, tmp_path / f"agent-{number}.jsonl", deny=guard,
+                     forced={"build": edit}, free=edit, tool=tool, kind="edit",
+                     raw={field: path}, child=child) == wanted
 
 
 @pytest.mark.parametrize("named", ["bash", "shell"])

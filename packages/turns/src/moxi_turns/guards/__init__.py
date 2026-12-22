@@ -45,10 +45,10 @@ is refused.
 
 A harness may give one tool another name in another version. `TOOL_NAMES` holds, per
 harness, each tool's names, a pair going in only once a run or the harness's own source
-showed it: OpenCode's shell tool is `bash` on 1.x and `shell` on 2.x, and its tool that
-starts a subagent `task` and `subagent`. A guard's pattern that matches any name of such a
-tool covers the tool under all its names (`tool_names`); the call keeps the name the
-harness gave it.
+showed it: OpenCode's shell tool is `bash` on 1.x and `shell` on 2.x, its tool that starts
+a subagent `task` and `subagent`, and its patch tool `apply_patch` and `patch`. A guard's
+pattern that matches any name of such a tool covers the tool under all its names
+(`tool_names`); the call keeps the name the harness gave it.
 
 Codex's hook matcher also selects by alias (`Agent` for `spawn_agent`, `Write` and `Edit`
 for `apply_patch`), but turns matches the canonical tool name the hook input carries, so a
@@ -140,7 +140,8 @@ CODEX_ALIASES_VERSION = "0.153.0"
 #: Per harness, the names one tool has had across the harness's versions, each tuple one
 #: tool's, its oldest name first. A pair goes in only once a run or the harness's own source
 #: showed it.
-TOOL_NAMES = {"opencode": (("bash", "shell"), ("task", "subagent"))}
+TOOL_NAMES = {"opencode": (("bash", "shell"), ("task", "subagent"),
+                           ("apply_patch", "patch"))}
 #: The custom file forms.
 FILE_SUFFIXES = (".toml", ".py")
 #: Where a guard came from: a module's entry, or a custom file of either form.
@@ -316,6 +317,15 @@ def tool_names(harness: str, tool: str) -> tuple[str, ...]:
         if tool in names:
             return names
     return (tool,)
+
+
+def opencode_input(tool: str, given: Mapping) -> Mapping:
+    """An OpenCode call's input as guards read it: an `edit`'s and a `write`'s path, which
+    OpenCode 2 names `path`, under OpenCode 1's `filePath` too."""
+    if tool in ("edit", "write") and "filePath" not in given \
+            and isinstance(given.get("path"), str):
+        return {**given, "filePath": given["path"]}
+    return given
 
 
 # -- the files a call touches ------------------------------------------------------------
@@ -1070,11 +1080,12 @@ NO_NESTED_AGENTS_DENY = (
 #: loop). On OpenCode a subagent runs in a child session, whose id is the call's agent id.
 #: OpenCode 1 names the shell call `bash` and a spawn `task`, OpenCode 2 `shell` and
 #: `subagent`; each guard names both, though one name would cover the other
-#: (`TOOL_NAMES`). Pi's shell tools are `bash` and `powershell`, the extension's own `SHELL_TOOLS`; Pi has no subagent and no
-#: question tool, so no-nested-agents and question mode name nothing there. Muse runs a
-#: command by `bash` or `powershell` and `monitor`, and types into a live shell by
-#: `bash_input` or `powershell_input`, whose text its profile gives as `command`. Muse
-#: starts subagents by `workflow`. Copilot's hooks give Claude Code's tool names.
+#: (`TOOL_NAMES`). Pi's shell tools are `bash` and `powershell`, the extension's own
+#: `SHELL_TOOLS`; Pi has no subagent and no question tool, so no-nested-agents and
+#: question mode name nothing there. Muse runs a command by `bash` or `powershell` and
+#: `monitor`, and types into a live shell by `bash_input` or `powershell_input`, whose text
+#: its profile gives as `command`. Muse starts subagents by `workflow`. Copilot's hooks give
+#: Claude Code's tool names.
 GUARDS = (
     Guard(name="removal",
           calls={"claude": ("Bash",), "codex": ("Bash",), "copilot": ("Bash",),
@@ -1136,8 +1147,8 @@ LISTENERS = (
 
 __all__ = ["GROUP", "ON_KEY", "MAX_WAIT_KEY", "HARNESSES", "WHO", "WANTS", "ON_ERROR",
            "MATCH_FLAGS", "DEADLINE_MS", "MAX_WAIT_MS", "CODEX_ALIASES",
-           "CODEX_ALIASES_VERSION", "TOOL_NAMES", "tool_names", "FILE_SUFFIXES", "SOURCES",
-           "Prompt", "ToolCall",
+           "CODEX_ALIASES_VERSION", "TOOL_NAMES", "tool_names", "opencode_input",
+           "FILE_SUFFIXES", "SOURCES", "Prompt", "ToolCall",
            "Allow", "Deny", "Guard", "Found", "On", "Problem", "Loaded", "SwitchReader",
            "SessionsReader", "regex_problem", "compile_match", "is_file_entry", "load",
            "read_switch", "read_sessions", "TOUCH_KINDS", "TouchedFile", "touched_files",

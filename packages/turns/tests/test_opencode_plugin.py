@@ -629,6 +629,28 @@ def test_a_guard_on_one_name_of_a_tool_stops_its_calls_under_either_name(
 
 
 @needs_node
+def test_a_guard_reads_opencode_2s_patch_and_its_edits_path(turns_env, tmp_path):
+    guard = tmp_path / "files.toml"
+    guard.write_text(
+        '[[guard]]\nname = "no-patch"\ncalls = { opencode = ["apply_patch"] }\n'
+        'match = { patchText = "\\\\.env" }\ndeny = "no patch"\n'
+        '[[guard]]\nname = "no-env"\ncalls = { opencode = ["edit", "write"] }\n'
+        'match = { filePath = "\\\\.env$" }\ndeny = "no env"\n')
+    write_config(turns_env, f'[guards]\nrun = [{json.dumps(str(guard))}]\n')
+
+    def call(tool, **args):
+        return {**SHELL2_LS, "tool": tool, "args": args}
+
+    patch = "*** Begin Patch\n*** Add File: {}\n+hi\n*** End Patch"
+    out = run_plugin(tmp_path, [
+        call("patch", patchText=patch.format(".env")),
+        call("patch", patchText=patch.format("a.txt")),
+        call("write", path=".env", content="x"), call("write", path="a.txt", content="x"),
+        call("edit", path=".env", oldString="x", newString="y")], ping=REAL_PING, shape="2")
+    assert out["answers"] == ["no patch", None, "no env", None, "no env"]
+
+
+@needs_node
 def test_the_first_answer_line_counts_though_the_ping_runs_on_past_the_wall(
         turns_env, tmp_path):
     # It answers at once, then runs on past the 10 s wall, as a ping writing its record on

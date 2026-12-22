@@ -724,7 +724,9 @@ class AcpHost(Harness):
     def _confirm_plugin(self) -> bool:
         """Read and remove the per-launch mark turns' OpenCode plugin wrote at load. True
         when it isn't there yet and the profile lets it come after `initialize`
-        (`Profile.plugin_mark_late`), so the start goes on looking (`_await_plugin`)."""
+        (`Profile.plugin_mark_late`), so the start goes on looking (`_await_plugin`). There
+        a file that is empty or holds only the value's beginning isn't there yet: the plugin
+        is still writing it."""
         contact = self.process_config.plugin_contact
         if contact is None:
             return False
@@ -735,6 +737,8 @@ class AcpHost(Harness):
             if self.profile.plugin_mark_late:
                 return True
             got = None
+        if self.profile.plugin_mark_late and got != wanted and wanted.startswith(got):
+            return True
         with contextlib.suppress(OSError):
             path.unlink()
         if got != wanted:
@@ -748,6 +752,8 @@ class AcpHost(Harness):
         ends = time.monotonic() + self._start_left_s()
         while self._confirm_plugin():
             if time.monotonic() >= ends:
+                with contextlib.suppress(OSError):
+                    self.process_config.plugin_contact[0].unlink()
                 raise ValueError(self.process_config.plugin_failure
                                  or "turns' OpenCode plugin did not load")
             time.sleep(PLUGIN_MARK_POLL_S)

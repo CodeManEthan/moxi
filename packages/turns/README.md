@@ -315,19 +315,25 @@ when no guard refuses. You are asked nothing new, and your own asks and denies s
 set them: where any agent a session can run (its mode `primary` or `all`) already asks for
 that permission, Moxi sets it for no agent and never answers it. It reads OpenCode's
 resolved rules before the session starts, which adds `opencode --version` and two short
-`opencode agent list` runs,
-and leaves a tool as it is where an ask would change more than that. A refusal at that ask
-ends OpenCode's turn.
+runs of `opencode agent list` (on 2.x, `opencode --standalone debug agents`), and leaves a
+tool as it is where an ask would change more than that. A refusal at that ask ends
+OpenCode's turn. After you pick "always" at an ask, OpenCode asks no more for that command
+(on 2.4.5 in the folder's later sessions too), and turns' plugin still judges it.
 
 A guard can read these fields of such a request; one that matches another field doesn't
 cover the call there:
 
-| call | fields |
-|---|---|
-| `bash` | `command` |
-| `webfetch` | `url` |
-| `edit`, `apply_patch` | `filePath` (also `filepath`), `diff`, and the added lines as `newString` |
-| `write` | `filePath` (also `filepath`), `diff`, and the added lines as `content` |
+| call | fields on 1.x | fields on 2.x |
+|---|---|---|
+| `bash` (2.x `shell`) | `command` | `command`, `cwd`, and `description` where the model gave one |
+| `webfetch` | `url` | `url`, `format` |
+| `edit` | `filePath` (also `filepath`), `diff`, and the added lines as `newString` | `path` (also `filePath`), `oldString`, `newString` |
+| `write` | `filePath` (also `filepath`), `diff`, and the added lines as `content` | `path` (also `filePath`), `content` |
+| `apply_patch` (2.x `patch`) | as `edit` | `patchText` |
+
+On 2.x turns gives an edit's and a write's path as `filePath` too, in the plugin as well, so
+a guard that reads `filePath` works on both. No 2.x call has a `diff`: a guard that matches
+one covers nothing there, and the launch and `moxi doctor turns` say so.
 
 **`read`, `glob`, `grep` and MCP tools aren't judged by a permission request**, because
 theirs carries no usable input or can't be told from one about a folder outside the project.
@@ -386,8 +392,8 @@ version, one that can't be read included, works as 1.19.5 does. A 1.x begins wor
 only with `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true` in its environment, and the host
 opens no turn for it.
 
-OpenCode names its shell tool `bash` on 1.x and `shell` on 2.x, and its tool that starts a
-subagent `task` and `subagent`. A guard that names either name covers the tool under both,
+OpenCode names its shell tool `bash` on 1.x and `shell` on 2.x, its tool that starts a
+subagent `task` and `subagent`, and its patch tool `apply_patch` and `patch`. A guard that names either name covers the tool under both,
 on every version: at the forced ask, in the plugin, in the check before a launch and in the
 doctor. So a guard on `shell` alone needs turns' plugin on 1.x too, and a launch without it
 is refused. The call keeps the name OpenCode gave it. A guard naming a tool that is neither
@@ -398,11 +404,15 @@ config, and sets a forced ask under the permission that version asks by (`shell`
 a launch whose `initialize` then reports another major version is refused. A 2.x may load
 its plugins after it has answered `initialize`: the host then opens the session and looks
 for the plugin's mark until the start's deadline, and no prompt goes and the session isn't
-announced before it is there; a mark that never comes refuses the launch. On 2.x a
+announced before it is there; a mark that never comes, or stays half written, refuses the
+launch. On 2.x a
 subagent's request reaches the host, and an agent that may run as a subagent is forced as
 a primary one is. The host answers such a request "allow once" only where the guards pass,
-it forced the permission and every agent the session can run allows the whole permission
-(or says nothing of it); anything else, a guard that couldn't judge among it, goes to you.
+it forced the permission and every agent the session can run allows the whole permission;
+anything else, a guard that couldn't judge among it, goes to you. A call no rule matches is
+an ask on 2.x. A rule in 2.x's own `permissions` list that names a tool as 1.x did (`bash`)
+decides nothing in OpenCode, but where it asks, the host forces no ask for that tool and
+answers none for you.
 **Where one agent's rules ask for or deny part of a tool, you are asked about a subagent's
 other calls of that tool too**, for as long as a guard covers it. No 2.x version is tested
 yet: the doctor warns on 2.x.

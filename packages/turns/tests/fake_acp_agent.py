@@ -113,6 +113,17 @@ for line in sys.stdin:
                     Path(mark["path"]).write_text, (mark["value"],), {"encoding": "utf-8"})
                 writer.daemon = True
                 writer.start()
+            elif how == "two-steps":
+                # The file is there with the value's beginning, and whole only later (never,
+                # with no delay given), as a reader may find one that is being written.
+                first = os.environ.get("FAKE_ACP_PLUGIN_CONTACT_FIRST", "")
+                Path(mark["path"]).write_text(first, encoding="utf-8")
+                if delay := os.environ.get("FAKE_ACP_PLUGIN_CONTACT_DELAY"):
+                    writer = threading.Timer(
+                        float(delay), Path(mark["path"]).write_text, (mark["value"],),
+                        {"encoding": "utf-8"})
+                    writer.daemon = True
+                    writer.start()
             elif how != "missing":
                 Path(mark["path"]).write_text(
                     mark["value"] if how == "right" else "wrong", encoding="utf-8")

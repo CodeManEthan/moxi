@@ -256,9 +256,11 @@ class Profile:
     guard_check: Callable[[ProcessLaunch], str | None] | None = None
     #: The line naming the guards whose tools turns doesn't know on the harness, or None.
     guard_unknown: Callable[[ProcessLaunch], str | None] | None = None
-    #: The covered tools no permission request can be judged for, with why, and whether
-    #: turns' plugin judges them in such a launch.
-    guard_gaps: Callable[[ProcessLaunch], tuple[Mapping[str, str], bool]] | None = None
+    #: The covered tools no permission request can be judged for by the harness's version
+    #: given (None where it couldn't be read), with why, and whether turns' plugin judges
+    #: them in such a launch.
+    guard_gaps: Callable[[ProcessLaunch, str | None],
+                         tuple[Mapping[str, str], bool]] | None = None
     #: What the guards cannot judge under the person's environment, or None.
     guard_gap: Callable[[Mapping[str, str], tuple[str, ...]], str | None] | None = None
     #: The tool name a question is judged as at the ask step.
@@ -342,7 +344,7 @@ class Profile:
     children_told_in_prompt: bool = False
     #: Whether the agent's plugin may write its mark after `initialize` has answered: the
     #: host then opens the session and looks for the mark until the start's deadline, and
-    #: sends no prompt and announces no session before it is there.
+    #: sends no prompt and announces no session before it is there, whole.
     plugin_mark_late: bool = False
     #: Whether a tool call starts a subagent that may outlive it.
     starts_background: Callable[[Mapping[str, object]], bool] | None = None

@@ -552,6 +552,7 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             last_mcp[harness] = (order, record.get("mcp"))
     values = {} if settings is None else settings
     installed = []
+    versions: dict[str, str | None] = {}
     for name in profiles.names():
         profile = profiles.get(name)
         try:
@@ -606,6 +607,7 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
         version = _first_version(output)
         if version is None and isinstance(agent_version, str):
             version = agent_version
+        versions[name] = version
         state = "ok" if done.returncode == 0 and version == profile.tested else "warn"
         if done.returncode != 0:
             version_text = f"version command exited {done.returncode}"
@@ -627,7 +629,8 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             yield _acp_hook_guard_row(profile, settings)
         elif profile.guard_note is not None:
             yield _acp_guard_row(profile, unguarded.get(name, {}),
-                                 plugin_judged.get(name, {}), settings)
+                                 plugin_judged.get(name, {}), settings,
+                                 version=versions.get(name))
         if profile.doctor_rows is not None:
             for title, state, detail in profile.doctor_rows(os.environ):
                 # A harness that isn't installed here has nothing to warn about.
@@ -699,11 +702,12 @@ def _stem(word: str) -> str:
 
 def _acp_guard_row(profile, unguarded: dict[str, str],
                    plugin_judged: dict[str, str] | None = None,
-                   settings=None) -> moxi_doctor.Row:
+                   settings=None, *, version: str | None = None) -> moxi_doctor.Row:
     """What the guards don't see on `profile`: the refusal its next launch here would get,
     in that launch's own words; else each tool a guard covers that runs unguarded, or that
-    turns' plugin alone judges, here or in a session now live; the profile's note; and the
-    guards whose tools turns doesn't know on that harness (`Profile.guard_unknown`)."""
+    turns' plugin alone judges, here (by the harness's `version`) or in a session now live;
+    the profile's note; and the guards whose tools turns doesn't know on that harness
+    (`Profile.guard_unknown`)."""
     unguarded, plugin_judged = dict(unguarded), dict(plugin_judged or {})
     problem = unknown = None
     try:
@@ -714,7 +718,7 @@ def _acp_guard_row(profile, unguarded: dict[str, str],
         if profile.guard_check is not None:
             problem = profile.guard_check(launch)
         if problem is None and profile.guard_gaps is not None:
-            gaps, judged = profile.guard_gaps(launch)
+            gaps, judged = profile.guard_gaps(launch, version)
             for tool, why in gaps.items():
                 (plugin_judged if judged else unguarded).setdefault(tool, why)
         if profile.guard_unknown is not None:
