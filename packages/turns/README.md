@@ -307,6 +307,23 @@ patterns) judges a call only when Muse asks about it, because Muse's hook gives 
 launch names each such guard that is on. Muse doesn't report its background
 shells and subagents, so a session reads idle once its turn ends.
 
+No ACP harness runs with its permission prompts off by Moxi's word alone yet. A profile's
+`prompts_off_proved` says tests showed, on its pinned version, that the guards see every
+call even where nobody is asked: text sent as from the Sessions page can't drop or bypass
+the guard hook, a call left over from before a clear is judged, a hook or ping program lost
+between turns stops the next prompt, and no covered call runs unjudged when the hook is
+lost in the middle of a turn. With it and `pre_tool_complete`, the launcher lets an
+unattended launch run in one of the profile's `no_ask_modes` without `--off-posture`
+(`acp_call_guards` names the call-step guards it needs), and passes the host
+`--needs-guards`. It is false on every profile turns ships. Muse and Copilot keep their
+prompts because a covered call can still run unjudged when the hook is lost mid-turn: on
+Muse a ping program gone, failing or out of time lets it through, and a ping replaced by a
+broken file that is still there passes the check before a prompt; on Copilot a ping that
+prints nothing before Copilot's own time limit lets it run. Codex keeps its prompts for the
+same reason: a ping lost after the check before a prompt lets a covered call run. Grok's
+mode where nothing asks has no launcher row, and OpenCode has no pre-tool point.
+`moxi doctor turns` says, in its guard coverage row, which harnesses keep their prompts.
+
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
 call that carries `mcpServers`: the new session, a load or resume, and the new session a
 clear opens. ACP takes a server's headers and environment only as literal values, so a

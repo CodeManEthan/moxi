@@ -1659,8 +1659,8 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
     """The `api.LaunchRequest` a request file holds: its preset, the values the page set,
     typed as `catalog.parse` gives them, the flags passed on, the rows left out and the
     rows filled in from an earlier launch (none when the file names none) and
-    `off_posture`, under `request_id`. It names no caller's directory: a page launch
-    names its own place."""
+    `off_posture`, under `request_id`, marked `from_page`. It names no caller's
+    directory: a page launch names its own place."""
     from . import api
 
     def text(key: str) -> str | None:
@@ -1679,6 +1679,7 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
                              typed=typed, extra=tuple(str(word) for word in extra),
                              extra_source="the page",
                              off_posture=bool(data.get("off_posture")),
+                             from_page=True,
                              left_out=tuple(str(name) for name in left_out),
                              filled=tuple(str(name) for name in filled),
                              request_id=request_id)
