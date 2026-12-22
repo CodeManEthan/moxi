@@ -398,6 +398,11 @@ def test_a_codex_guard_registers_pre_tool_use_with_its_matcher(turns_env):
         end_endpoint(endpoint)
 
 
+def _words(command: str) -> list[str]:
+    """A hook command's words without their quotes, which on Windows each word has."""
+    return [word.strip("'\"") for word in command.split()]
+
+
 def test_an_after_tool_row_registers_post_tool_use_for_every_tool(turns_env):
     endpoint, harness, _ = host(turns_env, registry=after_registry())
     try:
@@ -405,8 +410,8 @@ def test_an_after_tool_row_registers_post_tool_use_for_every_tool(turns_env):
         [group] = parsed["groups"]["PostToolUse"]
         assert group["matcher"] == "*"
         assert "PreToolUse" not in parsed["groups"]
-        wait = f"--wait-s {endpoint.after_tool_wait_s + 1:g} PostToolUse"
-        assert group["hooks"][0]["command"].endswith(wait)
+        wait = f"{endpoint.after_tool_wait_s + 1:g}"
+        assert _words(group["hooks"][0]["command"])[-3:] == ["--wait-s", wait, "PostToolUse"]
     finally:
         end_endpoint(endpoint)
 
@@ -419,7 +424,7 @@ def test_the_guard_list_in_turns_config_sets_the_matcher_and_the_pings_wait(turn
         assert group["matcher"] == "spawn_agent|collaborationspawn_agent"
         assert codex_selects(group["matcher"], "collaborationspawn_agent")
         assert codex_selects(group["matcher"], "spawn_agent")
-        assert group["hooks"][0]["command"].endswith("--wait-s 2.2 PreToolUse")
+        assert _words(group["hooks"][0]["command"])[-3:] == ["--wait-s", "2.2", "PreToolUse"]
         # A later ready reads a larger wait, but no guard's bound passes the ping's.
         write_config(turns_env, '[guards]\nrun = ["turns.no-nested-agents"]\n'
                                 'max_wait_ms = 9000\n')
