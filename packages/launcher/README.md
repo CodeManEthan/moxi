@@ -1674,8 +1674,14 @@ Interface 7 gives another module the queue jobs that may still hold work.
 ISO 8601 time, in added order. `ended_since` takes either `Z` or a numeric UTC offset,
 and fractional seconds are optional. A time without an offset is refused. Every item is
 an ordinary dictionary with `job_id`,
-`state`, `work_dir`, `round`, `stage`, `step` and `ended_at`. `round`, `stage` and `step`
-are None when the job records no round step. `ended_at` is None for an open job. Open
+`state`, `work_dir`, `round`, `stage`, `step`, `ended_at` and `level`. `round`, `stage` and `step`
+are None when the job records no round step. `ended_at` is None for an open job. `level`
+is the name of the urgency level the queue's walk takes the job at (see "Urgency
+levels"): its build's, the plain level's for a build with none, or a job's own
+`--level`; None for an ended job, a job with no build and no level of its own, and where
+the levels can't be read or rounds offers none. The levels are read once the launch log
+is closed, one call per round, and a failure to read them fails nothing; a reader
+checks whether the key is there. Open
 means every state other than `done`, `failed` and `removed`, including `waiting`, `held`,
 `launching`, `running` and `continuing`.
 
@@ -2693,7 +2699,9 @@ The settings, each a flag of `queue add`:
 | `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list. A base job's copy is an ordinary job: its fork-base build is not copied |
 | `--handoff-of JOB` | none | replace an unended fix job of the same round and stage from its newest `state: left` hand-off; the old job must be continuing or held after a run. The new job needs its own id and takes the old job's chain and waiters. `--again` does not copy this mark; a command job takes none |
 | `--declaration ID` | none | accepted for older callers with a warning, but not checked or kept; it stays unused, and the queue declares each run for the entry that takes it |
-| `--urgent` | off | mark the job urgent: the pick takes it ahead of every job in its group that is not urgent; an `--again` copy keeps the mark |
+| `--urgent` | off | mark the job urgent: the pick takes it ahead of every job of its level, rank and group that is not urgent, a job of a build too; it orders the job only within its level and rank. An `--again` copy keeps the mark |
+| `--level LEVEL` | the plain level | the urgency level of a job with no build: one of rounds' `[levels]` that runs and doesn't ask the operator (see "Urgency levels"). Needs rounds with its levels (`level-needs-rounds`); refused for a name rounds doesn't configure (`no-such-level`, the line listing each level and its doc), a level that runs `never` (`level-never`), one that asks (`level-asks`), and a job tied to a build, which takes its build's level (`level-of-build`). An `--again` copy keeps it, unless it is given a build of its own |
+| `--rank N` | 0 | the job's rank within its level, -99 to 99 (`bad-rank`), higher first; only with a level, given or copied (`rank-without-level`) |
 | `--no-reuse` | off | launch every run fresh: the job never forks a fork base or asks for one, and is never made to wait or end for one (below). It is a queue setting, not a launch row, so the job's rows are the same as without it; `queue show` names it. A command job takes none (`command-takes-no-reuse`) |
 | `--base FILE` | none | fork the base built from this base brief, shared with every job of its work and model naming the same file (see "A base a job names"). A queue setting too, shown by `queue show`. Refused: a file that is missing, empty, not UTF-8 or too big for a brief (`no-base-brief`), beside `--no-reuse` (`base-without-reuse`), and on a command job (`command-takes-no-base-brief`). An `--again` copy keeps it; `--no-reuse` over the copy drops it |
 
@@ -2870,8 +2878,9 @@ them (with `--json`, the `warnings` list), and it waits until one is back in rot
     moxi launcher queue: no entry takes work merge on harness codex; it is taken by c1 (claude) [no-entry-accepts]
 
 **Moving jobs to the front.** `queue first` puts the named waiting, held or continuing
-jobs ahead of the others in their group, in the order named. A continuation still comes
-before every waiting job. In this example `cont-1` is continuing, `a`, `fix-typo-1`, `b`
+jobs ahead of the others of their level, rank and group, in the order named: it orders
+jobs within one level and rank, and moves none past another level. A continuation still
+comes before every waiting job of its level and rank. In this example `cont-1` is continuing, `a`, `fix-typo-1`, `b`
 and `flake-hunt-1` are waiting in added order, and `docs-pass-1` is held:
 
 ```console
@@ -2881,29 +2890,90 @@ $ moxi launcher queue first --clear fix-typo-1
 fix-typo-1 back in added order (position 4 of 5)
 ```
 
-The move writes an integer rank in the job's `first_rank` setting. A lower rank comes
-first, and each later move gets ranks below the ones already stored. The move changes no
-other setting and reserves no entry or folder. A reason can still hold a moved job while
-the pick walks on to the jobs behind it. A held job keeps its rank but has no position;
-after release, it returns where its rank puts it. `--clear` removes a job's rank and puts
-it back in added order. `--again` copies no rank.
+The move writes an integer in the job's `first_rank` setting. A lower one comes first,
+and each later move gets numbers below the ones already stored; `queue show` says where
+the job stands among the jobs moved first that have not started (`moved first (2nd)`).
+The move changes no other setting and reserves no entry or folder. A reason can still
+hold a moved job while the pick walks on to the jobs behind it. A held job keeps its
+place but has no position; after release, it returns where its place puts it. `--clear`
+puts a job back in added order (`b was not moved first: left in added order` for one
+that was not moved). `--again` copies no place.
 
 **Urgent jobs.** `queue add --urgent` marks a job urgent, for a fix that must not wait
 behind the rest (a build marked urgent in moxi rounds asks for its fix job this way).
-Within its group, continuing or waiting, the pick takes every urgent job before any job
-that is not, and `queue first` ranks still order the urgent jobs among themselves and
-the rest among themselves: a job moved first that is not urgent comes after every urgent
-one. A continuation still comes before every waiting job. The mark is the `urgent`
-setting, written at add and copied by `--again`; nothing else sets or clears it, and the
-launcher reads no other module's state for it. `queue list` and `queue show` say
-`urgent` for such a job.
+Within its level, rank and group, continuing or waiting, the pick takes every urgent job
+before any job that is not, and `queue first` still orders the urgent jobs among
+themselves and the rest among themselves: a job moved first that is not urgent comes
+after every urgent one. A continuation still comes before every waiting job of its level
+and rank. The mark is the `urgent` setting, written at add and copied by `--again`;
+nothing else sets or clears it, and it is the job's own: a job of a build takes it too,
+and it moves the job past no job of a higher level or rank. A build marked urgent in
+rounds before levels gives its jobs nothing: they walk at the plain level. `queue list`
+and `queue show` say `urgent` for such a job.
 
 The command refuses an unknown id (`no-job`), an id named twice (`named-twice`), a
 launching or running job on a move (`not-waiting`), and an ended job (`ended`). A refusal
 writes nothing for any job named. The rank needs no schema change. During an upgrade,
-old and new launcher code can run side by side and lose, ignore or copy a rank, but it
-cannot lose or duplicate a run. Running `queue first` or `--clear` writes the intended
-order again.
+old and new launcher code can run side by side and lose, ignore or copy a job's place,
+but it cannot lose or duplicate a run. Running `queue first` or `--clear` writes the
+intended order again.
+
+### Urgency levels
+
+With rounds installed and offering its levels (its read API interface 11), the queue
+walks its jobs by urgency level. The levels are rounds' configuration, `[levels]`: each
+declares its order, whether it runs, which one is plain and whether it asks the operator;
+the launcher reads no level's name to decide anything. A job is tied to a build by the
+round and stage of the round step its settings hold, whatever added it (`queue add
+--round R --stage B<n> --step S`, the tick's pull, or the check the tick queues after a
+build); a round's own step, with no stage, ties to nothing. A tied job not yet started
+stands at its build's level and rank, as rounds reads them now: the plain level at rank
+0 for a build with none, or one marked urgent before levels. A job with no build stands
+at its `--level` (rank `--rank`), else at the plain level; a stored `--level` that rounds
+no longer configures, or that now runs `never`, walks at the plain level with rank 0, and
+`queue show` says so.
+
+The pick walks the continuing and waiting jobs together: by the level's order, then the
+rank, higher first, then continuations before waiting jobs, then the job's own urgent
+mark, then `queue first`, then added order. So a waiting job of a critical build is taken
+before a continuing job of a normal one, and a job of a low build after every normal job,
+also one added later. With no level on any build and none on any job, the walk is the
+one before levels. `queue list`, `queue show`, `queue first` and `queue add`'s count of
+the jobs ahead read the same levels as the pick:
+
+    moxi launcher queue list
+    ...
+    waiting:
+      fix-b2  waiting, critical, position 1 of 3, work fix, harness claude
+      docs-pass-1  continuing, position 2 of 3, work build, harness claude
+      tidy  waiting, low/2, position 3 of 3, work build, harness claude
+      b4-build  waiting, no position, work build, harness claude: moxi/x B4 is at level parked
+
+A row names its level after the state where there is something to say: the name, and
+`/N` for a rank that isn't 0; nothing for the plain level at rank 0. `--json` adds
+`level`, `rank` and `level_read` to each waiting row; `queue show` adds a `level:` line
+(`level: critical, rank 2 (build moxi/x B2)`, or `(from the add; not tied to a build)`)
+and the same keys.
+
+A job of a build whose level runs `never` (as the level declared when it was given to
+the build, whatever the config says now) is not picked: it keeps its state, `waiting` or
+`continuing`, and its folder, has no position, is told no stall, and ends no fork base.
+The tick drops its stored wait reason and wait clocks, so nothing stale shows and its
+stall clock starts anew. A job held by hand stays held at any level. The pull is not
+moved by a level: the build's queued step stays listed, so its job is neither removed nor
+added again. The first tick after the build has another level walks the job at its new
+place; `queue add` says when the build of a job it adds is parked.
+
+Each tick reads the levels once, after the pull and the checks have added their jobs,
+and asks each round once, for every stage its open jobs are tied to. When a round can't
+be read (whatever rounds raises: a round it doesn't know, a folder that is away, a log it
+can't read), the tick picks none of that round's jobs, starts nothing that could be
+parked, and goes on with the rest; the jobs keep their places, and `queue list` shows
+`level unread`. When rounds' levels themselves can't be read, every job tied to a build
+waits so, and the jobs with no build walk as without rounds. Each cause, the round (or
+the levels) and the error's kind, is written once as a `levels-unread` event and told
+once to the queue owner, until the sweep takes the event; the first tick that can read
+the levels walks the jobs again.
 
 A run's wall-clock bound is always above its run limit, so turns refuses a turn's tool
 calls before the waiter ends the run. Each side is the job's own where it sets it
@@ -4127,9 +4197,9 @@ and the `launcher section` row says so.
 | `moxi launcher show [SESSION_ID\|REQUEST_ID] [--json]` | a launched session's state, and whether it needs a look |
 | `moxi launcher queue add --brief-file FILE [settings] [--json]` | queue a launch: the brief copied in, its settings checked and kept beside it (see "The run queue") |
 | `moxi launcher queue tick [--json]` | one tick now: settle ended runs, tell what they owe, and with the switch on launch what has room |
-| `moxi launcher queue list [--json]` | the rotation entries, then the jobs running, waiting in walk order with positions, and last ended |
-| `moxi launcher queue first JOB [JOB...] [--clear] [--json]` | put waiting jobs ahead of the rest in the order given; `--clear` puts them back in added order |
-| `moxi launcher queue show JOB [--json]` | one queued job: settings, state, walk position, runs and events |
+| `moxi launcher queue list [--json]` | the rotation entries, then the jobs running, waiting in walk order (by urgency level, see "Urgency levels") with positions, and last ended |
+| `moxi launcher queue first JOB [JOB...] [--clear] [--json]` | put waiting jobs ahead of the rest of their level and rank in the order given; `--clear` puts them back in added order |
+| `moxi launcher queue show JOB [--json]` | one queued job: settings, state, walk position, level, runs and events |
 | `moxi launcher queue hold JOB [--reason TEXT]`, `release JOB` | hold a waiting job by hand, and let it go |
 | `moxi launcher queue remove JOB [--end]` | take a job out; `--end` ends a running job's run first |
 

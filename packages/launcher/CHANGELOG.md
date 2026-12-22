@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The run queue walks its jobs by urgency level, read from rounds' levels (interface 11)
+  once per round each tick: a job tied to a build by its round step's round and stage
+  stands at the build's level and rank, then continuations before waiting jobs, the
+  job's own `--urgent` mark, `queue first` and added order. A job of a build whose level
+  runs `never` is not picked and keeps its place; one whose level can't be read waits,
+  told once per cause as a `levels-unread` event. `queue add --level LEVEL [--rank N]`
+  gives a job with no build a level. `queue list`, `show`, `first` and `add` count by the
+  same order and name a job's level; `stage_jobs` rows carry `level`; `queue show` says
+  `moved first (2nd)` where it said `moved first (rank -3)`. With no level anywhere the
+  walk is unchanged.
 - The launcher now sweeps owned scratch folders under `<launcher cache dir>/scratch` via
   `moxi.owned`: marker validation, read-only store and owner-end checks, keep and quiet
   windows, process-use checks, a trash log with retry (`scratch-sweep.jsonl`), an

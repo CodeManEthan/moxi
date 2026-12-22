@@ -113,7 +113,7 @@ def test_queue_first_prints_each_jobs_position_and_clear_puts_one_back(
     finally:
         conn.close()
     assert run("first", "--clear", "b") == codes.OK
-    assert capsys.readouterr().out == "b has no rank: left in added order\n"
+    assert capsys.readouterr().out == "b was not moved first: left in added order\n"
     conn = store.connect()
     try:
         b = queue_store.find(conn, "b")
@@ -166,9 +166,9 @@ def test_queue_show_prints_a_jobs_position_and_whether_it_was_moved(brief, capsy
     added(capsys, "--brief-file", str(brief), "--id", "r")
     set_state("r", "running")
     for job_id, words in (
-        ("flake-hunt-1", "  order: position 2 of 5, moved first (rank "),
+        ("flake-hunt-1", "  order: position 2 of 5, moved first (1st)"),
         ("a", "  order: position 4 of 5, added order"),
-        ("docs-pass-1", "  order: held, no position, moved first (rank "),
+        ("docs-pass-1", "  order: held, no position, moved first (3rd)"),
     ):
         assert run("show", job_id) == codes.OK
         out = capsys.readouterr().out

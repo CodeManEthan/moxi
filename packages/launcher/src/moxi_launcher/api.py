@@ -23,7 +23,8 @@
     alive(session_id) -> bool | None        # interface 5: whether a session still runs
     usage_state_home() -> str | None        # interface 5: queue-observed usage store
     fork_points(session_ids) -> dict        # interface 6: each fork's parent and start
-    stage_jobs(ended_since) -> tuple[dict, ...]  # interface 7: open and recent queue jobs
+    stage_jobs(ended_since) -> tuple[dict, ...]  # interface 7: open and recent queue jobs,
+                                            # each with the level the walk uses
     leave_count(request_id, ...) -> CountAnswer  # interface 8: a queued run waits
     rejoin_count(request_id, ...) -> CountAnswer  # interface 8: it can start its work
     end_count_wait(request_id, ...) -> CountAnswer  # interface 8: its wait ended
@@ -2210,10 +2211,15 @@ def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
     `ended_since` is ISO 8601 text with `Z` or a numeric UTC offset; fractional seconds
     are optional. A time without an offset is refused.
 
-    Each dictionary holds `job_id`, `state`, `work_dir`, `round`, `stage`, `step` and
-    `ended_at`. The last four are None where the job records no round step or has not
-    ended. Times are UTC ISO 8601 text as the queue stores them. Jobs stay in added
-    order.
+    Each dictionary holds `job_id`, `state`, `work_dir`, `round`, `stage`, `step`,
+    `ended_at` and `level`. `round`, `stage`, `step` and `ended_at` are None where the job
+    records no round step or has not ended. `level` is the name of the urgency level the
+    queue's walk takes the job at: its build's, the plain level's for a build with none,
+    or for a job with no build the level `queue add --level` gave it; None for an ended
+    job, a job with no build and no level of its own, and where the levels can't be read
+    or rounds offers none. The levels are read from rounds once the launch log is closed,
+    one call per round; a failure to read them fails nothing. Times are UTC ISO 8601
+    text as the queue stores them. Jobs stay in added order.
 
     This opens an existing launch log read-only, without migrating it or taking a lock
     a queue writer waits for. It returns an empty tuple when there is no launch log or
@@ -2248,13 +2254,36 @@ def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
         ).fetchone()
         if has_queue is None:
             return ()
-        return tuple(queue_store.stage_jobs(conn, ended_since))
+        found = tuple(queue_store.stage_jobs(conn, ended_since))
+        open_jobs = queue_store.jobs(conn, ("waiting", "held", "launching", "running",
+                                            "continuing"))
     except sqlite3.OperationalError as exc:
         if store._busy(exc):
             raise Busy(f"the launch log is busy: {exc}") from exc
         raise
     finally:
         conn.close()
+    return _with_levels(found, open_jobs)
+
+
+def _with_levels(rows: tuple[dict[str, Any], ...],
+                 open_jobs: Sequence[queue_store.Job]) -> tuple[dict[str, Any], ...]:
+    """`rows` with each one's `level` (`stage_jobs`), read from the installed rounds;
+    None for every row where that read fails."""
+    from moxi.paths import UnfencedTest
+
+    from . import levels_read
+
+    try:
+        placed = levels_read.Reader().place(open_jobs)
+        by_id = {job.job_id: placed[job.seq].level for job in open_jobs}
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- a level unread fails nothing
+        by_id = {}
+    return tuple({**row, "level": None if row["ended_at"] is not None
+                  or row["state"] in queue_store.ENDED else by_id.get(row["job_id"])}
+                 for row in rows)
 
 
 def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = None,
