@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The contract check counts `mentions` among the core modules another module may import.
 - `moxi_dev.keep_sorted.check` skips the test that calls it, by raising
   `unittest.SkipTest`, where the package is in no git repository: neither its directory
   nor any above it holds a `.git`. It used to fail there with git's exit 128. Where there

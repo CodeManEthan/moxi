@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The first-turn preparation (`brief_text.prepare`) now finds and rewrites `@` names
+  through the core's `moxi.mentions`; `brief_text` keeps the commit tree a new worktree
+  starts from. What a launch sends is unchanged.
 - The launcher now sweeps owned scratch folders under `<launcher cache dir>/scratch` via
   `moxi.owned`: marker validation, read-only store and owner-end checks, keep and quiet
   windows, process-use checks, a trash log with retry (`scratch-sweep.jsonl`), an
