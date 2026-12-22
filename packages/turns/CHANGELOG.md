@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- A Grok Build session names itself `moxi` to Grok, so an "always allow" given in Moxi is
+  saved apart from Grok's own terminal (those saved before still apply); takes the start
+  context and the instructions as its rules on a new session and a clear; opens in the
+  launcher's `default`, `auto` or `bypassPermissions` mode; asks you an MCP server's question,
+  Grok's plan approval and whether to trust a folder whose MCP servers and hooks would run;
+  and offers `stop-shells`, which stops the old session's background tasks on a clear, and
+  refuses that clear when Grok's list of them can't be read. The
+  host refuses `--needs-guards` in Grok's `auto` and `bypassPermissions` modes.
+- `moxi-turns-terminal-host` opens Grok in your own terminal and puts another agent's
+  message into the conversation shown there by Grok's own way in, never by typing, under
+  the new capability `put-in`: `put_in` answers `taken` or `refused` with a code and a
+  reason, and `shown` says from Grok's evidence whether the text showed. turns' interface
+  12; the socket protocol stays at version 2.
 - Interface 10 adds `OLD_CODE_LINE_ENV` (`MOXI_TURNS_OLD_CODE_LINE`), a per-launch stamp
   with the line a launcher wants an old session's main agent to read. Once the process's
   held code reads old, turns gives it with the next prompt answer or main-agent tool
@@ -43,6 +56,8 @@
   released reads `unknown` and stays the subagent's for a later request that names it, and
   a question that names no call goes under the one subagent whose title starts it. Any
   other version works as before.
+- The Turns page shows a name typed with `/rename` in an idle Claude Code session within
+  about two seconds. It took up to 30, until the session's next timed read.
 - `touched_files` reads a Copilot `Write` and `Edit` from `path` and `file_text` or
   `new_str`, and a Muse `write_file` and `edit_file` from `path` and `content` or
   `replace`.
@@ -64,6 +79,12 @@
   title, its text, calls and permission requests carry its `agent_id` and stay out of the
   main agent's answer, and its requests are judged as a subagent's calls. While OpenCode
   retries a failed model request, the chat shows a `retry` line until the retry is over.
+- On Windows the Codex host's window can open on the console the host has, be ended
+  with its job, and give the console's modes back whatever ended it, a stopped host
+  included. There a host whose standard input or output is not a console refuses a
+  window, with exit 1 and the reason, before it starts anything. The Codex host itself is
+  still refused on Windows. An OpenCode window with no terminal on Windows now says so
+  instead of failing with an AttributeError.
 - On Windows the Codex host's hooks can be answered over a named pipe, by the
   `moxi.ipc` hook server the other hosts use, with the same answers, refusals and
   first-start handling as its Unix socket on Linux and macOS. The Codex host itself is

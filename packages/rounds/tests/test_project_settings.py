@@ -34,7 +34,13 @@ def test_an_empty_config_gives_a_round_the_defaults():
             for key in settings.ROUND_KEYS} == {
         "flow": "full", "dir": "rounds", "ratify": "majors", "trace": False,
         "idle_days": 14, "dormant_days": 30, "slice_minutes": 45, "sitting_at": 10,
-        "stall_notice_minutes": 60, "stage_files": 0, "stage_packages": 0,
+        "stall_notice_minutes": 60,
+        "small_fixes": "any",
+        "small_fixes_days": 7,
+        "small_fixes_files": 15,
+        "small_fixes_least": 3,
+        "small_fixes_most": 10,
+        "stage_files": 0, "stage_packages": 0,
         "start_when_ready": False}
 
 
@@ -50,6 +56,7 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
         "landed_to": [],
         "lock_ref": None, "brief": [], "director": "", "private_files": [],
         "generated_files": None, "batches_at_once": 1, "ci_server_error_minutes": 15,
+        "let_finish_minutes": 10,
         "role_brief": {"build": [], "fix": [], "merge": [], "check": []},
         "bookkeeping": None,
         "disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",
@@ -178,7 +185,9 @@ def test_the_keys_for_a_round_and_for_a_build_share_none():
     assert set(settings.ROUND_KEYS) | {
         "check_on", "disposable", "director", "brief", "batches_at_once",
         "landed_to",
-        "ci_server_error_minutes", "role_brief"} | {
+        "ci_server_error_minutes",
+        "let_finish_minutes",
+        "role_brief"} | {
         f"{settings.RENDER_KEY}.{key}" for key in settings.RENDER_KEYS} >= {
         key.name.removeprefix("defaults.") for key in settings.schema().live()
         if key.name.startswith("defaults.")}

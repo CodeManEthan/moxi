@@ -15,9 +15,10 @@ nothing reads it as done.
 **The order.** The steps a flow lists, in its order, with the ones it has without
 listing them put beside the step each comes with: the questions step after the step that
 verifies the design, `commission` before `build`, `check` after it, `render` after
-`check`, and `ratify` after `finish`. A step a flow has without listing it carries its
-default entry where it has one (`flows.entry_of`): `render`'s says who does it and at
-which tiers. A step done once for each build is given once for each stage of the plan, in
+`check`, `fix` after `verify-build`, and `ratify` after `finish`. A step a flow has
+without listing it carries its default entry where it has one (`flows.entry_of`):
+`render`'s and `fix`'s say who does it and at which tiers. A step done once for each
+build is given once for each stage of the plan, in
 the order the stages were declared; with no stage in the plan it is given once, for no
 stage.
 
@@ -87,7 +88,20 @@ other, so its row says when the stage reads as skipped.
   commit since the head it read is named by a lead's mark or brought by a merge of
   the target the drift rule accepts; and once the build is finished. Until then it
   waits for the build to have work, and `Step.owes` says why a re-check is owed, with
-  the range to read. It is read from what `Asked.seen` says of the stage's build.
+  the range to read. While a fix of its newest `fold-first` verdict is owed (the `fix`
+  step reads ready or waiting), it waits for that fix, of kind `OWES_FIX`: no re-check
+  is asked for at the tip the verdict judged. A skip of `fix` for the stage lets it
+  past. It is read from what `Asked.seen` says of the stage's build.
+
+- `fix` of a stage, in a flow that has `verify-build` and no step of the user's own of
+  that name (`fix_step`): not due until the stage has a build with a build verdict;
+  done once that verdict is `publishable`, once the tip moved past the head it read,
+  once the build is finished, and where `verify-build` is skipped for the stage. While
+  the verdict is `fold-first` at the tip it is ready when at least one of its open
+  findings goes `fix` and every one goes `fix` or `later`; else it waits on the lead,
+  in one wait: `FIX_UNSETTLED` naming each finding that goes to a design change, a
+  question or the lead, `FIX_LATER_ONLY` where all go `later`, and `FIX_NOTHING_OPEN`
+  where none is open. It is read from what `Asked.seen` says of the stage's build.
 
 - `render` of a stage: done once the build is finished, and while the owed rule
   (`render_step`) reads it not owed at the tip (`Seen.render`; a build commissioned
@@ -164,8 +178,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from . import (brake, builds, checking, decisions, done_when, findings, finish_actions,
-               finish_gates, flows, holds, needs, queue_log, questions, render_step,
-               skips, stages, tracing, versions)
+               finish_gates, fix_step, flows, holds, needs, queue_log, questions,
+               render_step, skips, stages, tracing, versions)
 from . import ci as ci_reads
 from . import settings as own
 from . import state as states
@@ -198,7 +212,7 @@ HELD = ("commission", "finish")
 _BEFORE, _AFTER = "before", "after"
 _UNLISTED = ((QUESTIONS, _AFTER, VERIFIES), ("commission", _BEFORE, "build"),
              ("check", _AFTER, "build"), ("render", _AFTER, "check"),
-             ("ratify", _AFTER, "finish"))
+             ("fix", _AFTER, "verify-build"), ("ratify", _AFTER, "finish"))
 
 
 @dataclass(frozen=True)
@@ -602,12 +616,85 @@ def _verify_build(state: states.State, about: Asked) -> Step:
                                    covered=covered)
     if why is None:
         return Step(VERIFY_BUILD, DONE, stage=stage)
+    fixing = _fix_owed(state, build, seen, about)
+    if fixing is not None:
+        return Step(VERIFY_BUILD, WAITING, stage=stage, waits=(fixing,), owes=(why,))
     waits = ()
     if seen.state not in checking.WITH_WORK:
         waits = (Unmet(f"{stage} has no work to verify: it reads {seen.state}",
                        "commit the build's work on its branch"),)
     return Step(VERIFY_BUILD, WAITING if waits else READY, stage=stage, waits=waits,
                 owes=(why,))
+
+
+FIX = fix_step.FIX
+
+#: The kind of `verify-build`'s wait while a fix is owed, and the kinds of the `fix`
+#: step's wait on the lead: findings that go to a design change, a question or the lead
+#: (`FIX_UNSETTLED`), findings that all go later (`FIX_LATER_ONLY`), and none open
+#: (`FIX_NOTHING_OPEN`).
+OWES_FIX = "fix"
+FIX_UNSETTLED = "unsettled"
+FIX_LATER_ONLY = "later-only"
+FIX_NOTHING_OPEN = "nothing-open"
+
+
+def _fix_owed(state: states.State, build, seen: Seen, about: Asked) -> Unmet | None:
+    """What `verify-build` waits for while the `fix` step of its stage reads ready or
+    waiting: a fix of the newest `fold-first` verdict at the tip it read. None where
+    the flow has no such step, it is skipped for the stage, or no fix is owed."""
+    stage = about.stage
+    if (build is None or not fix_step.in_flow(state.steps)
+            or skips.is_skipped(state, FIX, stage)):
+        return None
+    found = fix_step.read(state, build, seen.head)
+    if not found.owed:
+        return None
+    judged = str(found.verdict.head)[:7]
+    return Unmet(f"the report that read {judged} sent {stage} back, and its fix is "
+                 "owed before a re-check: no re-check is asked for at the tip it judged",
+                 f"moxi rounds next {about.name}", kind=OWES_FIX,
+                 subject=stage)
+
+
+def _fix(state: states.State, about: Asked) -> Step:
+    stage = about.stage
+    built = None if stage is None else stages.build_of(state, stage)
+    if built is None:
+        return Step(FIX, NOT_DUE, stage=stage)
+    if built == stages.FINISHED or skips.is_skipped(state, VERIFY_BUILD, stage):
+        return Step(FIX, DONE, stage=stage)
+    seen = (about.seen or {}).get(stage)
+    if seen is None:
+        return _not_read(FIX, stage, f"whether {stage} owes a fix at its tip",
+                         about.name)
+    if seen.problem is not None:
+        return Step(FIX, WAITING, stage=stage, waits=(seen.problem,))
+    build = builds.current(state, stage)
+    found = fix_step.read(state, build, seen.head)
+    if found.verdict is None:
+        return Step(FIX, NOT_DUE, stage=stage)
+    if not found.owed:
+        return Step(FIX, DONE, stage=stage)
+    judged = str(found.verdict.head)[:7]
+    lead = f"moxi rounds next {about.name}"
+    wait = None
+    if found.others:
+        wait = Unmet(f"the report that read {judged} sent {stage} back with findings the "
+                     f"lead settles before the fix: {fix_step.goes_line(found.others)}; "
+                     "the fixer's one brief waits until the whole report is settled", lead,
+                     kind=FIX_UNSETTLED, subject=stage)
+    elif not found.opened:
+        wait = Unmet(f"the report that read {judged} sent {stage} back with no open "
+                     "finding: the lead's to settle", lead, kind=FIX_NOTHING_OPEN,
+                     subject=stage)
+    elif not found.fixes:
+        wait = Unmet(f"the report that read {judged} sent {stage} back with findings "
+                     f"left for later only ({', '.join(one.id for one in found.later)}): "
+                     "the lead's to settle", lead, kind=FIX_LATER_ONLY, subject=stage)
+    if wait is not None:
+        return Step(FIX, WAITING, stage=stage, waits=(wait,))
+    return Step(FIX, READY, stage=stage)
 
 
 def _before_a_run(stage: str, seen: Seen, what: str) -> tuple[Unmet, ...]:
@@ -847,20 +934,22 @@ def command_row(step: str) -> Row:
 #: no row here: `row_of` gives it its own.
 ROWS: dict[str, Row] = {DESIGN: _design, VERIFIES: _verify_design, QUESTIONS: _docket,
                         COMMISSION: _commission, BUILD: _build, CHECK: _check,
-                        RENDER: _render, VERIFY_BUILD: _verify_build, FINISH: _finish,
-                        RATIFY: _ratify, RETRO: _retro}
+                        RENDER: _render, VERIFY_BUILD: _verify_build, FIX: _fix,
+                        FINISH: _finish, RATIFY: _ratify, RETRO: _retro}
 
 
 def row_of(step: str, entry: Mapping | None) -> Row | None:
     """The row of the step `step`, whose entry in the flow is `entry`: its row in
-    `ROWS`, the command or the report row for a step of the user's own, else None."""
-    row = ROWS.get(step)
-    if row is None and entry is not None and flows.is_user_step(entry):
+    `ROWS`, the command or the report row for a step of the user's own, else None. A
+    step of the user's own is told apart before `ROWS` is asked, as one may be called
+    `fix`."""
+    if entry is not None and flows.is_user_step(entry):
         if entry.get("does") == flows.COMMAND:
             return command_row(step)
         if entry.get("does") == flows.REPORT:
             return report_row(step)
-    return row
+        return None
+    return ROWS.get(step)
 
 
 # -- a hold on a stage -------------------------------------------------------------------
@@ -1077,6 +1166,7 @@ def said(step: Mapping | None) -> str:
 __all__ = ["NOT_DUE", "WAITING", "READY", "DONE", "SKIPPED", "STATES", "NOT_BUILT",
            "SETTLED", "HELD", "COMMISSION", "REPO", "FROZEN", "MOVED", "VERIFIED",
            "QUESTION", "AFTER", "TRACE", "WAIT_KINDS", "BUILD", "CHECK", "RENDER", "FINISH",
+           "FIX", "OWES_FIX", "FIX_UNSETTLED", "FIX_LATER_ONLY", "FIX_NOTHING_OPEN",
            "RATIFY",
            "RATIFY_OFF", "RETRO", "Seen", "Asked",
            "Step", "Row",

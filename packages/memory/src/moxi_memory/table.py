@@ -5,7 +5,8 @@ the project label, the launch kind (or none), whether that kind is settled, the 
 the newest record memory read (before any read, the time a listener first wrote the
 row), the time of the row's last write, and the session's working folder as its
 transcript gives it, with the same place in the main work tree when the folder is in a
-linked worktree (`labels.main_tree_cwd`; none until an ingest child reads it). Subagent
+linked worktree (`labels.main_tree_cwd`; none until an ingest child reads it), and whether
+the session was read from sessions' store of pulled cloud copies (`is_cloud`). Subagent
 sessions get no row.
 
 Who writes what:
@@ -16,8 +17,10 @@ Who writes what:
   writes it under stricter rules.
 - An ingest child writes each session it reads with `write_read`: the label and the
   launch kind only when the row has none, the newest record's time, whether the kind
-  is settled (once settled, it stays settled), and the working folder the transcript
-  gives with its main work tree place, which replace the stored ones.
+  is settled (once settled, it stays settled), the working folder the transcript
+  gives with its main work tree place, which replace the stored ones, and whether it
+  read the session from the cloud store, which replaces the stored one. A cloud copy
+  has no working folder, so it has no label and no folder.
 - A relabel writes a re-derived label with `relabel`, and nothing else.
 - A rebuild removes the rows of sessions it found no transcript for with `remove_unseen`,
   except a row written after the rebuild started.
@@ -66,6 +69,7 @@ class Row(NamedTuple):
     written: float
     cwd: str | None = None
     main_cwd: str | None = None
+    is_cloud: bool = False
 
 
 class Listed(NamedTuple):
@@ -79,7 +83,7 @@ class Listed(NamedTuple):
 
 
 _COLUMNS = ("harness, session_id, identity, label, kind, settled, newest, written, cwd, "
-            "main_cwd")
+            "main_cwd, is_cloud")
 
 
 def _now(now: float | None) -> float:
@@ -100,17 +104,22 @@ def row(conn: sqlite3.Connection, harness: str, session_id: str) -> Row | None:
 
 def every_row(conn: sqlite3.Connection, schema: str = "main") -> list[Row]:
     """Every row of the table in the store `schema` names (one attached to an index
-    reader, say), in no order. The store must have the working folder's columns."""
+    reader, say), in no order. The store must have the working folder's columns; one
+    from before `is_cloud` reads it as false."""
     if not schema.isidentifier():
         raise ValueError(f"{schema!r} is not a plain name")
+    columns = _COLUMNS
+    if not any(column[1] == "is_cloud" for column in
+               conn.execute(f"PRAGMA {schema}.table_info(sessions)")):
+        columns = columns.replace("is_cloud", "0")
     return [_row(values) for values in
-            conn.execute(f"SELECT {_COLUMNS} FROM {schema}.sessions")]
+            conn.execute(f"SELECT {columns} FROM {schema}.sessions")]
 
 
 def _row(values) -> Row:
-    h, s, identity, label, kind, settled, newest, written, cwd, main_cwd = values
+    h, s, identity, label, kind, settled, newest, written, cwd, main_cwd, is_cloud = values
     return Row(h, s, identity, label, kind, bool(settled), float(newest), float(written),
-               cwd, main_cwd)
+               cwd, main_cwd, bool(is_cloud))
 
 
 # -- the listener's writes ------------------------------------------------------------
@@ -172,7 +181,8 @@ def write_late_identity(conn: sqlite3.Connection, harness: str, session_id: str,
 def write_read(conn: sqlite3.Connection, harness: str, session_id: str, *,
                newest: float, label: str | None = None, kind: str | None = None,
                settled: bool = False, cwd: str | None = None,
-               main_cwd: str | None = None, now: float | None = None) -> None:
+               main_cwd: str | None = None, is_cloud: bool = False,
+               now: float | None = None) -> None:
     """An ingest child's write for a main session it read.
 
     The row is made when there is none. `label` and `kind` are written only where the row
@@ -182,12 +192,14 @@ def write_read(conn: sqlite3.Connection, harness: str, session_id: str, *,
     folder the transcript gives, replaces the stored one, and `main_cwd` (its place in
     the main work tree, or None) is written with it; a blank or missing `cwd` keeps
     both. A None `main_cwd` with the stored `cwd` keeps the stored `main_cwd`, so a
-    session whose worktree is gone keeps its place when read again.
+    session whose worktree is gone keeps its place when read again. `is_cloud` (the
+    session was read from sessions' store of pulled cloud copies) replaces the stored
+    flag.
     """
     now = _now(now)
     conn.execute(
         "INSERT INTO sessions (harness, session_id, label, kind, settled, newest, written, "
-        "cwd, main_cwd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "cwd, main_cwd, is_cloud) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT (harness, session_id) DO UPDATE SET "
         "label = COALESCE(sessions.label, excluded.label), "
         "kind = COALESCE(sessions.kind, excluded.kind), "
@@ -197,9 +209,11 @@ def write_read(conn: sqlite3.Connection, harness: str, session_id: str, *,
         "main_cwd = CASE WHEN excluded.cwd IS NULL THEN sessions.main_cwd "
         "WHEN excluded.main_cwd IS NULL AND excluded.cwd = sessions.cwd "
         "THEN sessions.main_cwd ELSE excluded.main_cwd END, "
-        "cwd = COALESCE(excluded.cwd, sessions.cwd)",
+        "cwd = COALESCE(excluded.cwd, sessions.cwd), "
+        "is_cloud = excluded.is_cloud",
         (harness, session_id, _text(label), _text(kind), 1 if settled else 0,
-         float(newest), now, _text(cwd), _text(main_cwd) if _text(cwd) else None))
+         float(newest), now, _text(cwd), _text(main_cwd) if _text(cwd) else None,
+         1 if is_cloud else 0))
 
 
 def relabel(conn: sqlite3.Connection, harness: str, session_id: str, label: str, *,

@@ -7,11 +7,13 @@ as JSON (`settings`), and its runs (`runs`, one mapping per run, oldest first: t
 number, the request id minted for it before its launch, its rotation entry, the branch
 and HEAD it started on, its waiter and its end; its hand-off file is not stored, it is
 `queue/<job id>/<run number>.md` beside the launch log). `seq` orders the jobs
-as they were added. The `urgent` settings key, set at add, puts a job ahead of every job
-in its group that has none; the `first_rank` settings key puts a job before those in
-added order. Within the continuing and waiting groups, `walk_order` sorts the urgent jobs
-first, and within the urgent jobs and within the rest, ranked jobs by rank and then the
-rest by `seq`. Only `write_first_ranks` writes or removes that key. `update` keeps the
+as they were added. `walk_order` sorts the continuing and waiting jobs together by
+`walk_key`: the urgency level each stands at (its order, then its rank within the level,
+higher first; given beside the jobs, read from rounds by the caller, every job at the
+same level without them), then continuing before waiting, then the `urgent` settings key,
+set at add, ahead of the jobs of the same level, rank and group that have none, then the
+`first_rank` settings key before those in added order, then `seq`. Only
+`write_first_ranks` writes or removes that key. `update` keeps the
 stored value through every other settings write, as it keeps a running command job's
 `count_wait` and `count_apart`, which only `counting` writes. A job id is held by at most one job not
 yet ended, compared without case; an ended job's id may be taken again.
@@ -49,6 +51,9 @@ one with its hand-off without a race between the check and insert. `replace` giv
 a new brief and settings in its own row the same way: its decision reads every other job
 not ended, and the row is written only while its state, brief, settings and runs are
 still those that were checked (a rank from `write_first_ranks` aside, which it keeps).
+
+`levels_unread` writes, once per cause, that the levels of some jobs can't be read, and
+the notice telling the queue's owner.
 
 Every write is one transaction. `sweep` deletes ended jobs and their events older than
 `queue.keep_days` only after every notice obligation is resolved, and base builds that
@@ -452,24 +457,43 @@ def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any
     return [dict(zip(fields, row)) for row in rows]
 
 
-def walk_key(job: Job) -> tuple[bool, bool, int, int]:
-    """A job's order within its continuing or waiting group: urgent jobs first, then
-    within each, ranked jobs by rank, then the rest, each by `seq`."""
+def walk_key(job: Job, levels: Mapping[int, Any] | None = None
+             ) -> tuple[float, int, bool, bool, bool, int, int]:
+    """A job's place in the walk: its level's order (relative to the plain level), its
+    rank within the level, higher first, continuing before waiting (a held job by the
+    group it waits in), its own urgent mark first, then jobs moved first by their
+    `first_rank`, then the rest, each by `seq`. `levels` maps a job's `seq` to where it
+    stands (`order`, `rank`); a job it doesn't name stands at 0, rank 0."""
+    placed = (levels or {}).get(job.seq)
+    order = getattr(placed, "order", 0) if placed is not None else 0
+    level_rank = getattr(placed, "rank", 0) if placed is not None else 0
+    group = job.state if job.state != "held" else (job.settings.get("held_from")
+                                                    or "waiting")
     rank = job.first_rank
-    return (not job.urgent, rank is None, rank if rank is not None else 0, job.seq)
+    return (order, -level_rank, group != "continuing", not job.urgent, rank is None,
+            rank if rank is not None else 0, job.seq)
 
 
-def walk_order(jobs: Iterable[Job]) -> list[Job]:
-    """The jobs the pick walks: continuations, then waiting jobs, each urgent first, then
-    by rank and added order."""
-    found = list(jobs)
-    return (sorted((job for job in found if job.state == "continuing"), key=walk_key)
-            + sorted((job for job in found if job.state == "waiting"), key=walk_key))
+def walk_order(jobs: Iterable[Job], levels: Mapping[int, Any] | None = None) -> list[Job]:
+    """The continuing and waiting jobs, sorted together by `walk_key`: with no
+    `levels`, continuations, then waiting jobs, each urgent first, then by
+    `first_rank` and added order."""
+    return sorted((job for job in jobs if job.state in PICKABLE),
+                  key=lambda job: walk_key(job, levels))
 
 
-def positions(jobs: Iterable[Job]) -> dict[int, int]:
-    """Each walked job's sequence number mapped to its one-based position."""
-    return {job.seq: n for n, job in enumerate(walk_order(jobs), start=1)}
+def _walks(levels: Mapping[int, Any] | None, job: Job) -> bool:
+    placed = (levels or {}).get(job.seq)
+    return placed is None or bool(getattr(placed, "walks", True))
+
+
+def positions(jobs: Iterable[Job], levels: Mapping[int, Any] | None = None
+              ) -> dict[int, int]:
+    """Each walked job's sequence number mapped to its one-based position. A job
+    `levels` says the walk passes over (parked, or its level unread) has none and isn't
+    counted."""
+    walked = [job for job in walk_order(jobs, levels) if _walks(levels, job)]
+    return {job.seq: n for n, job in enumerate(walked, start=1)}
 
 
 def events(conn: sqlite3.Connection, seq: int) -> list[QueueEvent]:
@@ -852,9 +876,11 @@ class Ranked:
 
 
 def write_first_ranks(conn: sqlite3.Connection, job_ids: Sequence[str], *,
-                      clear: bool = False, at: str | None = None) -> list[Ranked]:
+                      clear: bool = False, at: str | None = None,
+                      levels: Mapping[int, Any] | None = None) -> list[Ranked]:
     """Move jobs ahead of their walk group in the order named, or clear their ranks.
-    Validate, write settings and add events in one transaction."""
+    Validate, write settings and add events in one transaction. `levels`, read before,
+    says where each job stands for the positions (`positions`)."""
     with store._writing(conn):
         when = at or store.now()
         seen: set[str] = set()
@@ -902,7 +928,7 @@ def write_first_ranks(conn: sqlite3.Connection, job_ids: Sequence[str], *,
                              (_encode({**job.settings, FIRST_RANK: rank}), job.seq))
                 written[job.seq] = rank
 
-        walk = positions(jobs(conn, PICKABLE))
+        walk = positions(jobs(conn, PICKABLE), levels)
         walked = len(walk)
         for job in named:
             if job.seq not in written:
@@ -1094,6 +1120,23 @@ def pull_refused(conn: sqlite3.Connection, step_key: Sequence[str | None],
     return True
 
 
+def levels_unread(conn: sqlite3.Connection, cause: str, detail: Mapping[str, Any],
+                  text: str, *, at: str | None = None) -> bool:
+    """Write a `levels-unread` event of no job for `cause` (the round, or `levels`, and
+    the error's class name), with `detail`, and the notice telling it to the queue's
+    owner, in one transaction; nothing while an event for that cause is kept (until the
+    sweep takes it). True when written."""
+    when = at or store.now()
+    with store._writing(conn):
+        if not _add_event(conn, None, NewEvent("levels-unread", detail,
+                                                once_key=f"levels-unread:{cause}"), when):
+            return False
+        _add_event(conn, None, NewEvent("notice", {"to": [], "text": text,
+                                                   "cause": cause},
+                                        once_key=f"levels-unread-told:{cause}"), when)
+    return True
+
+
 def set_told(conn: sqlite3.Connection, event_id: int, told: Mapping[str, Any]) -> None:
     """Record how notice `event_id` was told."""
     with store._writing(conn):
@@ -1251,6 +1294,7 @@ __all__ = [
     "jobs",
     "last_event",
     "last_once",
+    "levels_unread",
     "mark_last_run",
     "notice_resolved",
     "of_request",

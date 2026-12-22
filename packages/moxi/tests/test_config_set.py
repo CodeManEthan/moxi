@@ -1271,6 +1271,60 @@ def test_the_refusal_a_released_services_reads_is_still_a_sentence():
     assert "agent session (Claude)" in text and text.endswith(".")
 
 
+# -- a module's own fence ------------------------------------------------------------------
+
+@pytest.fixture
+def fenced(site, timed):
+    """`timed`, its module keeping `name = "kept"` for the person: a `CONFIG_FENCE`."""
+    site.write("moxi_demo/fence.py", (
+        "def fence(now, after):\n"
+        "    if now['name'] == 'kept' and after['name'] != 'kept':\n"
+        "        return 'Letting {the} name go'\n"))
+    site.module("demo", SETTINGS="'settings.toml'", CONFIG_FENCE="'moxi_demo.fence:fence'",
+                TIMERS="{'sweep': {'command': 'moxi-demo-sweep', 'switch': 'block', "
+                       "'every': '5m'}}")
+    return timed
+
+
+FENCED = ("Letting {the} name go is for the person at the keyboard, and this command runs "
+          "inside an agent session (claude). Ask them to run it.")
+
+
+@pytest.mark.parametrize("argv", [("set", "demo", "name", "x"), ("unset", "demo", "name")],
+                         ids=["set", "unset"])
+def test_an_agent_is_refused_what_the_modules_fence_names_and_the_person_is_not(
+        fenced, capsys, argv):
+    agent, path = fenced
+    agent["harness"] = "claude"
+    assert run(capsys, "config", "set", "demo", "name", "kept")[0] == 0
+    before = path.read_bytes()
+
+    code, out, err = run(capsys, "config", *argv)
+    assert code == 3 and err.strip() == f"moxi: config {argv[0]} demo name: {FENCED}"
+    code, out, err = run(capsys, "config", *argv, "--json")
+    assert code == 3 and json.loads(out) == {"changed": False, "problem": FENCED,
+                                             "fix": None, "units": []}
+    assert path.read_bytes() == before
+    # Another key, and a timer turned on, read as before.
+    assert run(capsys, "config", "set", "demo", "local.retain_days", "3")[0] == 0
+    code, out, err = run(capsys, "config", "set", "demo", "block", "true")
+    assert code == 3 and REFUSAL in err
+
+    agent["harness"] = None
+    assert run(capsys, "config", *argv)[0] == 0
+
+
+def test_person_only_reads_and_writes_nothing(fenced):
+    _agent, path = fenced
+    assert config.person_only("demo", "name", "set", "x") is None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('name = "kept"\n', encoding="utf-8")
+    assert config.person_only("demo", "name", "set", "x") == "Letting {the} name go"
+    assert config.person_only("demo", "name", "unset") == "Letting {the} name go"
+    assert config.person_only("demo", "name", "add", "x") is None
+    assert path.read_text(encoding="utf-8") == 'name = "kept"\n'
+
+
 # -- a timer turned on whose unit is not written ------------------------------------------
 
 UNWRITTEN = "demo/sweep is not written yet; moxi install demo --units-only writes it"

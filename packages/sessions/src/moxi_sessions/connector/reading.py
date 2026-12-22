@@ -70,7 +70,7 @@ from typing import Any
 
 from moxi import times
 
-from .. import view
+from .. import cloud, view
 from ..claude import SAFE_ID_RE
 from ..errors import Unreadable
 from ..find import UNREADABLE, subagents
@@ -185,6 +185,7 @@ READ_OUTPUT = {
         "folder": _NULLABLE_STR,
         "heading": _NULLABLE_STR,
         "source": {"type": "string"},
+        "lacks": {"type": "array", "items": {"type": "string"}},
         "around": _NULLABLE_STR,
         "around_shown": _NULLABLE_STR,
         "turns": {"type": "integer", "minimum": 0},
@@ -210,7 +211,7 @@ READ_OUTPUT = {
         }},
     },
     "required": ["session", "harness", "agent", "kind", "title", "folder", "earlier",
-                 "later", "harness_label", "heading", "source", "around",
+                 "later", "harness_label", "heading", "source", "lacks", "around",
                  "around_shown", "turns", "unscanned", "cut", "rows"],
 }
 
@@ -251,6 +252,7 @@ def render_read_session(value: Mapping[str, Any]) -> str:
         lines.append(value["heading"])
     if value["folder"]:
         lines.append(f"folder: {value['folder']}")
+    lines.extend(value["lacks"])
     what = (f"up to {value['turns']} turns around "
             f"{value['around_shown'] or '(no time)'}" if value["around"] is not None
             else f"the last {value['turns']} turns")
@@ -702,13 +704,15 @@ class Reader:
         if heading == UNSCANNED:
             heading = None
 
+        lacks = cloud.lacks_of(session) if harness == CLAUDE else []
+
         def value_of(kept: list[tuple[int, list[_Row]]], *, earlier: bool, later: bool,
                      cut: bool) -> dict[str, Any]:
             return {
                 "session": session, "harness": harness, "harness_label": label,
                 "agent": agent, "kind": kind,
                 "title": title, "folder": work_dir, "heading": heading,
-                "source": READ_SOURCE, "around": iso_time(at),
+                "source": READ_SOURCE, "lacks": lacks, "around": iso_time(at),
                 "around_shown": shown_time(at), "turns": len(groups),
                 "unscanned": redact.unscanned, "earlier": earlier, "later": later,
                 "cut": cut, "rows": [row.shown() for _, rows in kept for row in rows],

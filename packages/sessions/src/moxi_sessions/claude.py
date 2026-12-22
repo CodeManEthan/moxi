@@ -207,8 +207,11 @@ def probe_root(root: str | Path, session_id: str) -> RootProbe:
 
     Never raises: every OSError is a recorded outcome. When the id is in more than one
     project directory, the newest by modification time is the hit. A hit is kept for the
-    process (see `_found`) and returned again while it is still a file.
+    process (see `_found`) and returned again while it is still a file. A pull's copy of a
+    cloud session (`cloud.is_pull_copy`) is no session: it is never a hit, kept or not.
     """
+    from . import cloud
+
     root = Path(root)
     label = str(root)
     if not isinstance(session_id, str) or not SAFE_ID_RE.match(session_id):
@@ -221,9 +224,10 @@ def probe_root(root: str | Path, session_id: str) -> RootProbe:
     try:
         with _found_lock:
             kept = _found.get(key)
-        if kept is not None and kept.is_file():
+        if kept is not None and kept.is_file() and not cloud.is_pull_copy(kept):
             return RootProbe(label, HIT, str(kept))
-        matches = [p for p in root.glob(f"*/{session_id}.jsonl") if p.is_file()]
+        matches = [p for p in root.glob(f"*/{session_id}.jsonl")
+                   if p.is_file() and not cloud.is_pull_copy(p)]
         if not matches:
             with _found_lock:
                 _found.pop(key, None)

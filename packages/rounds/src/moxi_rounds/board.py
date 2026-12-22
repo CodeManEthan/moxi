@@ -917,6 +917,10 @@ ACT_WORDS: dict[str, str] = {
     "stage.declared": "stage declared", "stage.changed": "stage changed",
     "stage.start_set": "self-start set",
     "hold.marked": "hold marked",
+    "fix.added": "small fix added",
+    "fix.back": "small fix sent back",
+    "fix.grouped": "small fixes grouped",
+    "fix.off": "small fix taken off",
     "ruling.recorded": "ruling recorded", "ruling.shown": "rulings shown",
     "ruling.tagged": "ruling tagged",
     "build.commissioned": "commissioned", "build.claimed": "claimed",
@@ -1054,6 +1058,10 @@ EVENT_STEPS: dict[str, str | None] = {
     "stage.declared": steps.COMMISSION, "stage.changed": steps.COMMISSION,
     "stage.start_set": steps.COMMISSION,
     "hold.marked": steps.COMMISSION,
+    "fix.added": None,
+    "fix.back": None,
+    "fix.grouped": None,
+    "fix.off": None,
     "build.commissioned": steps.COMMISSION, "build.dropped": steps.COMMISSION,
     "build.claimed": None, "step.claimed": None, "step.worker": None,
     "build.level": steps.COMMISSION,
@@ -1225,7 +1233,9 @@ def _findings(part_: Part, column: str, stage: str | None) -> dict | None:
     build = None if stage is None else builds.current(part_.state, stage)
     if column != steps.VERIFY_BUILD or build is None:
         return None
-    listed = [one.data() for one in findings.of_build(part_.state, build)]
+    # The page is given a finding without where it goes.
+    listed = [{key: value for key, value in one.data().items() if key != "goes"}
+              for one in findings.of_build(part_.state, build)]
     open_ = sorted((one for one in listed if one["state"] == report_block.OPEN),
                    key=lambda one: report_block.SEVERITIES.index(one["severity"])
                    if one["severity"] in report_block.SEVERITIES else 9)

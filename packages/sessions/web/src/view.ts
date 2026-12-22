@@ -205,8 +205,8 @@ export abstract class SessionView extends LitElement {
     return null;
   }
 
-  /** The header's facts as `fields` (none when null), the link to the parent session,
-   * "Earlier" and the records. */
+  /** The header's facts as `fields` (none when null), the link to the parent session, what a
+   * stored cloud copy lacks, "Earlier" and the records. */
   protected renderTurns(target: Target, answer: WindowAnswer, fields: Field[] | null = headerFields(answer, times)) {
     const parent = parentOf(answer, target);
     const shown = pages(answer, this.#earlier);
@@ -223,6 +223,7 @@ export abstract class SessionView extends LitElement {
         : nothing}
       ${parent !== null ? html`<p><button type="button" class="link" data-action="parent"
         @click=${() => this.openParent(parent)}>Open the parent session</button></p>` : nothing}
+      ${(answer.lacks ?? []).map((line) => html`<p class="dim" data-line="lacks">${line}</p>`)}
       <div class="bar" data-part="earlier">
         ${shown.hasEarlier && shown.before !== null ? html`<button type="button" data-action="earlier"
           ?disabled=${this.#paging} @click=${() => void this.#readEarlier(shown.before as string)}>Earlier turns</button>` : nothing}

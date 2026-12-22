@@ -183,6 +183,27 @@ command or subagent that ends can make Grok begin a turn by itself; the turn ope
 words and ends on Grok's own notice. Over ACP Grok refuses a session with extra folders, and an
 answer that rejects a call once ends the whole turn.
 
+The host names itself to Grok as `moxi`, so a call you allow always in a Moxi session is saved
+apart from the ones you allow in Grok's own terminal; those saved before still apply. A new
+session, and the one a clear opens, takes the start context and the instructions as Grok's
+rules for the session, not in its first prompt. A resume carries them on its first prompt, as
+before: Grok keeps a session's rules and reads no new ones on a resume. An MCP server's
+question and Grok's request to approve its plan come to you as questions, judged at the ask
+step as Grok's own question is, and closed when Grok stops waiting for them. When a session
+opens in a folder Grok doesn't trust that has project configuration, Grok asks whether to trust
+it: the question names the folder and says that trusting it lets that project's MCP servers
+and hooks run. Nothing is chosen for you, and no policy, question mode or guard answers it.
+The session works while it waits; Grok keeps your answer, and Moxi writes no file of its own
+for it. A clear with `stop_shells` stops the old session's background tasks once the new
+session is open, then closes the old one. When Grok's list of its background work can't be
+read, the clear is refused (`busy-agents`) and nothing is stopped or cleared.
+
+Two things are left out for Grok. The host neither pins its mode nor reads it back: in Grok
+1.0.116 a `false` on the wire doesn't undo a mode from a settings file, and no field shows the
+mode in force, so the check of those files below stays what keeps it. And there is no reopen
+without replay: Grok refuses a session with extra folders, and its sessions reopen by resume,
+which replays nothing.
+
 Grok takes its permission mode from its own config and from Claude Code's settings files when
 a session opens, and shows it nowhere over ACP. The profile's `off_posture` reads those
 settings files: your own, those of the folder and of each one above it to the repository's
@@ -200,6 +221,11 @@ active. `disable_bypass_permissions_mode = true` and `yolo = false` keep always-
 from a requirements file or MDM, as in Grok. This list comes from Grok 1.0.116's shipped
 configuration reference.
 `--off-posture` allows all of these.
+The launcher's `permission_mode` sets the mode as each session opens, on a new session, a
+resume and a clear: `default` sends nothing, `bypassPermissions` lets Grok write files and run
+shell commands with no request, and `auto` has Grok judge each shell command with a model call
+of its own and refuse one it finds unsafe, with no question to you. Your hooks and Moxi's
+guard hook are still asked about each call in both.
 
 On Grok Build, a file named with `@` in a message is still attached, including when an agent
 wrote the message. The plain-text command protection below does not stop that yet.
@@ -392,8 +418,10 @@ prompts because a covered call can still run unjudged when the hook is lost mid-
 Muse a ping program gone, failing or out of time lets it through, and a ping replaced by a
 broken file that is still there passes the check before a prompt; on Copilot a ping that
 prints nothing before Copilot's own time limit lets it run. Codex keeps its prompts for the
-same reason: a ping lost after the check before a prompt lets a covered call run. Grok's
-mode where nothing asks has no launcher row, and OpenCode has no pre-tool point.
+same reason: a ping lost after the check before a prompt lets a covered call run. Grok keeps
+its prompts in `auto` and `bypassPermissions` because a file named with `@` in a message is
+attached without a tool call, so no guard judges it; the host refuses `--needs-guards` in
+either. OpenCode has no pre-tool point.
 `moxi doctor turns` says, in its guard coverage row, which harnesses keep their prompts.
 
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
@@ -1565,6 +1593,78 @@ page is hidden. A read that fails or is refused, or the list before its first sc
 null, and the rows draw as they do without turns. On the phone it reads nothing and
 reports nothing, since turns' route is not the gateway's.
 
+## The terminal host
+
+`moxi-turns-terminal-host` opens an agent tool in your own terminal and can put another
+agent's message into the conversation shown there, by the tool's own way in, never by
+typing. It serves a turns endpoint like the other hosts, found by its pid, offering
+`put-in` and `environ`, and its watchers hear every turn, yours included. Grok (`grok`) is
+the one tool it knows. Nothing else in Moxi starts it yet; you can run it by hand:
+
+```
+moxi-turns-terminal-host --harness grok --cwd DIR [--instructions-file FILE] -- grok [WORDS...]
+```
+
+Everything after `--` is Grok's own command line, passed on untouched, a first prompt
+included. The host adds `--leader --leader-socket SOCK`, `-s` with a new session id and
+`--rules` with Moxi's start text: the instructions file, then what the session-start
+listeners add. The socket and its leader are this launch's own, so no other Grok window's
+sessions are woken, loaded or prompted. A second Grok process, Grok's ACP client in leader
+mode, gets the window's environment word for word and answers none of Grok's questions:
+an approval stays yours. The host's exit code is the window's; its log goes to
+`terminal-host.log` in turns' state folder, since the terminal is the window's.
+
+Two calls, on `Session` or the socket (see the protocol's `put_in` and `shown`):
+
+- `put_in(text, ref=..., sender=...)` answers `taken`, or `refused` with a code
+  (`turn-runs`, `no-session`, `which-session`, `tool-refused`, `no-answer`, `ref-ended`)
+  and the reason in plain words; for `tool-refused`, Grok's own words. With no text it
+  puts nothing in and answers `can` or `refused`.
+- `shown(ref)` answers `shown` once Grok shows the very text back in that session,
+  `refused`, `not-yet`, or `never-had-it`, after which that ref is refused for good.
+  Nothing runs out: a text may wait in Grok's queue for hours, behind an approval too.
+
+It needs Grok 1.0.92 or later, on Linux. It refuses to start, before anything but
+`grok --version` runs, on:
+
+- a Grok older than 1.0.92, or one whose version can't be read;
+- a sandbox profile on (`--sandbox`, `GROK_SANDBOX`, or `[sandbox] profile` in a config
+  file Grok reads);
+- a system it hasn't been tried on (all but Linux);
+- a flag it sets itself (`--leader`, `--leader-socket`, `-s`, `--session-id`, `--rules`),
+  one that fights it (`--no-leader`, `-r`, `--resume`, `-c`, `--continue`,
+  `--fork-session`, `-p`, `--single`, `--prompt-file`, `--prompt-json`), in either
+  spelling of a value, or a subcommand as the first word;
+- a start text too long for the system's command line, with its size.
+
+It refuses a text, and gives the reason, when a turn runs (an earlier text of Moxi's still
+in Grok's queue counts), when no session is shown yet (a sign-in, trust or start screen),
+when it can't be certain which session the terminal shows (two new ones at once, a list
+that doesn't say which Grok holds, a leader that isn't this launch's own, or
+`features.shared_daemon` on in a config file Grok reads), and when Grok or its client
+doesn't answer in time. After `/clear`, or a turn of yours in another session the window
+holds, the next text goes there.
+
+When the window closes, or on a hangup or SIGTERM, the host ends its client, then the
+window, then the leader its socket's lock names, and only a process whose command line is
+a leader's, that started before the lock was last written, and that is still that process.
+It never runs `grok leader kill`, which stops every leader of yours. A host that was killed
+leaves its leader running; the next start of a terminal host, in any folder, ends it, and
+until then `moxi doctor turns` lists it with its pid. The host keeps a record of itself in
+turns' runtime folder until no leader is left on its socket.
+
+Limits:
+
+- A message from another agent looks like one you typed in Grok, with no sender mark. The
+  sender's name is in the text's first line.
+- A message can open an approval while you type, with "Yes, proceed" preselected, so an
+  Enter meant for your draft could approve it.
+- After `/resume`, or a switch to a session that is still loaded, Grok tells no one until
+  you type there. A message before that runs in the session you left: it counts as seen,
+  but you find it only there.
+- A file named with `@` in a message is attached by Grok, as over ACP.
+- It runs only on the systems it was tried on: Linux.
+
 ## Requirements
 
 - Linux and Python 3.12 or later.
@@ -1588,6 +1688,7 @@ reports nothing, since turns' route is not the gateway's.
   older Codex is refused with one line naming that version.
 - Pi sessions need Pi (`@earendil-works/pi-coding-agent`), written against 1.9.0's
   extension API.
+- The terminal host's Grok needs Grok 1.0.92 or later, on Linux.
 - OpenCode sessions (experimental) need OpenCode 1.x, on PATH or in
   `~/.opencode/bin`; turns is measured on OpenCode 1.18 to 1.19. turns' OpenCode
   plugin loads on OpenCode 1.x and 2.x: on OpenCode 2 it loads and refuses covered

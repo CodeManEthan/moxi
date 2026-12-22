@@ -1008,9 +1008,12 @@ def built(git_repo, tmp_path, capsys):
 def of_build(round_dir, head, verdict="fold-first", *, findings=(), by="critic",
              name="build-report.md", pass_="full", model="a-model", more=(),
              prose="What the pass found in the build."):
-    """Write a report of B1 read at `head` in the round's folder and return its path."""
+    """Write a report of B1 read at `head` in the round's folder and return its path.
+    Each open finding that says nowhere it goes goes to a fixer."""
     keys = ['kind = "build"', 'switches = "none"', f'verdict = "{verdict}"', f'pass = "{pass_}"',
             f'by = "{by}"', f'model = "{model}"', 'stage = "B1"', f'head = "{head}"']
+    findings = [one + '\ngoes = "fix"' if 'state = "open"' in one and "goes" not in one
+                else one for one in findings]
     text = (f"# A report\n\n{prose}\n\n```toml rounds\n" + "\n".join(keys)
             + "".join(f"\n\n{one}" for one in (*findings, *more)) + "\n```\n")
     path = round_dir / name
@@ -1037,7 +1040,7 @@ def test_a_build_report_is_recorded_against_the_head_it_read(built):
         "head": tree.rev(), "merge_base": repo.rev("main"), "by": "critic",
         "report": "build-report.md"}
     assert event["findings"] == [{"id": "L1", "severity": "major", "state": "open",
-                                  "text": "a line is unclear"}]
+                                  "text": "a line is unclear", "goes": "fix"}]
     assert [one.key for one in done.findings] == ["B1.L1"]
     assert "gate 2, findings: finding B1.L1: major, open: a line is unclear" in done.waits
 
@@ -1226,7 +1229,7 @@ def test_show_and_the_round_note_give_a_build_s_verdict_and_findings(built, caps
     assert row["findings"] == [{"id": "B1.L1", "severity": "major", "state": "open",
                                 "text": "a line is unclear", "step": "verify-build",
                                 "raised": row["verdict"]["n"],
-                                "set_by": row["verdict"]["n"]}]
+                                "set_by": row["verdict"]["n"], "goes": "fix"}]
     line = f"verdict fold-first at {tree.rev()[:7]}, full pass by critic, model a-model"
     assert line in text and line in note
     assert "finding B1.L1: major, open: a line is unclear" in text

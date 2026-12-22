@@ -1,7 +1,13 @@
 """`moxi rounds`: the rounds command.
 
     moxi rounds open ROUND --description TEXT [--flow NAME] [--record PTR] [--lead NAME]
-                     [--as NAME]
+                     [--broken use|data|landings --proof PTR] [--as NAME]
+    moxi rounds fix add PROJECT NAME --package P [--package P] --file PATH...
+                        --text TEXT [--see PTR] [--after ROUND:B<n>] [--as NAME]
+    moxi rounds fix list PROJECT [--json]
+    moxi rounds fix group PROJECT [--open] [--as NAME]
+    moxi rounds fix back PROJECT NAME --reason TEXT [--as NAME]
+    moxi rounds fix off PROJECT NAME --reason TEXT [--as NAME]
     moxi rounds fold ROUND [--records-only --record PTR] [--as NAME]
     moxi rounds verdict ROUND REPORT.md [--as NAME]
     moxi rounds commission ROUND STAGE --builder NAME [--record PTR] [--existing]
@@ -131,6 +137,22 @@ matches when both are given; `--untagged` lists the rulings that stand with no t
 A replaced ruling is found as the one that stands in its place, and one taken back is
 left out, unless `--all` lists both. Hits are `S<n>` or `<project>/<slug>:C<n>`, the
 register first and then the rounds by when they opened.
+`fix add` puts a small fix on its project's list: a name, the package it is in (or two),
+each file it is expected to change, relative to the repo's root, and what is wrong.
+`fix list` shows the waiting ones by package, oldest first, with what holds each, then
+those in a group. `fix group` prints the groups the list would make, and with `--open`
+makes them: one round each, `fixes-<package>-<n>`, in the flow `fix`, with the note
+`small-fixes.md` holding each fix's text and its one stage commissioned. A group takes
+the waiting fixes of one package, or of two a fix shares, oldest first, within
+`small_fixes_files` files and `small_fixes_most` fixes, and is made with at least
+`small_fixes_least` of them or once its oldest has waited `small_fixes_days` days. The
+build's landing makes its fixes fixed; `fix back` sends one it left out back to wait
+before the finish, a dropped round sends all back, and `fix off` takes a waiting one off.
+Where the project's `small_fixes` is `grouped`, a round in a flow with no design step is
+opened and commissioned only by a group, or opened with `--broken use|data|landings
+--proof PTR` for something broken now; a commission goes by the project the build is in.
+The notice timer's pass makes the due groups; while `notices.timer` is off, `list` ends
+with a line for each project that has one due.
 `fold` freezes the round's design: it copies `design.md` in the round's folder to
 `versions/design-v<N>.md` and records that version with what the design's data block
 declares. A question, a stage, a stage another waits for and a wider hold are added to
@@ -479,6 +501,16 @@ def _declare_open(verbs) -> None:
                              "another, such as the project the round will build in; "
                              "none for no item. Required when the round's project has a "
                              "checklist")
+    parser.add_argument("--broken", metavar="use|data|landings",
+                        help="for a flow with no design step (--flow fix) where the project keeps "
+                             "small fixes on its list (small_fixes = \"grouped\"): what "
+                             "the fix is for is broken now, in use, losing messages or "
+                             "data, or stopping other builds from landing; recorded, "
+                             "shown and told to the project's lead. It never speaks for "
+                             "something that may break later: that goes on the list, "
+                             "moxi rounds fix add. Given with --proof")
+    parser.add_argument("--proof", metavar="PTR",
+                        help="with --broken, a pointer to what shows it broken")
     _writes(parser)
 
 
@@ -488,7 +520,8 @@ def _open(args, out) -> int:
     opened = opening.open_round(args.round, description=args.description,
                                 by=_actor(args), flow=args.flow, record=args.record,
                                 inherits=_listed(args.inherits), lead=args.lead,
-                                checklist=_marked(args.checklist))
+                                checklist=_marked(args.checklist), broken=args.broken,
+                                proof=args.proof)
     steps = ", ".join(step["step"] for step in opened.steps) or "no steps"
     print(f"opened {opened.name}   flow {opened.flow} ({steps})", file=out)
     print(f"folder: {opened.round_dir}", file=out)
@@ -502,10 +535,31 @@ def _open(args, out) -> int:
         steps = ", ".join(step["step"] for step in opened.stepped["steps"]) or "no steps"
         print(f"stepped up to {opened.stepped['flow']} ({steps}): the checklist marks "
               f"{', '.join(opened.stepped['marked'])}", file=out)
+    for line in _broken_lines(opened):
+        print(line, file=out)
     for line in _left(opened):
         print(line, file=out)
     _warn_of(opened.failed, args.prog, args.verb)
     return codes.OK
+
+
+def _broken_lines(opened) -> list[str]:
+    """What an opening with `--broken` prints: what is broken, and whether the
+    project's lead was told."""
+    from . import small_fixes
+
+    found = small_fixes.broken_of(_opened_state(opened))
+    if found is None:
+        return []
+    told = ("the project's lead was told" if opened.untold is None
+            else f"nobody was told: {opened.untold}")
+    return [small_fixes.broken_line(found), told]
+
+
+def _opened_state(opened):
+    from . import state as states
+
+    return states.fold([opened.event])
 
 
 def _marked(text: str | None) -> tuple[str, ...] | None:
@@ -1075,6 +1129,157 @@ def _switch(args, out) -> int:
         print(line, file=out)
     _warn_of(written.failed, args.prog, args.verb)
     return codes.OK
+
+
+# -- fix ---------------------------------------------------------------------------------
+
+def _declare_fix(verbs) -> None:
+    said = ("Keep a project's small fixes on a list and make group builds of them: "
+            "faults too small for a round of their own, each with a name, its package, "
+            "the files it is expected to change and what is wrong. A group is one round "
+            "in the flow fix with one build that makes several of them.")
+    parser = verbs.add_parser("fix", help=said, description=said)
+    forms = parser.add_subparsers(dest="form", metavar="FORM")
+
+    said = ("Put a small fix on the project's list. A name used once, in any state, is "
+            "never used again.")
+    add = forms.add_parser("add", help=said, description=said)
+    add.add_argument("project", metavar="PROJECT", help="the project's key")
+    add.add_argument("name", metavar="NAME",
+                     help="the fix's name: lower-case letters, digits and -")
+    add.add_argument("--package", dest="packages", metavar="P", action="append",
+                     default=[], required=True,
+                     help="the package the fix is in, plain text; given a second time "
+                          "for a fix in two packages")
+    add.add_argument("--file", dest="files", metavar="PATH", action="append", default=[],
+                     required=True,
+                     help="a file the fix is expected to change, relative to the repo's "
+                          "root; once for each file")
+    add.add_argument("--text", metavar="TEXT", required=True,
+                     help="what is wrong, in a few lines")
+    add.add_argument("--see", metavar="PTR", help="a pointer to what bears on it")
+    add.add_argument("--after", metavar="ROUND:B<n>",
+                     help="a build, <project>/<slug>:B<n>, that must finish before a "
+                          "group takes the fix")
+    _writes(add)
+
+    said = ("Show the project's small fixes: the waiting ones by package, oldest first, "
+            "each with its age, files and what holds it, then those in a group, then the "
+            "number fixed and taken off.")
+    listed = forms.add_parser("list", help=said, description=said)
+    listed.add_argument("project", metavar="PROJECT", help="the project's key")
+    listed.add_argument("--json", dest="as_json", action="store_true",
+                        help="print one object, with every fix of every state")
+
+    said = ("Print the groups the project's list would make, and each waiting fix left "
+            "out with why; with --open, make them: one round each in the flow fix, its "
+            "note of the fixes and its one stage commissioned. A group cut off part-way "
+            "by an earlier run is finished first.")
+    group = forms.add_parser("group", help=said, description=said)
+    group.add_argument("project", metavar="PROJECT", help="the project's key")
+    group.add_argument("--open", dest="make", action="store_true",
+                       help="make the groups that are due, built by the project's lead, "
+                            "else by whoever runs this")
+    _writes(group)
+
+    said = ("Send a fix of a group back to wait, before the group's build has finished: "
+            "one the builder left out. It may go into a later group.")
+    back = forms.add_parser("back", help=said, description=said)
+    back.add_argument("project", metavar="PROJECT", help="the project's key")
+    back.add_argument("name", metavar="NAME", help="the fix's name")
+    back.add_argument("--reason", metavar="TEXT", required=True,
+                      help="why it goes back")
+    _writes(back)
+
+    said = "Take a waiting fix off the project's list, with the reason."
+    off = forms.add_parser(  # noqa: MX4 -- the list's own word: a fix taken off it
+        "off", help=said, description=said)
+    off.add_argument("project", metavar="PROJECT", help="the project's key")
+    off.add_argument("name", metavar="NAME", help="the fix's name")
+    off.add_argument("--reason", metavar="TEXT", required=True,
+                     help="why it is taken off")
+    _writes(off)
+    parser.set_defaults(fix_parser=parser)
+
+
+def _fix(args, out) -> int:
+    from . import small_fixes
+
+    if args.form is None:
+        args.fix_parser.print_usage(sys.stderr)
+        print(f"{args.prog} fix: name a form: add, list, group, back or off",
+              file=sys.stderr)
+        return codes.USAGE
+    if args.form == "list":
+        import json
+
+        planned = small_fixes.plan(args.project)
+        if args.as_json:
+            out.write(json.dumps(small_fixes.list_data(planned), indent=2,
+                                 ensure_ascii=False) + "\n")
+        else:
+            out.write(small_fixes.list_as_text(planned))
+        return codes.OK
+    if args.form == "group":
+        return _fix_group(args, out)
+    if args.form == "add":
+        done = small_fixes.add(args.project, args.name, packages=args.packages,
+                               files_given=args.files, text=args.text, by=_actor(args),
+                               see=args.see, after=args.after)
+        said = "added"
+    elif args.form == "back":
+        done = small_fixes.send_back(args.project, args.name, reason=args.reason,
+                                     by=_actor(args))
+        said = "sent back"
+    else:
+        done = small_fixes.take_off(args.project, args.name, reason=args.reason,
+                                    by=_actor(args))
+        said = "taken off"
+    print(f"{said}: {done.fix.line(done.event['at'])}", file=out)
+    _warn_of(done.failed, args.prog, f"{args.verb} {args.form}")
+    return codes.OK
+
+
+def _fix_group(args, out) -> int:
+    from . import small_fixes
+
+    if not args.make:
+        planned = small_fixes.plan(args.project)
+        out.write(small_fixes.plan_as_text(
+            planned, slugs=small_fixes.preview_slugs(planned)))
+        return codes.OK
+    making = small_fixes.make(args.project, by=_actor(args))
+    if making.why is not None:
+        print(making.why, file=out)
+        return codes.OK
+    for one in making.made:
+        for line in one.lines:
+            print(line, file=out)
+    if making.plan is not None:
+        left = {name: why for name, why in making.plan.held.items()}
+        for group in making.plan.groups:
+            if not group.due:
+                for one in group.fixes:
+                    left[one.name] = f"its group waits: {group.why}"
+        if left:
+            print("left waiting:", file=out)
+            for name, why in left.items():
+                print(f"  {name}: {why}", file=out)
+        for line in making.plan.notes:
+            print(f"note: {line}", file=out)
+    if not making.made:
+        print(f"no group of {args.project} is due", file=out)
+    return codes.OK if all(one.whole for one in making.made) else codes.REFUSED
+
+
+def _small_fixes_note(name: str) -> list[str]:
+    """The line naming a group's note of its small fixes, when the round's folder holds
+    one."""
+    from . import folders, small_fixes
+
+    project, slug = folders.split(name)
+    found = folders.home(project).round_dir(slug) / small_fixes.NOTE_FILE
+    return [f"small fixes: {found}"] if found.exists() else []
 
 
 # -- installed ---------------------------------------------------------------------------
@@ -2023,6 +2228,8 @@ def _commission(args, out) -> int:
         print("kept: the worktree a stopped run of this commission left", file=out)
     if made.record is not None:
         print(f"go: {made.record}", file=out)
+    for line in _small_fixes_note(made.name):
+        print(line, file=out)
     for line in made.block.lead_lines():
         print(line, file=out)
     for one in made.oversized:
@@ -2043,7 +2250,8 @@ def _declare_brief(verbs) -> None:
 
     said = ("Write the briefs a worker of an open build is handed: one for a build, "
             "holding every slice in order, after the stage's base brief; one for a fix, "
-            "holding every open finding in order, or one per group when --slices splits "
+            "holding every open finding in order (with --goes fix, those the checker "
+            "sent to a fixer), or one per group when --slices splits "
             "them; one for a merge or a check. Each worker's brief is sized as "
             "mark --brief sizes one. Prints the paths one a line, in order, the base "
             "brief first, after 'base: '.")
@@ -2073,6 +2281,10 @@ def _declare_brief(verbs) -> None:
     parser.add_argument("--out", metavar="FILE",
                         help="for a merge or a check, the brief's file in the round folder "
                              "(a relative path is read from the round folder)")
+    parser.add_argument("--goes", metavar="WORD",
+                        help="for a fix, the one word fix: only the report's open "
+                             "findings the checker tagged goes = \"fix\", in order, with "
+                             "a line naming those left for later")
     _writes(parser)
 
 
@@ -2081,7 +2293,8 @@ def _brief(args, out) -> int:
 
     done = briefing.write(args.round, args.stage, role=args.role, by=_actor(args),
                              slices=args.slices, report=args.report,
-                             base_reads=args.base_reads, note=args.note, out=args.out)
+                             base_reads=args.base_reads, note=args.note, out=args.out,
+                             goes=args.goes)
     if done.base is not None:
         print(f"base: {done.base}", file=out)
     for path in done.briefs:
@@ -3761,6 +3974,11 @@ def _list(args, out) -> int:
         found = listing.rounds(args.name, ended=args.closed)
         as_text = listing.rounds_as_text
     out.write(listing.as_json(found) if args.as_json else as_text(found))
+    if as_text is listing.rounds_as_text and not (args.closed or args.as_json):
+        from . import small_fixes
+
+        for one in small_fixes.due_unmade(args.name):
+            print(one.line, file=out)
     return codes.OK
 
 
@@ -3833,6 +4051,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_ask,
     _declare_rule,
     _declare_switch,
+    _declare_fix,
     _declare_installed,
     _declare_mark,
     _declare_drop,
@@ -3858,6 +4077,7 @@ _VERBS: dict[str, Callable] = {
     "commission": _commission,
     "drop": _drop,
     "finish": _finish,
+    "fix": _fix,
     "fold": _fold,
     "installed": _installed,
     "land": _land,

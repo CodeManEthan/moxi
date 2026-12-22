@@ -37,7 +37,7 @@ from conftest import send_turn, wait_for_queue, wait_until, write_config, write_
 from moxi_dev.testing import PROC_WAIT_S
 
 from moxi_comms import chat_address as address
-from moxi_comms import cache, cli, provision, reserved, secrets, sending
+from moxi_comms import cache, cli, name_holders, provision, reserved, secrets, sending
 from moxi_comms.client import DaemonClient, DaemonOffline
 from moxi_comms.daemon import Daemon, Refusal
 from moxi_comms.record import RecordError
@@ -1160,7 +1160,9 @@ def test_with_ringing_off_a_send_to_the_chat_reads_as_before(rig, monkeypatch):
     assert result.recipients[0].delivery == "live" and ASLEEP not in out
 
 
-def test_the_chats_name_held_by_another_kind_of_session_is_no_chat(rig):
+def test_the_chats_name_held_by_another_kind_of_session_is_no_chat(rig, monkeypatch):
+    # Another kind binds the chat's name as the daemon lets it without the connector module.
+    monkeypatch.setattr(name_holders, "connector_installed", lambda: False)
     address.record_session(CHAT, CHAT_ID, names=(CHAT,))
     address.update(lambda doc: (address.ended(doc, CHAT_ID, address.GONE, 0, "archived"),
                                 doc)[1], name=CHAT, names=(CHAT,))

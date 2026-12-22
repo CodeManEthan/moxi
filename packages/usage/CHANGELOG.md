@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A session whose context marks are estimated is told so at its first tool call, in one
+  line per model: what the marks go by, how the real numbers get in and the window they
+  are capped to. `moxi doctor usage`'s `models.unpriced` also names a model with no
+  cache-read price of its own and says what each model's marks would go by, and
+  interface 18 adds `session_estimates`, the models a session was told of.
 - A window's rate still turns `changed` when one of its climbs had no use on this machine:
   such a climb among the newest three counts as above any rate. A job whose requests
   reported no token count at all has no recorded tokens, so its cost is unknown, not 0.
@@ -31,6 +36,29 @@
   Neon tokens as unpriced.
 - `moxi usage limits` says what a window's fill time rests on: `full by 7:40 PM on a
   straight line over the last 60 minutes`, the minutes being `limits.projection_minutes`.
+- With no accounts list, usage reads the sign-in of the folder the harness's own variable
+  names (`CLAUDE_CONFIG_DIR` for Claude), the one its transcripts and limits readings come
+  from. Before, it read the default folder's.
+- Usage notes who each account's folder is signed in to, as a digest of the name the
+  sign-in read gives, and when a folder is signed in to another account it files the
+  readings and session files of that time under no account, takes no tier from that
+  sign-in, and says so, with what to type, in `moxi usage accounts`, `moxi usage limits`
+  and `moxi doctor usage`. `SigninResult` gains `changed_since` and `same_as`. The readings
+  store takes a step: an older usage refuses the store once this one has opened it.
+- While a session's crossing stands, each end of one of the main session's subagents asks
+  the crossing handlers again, with a `Crossing` whose new keyword-only `is_reminder` is
+  true and whose other fields are the crossing's own, unless a line already went out and
+  nothing since shows a new request of the main session. usage gives no line of its own,
+  and a handler that knows nothing of reminders sees a crossing it already answered. A
+  prompt that tells a subagent's end reads the record first, so a crossing the turn's
+  last request passed gives its first line there. usage's after-tool row now names the
+  tools `Agent` and `Task`, so turns sends it their input and result, up to 4 MiB, in
+  every Claude Code session, and a new `turn` row notes each main-loop turn's end; no
+  mark or stop changes.
+- A press on a button or a link of the Usage page counts though the page moves it while the
+  press is down. The line about a window that fills early arrives a moment after the page
+  opens and moves everything under it, and a press on `Add a price for it` just then did
+  nothing.
 - The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
   fast tier and their 1M-token windows. Before, a session on either had no context
   window and no restart point, so its context warning never came.

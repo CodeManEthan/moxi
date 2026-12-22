@@ -25,7 +25,7 @@ from conftest import LAUNCHES, wait_for_queue, wait_until, write_config
 import bind_kit
 from moxi import modules
 from moxi import exit as moxi_exit
-from moxi_comms import adapter, api, chat_address, cli, module, sending
+from moxi_comms import adapter, api, chat_address, cli, module, name_holders, sending
 from moxi_comms.api import tokens as api_tokens
 from moxi_comms.claimhold import ClaimServer
 from moxi_dev.testing import toml_string
@@ -437,7 +437,9 @@ def test_chat_link_is_not_linked_after_a_ring_that_was_not_accepted(rig, bind):
         CHAT, held=True, recorded=True, wake="works", linked=False)
 
 
-def test_chat_link_requires_the_connector_to_hold_the_name(rig, bind):
+def test_chat_link_requires_the_connector_to_hold_the_name(rig, bind, monkeypatch):
+    # Another kind binds the chat's name as the daemon lets it without the connector module.
+    monkeypatch.setattr(name_holders, "connector_installed", lambda: False)
     bind(name=CHAT, global_=True, adapter="claude-shim")
     _record_chat("works")
     assert api.chat_link() == api.ChatLink(
