@@ -14,8 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import moxi.units
-from moxi.units import (Acted, Applied, ArmedTimers, Definition, UnitChange, UnitState,
-                        Wrapped)
+from moxi.units import (Acted, Applied, ArmedTimers, Definition, Program, UnitChange,
+                        UnitState, Wrapped)
 
 from moxi_services import units as services_units
 
@@ -42,6 +42,21 @@ class Unit:
     #: the gate's run lines for a timer, oldest first; the newest is its `last` when
     #: `last` is not given.
     runs: list = field(default_factory=list)
+
+
+class WrittenUnits(dict):
+    """services' written units, by name; called as `written(module, name)`, it is the
+    core's write record of `module/name` (`FakeUnits.records`)."""
+
+    def __init__(self, units: dict, owner: "FakeUnits") -> None:
+        super().__init__(units)
+        self.owner = owner
+
+    def __call__(self, module, name):
+        self.owner.calls.append(("written", module, name))
+        if self.owner.record_raises is not None:
+            raise self.owner.record_raises
+        return self.owner.records.get((module, name))
 
 
 @dataclass
@@ -95,6 +110,19 @@ class FakeUnits:
     definitions: dict = field(default_factory=dict)
     #: the refs `definition` was asked for, in order.
     defined: list = field(default_factory=list)
+    #: the core's write records (`moxi.units.Written`), by (module, name).
+    records: dict = field(default_factory=dict)
+    #: an exception a read of a write record raises.
+    record_raises: Exception | None = None
+    #: what `program` reads, by ref: the argv, or a problem's text. A ref with none set
+    #: can't be read.
+    programs: dict = field(default_factory=dict)
+    #: the foreign daemons a hold keeps, and the refs whose hold or release fails.
+    held_refs: set = field(default_factory=set)
+    hold_fails: set = field(default_factory=set)
+
+    def __post_init__(self):
+        self.written = WrittenUnits(self.written, self)
 
     # -- the calls services makes ------------------------------------------------------
 
@@ -311,6 +339,33 @@ class FakeUnits:
                 (ref, "TimersCalendar", "{ OnCalendar=*-*-* 02:00:00 }"),
                 (ref, "Triggers", service), run))
         return Definition(ref, self.supervisor, (run,))
+
+    def program(self, ref, *, runner=None):
+        """What `programs` sets for `ref`; a ref with none can't be read."""
+        self.calls.append(("program", ref))
+        found = self.programs.get(ref)
+        if found is None:
+            return Program(ref, self.supervisor, problem=f"{ref} is not read here")
+        if isinstance(found, str):
+            return Program(ref, self.supervisor, problem=found)
+        return Program(ref, self.supervisor, tuple(found))
+
+    def hold(self, ref, *, runner=None):
+        self.calls.append(("hold", ref))
+        self._held()
+        if ref in self.hold_fails:
+            return Acted(None, ref, "hold", ok=False, lines=(f"{ref}: the hold failed",))
+        self.held_refs.add(ref)
+        return Acted(None, ref, "hold", ok=True, lines=(f"{ref} held",))
+
+    def release(self, ref, *, runner=None):
+        self.calls.append(("release", ref))
+        self._held()
+        if ref in self.hold_fails:
+            return Acted(None, ref, "release", ok=False,
+                         lines=(f"{ref}: the release failed",))
+        self.held_refs.discard(ref)
+        return Acted(None, ref, "release", ok=True, lines=(f"{ref} released",))
 
     def declarations(self, module, *, env=None):
         return moxi.units.declarations(module, env=env)
