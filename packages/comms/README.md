@@ -812,9 +812,10 @@ four tools takes it as an optional `identifier`, and `startup` hands it to comms
   and its session id becomes that name's chat address, which that name's mail rings;
 - an identifier that names no listed name (a chat for another assistant or a project),
   or none, acts for `identity`, exactly as a call does with one name. So a chat that
-  drops or misspells its identifier reads and sends as `identity`, and its `startup`
-  records its session as `identity`'s chat address, which `identity`'s mail then rings
-  until `identity`'s own chat runs `startup` again;
+  drops or misspells its identifier reads and sends as `identity`. `startup` itself
+  refuses a call with no identifier and records nothing; with one that names no listed
+  name, it records the chat's session as `identity`'s chat address, which `identity`'s
+  mail then rings until `identity`'s own chat runs `startup` again;
 - an identifier that isn't a Moxi identifier is refused `bad-input`, and nothing is sent
   or read;
 - on a connector older than provider interface 6, a listed name other than `identity`
