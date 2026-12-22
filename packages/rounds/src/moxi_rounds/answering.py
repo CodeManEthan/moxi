@@ -3,10 +3,11 @@
 A ruling keeps the operator's words and the ask they answered in one of two ways. A
 pick, an answer by an option's key or a decision's `accept` or `reject`, keeps them in
 its record: the ask is the question's or the decision's sentence, and the answer is the
-option it chose. Any ruling may also keep `said`, the operator's words as whoever heard
-them wrote them down. `of(ruling, state)` gives the first as data, and `lines` gives
-both as the lines printed under a ruling's sentence. rounds writes no `said` itself: a
-pick's ask and answer are read from its record, never stored as words.
+option it chose. Any ruling may also keep `said`, the operator's words: copied from the
+comms message a ruling points at, or as whoever heard them wrote them down for any other
+pointer (`ruling`). `of(ruling, state)` gives the first as data, and `lines` gives both
+as the lines printed under a ruling's sentence. A pick's ask and answer are read from its
+record, never stored as words.
 
 An answer the operator gives outside rounds (a reply in comms, words on the page) is in
 the operator's words, which an agent words and records with `rule`. Until then the

@@ -1,0 +1,83 @@
+# browsers' config: the switches and lists every profile shares, the engines' binaries,
+# and the person's profiles, one [profiles.<name>] table each. Every key is read at each
+# use. The loader in moxi_browsers.settings checks the engines' and the profiles' tables
+# beyond this schema (the announcement's CONFIG_CHECK).
+
+[guard.profile_open]
+type = "bool"
+default = false
+doc = "Run the profile-open guard, which turns enforces: an agent's tool call that would start, attach to, copy or change a registered profile's browser store, or write browsers' config or state, is refused."
+read = "use"
+needs = "turns"
+label = "Profile-open guard"
+line = "Agents may not reach a registered profile's browser except through moxi browsers open."
+group = "Guard"
+
+[notify.to]
+type = "string"
+default = ""
+doc = "The comms name a hold on a profile is sent to, under the name browsers; empty sends nothing, and the hold shows in the audit, the profile list and the doctor."
+read = "use"
+needs = "comms"
+label = "Send holds to"
+group = "Holds"
+
+[deny.urls]
+type = "list"
+items = "str"
+default = []
+doc = "URL patterns agents may never open, added to the built-in list of sign-in, mail, recovery, password and account-security pages, which config can't shorten."
+read = "use"
+label = "More pages agents may not open"
+group = "Pages"
+
+[challenge.urls]
+type = "list"
+items = "str"
+default = []
+doc = "URL patterns of challenge pages (a captcha, a verify-it's-you page), added to the built-in list; meeting one holds the profile for the person."
+read = "use"
+label = "More challenge pages"
+group = "Pages"
+
+[pace.min_gap_s]
+type = "int"
+default = 20
+doc = "The least time between two opens or navigations of one profile, in seconds, 0 or more; a profile's own min_gap_s above 0 takes its place."
+read = "use"
+label = "Least gap between opens"
+unit = "seconds"
+group = "Pace"
+
+[pace.navigations_max]
+type = "int"
+default = 60
+doc = "The most top-level navigations in one session's hold of a profile, 1 or more; a profile's own navigations_max above 0 takes its place."
+read = "use"
+label = "Most navigations per hold"
+group = "Pace"
+
+[doctor.scan_dirs]
+type = "list"
+items = "str"
+default = []
+doc = "More folders the doctor searches for browser stores, besides the engines' usual ones; each an absolute path or one that starts with ~."
+read = "use"
+label = "More folders to search for stores"
+group = "Doctor"
+
+[engines]
+type = "table"
+default = {}
+doc = "Where each engine's binary is, [engines.<engine>] tables (chrome or chromium) holding path: an absolute path, or one that starts with ~; empty or left out, the engine's usual install places are searched."
+read = "use"
+label = "Browser binaries"
+line = "[engines.<engine>] tables: path."
+
+[profiles]
+type = "table"
+default = {}
+doc = "The registered browser profiles, [profiles.<name>] tables (a name of lower-case letters, digits, - and _): engine (chrome or chromium; required), dir (the store, an absolute path; required), brand (one brand per profile), sites (the hosts it may open, subdomains included; at least one), agents (comms names that may open it; empty, any agent), machines (tables of name and id: the computers it opens on), networks (router records: the networks agents may open it on; empty, none), password_store (Linux: basic, gnome-libsecret, kwallet5 or kwallet6), extra_args (more browser switches; the check refuses some, and anything that is no switch), note (the plan printed at every open), min_gap_s and navigations_max (0 takes the pace settings) and retired."
+read = "use"
+label = "Browser profiles"
+line = "[profiles.<name>] tables: engine, dir, brand, sites, agents, machines, networks, and more."

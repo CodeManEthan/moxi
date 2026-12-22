@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A comms message of the operator's own approves only when it carries comms' person mark,
+  and the refusal names that way (`in a comms message of their own that says "approve
+  CODE"`) only when the running comms daemon keeps the mark (comms interface 11). An
+  older comms gives no mark, so its messages from the operator's lane approve nothing.
+- The schedule guard, `services.schedule` and `services.schedule-scripts`, two guards for
+  turns (the new `turns` extra), on while `schedule_guard.enabled` is true (it ships
+  off): an agent's shell command that turns on a timer, a scheduled job or a login
+  service, itself or in a script file it runs, is refused and sent to the `moxi
+  services` command that registers it, or to the operator where services can't hold it;
+  so is a shell call that would answer an approval request. A call that names such a
+  command and can't be checked is refused; a script that can't be read runs. `moxi doctor
+  services` shows it in a `schedule guard` row.
 - Turning a timer or a daemon on needs the operator's approval of exactly what it runs
   and when, unless the operator runs the command at their own terminal
   (`moxi.terminal.person()`). Daemons need an approval now too. Any other run's

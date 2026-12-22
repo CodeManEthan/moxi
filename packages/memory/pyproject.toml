@@ -91,7 +91,8 @@ memory = "moxi_memory.additions:additions"
 [project.entry-points."moxi.connector.providers"]
 memory = "moxi_memory.connector:PROVIDER"
 
-# The catch-up walk sessions starts after it stores uploaded sessions.
+# The catch-up walk sessions starts after it stores uploaded sessions or new lines of
+# pulled cloud sessions.
 [project.entry-points."moxi.sessions.stored"]
 memory = "moxi_memory.start:stored"
 

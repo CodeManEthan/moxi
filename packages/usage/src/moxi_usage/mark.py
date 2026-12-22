@@ -85,6 +85,17 @@ sentence that says so (`moxi_usage.stop.estimate_sentence`). A notice for an age
 agent's own line, and leaves one line for its parent, `subagent agent-<id> <line>`; the
 main session's next call adds the waiting lines after its own.
 
+**The estimate's line.** The first step of a reader whose read is no catch-up and whose
+marks are estimated (`estimate_words`) tells the main session so, once per model by its
+base id, whichever reader found it: `moxi_usage.estimates.line_of`, `context marks for
+<model> are estimated from <row>; for the real numbers run moxi usage prices update. They
+are capped at 90% of its 1,000,000-token window.` It joins the session's waiting lines, so
+the main session's call sends it in the same answer, after the notice that fired on it;
+an agent's call leaves it for the main session's next call or prompt. A model counts as
+told once its line waits, under the session's lock, so two readers can't both say it, and
+the cap on waiting lines may drop it like any other. A model whose marks are exact is
+never told, and a session whose model the table prices pays nothing for it.
+
 **Sent only in time.** turns drops an after-tool answer that comes back after the event's
 `deadline` (a `time.monotonic()` time). So the reader's step works out what fires, and
 `observe` runs the crossing handlers and only then, with at least `COMMIT_MARGIN_S` left
@@ -139,11 +150,14 @@ A fault in reading an end costs the reminder alone.
 **State.** In memory per session, in the endpoint's process, and in the session's file
 `STATE/usage/marks/<harness>-<session_id>.json` (written with `moxi.files.update`): the
 fired notice and crossing (on a firing and on a re-arm), the waiting lines (when one is
-added and when they are sent) and what the fired crossing still owes (`owed`), so an endpoint that starts again neither fires twice nor
-loses a line. At most `WAITING_CHARS` characters of waiting lines are kept, the newest;
-older ones are dropped, and the answer that sends the rest starts with one line saying
-how many were dropped. `gone` deletes the files of the sessions the endpoint held, and the
-doctor's `marks` row sweeps any older than `marks.max_age_days`.
+added and when they are sent), what the fired crossing still owes (`owed`) and the
+models told (`TOLD_KEY`: `moxi_usage.estimates.record` of each and the time, written only
+once one was told), so an endpoint that starts again neither fires twice, tells a model
+twice nor loses a line. At most `WAITING_CHARS` characters of waiting lines are kept, the
+newest; older ones are dropped, and the answer that sends the rest starts with one line
+saying how many were dropped. `gone` deletes the files of the sessions the endpoint held, so a
+session resumed after it is told of its models once more; the doctor's `marks` row sweeps
+any older than `marks.max_age_days`.
 
 **The floor.** For an event with an `agent_id` it is 0: turns gates only the main loop by
 it, and after an agent's call the parent's next call must come, to take its line. For
@@ -196,6 +210,8 @@ GROUP = "moxi.usage.crossings"
 #: The fired purposes' directory under usage's state directory, and the file's schema.
 STATE_DIR = "marks"
 SCHEMA = 1
+#: The file's key for the models the session was told have estimated marks.
+TOLD_KEY = "told"
 #: The floor when the listener has nothing to do for the main loop: the largest integer
 #: a JSON reader with doubles keeps exact.
 NEVER = 2 ** 53 - 1
@@ -384,10 +400,12 @@ class _Session:
     crossing's account, None while the crossing is armed. `told_at` is when the fired
     crossing's last line went out, None while none has in this process, and `signs`
     whether something has shown a new request of the main session since; both are kept
-    in memory only."""
+    in memory only. `models_told` holds, by base model id and oldest first, each model the
+    session was told has estimated marks (`told_record`'s shape)."""
 
     __slots__ = ("harness", "session_id", "lock", "source", "readers", "pending", "dropped",
-                 "readies", "unsettled", "cycle_at", "owed", "told_at", "signs")
+                 "readies", "unsettled", "cycle_at", "owed", "told_at", "signs",
+                 "models_told")
 
     def __init__(self, harness: str, session_id: str):
         self.harness = harness
@@ -403,6 +421,7 @@ class _Session:
         self.owed: _Owed | None = None
         self.told_at: float | None = None
         self.signs = False
+        self.models_told: dict[str, dict] = {}
 
     def reader(self, agent_id: str | None) -> _Reader:
         found = self.readers.get(agent_id)
@@ -589,14 +608,38 @@ def read_record(path) -> dict | None:
     return doc
 
 
+def told_record(rec) -> dict | None:
+    """One entry of a marks file's `TOLD_KEY` list, `{model, from, provider, at}` with
+    `provider` only when known (`moxi_usage.estimates.record` and the time); None for an
+    entry that is not one."""
+    if not isinstance(rec, dict):
+        return None
+    model, row, provider, at = (rec.get("model"), rec.get("from"), rec.get("provider"),
+                                rec.get("at"))
+    if (not isinstance(model, str) or not model or not (row is None or isinstance(row, str))
+            or not _number(at) or not (provider is None or isinstance(provider, str))):
+        return None
+    out = {"model": model, "from": row, "at": float(at)}
+    if provider:
+        out["provider"] = provider
+    return out
+
+
 def _load(session: _Session) -> None:
-    """Take the fired purposes and the waiting lines an earlier endpoint of this session
-    left on disk."""
+    """Take the models told, the fired purposes and the waiting lines an earlier endpoint
+    of this session left on disk."""
     try:
         path = state_file(session.harness, session.session_id)
         doc = read_record(path) if path is not None else None
         if doc is None:
             return
+        told = doc.get(TOLD_KEY)
+        if isinstance(told, list):
+            with session.lock:
+                for rec in told:
+                    kept = told_record(rec)
+                    if kept is not None:
+                        session.models_told.setdefault(kept["model"], kept)
         waiting = doc.get("waiting")
         if isinstance(waiting, dict):
             lines = waiting.get("lines")
@@ -646,8 +689,9 @@ def _owed_of(session: _Session, rec) -> _Owed | None:
 
 
 def _persist(session: _Session, reader: _Reader, marks: dict, now: float) -> None:
-    """Write `reader`'s fired purposes and the session's waiting lines into the session's
-    file, as they are in memory when the file's lock is held."""
+    """Write `reader`'s fired purposes, the session's waiting lines and the models it
+    was told of into the session's file, as they are in memory when the file's lock is
+    held."""
     path = state_file(session.harness, session.session_id)
     if path is None:
         return
@@ -663,6 +707,7 @@ def _persist(session: _Session, reader: _Reader, marks: dict, now: float) -> Non
             lines, dropped = list(session.pending), session.dropped
             owed = session.owed
             owing = owed.as_record() if owed is not None and owed.is_open() else None
+            told = [dict(rec) for rec in session.models_told.values()]
         doc = None
         if old is not None:
             try:
@@ -684,6 +729,10 @@ def _persist(session: _Session, reader: _Reader, marks: dict, now: float) -> Non
             doc["owed"] = owing
         else:
             doc.pop("owed", None)
+        if told:
+            doc[TOLD_KEY] = told
+        else:
+            doc.pop(TOLD_KEY, None)
         doc.update({"schema": SCHEMA, "harness": session.harness,
                     "session_id": session.session_id, "marks": marks,
                     "updated_at": now, "readers": readers})
@@ -1287,6 +1336,9 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
                             found.marks[stop].tokens,
                             found if found.estimate is not None else None,
                             reader.provider)
+        if estimate_words(found) is not None and _tell(session, found, reader.provider,
+                                                       now):
+            changed = True
     # `live` holds the lower of a shared mark's two thresholds, so no firing is skipped.
     floors = {mark: thresholds.floor_of(each, state) for mark, each in live.items()}
     with session.lock:
@@ -1297,6 +1349,29 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
                 and began >= session.unsettled):
             session.unsettled = None
     return due, crossed, stopped, changed
+
+
+def _tell(session: _Session, point, provider: str | None, now: float) -> bool:
+    """Tell the main session, once per model, that `point`'s marks are estimates: add
+    `moxi_usage.estimates.line_of` to its waiting lines and record the model as told,
+    in one hold of the session's lock. True when it did; False for a model already told,
+    which costs a lookup in memory."""
+    model = point.model
+    with session.lock:
+        if model in session.models_told:
+            return False
+    from . import estimates
+
+    said = estimates.line_of(point)
+    kept = estimates.record(point, provider)
+    if said is None or kept is None:
+        return False
+    with session.lock:
+        if model in session.models_told:            # another reader told it meanwhile
+            return False
+        session.models_told[model] = {**kept, "at": now}
+        session.wait([said])
+    return True
 
 
 def _stop(session: _Session, mark: str, tokens: int, model: str | None, when: float,
@@ -1670,6 +1745,7 @@ __all__ = [
     "STOP_HANDOFF_ENV",
     "STOP_HANDOFFS_ENV",
     "STOP_WAY_OUT_ENV",
+    "TOLD_KEY",
     "WAITING_CHARS",
     "WARN_AT_ENV",
     "agent_label",
@@ -1694,5 +1770,6 @@ __all__ = [
     "state_file",
     "stop_selected",
     "thousands",
+    "told_record",
     "waiting_cut",
 ]

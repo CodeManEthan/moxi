@@ -370,6 +370,16 @@ export interface Status {
   index: IndexFacts;
 }
 
+/** A window's reset ahead of schedule: when it was seen and at what percent, the reading
+ * before it and the reset it came ahead of, times ISO 8601 in UTC. */
+export interface UnscheduledReset {
+  observed_at: string;
+  used_percent: number;
+  before_observed_at: string;
+  before_percent: number;
+  scheduled_reset_at: string;
+}
+
 /** One limits window. */
 export interface Window {
   harness: string;
@@ -394,6 +404,8 @@ export interface Window {
   full_at: string | null;
   /** When the window opened; null when the readings do not say. */
   opened?: string | null;
+  /** The reset ahead of schedule of the row's period; null or absent when there was none. */
+  unscheduled_reset?: UnscheduledReset | null;
   projection: string | null;
   /** How many readings the fill time was fitted to. */
   fit?: number;

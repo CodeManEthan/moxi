@@ -22,8 +22,8 @@ from moxi import exit as codes, modules
 from moxi_dev.testing import time_settings
 
 from moxi_launcher import (api, brief as brief_result, catalog, cli, module, presets,
-                           queue, queue_store, quota, rotation, round_step, store, targets,
-                           tick, usage_client, waiter)
+                           queue, queue_store, quota, rotation, round_step, scratch, store,
+                           targets, tick, usage_client, waiter)
 
 REAL_UNDER_WAITER = targets._under_waiter
 CLAUDE_SUPPORT = tick.claude_stable_prefix_supported
@@ -969,8 +969,9 @@ def test_an_antigravity_run_composes_its_hand_off_parent_dir_as_an_added_dir(
     job = find("j")
     handoff_dir = tick.handoff_path(job, job.runs[0]).parent
     argv = launcher.composition.argv
-    assert argv.count("--add-dir") == 1
-    assert argv[argv.index("--add-dir") + 1] == str(handoff_dir)
+    own = scratch.place_of("x", scratch.JobOwner(job.seq, job.job_id, job.created_at))
+    assert [argv[at + 1] for at, word in enumerate(argv) if word == "--add-dir"] == [
+        str(handoff_dir), str(own)]
     assert launcher.composition.values["reach"]["dirs"] == [str(handoff_dir)]
 
 

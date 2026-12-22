@@ -286,13 +286,16 @@ class DaemonClient:
         return self.call("mcp_token", {"hash": token_hash})
 
     def send(self, as_: str, token: str | None, content: str, *, user=None,
-             report: str | None = None, report_kind: str | None = None) -> dict:
+             report: str | None = None, report_kind: str | None = None,
+             person: bool | None = None) -> dict:
         """`send` as `as_` with its `token`: the result's `message_id`. A request that
         left this process and got no answer raises `DaemonNoAnswer`, since the message
         may have been sent. `user` is the operator's user id, for `as_` "operator".
         `report` is the invocation id of a send under a granted sender; the daemon
         keeps it with the message and hands it to the recipient. `report_kind` marks it
-        as a final report or a streamed finding."""
+        as a final report or a streamed finding. `person` True is the person mark, for
+        the operator's lane alone; it goes only when True, so a daemon from before the
+        mark sees the send it always saw."""
         params = {"as": as_, "token": token, "content": content}
         if user is not None:
             params["user"] = user
@@ -300,6 +303,8 @@ class DaemonClient:
             params["report"] = report
         if report_kind is not None:
             params["report_kind"] = report_kind
+        if person is True:
+            params["person"] = True
         return self._call("send", params, no_answer=DaemonNoAnswer)
 
     def delete(self, as_: str, token: str | None, message_id, *, user=None) -> dict:
@@ -316,7 +321,8 @@ class DaemonClient:
         """One message with its author as the daemon attributes it, or None when the
         record holds no such id. The daemon's `attributed_message` read:
         `message_id`, `room`, `author` (`name`, `tier`, `attribution`), `recipients`,
-        `resolved`, `text`, `timestamp`. A read; it changes nothing. Raises
+        `resolved`, `text`, `timestamp`, and `person`, the person mark (None from a
+        daemon that keeps no mark). A read; it changes nothing. Raises
         `DaemonOffline`, `DaemonTimeout`, or `DaemonError` for a refusal (an id that is
         not a message id)."""
         try:
@@ -330,7 +336,7 @@ class DaemonClient:
 
 #: The fields `attributed_message` hands back for a message the record holds.
 ATTRIBUTED_FIELDS = ("message_id", "room", "author", "recipients", "resolved", "text",
-                     "timestamp")
+                     "timestamp", "person")
 
 
 def attributed_message(message_id, *, socket_path=None, timeout: float = 10.0) -> dict | None:

@@ -233,6 +233,16 @@ pre-merge), which its later runs carry; where that was 0, each run's end records
 uncommitted (`uncommitted`), and a job that ends `done` with any tells its notify name
 once. Every headless run carries its job id (`queue_job`).
 
+Every run of a job, agent or command, works with the job's one scratch folder,
+`job-<seq>-<created_at digits>` under the launcher's scratch root (`scratch.make`): its
+first run that gets past every refusal makes it, and a later run, or the same run made
+again, reuses it, making it again when it is gone. An agent run's request names the job
+(`scratch_job`) and `api.launch` makes the folder; a command job's run makes it after its
+launch row is written, just before its waiter starts, and sets `MOXI_LAUNCHER_SCRATCH` in
+the command's environment over any the tick's own process carries. A folder that can't
+be made, or something else at its place, fails the run and the job (`no-scratch`,
+`scratch-taken`).
+
 Each retry writes an event with the attempt, error and delay. Every rate-limited attempt
 also writes the lane's backoff, including the final attempt after the job exhausts its
 retries. Its rotation entry launches nothing new during that delay: 60 seconds for the
@@ -303,7 +313,7 @@ from moxi.config import ConfigError
 
 from . import (accounts, catalog, counting, jobcap, levels_read, live, own_key, presets,
                queue, queue_store, queued_check, quota, room, rotation, round_pull,
-               round_step, run_limit, share, store, targets, usage_client, waiter)
+                round_step, run_limit, scratch, share, store, targets, usage_client, waiter)
 from .tick_stamp import LOCK_NAME, STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
@@ -1740,6 +1750,15 @@ class _Tick:
                                           **_ends_by(self.conn, job, request_id)) or job
         output = Path(_run_log(request_id, self.env))
         output.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            made = scratch.make(request_id, scratch.JobOwner(job.seq, job.job_id,
+                                                             job.created_at), env=self.env)
+        except scratch.NotMade as exc:
+            targets.fail(self.conn, request_id, exc.code, exc.problem)
+            self._fail_command(job, exc.code, exc.problem, expect=("launching",),
+                               request_id=request_id)
+            return None
+        child_env[scratch.SCRATCH_ENV] = str(made)
         launch = SimpleNamespace(request_id=request_id, deliverer_env=self.env,
                                  cwd=job.cwd, conn=self.conn, env=child_env)
         try:
@@ -2103,7 +2122,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     harness, and its row records its mark. A round job on a harness whose catalog
     names a `reach` row also carries its scratch folder (`queue_dirs`): its stage's
     for a staged job, its step's for a round's own step, or why none was passed
-    (`queue_dirs_line`); a harness with no `reach` row is not read for it."""
+    (`queue_dirs_line`); a harness with no `reach` row is not read for it. Every run
+    names its job (`scratch_job`), whose one scratch folder it works with."""
     from . import api
     from .compose import plain
 
@@ -2165,6 +2185,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         context_handoff=CONTEXT_HANDOFF if marked else _unmarked_handoff(job),
         queue_stop=str(typed["handoff_to"]) if marked else None,
         queue_job=job.job_id if typed["target"] == "headless" else None,
+        scratch_job=scratch.JobOwner(job.seq, job.job_id, job.created_at),
         queued=True,
         stamps=stamps,
         round_step=found.get(round_step.ROUND_STEP),
