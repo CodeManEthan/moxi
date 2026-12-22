@@ -220,6 +220,7 @@ from . import agent_names
 from . import api
 from . import catalog
 from . import children
+from . import counting
 from . import first
 from . import identity
 from . import job
@@ -1662,8 +1663,12 @@ def _queue_job_row(raw: Mapping[str, Any], group: str,
                    known: dict[str, str] | None = None) -> dict[str, Any]:
     """One queued job from `tick.listing()`'s data, shaped for `/api/queue` and the
     `queue` topic. Keeps `queue list`'s order without sorting; `known` as
-    `harness_name` takes it."""
+    `harness_name` takes it. `count` is the words `queue list` prints of a running job's
+    place in the command count, null where it prints none; `watcher` is true for a job
+    added with `--watcher`."""
     pos = raw.get("position")
+    settings_map = raw.get("settings") if isinstance(raw.get("settings"), Mapping) else {}
+    words = raw.get("count") if group == "running" else None
     bound_s = raw.get("bound_s")
     is_command = raw.get("harness") == "command"
     harness = "command" if is_command else str(raw["harness"])
@@ -1695,12 +1700,15 @@ def _queue_job_row(raw: Mapping[str, Any], group: str,
         "updated_at": str(raw["updated_at"]),
         "ended_at": str(raw["ended_at"]) if raw.get("ended_at") is not None else None,
         "notices": _queue_notices(notices),
+        "count": words if isinstance(words, str) and words != counting.IN_COUNT else None,
+        "watcher": settings_map.get(counting.WATCHER) is True,
     }
 
 
 def gather_queue() -> dict[str, Any]:
     """The `queue` topic and `/api/queue`: rotation entries in rotation order, then
-    running, waiting (in pick order from `tick.listing()`) and last ended jobs."""
+    running, waiting (in pick order from `tick.listing()`) and last ended jobs, and the
+    command count's numbers (`counts`, null when the read failed)."""
     try:
         listed = tick.listing().data
         entries = [_queue_rotation(item) for item in listed.get("entries") or ()]
@@ -1714,10 +1722,11 @@ def gather_queue() -> dict[str, Any]:
         jobs = [_queue_job_row(item, group, notice_rows.get(int(item["seq"]), ()), known)
                 for group, item in grouped]
         return _up(entries=entries, presets_error=listed.get("presets_error"),
-                   walked=int(listed.get("walked") or 0), jobs=jobs)
+                   walked=int(listed.get("walked") or 0), jobs=jobs,
+                   counts=dict(listed["counts"]))
     except Exception as exc:
         return _failed(exc, "reading the run queue failed", entries=[], presets_error=None,
-                       walked=0, jobs=[])
+                       walked=0, jobs=[], counts=None)
 
 
 def read_queue(call: Any) -> dict[str, Any]:

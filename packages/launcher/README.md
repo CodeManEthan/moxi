@@ -2992,6 +2992,12 @@ waiting), 2 of 4 waiting runs outside it, 1 of 2 watchers`, leaving out a part w
 0), and each running command job's row and `queue show`'s `count:` line say where the job
 stands. Its events are `left-count`, `stayed-counted` and `rejoined-count`.
 
+The `queue` block shows the same counts beside its Running heading (`6 of 8 in the count ·
+3 of 8 waiting runs · 2 of 4 watchers`), leaving out the waiting runs or the watchers when
+that cap is 0 and no job counts in it, while the first part always shows. Each running row
+gives the words `queue list` prints on that job's row, and a `watcher` badge on a watcher.
+A cap changed in the config alone shows at the next change in the queue or the next read.
+
 A merge, check and finish are three jobs joined by `--after`:
 
     moxi launcher queue add --command --id mrg-x --cwd <worktree> --notify <lead> -- \

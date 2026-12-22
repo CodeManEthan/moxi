@@ -28,6 +28,10 @@
   same order and name a job's level; `stage_jobs` rows carry `level`; `queue show` says
   `moved first (2nd)` where it said `moved first (rank -3)`. With no level anywhere the
   walk is unchanged.
+- The `queue` block shows the command count beside its Running heading, and on each running
+  row the words `queue list` prints of that job's place in the count and a `watcher` badge
+  on a watcher. `/api/queue` and the `queue` topic carry each job's `count` and `watcher`
+  and the count's numbers as `counts`.
 - `moxi launcher queue replace JOB --brief-file FILE` (or `--command -- ARGV`) gives a
   waiting, held or continuing job a new brief or argv and new settings in its own row: it
   keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it
