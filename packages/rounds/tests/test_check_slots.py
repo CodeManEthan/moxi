@@ -963,6 +963,56 @@ def test_an_env_that_cant_be_read_counts_as_no_tag(started, monkeypatch):
     assert not check_line.run_alive({"run_tag": tag})
 
 
+@POSIX
+def test_an_empty_env_of_the_live_first_process_says_nothing_of_its_tag(started,
+                                                                         monkeypatch):
+    """In the instant of its exec a process's environment can read as empty: its pid
+    and start time decide alone then, as for one that can't be read."""
+    tag = a_tag()
+    one = started([PY, "-c", SLEEP], tag=tag)
+    monkeypatch.setattr(proc, "process_env", lambda pid: {})
+    assert check_line.run_alive(record(one, tag=tag))
+
+
+@POSIX
+def test_a_live_first_process_shown_with_another_tag_is_not_the_run(started, monkeypatch):
+    one = started([PY, "-c", SLEEP], tag=a_tag())
+    other = a_tag()
+    monkeypatch.setattr(proc, "process_env", lambda pid: {proc.RUN_TAG_ENV: other})
+    assert not check_line.run_alive(record(one, tag=a_tag()))
+
+
+@POSIX
+def test_an_empty_env_of_another_process_keeps_no_run_alive(started, monkeypatch):
+    tag = a_tag()
+    first = started([PY, "-c", "pass"], tag=tag)
+    gone = record(first, tag=tag)
+    first.wait(timeout=PROC_WAIT_S)
+    started([PY, "-c", SLEEP])
+    monkeypatch.setattr(proc, "process_env", lambda pid: {})
+    assert not check_line.run_alive(gone)
+    assert not check_line.run_alive({"run_tag": tag})
+
+
+@POSIX
+def test_a_tagged_process_read_empty_once_is_read_again(started, monkeypatch):
+    """A run seen only by its tag, its one process caught in its exec at the first read,
+    is read once more."""
+    tag = a_tag()
+    one = started([PY, "-c", SLEEP], tag=tag)
+    read, caught = proc.process_env, []
+
+    def env(pid: int):
+        if pid == one.pid and not caught:
+            caught.append(pid)
+            return {}
+        return read(pid)
+
+    monkeypatch.setattr(proc, "process_env", env)
+    assert check_line.run_alive({"run_tag": tag})
+    assert caught == [one.pid]
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows only; owed to Windows")
 def test_on_windows_pid_and_start_time_alone_decide(started):
     one = started([PY, "-c", SLEEP])
@@ -2626,3 +2676,60 @@ def test_a_refused_waiting_write_does_not_end_the_wait(fenced, monkeypatch):
     with check_line.changing(lock()):
         check_line._note_waiting(ticket, "memory")
     assert check_line.WAITING_ON not in check_line.ticket_at(ticket).fields
+
+
+# -- a signal while the line's lock is taken or let go -------------------------------------
+
+def test_a_signal_at_any_line_of_a_change_leaves_the_lines_lock_free():
+    """A SIGTERM turned into an exception as `checking._signals_raised` turns it, its
+    handler run at the n-th line run in `changing` (its context manager's entry and exit
+    and the core lock it takes included), for every n: it is raised, once, and the line's
+    lock is left free, so a second change in the same thread works and `leave` removes a
+    ticket."""
+    import contextlib
+
+    from moxi import files
+
+    path = lock()
+    ticket = check_line.take(path, fields())
+    watched = {os.path.normcase(os.path.abspath(one))
+               for one in (check_line.__file__, contextlib.__file__, files.__file__)}
+    n = 0
+    while True:
+        n += 1
+        fired: list = []
+        raised: list = []
+        with checking._signals_raised() as signals:
+
+            def local(frame, event, _arg, signals=signals, fired=fired, n=n):
+                if event == "line" and not fired:
+                    local.seen += 1
+                    if local.seen == n:
+                        fired.append((frame.f_code.co_name, frame.f_lineno))
+                        signals.on_signal(signal.SIGTERM, frame)
+                return local
+
+            local.seen = 0
+
+            def tracer(frame, _event, _arg, local=local):
+                name = os.path.normcase(os.path.abspath(frame.f_code.co_filename))
+                return local if name in watched else None
+
+            sys.settrace(tracer)
+            try:
+                with check_line.changing(path):
+                    pass
+            except checking._Signalled as exc:
+                raised.append(exc.signum)
+            finally:
+                sys.settrace(None)
+        assert raised == ([signal.SIGTERM] if fired else []), (n, fired)
+        assert check_line._line_thread is None and not check_line._LINE_GATE.locked(), \
+            (n, fired)
+        with check_line.changing(path):
+            pass
+        if not fired:
+            break
+    assert n > 10
+    check_line.leave(path, ticket)
+    assert not ticket.exists()
