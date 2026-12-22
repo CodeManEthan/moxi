@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi launcher queue replace JOB --brief-file FILE` (or `--command -- ARGV`) gives a
+  waiting, held or continuing job a new brief or argv and new settings in its own row: it
+  keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it
+  keep waiting on it. It takes `queue add`'s settings flags, checks the job as add does,
+  and with `--fresh` starts its next run without an earlier run's hand-off.
 - The launcher now sweeps owned scratch folders under `<launcher cache dir>/scratch` via
   `moxi.owned`: marker validation, read-only store and owner-end checks, keep and quiet
   windows, process-use checks, a trash log with retry (`scratch-sweep.jsonl`), an

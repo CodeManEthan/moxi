@@ -8875,6 +8875,10 @@ launcher	packages/launcher/src/moxi_launcher/queue.py	if r.changed and r.positio
 launcher	packages/launcher/src/moxi_launcher/queue.py	if r.changed else	keep	changed	changed
 launcher	packages/launcher/tests/test_queue_first.py	assert all({"first_rank", "position", "walked", "changed"} <= item.keys()	keep	changed	changed
 launcher	packages/launcher/tests/test_queue_store.py	assert [(one.job.job_id, one.changed) for one in ranked] == [("a", True), ("b", False)]	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/cli.py	"metavar": "NAME", "help": "the comms name told of its end and a cut-off; "	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/queue.py	"waiting_after": waiters, "changed": event.detail["settings_changed"],	keep	changed	changed
+launcher	packages/launcher/tests/test_queue_replace.py	assert set(data) == {"outcome", "job", "position", "waiting_after", "changed",	keep	changed	changed
+launcher	packages/launcher/tests/test_queue_replace.py	return data["changed"]	keep	changed	changed
 launcher	packages/launcher/tests/test_browser_home_sheet.py	"rows": [], "changed": False, "preset": None,	keep	changed	changed
 launcher	packages/launcher/tests/test_browser_home_sheet.py	"rows": ["model"], "changed": False, "preset": None, "problems": [],	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),	keep	stale	stale
