@@ -1,0 +1,24 @@
+{
+  "tip": "8dfb03aee3a11326d8dd41c357c0e278eeef8b3c",
+  "base": "70bf32a6adc089b9177c0de19c17b4896c8c8833",
+  "command": "uv run --locked moxi-dev check --base '70bf32a6adc089b9177c0de19c17b4896c8c8833'",
+  "exit": 1,
+  "packages": {
+    "launcher": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [
+    {
+      "id": "packages/launcher/tests/test_folder_trust.py::test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54 (git worktree add --relative-paths exits 129)",
+      "rerun": "failed"
+    }
+  ],
+  "skipped": {
+    "launcher": 0
+  },
+  "duration_s": 1063.7,
+  "notes": "Sandbox git 2.43.0 (git-core PPA blocked by proxy). Static steps all passed; launcher 10708 passed, 1 failed (old-git only). Browser tests ran with preinstalled Chromium 1243 linked as 1248."
+}
