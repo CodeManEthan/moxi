@@ -178,17 +178,31 @@ def _muse_settings(env: Mapping[str, str]) -> Path:
     return (Path(base) if base else Path(home) / ".config") / "muse" / "settings.json"
 
 
-def _in_opencode_dir(name: str) -> Callable[[Mapping[str, str]], Path]:
-    """OpenCode's file `name` in its own folder: `OPENCODE_CONFIG_DIR` (the core's harness
-    table) when it is set and not empty, else `opencode` under `XDG_CONFIG_HOME`, else
-    under `.config` in the account home."""
-    def place(env: Mapping[str, str]) -> Path:
-        own_dir = harness_table.own_dir("opencode", env)
-        if own_dir is None:
-            base = env.get("XDG_CONFIG_HOME")
-            own_dir = (Path(base) if base else Path(paths.home(env)) / ".config") / "opencode"
-        return own_dir / name
+def _opencode_dirs(env: Mapping[str, str]) -> dict[str, Path | None]:
+    """The folders OpenCode merges settings files from, whatever project it runs in, each
+    beside the others: `opencode` under `XDG_CONFIG_HOME` or `~/.config`, `~/.opencode`,
+    `OPENCODE_CONFIG_DIR` where it is set, and the administrator's folder."""
+    base, home = env.get("XDG_CONFIG_HOME"), Path(paths.home(env))
+    managed = {"win32": Path(env.get("ProgramData") or "C:\\ProgramData") / "opencode",
+               "darwin": Path("/Library/Application Support/opencode")}
+    return {"xdg": (Path(base) if base else home / ".config") / "opencode",
+            "home": home / ".opencode",
+            "variable": harness_table.own_dir("opencode", env),
+            "managed": managed.get(sys.platform, Path("/etc/opencode"))}
+
+
+def _in_opencode_dir(which: str, name: str) -> Callable[[Mapping[str, str]], Path | None]:
+    """OpenCode's file `name` in the folder `which` of `_opencode_dirs`."""
+    def place(env: Mapping[str, str]) -> Path | None:
+        found = _opencode_dirs(env)[which]
+        return None if found is None else found / name
     return place
+
+
+def _opencode_config(env: Mapping[str, str]) -> Path | None:
+    """The one settings file `OPENCODE_CONFIG` names, which OpenCode merges too."""
+    named = env.get("OPENCODE_CONFIG")
+    return Path(named) if named else None
 
 
 #: In JSON with comments: a string, kept; a comment, or a comma that only comments and
@@ -247,8 +261,9 @@ class SavedAsking:
     before: tuple[SavedSetting, ...] = ()
     after: tuple[SavedSetting, ...] = ()
     #: More files of the harness's own read as the primary one is, each with the primary
-    #: key in a group of its own, so a value that warns in any of them is said.
-    also_in: tuple[Callable[[Mapping[str, str]], Path], ...] = ()
+    #: key in a group of its own, so a value that warns in any of them is said. A place
+    #: that gives None (its variable isn't set) is passed over.
+    also_in: tuple[Callable[[Mapping[str, str]], Path | None], ...] = ()
 
 
 #: The harnesses whose saved setting the doctor reads, in the order of their rows.
@@ -299,11 +314,16 @@ SAVED = (
                              "permission_profile": (":unrestricted",),
                              "session_mode": ("allow-all",)},
                 still_asks={}, unconfirmed=("darwin",)),
-    SavedAsking("opencode", ("permission",), _in_opencode_dir("opencode.json"),
+    # OpenCode 1.19.5 reads the word "ask" as the table {"*": "ask"}: every tool asks.
+    SavedAsking("opencode", ("permission",), _in_opencode_dir("xdg", "opencode.json"),
                 _jsonc_loads,
                 unasked=("allow", {"*": "allow"}, {"external_directory": "allow"}),
                 asks=("ask",), put_back="ask", launch_rows={}, still_asks={},
-                also_in=(_in_opencode_dir("opencode.jsonc"),)),
+                also_in=(_in_opencode_dir("xdg", "opencode.jsonc"),
+                         _in_opencode_dir("xdg", "config.json"), _opencode_config,
+                         *(_in_opencode_dir(which, name)
+                           for which in ("home", "variable", "managed")
+                           for name in ("opencode.json", "opencode.jsonc")))),
 )
 
 
@@ -326,8 +346,8 @@ def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
     settings = _saved_settings(saved)
     claimed: set[str] = set()
     outcomes: list[tuple[str, str, str]] = []
-    own_files = [saved.place(effective_env),
-                 *(place(effective_env) for place in saved.also_in)]
+    placed = [place(effective_env) for place in (saved.place, *saved.also_in)]
+    own_files = list(dict.fromkeys(file for file in placed if file is not None))
     found_files: list[Path] = []
     missing = object()
     parsed: dict[tuple[Path, object], object] = {}
@@ -337,6 +357,8 @@ def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
         place = saved.place if setting.place is None else setting.place
         load = saved.load if setting.load is None else setting.load
         file = place(effective_env)
+        if file is None:
+            continue
         cache_key = (file, load)
         if cache_key not in parsed:
             try:
@@ -375,8 +397,11 @@ def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
                 if isinstance(value, Hashable):    # a table is matched whole, never a key
                     effect = (setting.effects or {}).get(value, effect)
                 put_back = setting.put_back
+                # In a table only the rules that allow are named, so the others stay.
+                rules = (", ".join(f"{key}.{rule}" for rule in value)
+                         if isinstance(value, Mapping) else key)
                 fix = (f"take {key} out of {file}" if put_back is None
-                       else f"set {key} to {json.dumps(put_back)} in {file}")
+                       else f"set {rules} to {json.dumps(put_back)} in {file}")
                 outcomes.append(("warn", f"{holds}, {effect}{_launches_too(saved, env)}", fix))
             else:
                 outcomes.append(("off", holds, key))

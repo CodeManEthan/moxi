@@ -314,7 +314,9 @@ def test_opencode_permission_that_lets_calls_run_warns_in_either_file(tmp_path, 
     row = row_of(tmp_path, "opencode")
     assert (row.name, row.state) == ("asking.opencode", "warn")
     assert f"{file} sets permission = {shown}" in row.detail
-    assert row.fix == f'set permission to "ask" in {file}'
+    # a table is not replaced by the word: only its rule that allows is put back
+    changed = f"permission.{next(iter(value))}" if isinstance(value, dict) else "permission"
+    assert row.fix == f'set {changed} to "ask" in {file}'
 
 
 @pytest.mark.parametrize("name", ["opencode.json", "opencode.jsonc"])
@@ -346,13 +348,42 @@ def test_an_opencode_file_that_does_not_parse_is_said(tmp_path, name):
 def test_no_opencode_file_and_no_opencode_key_keep_its_default(tmp_path):
     row = row_of(tmp_path, "opencode")
     json_file = tmp_path / ".config" / "opencode" / "opencode.json"
+    managed = doctor._opencode_dirs(home_env(tmp_path))["managed"]
+    others = [json_file.with_suffix(".jsonc"), json_file.with_name("config.json"),
+              *(at_dir / name for at_dir in (tmp_path / ".opencode", managed)
+                for name in ("opencode.json", "opencode.jsonc"))]
     assert row.state == "ok"
-    assert row.detail == (f"{json_file} is not there, nor {json_file.with_suffix('.jsonc')}, "
+    assert row.detail == (f"{json_file} is not there, nor "
+                          f"{', nor '.join(str(file) for file in others)}, "
                           "so OpenCode keeps its own default")
     jsonc = opencode_file(tmp_path, "opencode.jsonc", '{"model": "m", // no asking\n}')
     row = row_of(tmp_path, "opencode")
     assert row.state == "ok" and row.detail == (
         f"{jsonc} sets none of permission, so OpenCode keeps its own default")
+
+
+@pytest.mark.parametrize("place", [
+    ".config/opencode/config.json", ".config/opencode/opencode.json",
+    ".config/opencode/opencode.jsonc", ".opencode/opencode.json",
+    ".opencode/opencode.jsonc", "managed/opencode.json", "managed/opencode.jsonc",
+    "named.json", "own/opencode.json", "own/opencode.jsonc"])
+def test_opencode_warns_of_each_file_it_merges_whatever_its_variables_name(
+        tmp_path, monkeypatch, place):
+    dirs = doctor._opencode_dirs
+    monkeypatch.setattr(doctor, "_opencode_dirs",
+                        lambda env: {**dirs(env), "managed": tmp_path / "managed"})
+    env = {**home_env(tmp_path), "OPENCODE_CONFIG_DIR": str(tmp_path / "own"),
+           "OPENCODE_CONFIG": str(tmp_path / "named.json")}
+    own = tmp_path / "own" / "opencode.json"
+    own.parent.mkdir()
+    own.write_text('{"model": "m"}', encoding="utf-8")
+    assert doctor.asking_row(SAVED["opencode"], env=env, system="linux").state == "ok"
+    file = tmp_path / place
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text('{"permission": "allow"}', encoding="utf-8")
+    row = doctor.asking_row(SAVED["opencode"], env=env, system="linux")
+    assert row.state == "warn" and f'{file} sets permission = "allow"' in row.detail
+    assert row.fix == f'set permission to "ask" in {file}'
 
 
 def test_opencode_reads_its_files_under_xdg_config_home(tmp_path):
