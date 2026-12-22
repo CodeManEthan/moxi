@@ -18,6 +18,15 @@
   `declarations` row of kind `request` (schema step 15), read at the tick and answered at
   the terminal whether the allow list is on or off; an agent quotes a yes given in its
   session with `moxi launcher answer ID yes --said WORDS`.
+- `warn_at` takes a whole percent of the context window from 1% to 90%, such as `30%`,
+  wherever it takes a mark, as usage's interface 20 (`is_mark`) says: a launch that
+  relaunches itself is told at that percent, stamped as written. A `warn_at` that names
+  no mark is never silent: typed, from a preset or by `moxi launcher fork --warn-at` it
+  is refused (`warn-mark`, exit 3), and `presets check`, a preset's save and a
+  `[defaults]` write refuse it too; one already in `[defaults]` is left out of each
+  launch with a warning, and a replay of a launch recorded with one comes back unset
+  with a warning. A
+  percent takes no `stop_at` (`stop-mark`).
 - A launch an agent makes itself that types a seat's comms name without `--seat` is
   refused (`seat-name`, exit 3), naming the seat's command; a person's launch, a launch
   asked on Home and one the launcher makes are not. Interface 10 adds `seat_name`, whether
