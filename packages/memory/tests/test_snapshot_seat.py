@@ -19,8 +19,6 @@ from moxi_sessions import api as sessions
 
 from moxi_memory import index, links, search, settings, snapshot, snapshot_seat, state
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = sessions.testing
 #: When the made-up transcript starts, a day before the test runs.
@@ -154,7 +152,8 @@ def test_the_run_holds_its_own_state_and_lock_and_leaves_the_snapshot_as_it_was(
         assert files.lock_held(run_dir / "run.lock")
         for part in ("state", "data", "runtime"):
             assert (run_dir / part).is_dir()
-            assert (run_dir / part).stat().st_mode & 0o777 == 0o700
+            if sys.platform != "win32":  # Windows keeps no owner-only mode bits
+                assert (run_dir / part).stat().st_mode & 0o777 == 0o700
         db = run_dir / "state" / "memory" / state.STATE_DB
         assert os.access(db, os.W_OK) and state.path(seat_env(run)) == db
         conn = state.connect(seat_env(run))
@@ -209,7 +208,7 @@ def by_kind(protected):
 def test_the_protected_paths_name_each_live_place_with_its_kind(tmp_path):
     archive = tmp_path / "archive"
     archive.mkdir()
-    write_config("sessions", f'[claude]\narchives = ["{archive}"]\n')
+    write_config("sessions", f"[claude]\narchives = ['{archive}']\n")
     project_notes = tmp_path / "project-notes"
     project_notes.mkdir()
     linked = tmp_path / "linked-notes"
@@ -220,7 +219,8 @@ def test_the_protected_paths_name_each_live_place_with_its_kind(tmp_path):
     with snapshot_seat.make_snapshot_run("p5", launch_id="l", work_dir=work,
                                          notes_dir=linked) as run:
         protected = snapshot_seat.load_protected(run.run_dir)
-    assert run.protected.stat().st_mode & 0o777 == 0o400
+    if sys.platform != "win32":  # the core sets a written file's mode on POSIX only
+        assert run.protected.stat().st_mode & 0o777 == 0o400
     assert protected.snapshot_dir == str(added.path) and protected.run_dir == str(run.run_dir)
     kinds = by_kind(protected)
     assert set(kinds) == set(snapshot_seat.KINDS)

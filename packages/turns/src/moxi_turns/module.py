@@ -13,7 +13,8 @@ read-only.
 #: `run_limit_covers`; interface 6 adds `adapter_capabilities`; interface 7 adds
 #: `acp_profile` and `acp_command`, the ACP host's profile and command as it reads them;
 #: interface 8 adds `restart_limit` on `Session.steer`, `Delivery.limit_restarted` and
-#: `Session.renew_life`.
+#: `Session.renew_life`; interface 9 adds the shell-path reader, `shell_paths` and
+#: `glob_links`.
 INTERFACES = frozenset({
     2,
     3,
@@ -22,6 +23,7 @@ INTERFACES = frozenset({
     6,
     7,
     8,
+    9,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"

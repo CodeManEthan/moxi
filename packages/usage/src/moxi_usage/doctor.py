@@ -119,12 +119,13 @@ def store_row(*, env: Mapping[str, str] | None = None) -> Row:
 def accounts_row(*, env: Mapping[str, str] | None = None) -> Row:
     """The accounts usage counts, and the usage row keys the core accounts list makes
     ignored."""
-    from . import accounts, settings
+    from . import accounts, settings, signin
 
     try:
         current = settings.current(env)
         found = accounts.all_accounts(current, env=env)
         unused = accounts.ignored(current, env=env)
+        statuses = signin.refresh_all(force=True, persist=False, env=env)
     except ConfigError as exc:
         return Row(MODULE, "accounts", "warn",
                    f"the accounts can't be read: {exc}", _CONFIG)
@@ -132,6 +133,11 @@ def accounts_row(*, env: Mapping[str, str] | None = None) -> Row:
                        if account.configured)
     detail = (f"configured: {listed}" if listed
               else "no configured accounts: each harness reads its own folder")
+    by_id = {result.usage_account_id: result for result in statuses}
+    signins = [signin.words(by_id.get(account.id), name=f"{account.name} ({account.id})")
+               for account in found if account.id in by_id]
+    if signins:
+        detail += ". " + "; ".join(signins)
     if not unused:
         return Row(MODULE, "accounts", "ok", detail)
     rows = "; ".join(f"row {number} ({ident}): {', '.join(keys)}"

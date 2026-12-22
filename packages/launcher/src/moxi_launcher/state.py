@@ -376,7 +376,7 @@ def _keep_warm(conn: sqlite3.Connection, row: store.LaunchRow, own: Sequence[sto
               if nudged is not None else 0)
     window = None
     if sid:
-        clock = cache_read(cache, row, sid, env)
+        clock = cache_read(cache, row, sid, env, store=LOOK)
         ttl = getattr(clock, "ttl_s", None) if clock is not None else None
         if keepwarm.no_window(ttl):
             window = f"no window: lifetime {ttl:g} s"

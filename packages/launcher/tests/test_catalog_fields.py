@@ -252,6 +252,9 @@ def test_a_bad_target_value_is_refused(replacement, said):
     ('launched_by = "agents"', "unknown field"),
     ('passthrough = "yes"', "passthrough is 'yes', not a bool"),
     ('env_remove = ["NOT-A-NAME"]', "env_remove is not a list of environment names"),
+    ('background_stop_line = ""', "background_stop_line is not a regular expression"),
+    ('background_stop_line = 3', "background_stop_line is not a regular expression"),
+    ("background_stop_line = '('", "background_stop_line is not a regular expression"),
     ('reads = ["~/.toy/skills"]', "unknown field"),
     ('colour = "red"', "unknown field"),
 ])

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `moxi.paths.PYTEST_DEBUG_TEMPROOT_ENV` names pytest's temp-root variable, and
+  `moxi.paths.TEST_TREE_MAX_BYTES` the room a test run's tree takes below its temp root,
+  sockets included.
+- New `moxi.units.hold(ref)` and `release(ref)` keep a foreign daemon's changed
+  definition from its next start without stopping its current process. systemd uses a
+  marked failing condition; launchd and Task Scheduler use disabled overrides.
+  `status(ref).held` reports only a hold Moxi placed, and `release` leaves a daemon that
+  was disabled before its hold disabled. `hold` refuses a timer. The hold leaves
+  `definition(ref).digest` unchanged. launchd may restart the old loaded definition until
+  the next login; the other two keep the daemon off after its current process exits.
 - `moxi.proc.run` takes `leader_grace_s`: on a timeout it signals the first child alone and
   gives it and the rest of its group up to that long to end by themselves before it signals
   the group (Linux and macOS; on Windows it changes nothing). It is refused with
@@ -13,6 +23,12 @@
   upgrade is refused. A refused upgrade changes nothing and can be allowed for one command with
   `MOXI_CHECKOUT_STORE_UPGRADE=1`, which is removed before children start except for the
   setup child of that same `moxi install` command.
+- `moxi doctor` shows a store upgrade refused to a checkout or other loose code as a
+  failed row of the module that asked, with the refused command and
+  `MOXI_CHECKOUT_STORE_UPGRADE=1` as its fix, so a timer's or a service's refusal is
+  seen. Each refusal leaves a note in the core's state that never delays it; the doctor
+  removes a note once the store is gone, has the version wanted or is claimed by that
+  checkout, the refused code's folder is gone, or seven days pass without a refusal.
 - New `moxi.code.Held` and `moxi.code.look` let a long-lived process report whether a
   Moxi file it already loaded differs from the installed copy. The fail-open import
   observer notices updates before later Moxi imports. Installed files are compared on one

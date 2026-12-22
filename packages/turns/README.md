@@ -23,6 +23,14 @@ session's start or at a prompt. A prompt says whether the person typed it, which
 delivery it is when turns handed it in, and whether it opens a turn or joins one already
 running.
 
+The registered modules' listeners run in the endpoint's own process and read that
+process's environment, their threads and children too. So an endpoint that loads them
+refuses to start when the session's environment puts one of Moxi's places (a root of the
+core's layout, or of a module that registers listeners) elsewhere than its process's own
+environment does. The refusal names the place both ways; start the whole process with the
+session's environment. A difference outside Moxi's places, such as an account's own
+folder, starts as before.
+
 A caller can also fork a Claude Code session's main loop: `fork` starts an agent that
 holds the conversation so far and runs a task beside the main loop's turns, and
 `fork_continue` gives that agent its next round once it has answered. Each round is a
@@ -616,6 +624,31 @@ in PowerShell past an assignment's `$x =`) and `shell_scripts` for the text it h
 another shell. What needs evaluating to know what runs (a variable, `eval`, `printf`'s
 escapes, a script file) is not read; each guard decides that itself.
 
+A judge that guards a folder reads the paths a shell command names with
+`shell_paths(text, dialect="sh", cwd=, home=)`. Its `written` paths are the words, option
+values and redirects that look like paths, as they stand, cut at the first wildcard or
+substitution. Its `resolved` paths follow what the same text settles: a variable it assigns
+(`X=...`, a `for` loop's words, PowerShell's `$x = ...`, cmd's `set`), the folder a literal
+`cd` goes to, and a glob, kept whole as a `pattern`. Each says in `via` what settled it,
+and a word that doesn't look like a path is marked `bare`. `unresolved` holds the words
+whose start the text doesn't settle. `path.near(root)` gives the path at or under `root`,
+or the folder above it, that a path or pattern can name. It compares text alone, so a glob
+that can match a protected folder meets it whether or not a file is there.
+`glob_links(paths, untouched=)` then looks on the disk for matches a symbolic link carries
+elsewhere, opens nothing under the folders in `untouched`, and lists at most 64 folders in
+about a tenth of a second.
+
+Resolving has limits: 64 KiB of text, 10,000 characters of path work and 16 values for one
+variable. A path is charged its length, a folder a `cd` joins stays within 4,096 characters,
+and a settled path is charged that length again for the realpath a guard takes of it. Past
+a limit the paths as written are still all there, and `truncated` is true. Nothing is run,
+so these get past it: a variable set outside the text, a command's output, `${x%y}`, arrays,
+brace expansion, `eval`, a script file, and a link made in the same command. In PowerShell a
+variable in single quotes is put in too, since the reader doesn't tell those quotes apart
+there. In `sh` a wildcard in double quotes or after a backslash is read as a glob, so
+`git add "*"` is refused where the shell expands nothing. In `sh` a wildcard matches no
+leading dot, so `~/*/x` doesn't reach `~/.config/x`; in PowerShell and cmd it does.
+
 The shell reader reads nesting only as deep as its Python process can nest readers. Text
 past that depth reads as no commands with an `unclosed` mark. A guard that allows a call
 when it cannot read the call therefore lets such a command through.
@@ -1108,6 +1141,12 @@ harness names it (Pi's, such as `anthropic-messages`), and a `ready` event carri
 `record_path`, the file the harness writes the session's records to as turns knows it at
 the event (Claude Code's transcript, Pi's session file).
 
+An `interaction` listener row hears of an ACP session's permission prompts and questions,
+each with its record as `interaction`. An open record comes only once the guards have
+judged the request and left it open, so it is one that waits for an answer; the closed
+record comes for every request, with `how` and `by` saying who answered. The session's
+watchers, its chat and its list of open requests show a request from the moment it opens.
+
 ## After a tool call
 
 A registered module's `after-tool` listener row hears each tool call once it ran, and the
@@ -1407,10 +1446,13 @@ reports nothing, since turns' route is not the gateway's.
 - `moxi`, Moxi's core, 0.1.12 or later.
 - The `ui` extra adds `moxi-ui`, the browser UI shell, for the panel.
 - The `codex` extra adds `websockets`, which the Codex host needs; it also needs the
-  Codex program, `codex` on PATH or the one `codex.program` names. The host's entry is installed either way; `turns.codex_host_available()` says
-  whether the extra is there. The Codex host runs on Linux and macOS; on Windows it can't
-  start yet, because it reaches Codex's app-server by a Unix socket, and
-  `codex_host_available()` doesn't check for that.
+  Codex program, `codex` on PATH or the one `codex.program` names. The host's entry is
+  installed either way; `turns.codex_extra_installed()` says whether the extra is there,
+  and `turns.codex_host_available()` whether the host can start: the extra is there and
+  `turns.codex_host_refusal()` gives no reason. The Codex host runs on Linux and macOS. On
+  Windows it doesn't run yet: there `codex_host_available()` answers False and
+  `codex_host_refusal()` says why, `moxi-turns-codex-host` exits 1 with that reason before
+  it opens anything, and `moxi doctor turns` shows a `Codex host` row, `off`, with it.
 - Claude Code sessions need Claude Code with the two plugins loaded. The plugins are
   TypeScript hook modules (`hooks/register.ts`) that Claude Code loads itself. They have
   been run against Claude Code 2.1.296; `moxi doctor turns` says `ok` for that version

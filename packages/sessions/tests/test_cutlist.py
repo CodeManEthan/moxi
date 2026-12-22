@@ -325,6 +325,39 @@ def test_an_archive_copy_is_named_and_read_when_the_live_file_is_gone(
     assert cutlist.check_entry(entry) == cutlist.EntryCheck(ok=False, reason="gone")
 
 
+def test_check_cut_list_counts_the_entries_that_no_longer_check_out_and_writes_nothing(
+        roots, tmp_path, own_config):
+    archive = tmp_path / "archive"
+    write_config(own_config, f"[claude]\narchives = [{str(archive)!r}]\n")
+    kept = claude_session(roots["claude"]).write()
+    copied = claude_session(roots["claude"], SESSION_B).write()
+    copy = archive / "-work-project" / f"{SESSION_B}.jsonl"
+    copy.parent.mkdir(parents=True)
+    copy.write_bytes(copied.read_bytes())
+    gone = claude_session(roots["claude"], "c3c3c3c3-0000-4000-8000-000000000003").write()
+    changed = claude_session(roots["claude"], "d4d4d4d4-0000-4000-8000-000000000004").write()
+    api.make_cut_list(START + 2, tmp_path / "c.jsonl")
+    assert api.check_cut_list(tmp_path / "c.jsonl") == api.CutListCheck(
+        entries=4, changed=0, gone=0, offline=0, sessions=4)
+
+    copied.unlink()
+    gone.unlink()
+    changed.write_bytes(b"x" * changed.stat().st_size)
+    before = {p: p.stat().st_mtime_ns for p in (kept, copy, changed, tmp_path / "c.jsonl")}
+    said = api.check_cut_list(tmp_path / "c.jsonl")
+
+    assert said == api.CutListCheck(
+        entries=4, changed=1, gone=1, offline=0, sessions=4,
+        short_sessions=("c3c3c3c3-0000-4000-8000-000000000003",
+                        "d4d4d4d4-0000-4000-8000-000000000004"))
+    assert {p: p.stat().st_mtime_ns for p in before} == before
+    (tmp_path / "bad.jsonl").write_text("{}\n", encoding="utf-8")
+    with pytest.raises(cutlist.BadCutList):
+        api.check_cut_list(tmp_path / "bad.jsonl")
+    with pytest.raises(OSError):
+        api.check_cut_list(tmp_path / "none.jsonl")
+
+
 def test_appending_after_the_cut_keeps_an_entry_checking_out_and_a_rewrite_does_not(
         roots, tmp_path):
     t = claude_session(roots["claude"])

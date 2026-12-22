@@ -62,7 +62,8 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   figure; when it waits for disk, the free disk and the figure; when it waits because it
   or a holder must run alone, who. `warn`, per
   place, when the holder's output has not been written for `check_line.QUIET_S` (an
-  empty output counts from when the place was taken), for a place held by a live
+  empty output counts from when the place was taken; a command held by hand names none, so
+  it is never called quiet), for a place held by a live
   process that wrote no holder record, and for an orphan's run, one whose rounds
   process is gone while it still runs (`check_line.orphan`), naming its pid; and for a
   ticket not touched for `check_line.TICKET_STALE_S`.
@@ -373,10 +374,10 @@ def _place(path: Path, k: int, now_s: float) -> _Place:
         run = (f"pid {gone['run_pid']}" if gone.get("run_pid") is not None
                else f"the processes carrying its tag {gone.get('run_tag')}")
         return _Place(
-            f"its holder, pid {gone.get('pid')} ({gone.get('round')} {gone.get('stage')}), "
+            f"its holder, pid {gone.get('pid')} ({check_line.run_name(gone)}), "
             f"is gone, but its run still runs, so it stays taken",
             [f"the run of a gone holder still runs: {run}"],
-            [f"look at {run} ({gone.get('round')} {gone.get('stage')}): the place frees "
+            [f"look at {run} ({check_line.run_name(gone)}): the place frees "
              "once every process of its run has ended; end them if it is hung"],
             check_line.Held(k, gone, orphan=True))
     pid = check_line.lock_pid(path)
@@ -543,15 +544,15 @@ def _origin(found) -> str:
 
 
 def _held_words(found) -> str:
-    """The round, stage and repo a holder names, the machine it came from, and for how
-    long it has held its place."""
+    """The round and stage a holder names, or a held command's name, its repo, the machine
+    it came from, and for how long it has held its place."""
     from . import check_line
 
     picked = found.get("pick")
     pick = (f", pick {', '.join(str(one) for one in picked) or 'no packages'}"
             if isinstance(picked, list) else "")
     alone = ", runs alone" if found.get("alone") is True else ""
-    return (f"({found.get('round')} {found.get('stage')}, repo {found.get('repo')}"
+    return (f"({check_line.run_name(found)}, repo {found.get('repo')}"
             f"{pick}{alone}{_origin(found)}) for {check_line.age(found.get('since'))}")
 
 
@@ -564,7 +565,7 @@ def _waiter(ticket) -> str:
 
     fields = ticket.fields
     came = f" from {fields.get('from_host')}" if fields.get("from_host") else ""
-    return (f"pid {fields.get('pid')} {fields.get('round')} {fields.get('stage')}{came} "
+    return (f"pid {fields.get('pid')} {check_line.run_name(fields)}{came} "
             f"for {check_line.age(fields.get('since'))}")
 
 
@@ -576,6 +577,10 @@ def _output_stat(found) -> os.stat_result | None:
 
 
 def _output_words(found, now_s: float) -> str:
+    from . import check_line
+
+    if found.get("step") == check_line.HOLD_STEP and found.get("output") is None:
+        return "its output is its caller's own"
     seen = _output_stat(found)
     if seen is None:
         return "its output is not there yet"

@@ -174,15 +174,19 @@ def test_a_new_host_or_provider_marks_devices_paired_elsewhere_stale(tmp_path):
 # --- pair, devices, revoke, log -----------------------------------------------------------------
 
 
-def test_pair_with_the_shell_stopped_mints_a_code_a_later_shell_redeems(env, monkeypatch):
+@pytest.mark.parametrize("marked", [False, True])
+def test_pair_with_the_shell_stopped_mints_a_code_a_later_shell_redeems(
+        env, monkeypatch, marked):
     monkeypatch.setattr(verbs, "_address", lambda: Address())
+    monkeypatch.setattr(verbs.terminal, "person", lambda: marked)
     said = []
     assert verbs.cmd_pair(_ns(), said.append, env=env) == 0
     url = said[-1]
     assert url.startswith("https://box.example.ts.net:8461/pair?n=")
     code = url.split("#c=", 1)[1]
     later = pairing.tickets(Layout("ui").runtime_dir(env))
-    assert later.redeem(code) and not later.redeem(code)
+    assert later.redeem_with_person(code) is marked
+    assert later.redeem_with_person(code) is None
 
 
 def test_pair_refuses_with_the_locator_text_and_without_an_address(env, tmp_path, monkeypatch):

@@ -70,7 +70,8 @@ runs.
 a judge that asks where a call writes need not parse a Codex patch itself.
 `moxi_turns.guards.shell` reads a shell call's command text the same way for every
 judge (`read_shell`, `command_word_index`, `shell_scripts`), so a judge that asks what a
-command runs need not split shell text itself.
+command runs need not split shell text itself. `moxi_turns.guards.paths` reads the paths
+that text names (`shell_paths`, `glob_links`), for a judge that guards a folder.
 
 It also holds turns' own `GUARDS`, the six it ships (removal, kill, no-nested-agents and
 question mode, each off by default, and the tool-list and run-limit guards, each on only

@@ -27,7 +27,11 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: launch was written, a resumed fork followed back to the launch that made it.
 #: Interface 7 adds `stage_jobs`: every queue job still open or ended after a time, with
 #: the round step it records.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7})
+#: Interface 8 adds a queued command run's wait: `QUEUE_RUN_ENV`, the stamp naming the
+#: run, and `leave_count`, `rejoin_count` and `end_count_wait`, by which a process of
+#: that run tells the queue it waits outside the command count, can start its work, and
+#: its wait ended, each answered with a `CountAnswer`.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"

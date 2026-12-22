@@ -55,7 +55,7 @@ repo, the export writes the files and says to commit and push them.
 
 The export reads the current index generation, read-only, and memory's session table
 beside it; it takes no writer lock. Two exports at once wait on one lock in memory's state
-directory. Like the index, it runs on Linux and macOS only.
+directory. Export and import run on Linux and macOS only; the index runs on Windows too.
 """
 
 from __future__ import annotations
@@ -295,7 +295,7 @@ def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | Non
     from moxi.config import ConfigError
 
     if os.name == "nt":
-        return _refused("memory runs on Linux and macOS only")
+        return _refused("memory's export and import run on Linux and macOS only")
     try:
         config = settings.read(env)
         real_root = project_root(root, cwd=cwd)
