@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- rounds can send a project's cloud checks itself. With `cloud_check.start` naming a cloud
+  task, `moxi rounds check --wait` and `--if-due` ask for the check, push the tip to the
+  check's branch, start the task, wait for its result and record it; `at_once` bounds the
+  sessions going at once and `push_env` sets variables for that push alone. One request
+  starts at most one session, held by two new records, `check.sending` and `check.sent`.
+  There, `--again` records one request and ends, and is refused beside `--wait` and
+  `--if-due`; an end worth running again exits 75. A waiting check holds no update of the
+  install up and starts itself again after one. It needs the new `cloud` extra and the cloud
+  release that offers interface 3. The README gives the task's contract and a prompt to fill
+  in. With `start` empty, its default, a check does what it did.
 - The rounds notice pass tells work that started and then sat free, once it has been
   untouched for `defaults.stall_notice_minutes`. A stage nobody has taken up is not a
   stall. The queue owner gets every stall of a pass in one message, and each round's
@@ -65,6 +75,13 @@
   plain pre-checks and held commands waiting their turn behind them (`check_lock.pass`, on
   as shipped, and `check_lock.pass_max_s`); each waiting ticket writes why
   (`waiting_on`, `waiting_since`).
+- A round's log takes a `build.level` event (a build's kind, level and rank, what the
+  level declared when it was set, why and who set it), a `kind` on `stage.start_set`
+  and a `level`, `as_set` and `rank` on `queue.join`. No command writes them yet. Once a
+  `build.level` of a stage stands after its build's commission, the build's urgent mark
+  counts for nothing, set before the level or after it: `show`, `next` and `queue` no
+  longer say it stays urgent, and its next finish joins urgent only with `--urgent`. A
+  build that already waits in the queue as urgent keeps its place and its `urgent` word.
 - `moxi rounds check --if-due` runs every part a build's pre-check still owes, then the
   check, so one job takes a build through both. With `wait_for_verdict` in a project's
   check table it runs only the parts `precheck_before_verdict` names until the build's

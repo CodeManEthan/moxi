@@ -3302,11 +3302,16 @@ def _headless_rows(harness: str, target: str, identity: str | None, values: dict
 CACHE_ROW_LEFT_OUT = "{row} {value} is left out: {problem}"
 
 
-def _cache_row_rule(harness: str) -> Callable[[str, str, str], tuple[str, str] | None] | None:
+def _cache_row_rule(harness: str,
+                    mode: str) -> Callable[[str, str, str], tuple[str, str] | None] | None:
     """The composer's rule for where the cache-timer rows can act (`cache_row_problem`),
-    for a harness whose composer refuses them by it; None for any other."""
-    from .compose import codex, opencode
+    for a launch whose composer refuses them by it: an ACP launch's, whatever its harness,
+    which takes neither row; a Codex or OpenCode launch's on any other target; None for
+    any other."""
+    from .compose import acp, codex, opencode
 
+    if mode == acp.MODE:
+        return lambda row, _mode, _target: acp.cache_row_problem(row, harness)
     return {"codex": codex.cache_row_problem,
             "opencode": opencode.cache_row_problem}.get(harness)
 
@@ -3317,12 +3322,11 @@ def _settle_cache_rows(harness: str, mode: str, target: str, values: dict,
     would refuse (`_cache_row_rule`): it goes back to `off`, with a warning
     (`CACHE_ROW_LEFT_OUT`). `[defaults]` serves every launch, so a value there must not
     stop a windowed one; a value chosen for the launch (a flag, the page or its preset)
-    stays, for the composer to refuse. An ACP launch has a composer of its own, which
-    this leaves alone."""
+    stays, for the composer to refuse."""
     from .compose import common
 
-    rule = _cache_row_rule(harness)
-    if rule is None or mode == "acp":
+    rule = _cache_row_rule(harness, mode)
+    if rule is None:
         return []
     warnings = []
     for row in common.cache_rows_set(values):

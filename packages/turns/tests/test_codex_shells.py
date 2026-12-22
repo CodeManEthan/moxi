@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import sys
-
 import pytest
 
 from moxi_turns import codex as codex_module
@@ -13,7 +11,6 @@ from moxi_turns.endpoint import Endpoint
 from conftest import end_endpoint
 from test_codex_host import FakeAppServer, FakeClient, _host
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="no pipe server yet")
 
 
 @pytest.fixture
