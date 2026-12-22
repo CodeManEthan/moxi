@@ -99,8 +99,9 @@ def test_each_armed_timer_no_row_holds_warns_with_its_register_line(fake):
         "warn", "backup.timer is armed, but no services row holds it",
         "moxi services add backup-2 --unit backup.timer --timer --enable")
     nightly = found["timer:Nightly Reports.timer"]
-    assert nightly.fix == ("moxi services add nightly-reports --unit "
-                           "'Nightly Reports.timer' --timer --enable")
+    unit = '"Nightly Reports.timer"' if sys.platform == "win32" else "'Nightly Reports.timer'"
+    assert nightly.fix == (
+        f"moxi services add nightly-reports --unit {unit} --timer --enable")
 
 
 def test_windows_matches_a_rows_task_ref_without_case(fake):
