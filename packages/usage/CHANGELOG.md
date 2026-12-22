@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The model table knows Gemini 4 Neon's Standard prices, under every thinking level
+  Antigravity records it with (`gemini-4-neon-low` to `-xhigh`): $3 input, $0.15 cached
+  input and $15 output per million tokens. Before, a cost report counted Antigravity's
+  Neon tokens as unpriced.
 - The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
   fast tier and their 1M-token windows. Before, a session on either had no context
   window and no restart point, so its context warning never came.
