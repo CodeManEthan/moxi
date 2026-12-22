@@ -17,6 +17,7 @@ from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="Windows consoles")
 PY = getattr(sys, "_base_executable", None) or sys.executable
 
 
@@ -168,6 +169,72 @@ def test_output_is_bounded_to_the_first_mib_of_each_stream():
     done = proc.run([PY, "-c", code, str(amount)], timeout_s=30, leave_tree=True)
     assert done.stdout == b"o" * (1 << 20)
     assert done.stderr == b"e" * (1 << 20)
+
+
+def test_on_windows_a_leave_tree_run_uses_a_hidden_new_process_group(monkeypatch):
+    starts = []
+
+    class Child:
+        args = ["command"]
+        pid = 123
+        returncode = 0
+
+        def wait(self, timeout):
+            assert timeout == 1
+            return 0
+
+        def poll(self):
+            return 0
+
+    def start(*args, **options):
+        starts.append((args, options))
+        return Child()
+
+    monkeypatch.setattr(proc, "_WINDOWS", True)
+    monkeypatch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200, raising=False)
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(subprocess, "Popen", start)
+
+    done = proc.run(["command"], timeout_s=1, leave_tree=True)
+
+    assert done.returncode == 0
+    assert len(starts) == 1
+    assert starts[0][1]["creationflags"] == 0x08000200
+
+
+@WINDOWS
+@pytest.mark.parametrize(("parent_kind", "parent_has_console"),
+                         [("console", True), ("no-console", False)])
+def test_on_windows_a_leave_tree_child_has_no_console_from_either_parent(
+        tmp_path, parent_kind, parent_has_console):
+    result = tmp_path / f"{parent_kind}.txt"
+    child = "import ctypes; print(bool(ctypes.windll.kernel32.GetConsoleWindow()))"
+    parent = f"""
+        import ctypes
+        import sys
+        from moxi import proc
+
+        parent_has_console = bool(ctypes.windll.kernel32.GetConsoleCP())
+        done = proc.run([sys.executable, "-c", {child!r}], timeout_s=30,
+                        leave_tree=True)
+        with open({str(result)!r}, "w") as fh:
+            fh.write(f"{{parent_has_console}}\\n{{done.stdout.decode().strip()}}\\n")
+    """
+    flags = (subprocess.CREATE_NEW_CONSOLE if parent_kind == "console"
+             else subprocess.DETACHED_PROCESS)
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = subprocess.SW_HIDE
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(sys.path)
+
+    completed = subprocess.run(
+        [PY, script(tmp_path, f"{parent_kind}.py", parent)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        timeout=30, creationflags=flags, startupinfo=startup, env=env, check=False)
+
+    assert completed.returncode == 0, completed.stderr.decode(errors="replace")
+    assert result.read_text().splitlines() == [str(parent_has_console), "False"]
 
 
 @pytest.mark.parametrize(("option", "value", "named"), [

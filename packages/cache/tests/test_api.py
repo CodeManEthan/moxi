@@ -1,4 +1,5 @@
-"""The announcement and interface 1, as other modules reach them through `moxi.modules`."""
+"""The announcement and read interfaces, as other modules reach them through
+`moxi.modules`."""
 
 from __future__ import annotations
 
@@ -7,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import tomllib
 from importlib import metadata
 from pathlib import Path
@@ -15,7 +17,7 @@ import pytest
 
 from moxi import modules, paths as core_paths
 from moxi.config import Schema
-from moxi_cache import api, claude, clock, module, timer
+from moxi_cache import api, claude, clock, codex, module, opencode, records, timer
 from moxi_sessions import api as sessions_api
 
 from conftest import claude_config, write_cache_config
@@ -23,8 +25,8 @@ from conftest import claude_config, write_cache_config
 SRC = Path(api.__file__).parent
 
 
-def test_the_announcement_offers_interface_1():
-    assert module.INTERFACES == frozenset({1})
+def test_the_announcement_offers_interfaces_1_and_2():
+    assert module.INTERFACES == frozenset({1, 2})
     assert module.API == "moxi_cache.api"
     assert module.CLI == "moxi_cache.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -38,7 +40,9 @@ def test_load_finds_the_module_and_its_api():
     assert found.ok, found
     assert found.api is api
     modules.reset()
-    assert not modules.load("cache", interface=2).ok
+    assert modules.load("cache", interface=2).api is api
+    modules.reset()
+    assert not modules.load("cache", interface=3).ok
 
 
 def test_interface_1_holds_its_names():
@@ -51,11 +55,27 @@ def test_interface_1_holds_its_names():
     assert repr(api.MISSING) == "MISSING"
 
 
+def test_interface_2_adds_lifetime_and_uncovered():
+    assert {"lifetime_s", "uncovered", "uncovered_fix", "claude_dir_words"} <= set(api.__all__)
+
+
+@pytest.mark.parametrize("public_module", [api, codex, opencode])
+def test_touched_export_lists_are_sorted_one_entry_per_line(public_module):
+    source = Path(public_module.__file__).read_text(encoding="utf-8")
+    match = re.search(r"^__all__ = \[\n(?P<body>.*?)^\]$", source, re.MULTILINE | re.DOTALL)
+    assert match is not None
+    assert match.group("body").splitlines() == [
+        f'    "{name}",' for name in sorted(public_module.__all__)
+    ]
+
+
 def test_the_last_requests_signature_is_fixed():
     sig = inspect.signature(api.last_requests)
-    assert list(sig.parameters) == ["harness", "session_id", "projects_root", "now"]
+    assert list(sig.parameters) == ["harness", "session_id", "projects_root",
+                                    "cache_source", "now"]
     assert all(sig.parameters[n].kind is inspect.Parameter.KEYWORD_ONLY
-               and sig.parameters[n].default is None for n in ("projects_root", "now"))
+               and sig.parameters[n].default is None
+               for n in ("projects_root", "cache_source", "now"))
     assert list(api.Requests.__dataclass_fields__) == [
         "kind", "main_at", "subagents", "reason", "code"]
     assert list(api.SubagentRequest.__dataclass_fields__) == ["agent_id", "at"]
@@ -146,7 +166,7 @@ def test_the_installed_version_is_the_one_the_pyproject_declares():
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
     declared = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
     assert metadata.version("moxi-cache") == declared
-    assert module.INTERFACES == frozenset({1})
+    assert module.INTERFACES == frozenset({1, 2})
 
 
 # --- asking -----------------------------------------------------------------------------------
@@ -223,3 +243,105 @@ def test_asking_starts_no_process_and_writes_no_file(subscribed, monkeypatch, tm
     before = files()
     assert api.asking({"MOXI_LAUNCHER_REQUEST": "doctor"}) == ("plain", "stamped")
     assert files() == before
+
+
+def test_cache_publishes_the_harnesses_its_watcher_times():
+    assert api.TIMED_HARNESSES == ("claude", "opencode")
+    assert set(api.TIMED_HARNESSES) <= set(api.HARNESSES)
+    assert "TIMED_HARNESSES" in api.__all__
+
+
+def test_cache_publishes_the_headless_harnesses_its_watcher_times_apart():
+    """A launcher that knows only `TIMED_HARNESSES` offers no cache setting on Codex; one
+    that knows the second name offers them only where it refuses them in a window."""
+    assert api.TIMED_HEADLESS_HARNESSES == ("codex",)
+    assert api.TIMED_HARNESSES == ("claude", "opencode")
+    assert set(api.TIMED_HEADLESS_HARNESSES) <= set(api.HARNESSES)
+    assert not set(api.TIMED_HARNESSES) & set(api.TIMED_HEADLESS_HARNESSES)
+    assert "TIMED_HEADLESS_HARNESSES" in api.__all__
+    assert module.INTERFACES == frozenset({1, 2}), "the name takes no interface number"
+
+
+# --- uncovered --------------------------------------------------------------------------------
+
+def put_reading(*, tick_at: float, listed_at: float | None, **more) -> None:
+    path = records.reading_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"v": 1, "pid": 7, "tick_at": tick_at, "listed_at": listed_at,
+                                "stale_after": 30, **more}))
+
+
+def test_uncovered_is_the_readings_while_the_watcher_reads():
+    now = time.time()
+    entry = {"session": "s", "pid": 7, "folder": None}
+    put_reading(tick_at=now, listed_at=now, uncovered=[entry])
+    assert api.uncovered() == [entry]
+    put_reading(tick_at=now, listed_at=now, uncovered=[])
+    assert api.uncovered() == []
+
+
+def test_uncovered_is_none_while_the_watcher_does_not_read():
+    """Whether it covers a session isn't known then, which an empty list would hide."""
+    assert api.uncovered() is None
+    now = time.time()
+    entry = {"session": "s", "pid": 7, "folder": None}
+    for tick_at, listed_at in ((now, now - 600), (now, None), (now - 600, now - 600)):
+        put_reading(tick_at=tick_at, listed_at=listed_at, uncovered=[entry])
+        assert api.uncovered() is None
+def test_uncovered_fix_and_claude_dir_words_are_cache_s_own_row_s(monkeypatch):
+    """Another module's row names some of the entries; it gives cache's words for those."""
+    from moxi_cache import health
+
+    home = Path("/home/you").resolve()
+    monkeypatch.setattr(core_paths, "home", lambda env=None: home)
+    placed = {"session": "a", "pid": 7, "folder": str(home / ".claude-other")}
+    unplaced = {"session": "b", "pid": 8, "folder": None}
+    assert api.uncovered_fix([]) is None
+    assert api.uncovered_fix([placed]) == health.UNLISTED_FIX
+    assert api.uncovered_fix([placed, unplaced]) == health.uncovered_fix(
+        {records.UNCOVERED: [placed, unplaced]})
+    assert api.uncovered_fix([unplaced]).endswith("moxi cache read b")
+    assert api.claude_dir_words(placed["folder"]) == f"folder ~{os.sep}.claude-other"
+    assert api.claude_dir_words("/elsewhere/.claude") == "folder /elsewhere/.claude"
+    assert api.claude_dir_words(None) == "its folder can't be read"
+
+
+# --- lifetime_s -------------------------------------------------------------------------------
+
+USER_ROW = """
+[[lifetime]]
+harness = "opencode"
+provider = "google"
+models = ["gemini-a"]
+seconds = 900
+anchor = "request-start"
+source = "https://example.com/caching"
+checked = 2026-10-05
+"""
+
+
+@pytest.mark.parametrize("harness, provider, model, want", [
+    ("opencode", "openai", "gpt-6-astra", 1800),
+    ("opencode", "anthropic", "any-model", 300),
+    ("opencode", "opencode", "big-pickle", 0),
+    ("opencode", "google", "gemini-a", None),
+    ("opencode", "openai", "another-model", None),
+    ("codex", "openai", "gpt-5.6-sol", 5400),
+    ("claude", "anthropic", "any-model", None),
+    ("pi", "anthropic", "any-model", None),
+])
+def test_lifetime_s_gives_the_rows_seconds_zero_for_free_and_none_for_no_row(
+        harness, provider, model, want):
+    assert api.lifetime_s(harness, provider, model) == want
+    assert "lifetime_s" in api.__all__
+
+
+def test_lifetime_s_reads_the_users_own_rows(own_roots):
+    write_cache_config(own_roots, USER_ROW)
+    assert api.lifetime_s("opencode", "google", "gemini-a") == 900
+
+
+def test_lifetime_s_raises_for_a_table_that_does_not_load(own_roots):
+    write_cache_config(own_roots, USER_ROW.replace("seconds = 900", "seconds = 0"))
+    with pytest.raises(ValueError, match="seconds"):
+        api.lifetime_s("opencode", "openai", "gpt-6-astra")

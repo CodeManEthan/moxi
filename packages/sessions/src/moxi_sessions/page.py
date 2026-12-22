@@ -1,5 +1,8 @@
 """sessions' page: the routes its page server answers, declared as data.
 
+    GET  /api/phone      nothing private (`shape` only); the one gateway read, so the
+                         gateway mounts this page's assets for a paired phone, whose
+                         page draws only turns' waiting list and live chat
     GET  /api/window     one session's last turns, read backward (`window()`), with its
                          header; `before` pages back to the turns before an earlier answer
     GET  /api/subagents  a session's subagents (`subagents()`): `listed`, `none`,
@@ -11,10 +14,27 @@
     GET  /api/folders    the folders the listed sessions ran in
     GET  /api/projects   the sessions folded into projects, and this week's folders that
                         no project holds
+    GET  /api/names      the names typed for the newest Claude Code sessions, by claim
     GET  /api/shells     one session's background shells, including its subagents' or
                         spawned threads' shells
 
-All are reads; only `/api/shells` writes, appending an ended Claude Code shell's tail
+    GET  /api/uploads/formats  the upload formats installed, by name and line, and the
+                               largest file the upload route takes
+    POST /api/uploads/open     an act: opens an upload run (`moxi_sessions.uploadruns`)
+    POST /api/uploads/file     an upload: one file of an open run, by `run`, its position
+                               `n` from 1 and its `name` in the set dropped or picked
+    POST /api/uploads/start    an act: starts the child of run `run` (in the body), which
+                               reads its files as one upload
+    GET  /api/uploads/runs     every run the upload record keeps, its state and its
+                               counts by file position
+
+The uploads routes are the desk's only: no act here is confirmed, and an upload route
+never reaches the gateway. The upload route takes a file up to `uploads.max_file_mib`, as
+the setting stood when the page server started. `/api/uploads/formats`, the panel's first
+request, sweeps stale runs (`uploadruns.sweep`) the first time it is asked in the page
+server's life, and `/api/uploads/open` sweeps each time.
+
+The other routes are reads; only `/api/shells` writes, appending an ended Claude Code shell's tail
 to `shell-tails.jsonl` the first time it can be read. A session is named by `harness` and
 `session`, the harness's own id, which `find()` resolves under the harness's root as the
 page server's environment and sessions' config give it. `agent` names a Claude Code
@@ -42,7 +62,8 @@ the row does not carry. `"shape"` at the top is the shape version.
 
 Message text, tool call summaries, titles, subagent descriptions and every reason are
 marked `redact`; the cwd and every source path are marked `path`. Only the gateway acts on
-a mark, and no route here is the gateway's. A refusal's reason is not marked: it can name
+a mark, and no route here but `/api/phone` is the gateway's; it returns only `shape`, so
+nothing private reaches a phone through sessions. A refusal's reason is not marked: it can name
 a root or a file, which is useful at the desk, so a route opened to the gateway would need
 its reasons kept free of paths first.
 
@@ -203,6 +224,13 @@ project holds each. A session is named by a claim,
 It reads the head of every session not read yet, once for the server's life, as
 `/api/folders` does.
 
+*`/api/names`* takes nothing and answers `now` and `names`: `{claim, name}` for each of
+the 100 Claude Code sessions in their live root that changed most recently and has a name
+typed in Claude Code, newest first (`lists.named_sessions`), the name read as a list's
+row reads it. It reads the head and the last turn of each of those sessions, and keeps
+the name while the file stands. Nothing is refused: a session that cannot be read has no
+name.
+
 A filter, group, kind or `before` that is not one, and a config that cannot be read, are
 refused with the reason. Text a person or model wrote, a typed name, a subagent's
 description and a root's reason are marked `redact`; folders, paths, roots and `home` are
@@ -227,6 +255,7 @@ from moxi import modules
 from .lists import MAIN, PROGRAM
 from .shells import SHELLS_MAX
 from .shape import HARNESSES
+from .uploads import MAX_MEMBERS, MAX_NAME_CHARS
 from .view import TEXT_MAX  # the most of one message's text an answer carries, in bytes
 
 _ui = modules.load("ui", interface=3)
@@ -609,6 +638,14 @@ PROJECT_FACTS = {
     "more": _INT,
 }
 
+#: `/api/names`: by claim, the name typed for each of the newest Claude Code sessions that
+#: has one (`lists.named_sessions`).
+NAMES = {
+    "shape": _INT,
+    "now": lb.Out("float"),
+    "names": lb.Out("list", items=lb.Out("table", items={"claim": _TEXT, "name": _SAYS})),
+}
+
 _HARNESS = lb.Field("enum", values=HARNESSES)
 _ID = lb.Field("string", max=ID_MAX)
 _MAYBE_ID = lb.Field("string", required=False, max=ID_MAX)
@@ -651,6 +688,59 @@ def _target(name: str) -> str:
     return f"moxi_sessions.pagehandlers:{name}"
 
 
+def _uploads_target(name: str) -> str:
+    return f"moxi_sessions.uploadhandlers:{name}"
+
+
+def _max_file_bytes() -> int:
+    """`uploads.max_file_mib` in bytes, as the settings stand now; its default when they
+    can't be read."""
+    from moxi.config import ConfigError
+
+    from . import settings
+
+    try:
+        mib = int(settings.current()["uploads.max_file_mib"])
+    except (ConfigError, KeyError, TypeError, ValueError):
+        mib = int(settings.schema().keys["uploads.max_file_mib"].default)
+    return max(1, mib) * 1024 * 1024
+
+
+#: The upload route's cap: `uploads.max_file_mib` when the page server started.
+UPLOAD_CAP_BYTES = _max_file_bytes()
+
+_COUNTS = lb.Out("table", items={key: _INT for key in (
+    "added", "updated", "unchanged", "kept", "here", "skipped", "refused")})
+#: `/api/uploads/formats`.
+UPLOAD_FORMATS = {
+    "shape": _INT,
+    "formats": lb.Out("list", items=lb.Out("table", items={"name": _TEXT, "line": _TEXT})),
+    "max_file_bytes": _INT,
+}
+#: `/api/uploads/open`.
+UPLOAD_OPENED = {"shape": _INT, "run": _TEXT}
+#: `/api/uploads/file`.
+UPLOAD_SENT = {"shape": _INT, "run": _TEXT, "n": _INT, "size_bytes": _INT}
+#: `/api/uploads/start`.
+UPLOAD_STARTED = {"shape": _INT, "run": _TEXT, "state": _TEXT}
+#: `/api/uploads/runs`: each run, oldest first. `counts` is null until it is done; a
+#: file's line is by its position, with no name.
+UPLOAD_RUNS = {
+    "shape": _INT,
+    "runs": lb.Out("list", items=lb.Out("table", items={
+        "run": _TEXT, "state": _TEXT, "opened": _MAYBE_FLOAT, "at": _MAYBE_FLOAT,
+        "why": _MAYBE, "counts": lb.Out("table", nullable=True, items=_COUNTS.items),
+        "files": lb.Out("list", items=lb.Out("table", items={
+            "n": _INT, "formats": _WORDS, "counts": _COUNTS, "members": _INT,
+            "skipped": _INT, "refused": _INT, "reasons": _WORDS})),
+    })),
+}
+_RUN = lb.Field("string", max=32)
+UPLOAD_RUN_BODY = {"run": _RUN}
+UPLOAD_FILE_QUERY = {"run": _RUN, "n": lb.Field("int", max=MAX_MEMBERS),
+                     "name": lb.Field("string", max=MAX_NAME_CHARS)}
+
+
 #: What the page server may hold before ui's doctor warns. Measured on Linux (Python
 #: 3.14) with the routes served in process and the server's modules loaded: RSS 28 MB
 #: before the first read. Then, in one process: a 54 MB Claude Code transcript with 20
@@ -669,6 +759,8 @@ PAGE = lb.Page(
     assets="web",
     budget=BUDGET,
     routes=(
+        lb.Route("/api/phone", "read", _target("phone"), returns={"shape": _INT},
+                 gateway=True),
         lb.Route("/api/window", "read", _target("window"), query=WINDOW_QUERY,
                  returns=WINDOW),
         lb.Route("/api/subagents", "read", _target("subagents"), query=SUBAGENTS_QUERY,
@@ -681,16 +773,31 @@ PAGE = lb.Page(
         lb.Route("/api/folders", "read", _target("work_dirs"), query=WORK_DIRS_QUERY,
                  returns=WORK_DIRS),
         lb.Route("/api/projects", "read", _target("projects"), returns=PROJECT_FACTS),
+        lb.Route("/api/names", "read", _target("names"), returns=NAMES),
         lb.Route("/api/shells", "read", _target("shells"), query=SHELLS_QUERY,
                  returns=SHELLS),
+        lb.Route("/api/uploads/formats", "read", _uploads_target("formats"),
+                 returns=UPLOAD_FORMATS),
+        lb.Route("/api/uploads/open", "act", _uploads_target("open_run"),
+                 returns=UPLOAD_OPENED),
+        lb.Route("/api/uploads/file", "upload", _uploads_target("add_file"),
+                 query=UPLOAD_FILE_QUERY, returns=UPLOAD_SENT,
+                 upload_cap_bytes=UPLOAD_CAP_BYTES, upload_dir="incoming"),
+        lb.Route("/api/uploads/start", "act", _uploads_target("start_run"),
+                 body=UPLOAD_RUN_BODY, returns=UPLOAD_STARTED),
+        lb.Route("/api/uploads/runs", "read", _uploads_target("runs"),
+                 returns=UPLOAD_RUNS),
     ),
 )
 
 __all__ = ["AT", "BUDGET", "FIND_MAX", "WORK_DIRS", "WORK_DIRS_QUERY", "WORK_DIR_MAX", "GROUP",
            "GROUP_MAX", "HEADER", "ID_MAX", "LIMIT_WINDOW", "LIST", "LIST_QUERY",
-           "LIST_ROW", "MESSAGE", "MORE", "MORE_QUERY", "PAGE", "PLACE_MAX",
+           "LIST_ROW", "MESSAGE", "MORE", "MORE_QUERY", "NAMES", "PAGE", "PLACE_MAX",
            "PROJECT_FACTS", "RECORD",
            "SAID", "SECONDS_MAX", "SESSION", "SESSION_QUERY", "SESSION_SUBAGENT", "SHELL",
            "SHELLS", "SHELLS_MAX", "SHELLS_QUERY", "START_HOOK",
            "SUBAGENT", "SUBAGENTS", "SUBAGENTS_QUERY", "TEXT_MAX", "TURNS_DEFAULT",
-           "TURNS_MAX", "UNREADABLE_PART", "WINDOW", "WINDOW_QUERY"]
+           "TURNS_MAX", "UNREADABLE_PART",
+           "UPLOAD_CAP_BYTES", "UPLOAD_FILE_QUERY", "UPLOAD_FORMATS", "UPLOAD_OPENED",
+           "UPLOAD_RUNS", "UPLOAD_RUN_BODY", "UPLOAD_SENT", "UPLOAD_STARTED",
+           "WINDOW", "WINDOW_QUERY"]

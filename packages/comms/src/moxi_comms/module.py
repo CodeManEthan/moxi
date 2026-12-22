@@ -10,8 +10,11 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 #: `api.told_records`); interface 5 adds the queue owner route (`api.queue_owner`,
 #: `api.tell(to_queue_owner=True)`); interface 6 adds the heads-up for an alert its
 #: recipient hasn't read (`api.tell(heads_up=...)`) and `[policy] heads_up_to`; interface
-#: 7 adds the operator tell, a copy and a ring in one call (`api.tell_operator`).
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7})
+#: 7 adds the operator tell, a copy and a ring in one call (`api.tell_operator`);
+#: interface 8 adds the linked-chat read (`api.chat_link`) and the read of the operator's
+#: words in a message (`api.operator_words`); interface 9 adds the read of the replies to
+#: one message (`api.replies_to`).
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.
@@ -92,9 +95,10 @@ CONFIG_CHECK = "moxi_comms.config:check_text"
 #: The non-expiring expiry notices comms sends to the configured queue owner.
 RESERVED_NAMES = ["comms-notices"]
 #: What comms keeps, for `moxi paths comms`, the doctor's checks and `moxi uninstall
-#: --purge`. comms.db is the one SQLite store; chat-address.json is the connector
-#: identity's chat address, written when a chat first gives `startup` its session id, and
-#: chat-address.json.lock the lock file its writes take; ring is the empty folder a ring
+#: --purge`. comms.db is the one SQLite store; chat-address.json is the default
+#: connector name's chat address, written when a chat first gives `startup` its session
+#: id, and chat-address.json.lock the lock file its writes take; chat-addresses holds
+#: every other listed name's address file and its lock; ring is the empty folder a ring
 #: runs `claude` in, which holds nothing private; the rest are folders a holder or an
 #: adapter makes on first use.
 STORES = {
@@ -114,6 +118,9 @@ STORES = {
     "chat-address-lock": {"root": "state", "path": "chat-address.json.lock",
                           "kind": "file", "private": True, "retention": "keep",
                           "rebuildable": True, "lazy": True},
+    "chat-addresses": {"root": "state", "path": "chat-addresses", "kind": "dir",
+                       "private": True, "retention": "keep", "rebuildable": False,
+                       "lazy": True},
     "ring": {"root": "state", "path": "ring", "kind": "dir", "private": False,
              "retention": "keep", "rebuildable": True, "lazy": True},
 }

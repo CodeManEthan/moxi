@@ -1,13 +1,23 @@
 """sessions' doctor checks, `rows()`, which the announcement's `DOCTOR` names: one row per
 harness root, then `cowork`, Claude Desktop's local Cowork roots, then `archives`,
 whether each archive folder answers, then `retention`, each harness's transcript
-retention as set, `shell tails`, the bounded kept output, then `guard`.
+retention as set, `shell tails`, the bounded kept output, `uploads`, the upload store,
+then `guard`, then `cut list`.
 
 * `ok`: the root is readable. For Codex the imports file beside the sessions root is
   readable too, or absent (an absent one means the user never imported). For OpenCode the
   database opens read only and holds every column sessions reads.
 * `warn`, with the reason: the root, or the Codex imports file, exists but cannot be read
   or parsed; a root a config key names is missing; the config file cannot be read.
+  For Codex also, after any of those: the newest rollout was written by a Codex version
+  later than those sessions' mapping was checked against (`codex.CHECKED_VERSIONS`) and
+  holds line kinds or line-1 keys the mapping doesn't know. The detail names the version
+  and those names (at most five of each, never a line's content), and that cache reads
+  such sessions as unknown; the fix is to update Moxi. A version on the list, an older
+  one, or a later one whose lines are all known gives no such warning. The look is
+  bounded: the five newest rollouts by name, those of the newest one's version among them,
+  the first 256 KiB of each, so a kind that first turns up late in a long rollout is not
+  seen.
 * `off`: the harness's root is absent and no config key names it, so the harness is not
   used here.
 
@@ -34,14 +44,38 @@ switch is on, or a setting holds a value that isn't one. It never changes a sett
 The `shell tails` row is `off` before an ended Claude Code shell tail has been kept, and
 otherwise reports the bytes in the current and older generations of `shell-tails.jsonl`.
 
+The `uploads` row is the upload store's (`moxi_sessions.uploads`):
+
+* `off`: nothing was ever uploaded and every format loads.
+* `ok`: the stored sessions per harness, and the last upload's time and counts.
+* `warn`: a format's entry point won't load (named), a stored file can't be opened, the
+  record disagrees with the store (the next upload writes it again from the store), or a
+  page's upload run is stale (`moxi_sessions.uploadruns`: the sessions page's next upload
+  removes it).
+
 The `guard` row is the transcript-read guard's (`moxi_sessions.readguard`):
 
 * `off`: neither `guard.transcript_read` nor turns' `guards.run` turns it on.
-* `ok`: it is on and turns is installed to enforce it; the detail names what turned it on
-  and the roots it keeps agents out of.
-* `warn`: it is on and turns is absent, so nothing enforces it; or turns' guard loader
-  reports a problem with it; or the switch or the roots can't be read. The guard lets
-  every call through on a fault, so a fault shows here, not as a refusal.
+* `ok`: it is on, turns is installed to enforce it and turns offers the shell interface;
+  the detail names what turned it on and the roots it keeps agents out of.
+* `warn`: it is on and turns is absent, so nothing enforces it; turns is installed but
+  offers no shell interface, so shell commands aren't judged until turns is updated; or
+  turns' guard loader reports a problem with it; or the switch or the roots can't be read.
+  The guard lets every call through on a fault, so a fault shows here, not as a refusal.
+
+The `cut list` row is the cut list sessions' config names (`cut_list`,
+`moxi_sessions.cutlist`):
+
+* `off`: `cut_list` names none.
+* `ok`: every entry checks out, its file (or its archive copy) still holding the bytes
+  it was cut at.
+* `warn`: one or more entries no longer check out, counted as changed or gone, or are
+  read from an archive folder that doesn't answer; or the file can't be read or isn't a
+  cut list; or the config file can't be read.
+
+Entries are checked as reads through the list check them (`source.check_cut`): every
+archive folder they need is tested for an answer first, and nothing in one that doesn't
+answer is opened.
 
 No check changes anything.
 """
@@ -49,6 +83,7 @@ No check changes anything.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -111,11 +146,52 @@ def _codex(path: Path, detail: str) -> Row:
     if row.state != "ok":
         return row
     imports = codex.read_imports(codex.imports_path(path))
+    newer = codex._newer_unknowns(path)
     if imports.reason is not None and imports.reason != codex.IMPORTS_NOT_FOUND:
-        return Row(MODULE, "codex", "warn", f"{imports.reason} ({imports.path})")
-    said = ("its imports file is absent: nothing was imported" if imports.ids is None
-            else f"its imports file lists {len(imports.ids)} threads")
-    return row._replace(detail=f"{row.detail}; {said}")
+        row = Row(MODULE, "codex", "warn", f"{imports.reason} ({imports.path})")
+    else:
+        said = ("its imports file is absent: nothing was imported" if imports.ids is None
+                else f"its imports file lists {len(imports.ids)} threads")
+        row = row._replace(detail=f"{row.detail}; {said}")
+    if newer is None:
+        return row
+    return Row(MODULE, "codex", "warn", f"{row.detail}; {_newer_notice(newer)}",
+               "update Moxi to its newest release, which may know what this Codex "
+               "version writes")
+
+
+#: A name from a rollout is shown as it is only when it is short plain text.
+_PLAIN_NAME = re.compile(r"^[A-Za-z0-9_/.-]{1,64}$")
+_UNUSUAL = "one with an unusual name"
+_NAMES_SHOWN = 5
+
+
+def _plain(name: str) -> str:
+    return name if _PLAIN_NAME.match(name) else _UNUSUAL
+
+
+def _listed(names: tuple[str, ...]) -> str:
+    shown = [_plain(name) for name in names[:_NAMES_SHOWN]]
+    if len(names) > _NAMES_SHOWN:
+        shown.append(f"and {len(names) - _NAMES_SHOWN} more")
+    return ", ".join(shown)
+
+
+def _newer_notice(newer) -> str:
+    """The words for what a Codex version off the checked list writes that sessions
+    doesn't know: names only, never a line's content."""
+    version = newer.version
+    writer = (f"Codex {version}" if _PLAIN_NAME.match(version)
+              else "a Codex version with an unusual name")
+    parts = []
+    if newer.kinds:
+        parts.append(f"line kinds {_listed(newer.kinds)}")
+    if newer.keys:
+        parts.append(f"line-1 keys {_listed(newer.keys)}")
+    return (f"the newest rollout was written by {writer}, which sessions was not checked "
+            f"against, and holds what sessions doesn't know ({'; '.join(parts)}): cache "
+            "reads such sessions as unknown, so keep-warm and recycle on expiry don't act "
+            "on them")
 
 
 def _opencode(path: Path, detail: str) -> Row:
@@ -234,11 +310,12 @@ GUARD_FIX = "moxi install sessions --with turns"
 
 def guard_row(env=None) -> Row:
     """The transcript-read guard: `off`, `ok` when on and turns enforces it, `warn` when
-    on and nothing does, or on a fault."""
+    on and nothing does, when turns offers no shell interface, while the configured cut
+    list can't be loaded, or on a fault."""
     import moxi.modules
 
-    from .readguard import (GUARD_ID, SWITCH, archive_roots, guard_cowork_roots,
-                            transcript_roots)
+    from .readguard import (GUARD_ID, SHELL_INTERFACE, SWITCH, _cut_fault, archive_roots,
+                            guard_cowork_roots, transcript_roots)
     from .settings import current
 
     try:
@@ -265,14 +342,25 @@ def guard_row(env=None) -> Row:
         return Row(MODULE, "guard", "warn",
                    f"the transcript-read guard is on ({on}) but turns' guard loader "
                    f"reports: {problem}")
+    if SHELL_INTERFACE not in moxi.modules.load("turns").interfaces:
+        return Row(MODULE, "guard", "warn",
+                   f"the transcript-read guard is on ({on}) but turns offers no shell "
+                   "interface, so shell commands aren't judged until turns is updated",
+                   "moxi install turns")
     try:
         roots = sorted({r for _, r in transcript_roots(env)})
         roots += [croot for _, croot in guard_cowork_roots(env) if croot not in roots]
         roots += [archive_dir for _, archive_dir in archive_roots() if archive_dir not in roots]
+        fault = _cut_fault()
     except ConfigError as exc:
         return Row(MODULE, "guard", "warn",
                    f"the transcript-read guard is on ({on}) but its roots cannot be named: "
                    f"{exc}; it lets every call through", "moxi config sessions")
+    if fault is not None:
+        return Row(MODULE, "guard", "warn",
+                   f"the transcript-read guard is on ({on}) but sessions' cut list "
+                   f"{fault[0]} (cut_list) can't be loaded ({fault[1]}), so it refuses every "
+                   "call that names a path until it can", "moxi config sessions")
     return Row(MODULE, "guard", "ok",
                f"the transcript-read guard is on ({on}); turns refuses agents' reads under "
                + ", ".join(roots))
@@ -297,14 +385,61 @@ def _in_turns(guard_id: str, env) -> tuple[object | None, str | None]:
 
 def rows() -> Iterator[Row]:
     """One row per harness root, in the order Claude Code, Codex, OpenCode, then
-    `cowork`, `archives`, `retention`, `shell tails` and `guard`."""
+    `cowork`, `archives`, `retention`, `shell tails`, `uploads`, `guard` and `cut list`."""
     for harness in HARNESSES:
         yield check(harness)
     yield cowork_row()
     yield archives_row()
     yield retention_row()
     yield shell_tails_row()
+    yield uploads_row()
     yield guard_row()
+    yield cut_list_row()
+
+
+def cut_list_row() -> Row:
+    """The configured cut list: `off` with none named, `ok` when every entry checks
+    out, `warn` counting the entries that don't, or when it can't be read."""
+    from .cutlist import CHANGED, GONE, BadCutList, load
+    from .settings import cut_list
+    from .source import OFFLINE, check_cut
+
+    try:
+        path = cut_list()
+    except ConfigError as exc:
+        return Row(MODULE, "cut list", "warn",
+                   f"the cut list cannot be named: the config file cannot be read ({exc})",
+                   "moxi config sessions")
+    if path is None:
+        return Row(MODULE, "cut list", "off", "no cut list is configured (cut_list)")
+    try:
+        listed = load(path)
+    except OSError as exc:
+        return Row(MODULE, "cut list", "warn",
+                   f"cut_list names {path}, which cannot be read: {_why(exc)}")
+    except BadCutList as exc:
+        return Row(MODULE, "cut list", "warn",
+                   f"cut_list names {path}, which is not a cut list: {exc}")
+    try:
+        said = list(check_cut(listed.entries).values())
+    except ConfigError as exc:
+        return Row(MODULE, "cut list", "warn",
+                   f"the cut list's entries cannot be checked: the config file cannot be "
+                   f"read ({exc})", "moxi config sessions")
+    changed = sum(1 for check in said if check.kind == CHANGED)
+    gone = sum(1 for check in said if check.kind == GONE)
+    offline = [check.reason for check in said if check.kind == OFFLINE]
+    total = len(said)
+    faults = []
+    if changed or gone:
+        faults.append(f"{changed + gone:,} of the {total:,} files in {path} no longer check "
+                      f"out ({changed:,} changed, {gone:,} gone since the cut)")
+    if offline:
+        faults.append(f"{len(offline):,} of the {total:,} files in {path} can't be checked "
+                      f"or read: {offline[0]}")
+    if faults:
+        return Row(MODULE, "cut list", "warn", "; ".join(faults))
+    return Row(MODULE, "cut list", "ok", f"each of the {total:,} files in {path} checks out")
 
 
 def shell_tails_row() -> Row:
@@ -329,5 +464,51 @@ def shell_tails_row() -> Row:
                f"{total:,} bytes in {STORE_NAME}{generations}")
 
 
+def uploads_row() -> Row:
+    """The upload store: what it holds per harness and the last upload, or what is
+    wrong with it."""
+    from . import uploadruns, uploads
+    from .formats import installed
+
+    try:
+        broken = installed().broken
+        held = uploads.store_sessions()
+        record = uploads.read_record()
+        unreadable = uploads.unreadable_files()
+        disagree = uploads.disagreements()
+        stale = uploadruns.stale_runs()
+    except OSError as exc:
+        return Row(MODULE, "uploads", "warn", f"the upload store can't be read: {_why(exc)}")
+    problems = [f"format {name} {why}" for name, why in broken]
+    if unreadable:
+        problems.append(f"{len(unreadable)} stored file(s) can't be opened: "
+                        + ", ".join(unreadable[:3]))
+    if disagree:
+        problems.append("the record disagrees with the store (the next upload writes it "
+                        "again): " + "; ".join(disagree[:3]))
+    if stale:
+        problems.append(f"{len(stale)} upload run(s) from the sessions page are stale (the "
+                        "page's next upload removes them): " + ", ".join(stale[:3]))
+    if problems:
+        return Row(MODULE, "uploads", "warn", "; ".join(problems))
+    if not held and not record["uploads"]:
+        return Row(MODULE, "uploads", "off", "nothing has been uploaded")
+    per: dict[str, int] = {}
+    for harness, _session in held:
+        per[harness] = per.get(harness, 0) + 1
+    parts = [", ".join(f"{count} {harness}" for harness, count in sorted(per.items()))
+             or "no stored session"]
+    last = next((e for e in reversed(record["uploads"]) if e.get("counts") is not None),
+                None)
+    if last is not None:
+        from moxi import times
+
+        counts = last.get("counts") or {}
+        parts.append(f"last upload {times.moment(last.get('at') or 0)}: "
+                     + ", ".join(f"{key} {value}" for key, value in counts.items()))
+    return Row(MODULE, "uploads", "ok", "; ".join(parts))
+
+
 __all__ = ["rows", "check", "cowork_row", "archives_row", "retention_row",
-           "shell_tails_row", "guard_row", "GUARD_FIX", "ARCHIVES_FIX", "MODULE"]
+           "shell_tails_row", "uploads_row", "guard_row", "cut_list_row", "GUARD_FIX",
+           "ARCHIVES_FIX", "MODULE"]

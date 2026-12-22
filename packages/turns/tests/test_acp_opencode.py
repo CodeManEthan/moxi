@@ -1,0 +1,1206 @@
+"""OpenCode's ACP profile: its process config, the asks it forces and the ones it leaves."""
+
+from __future__ import annotations
+
+import json
+import io
+import os
+import sys
+import time
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from moxi_turns import additions, doctor, guards_ping, opencode, opencode_plugin
+from moxi_turns.acp import opencode as profile_of
+from moxi_turns.acp import profiles
+from moxi_turns.acp.host import launch
+from moxi_turns.acp.opencode import CONFIG_ENV, PROFILE, process_config, tool_input
+from moxi_turns.acp.profiles import ProcessConfig, ProcessLaunch
+from moxi_turns.guards import Found, Guard, Loaded, On
+from moxi_turns.guards.run import GuardRunner, entry_for
+
+FAKE = Path(__file__).with_name("fake_acp_agent.py")
+ARGV = ("/bin/opencode", "acp")
+BASE = [("*", "*", "allow"), ("external_directory", "*", "ask")]
+
+
+def found(calls, **more):
+    given = {"name": "g", "calls": calls, "deny": "no", **more}
+    return On(Found("t.g", Guard(**given), "py", path="/g/t.py"), ("list",))
+
+
+def entry(calls, **more):
+    return entry_for(found(calls, **more), "opencode", 3000, reads_name=True,
+                     acp_match=True)
+
+
+class Cli:
+    """`opencode agent list`: each agent's built-in rules, then its own permission table
+    with the launch's config merged into it as OpenCode merges objects, key by key."""
+
+    def __init__(self, agents, *, code=0, after=None):
+        self.agents = agents
+        self.code = code
+        self.after = after
+        self.runs = []
+
+    def __call__(self, binary, args, *, env, cwd, timeout_s=30, waiting=None):
+        config = json.loads(env[CONFIG_ENV])
+        self.runs.append((binary, list(args), config, cwd, timeout_s, waiting))
+        if self.code:
+            return self.code, ""
+        out = []
+
+        def rows_of(table):
+            for key, value in table.items():
+                if isinstance(value, str):
+                    yield key, "*", value
+                else:
+                    yield from ((key, pattern, action)
+                                for pattern, action in value.items())
+
+        for name, (mode, rules, own) in self.agents.items():
+            given = config.get("agent", {}).get(name, {}).get("permission", {})
+            top = config.get("permission", {})
+            merged = {key: dict(value) for key, value in own.items()}
+            for key, value in given.items():
+                merged.setdefault(key, {}).update(value)
+            rows = [*rules, *rows_of(top), *rows_of(merged)]
+            if given and self.after:
+                rows = self.after(rows)
+            listed = [{"permission": p, "pattern": q, "action": a} for p, q, a in rows]
+            out.append(f"{name} ({mode})\n  {json.dumps(listed, indent=2)}")
+        return 0, "\n".join(out) + "\n"
+
+
+def made(monkeypatch, agents, *entries, argv=ARGV, launch_env=None, plugin=True, **cli):
+    ran = Cli(agents, **cli)
+    monkeypatch.setattr(opencode, "run_opencode", ran)
+    monkeypatch.setattr(opencode_plugin, "points", lambda _env=None: {
+        "pre": plugin, "after": plugin,
+        "reason": "turns' OpenCode plugin is not in the test folder" if not plugin else "",
+    })
+    return process_config(ProcessLaunch(argv=argv, cwd="/work",
+                                        env={"A": "1", **(launch_env or {})},
+                                        runtime_dir=Path("/runtime"), guards=entries)), ran
+
+
+def permission(config, agent="build"):
+    return json.loads(config.env[CONFIG_ENV])["agent"][agent]["permission"]
+
+
+BASH = entry({"opencode": ("bash",)})
+
+
+def test_the_config_carries_the_instructions_and_servers_and_never_a_token(monkeypatch):
+    monkeypatch.setattr(opencode, "run_opencode", lambda *_a, **_k: pytest.fail("ran"))
+    config = process_config(ProcessLaunch(
+        argv=ARGV, cwd="/work", env={"TOKEN": "s3cret"}, instructions=Path("/run/i.md"),
+        servers={"comms": additions.McpServer("http://127.0.0.1:1/mcp", "TOKEN")}))
+    sent = json.loads(config.env[CONFIG_ENV])
+    assert sent["instructions"] == [str(Path("/run/i.md"))]
+    assert sent["mcp"]["comms"]["headers"] == {"Authorization": "Bearer {env:TOKEN}"}
+    assert "s3cret" not in config.env[CONFIG_ENV] and "agent" not in sent
+    assert config.unset == (CONFIG_ENV, opencode_plugin.CONTACT_ENV,
+                            opencode_plugin.HOST_ENV) and not config.unforced
+
+
+def test_an_empty_export_is_no_export():
+    assert process_config(ProcessLaunch(argv=ARGV, cwd="/work", env={CONFIG_ENV: ""})).env == {}
+
+
+def test_the_config_lays_moxis_keys_over_the_exported_object(monkeypatch):
+    monkeypatch.setattr(opencode, "run_opencode", lambda *_a, **_k: pytest.fail("ran"))
+    exported = {"instructions": ["/person.md"], "mcp": {"mine": {"type": "local"}},
+                "permission": {"bash": {"*": "deny"}}, "theme": "mine"}
+    config = process_config(ProcessLaunch(
+        argv=ARGV, cwd="/work", env={CONFIG_ENV: json.dumps(exported), "TOKEN": "secret"},
+        instructions=Path("/run/i.md"),
+        servers={"comms": additions.McpServer("http://127.0.0.1:1/mcp", "TOKEN")}))
+    sent = json.loads(config.env[CONFIG_ENV])
+    assert sent["instructions"] == [str(Path("/run/i.md")), "/person.md"]
+    assert sent["mcp"]["mine"] == {"type": "local"}
+    assert sent["permission"]["bash"] == {"*": "deny"}
+    assert sent["theme"] == "mine"
+
+
+@pytest.mark.parametrize("value", ["not json", "[]", "null", '"secret words"'])
+def test_a_non_object_export_is_refused_without_printing_its_value(monkeypatch, value):
+    monkeypatch.setattr(opencode, "run_opencode", lambda *_a, **_k: pytest.fail("ran"))
+    with pytest.raises(ValueError) as caught:
+        process_config(ProcessLaunch(argv=ARGV, cwd="/work", env={CONFIG_ENV: value}))
+    assert str(caught.value) == f"{CONFIG_ENV} must be a JSON object"
+    assert value not in str(caught.value)
+
+
+def test_an_allowed_tool_is_asked_and_the_projects_deny_keeps_its_place(monkeypatch):
+    rules = [*BASE, ("bash", "*", "allow"), ("bash", "git push *", "deny")]
+    config, ran = made(monkeypatch, {"build": ("primary", rules, {}),
+                                     "general": ("subagent", rules, {}),
+                                     "title": ("primary", rules, {})}, BASH)
+    assert list(permission(config)["bash"].items()) == [("*", "ask"), ("git push *", "deny")]
+    assert list(json.loads(config.env[CONFIG_ENV])["agent"]) == ["build"]
+    assert config.forced == {"build": frozenset({"bash"})} and not config.unforced
+    assert [run[:2] for run in ran.runs] == [("/bin/opencode", ["agent", "list"])] * 2
+
+
+def test_a_denied_or_wholly_asked_tool_needs_nothing_forced(monkeypatch):
+    for action in ("deny", "ask"):
+        config, _ = made(monkeypatch, {
+            "build": ("primary", [*BASE, ("bash", "*", action)], {})}, BASH)
+        assert not config.forced
+        assert ("already asks" in config.unforced.get("bash", "")) is (action == "ask")
+
+
+@pytest.mark.parametrize("action", ["ask", "deny"])
+def test_an_exported_ask_or_deny_is_kept_and_never_loosened(monkeypatch, action):
+    exported = {"permission": {"bash": action}}
+    config, ran = made(monkeypatch, {"build": ("primary", BASE, {})}, BASH,
+                       launch_env={CONFIG_ENV: json.dumps(exported)})
+    sent = json.loads(config.env[CONFIG_ENV])
+    assert sent["permission"]["bash"] == action
+    assert not config.forced
+    assert ("already asks" in config.unforced.get("bash", "")) is (action == "ask")
+    assert ran.runs[0][2]["permission"]["bash"] == action
+
+
+@pytest.mark.parametrize("mode", ["primary", "all"])
+def test_an_ask_of_another_runnable_agent_prevents_any_policy_answer(monkeypatch, mode):
+    agents = {
+        "build": ("primary", [*BASE, ("bash", "*", "allow")], {}),
+        "plan": (mode, [*BASE, ("bash", "*", "ask")], {}),
+    }
+    config, _ = made(monkeypatch, agents, BASH)
+    assert not config.forced
+    assert "plan agent already asks" in config.unforced["bash"]
+    assert not profile_of.policy_allows(config, "bash", "execute")
+
+
+def test_a_plain_subagents_ask_does_not_prevent_safe_primary_asks(monkeypatch):
+    rules = [*BASE, ("bash", "*", "allow")]
+    config, _ = made(monkeypatch, {
+        "build": ("primary", rules, {}),
+        "general": ("subagent", [*BASE, ("bash", "*", "ask")], {}),
+        "plan": ("primary", rules, {}),
+    }, BASH)
+    assert config.forced == {"build": frozenset({"bash"}),
+                             "plan": frozenset({"bash"})}
+
+
+@pytest.mark.parametrize("agents, why", [
+    ({"build": ("primary", [*BASE, ("bash", "rm *", "ask")], {})}, "already asks"),
+    ({"build": ("primary", [*BASE, ("bash", "*", "deny")], {}),
+      "mine": ("all", [*BASE, ("bash", "rm *", "ask")], {})}, "mine agent already asks"),
+    ({"mine": ("all", BASE, {})}, "may run as a subagent"),
+    # Merged after the agent's own deny, a `*` would lift it.
+    ({"build": ("primary", BASE, {"bash": {"git push *": "deny"}})}, "would change"),
+])
+def test_an_ask_that_would_change_more_is_left_out_and_named(monkeypatch, agents, why):
+    config, _ = made(monkeypatch, agents, BASH)
+    assert not config.forced and why in config.unforced["bash"]
+    assert CONFIG_ENV not in config.env or "agent" not in json.loads(config.env[CONFIG_ENV])
+
+
+def test_one_permission_that_will_not_merge_leaves_the_agents_others(monkeypatch):
+    config, _ = made(monkeypatch, {
+        "build": ("primary", BASE, {"bash": {"git push *": "deny"}})},
+        BASH, entry({"opencode": ("write",)}))
+    assert config.forced == {"build": frozenset({"edit"})}
+    assert permission(config) == {"edit": {"*": "ask"}}
+    assert set(config.unforced) == {"bash"}
+
+
+def test_a_changed_rule_elsewhere_drops_the_agents_asks(monkeypatch):
+    config, _ = made(monkeypatch, {"build": ("primary", [*BASE, ("webfetch", "*", "deny")],
+                                             {})},
+                     BASH, after=lambda rows: [r for r in rows if r[0] != "webfetch"])
+    assert not config.forced and "bash" in config.unforced
+
+
+@pytest.mark.parametrize("given", [{"code": 1}, {"argv": ("/bin/wrapper",)}])
+def test_rules_that_cannot_be_read_force_nothing(monkeypatch, given):
+    config, _ = made(monkeypatch, {"build": ("primary", BASE, {})}, BASH, **given)
+    assert not config.forced and config.unforced == {"bash": profile_of.UNREAD}
+
+
+def test_covered_tools_no_ask_can_stand_in_for_are_named(monkeypatch):
+    rules = [*BASE, ("task", "*", "allow")]
+    config, ran = made(monkeypatch, {"build": ("primary", rules, {})},
+                       entry({"opencode": ("read", "comms_send", "mcp_*")}),
+                       entry({"opencode": ("task",)}, who="agents"))
+    assert len(ran.runs) == 1
+    assert config.unforced == {"read": profile_of.NO_INPUT_WHY,
+                               "comms_send": profile_of.NO_KIND_WHY,
+                               "mcp_*": profile_of.NO_KIND_WHY,
+                               "task": "guard t.g covers only subagents, whose calls need "
+                                       "turns' OpenCode plugin"}
+
+
+def test_a_name_opencode_2_gives_a_tool_is_left_out_unless_it_is_reported(monkeypatch):
+    both = entry({"opencode": ("bash", "shell")}, match={"command": "rm"})
+    config, _ = made(monkeypatch, {"build": ("primary", BASE, {})}, both)
+    assert config.forced == {"build": frozenset({"bash"})}
+    assert not config.unforced
+    config, _ = made(monkeypatch, {
+        "build": ("primary", [*BASE, ("shell", "*", "allow")], {})}, both)
+    assert config.unforced == {"shell": profile_of.NO_KIND_WHY}
+
+
+@pytest.mark.parametrize(("tool", "field"), [("bash", "workdir"),
+                                                ("edit", "oldString")])
+def test_a_guard_matching_a_field_the_request_lacks_is_named(monkeypatch, tool, field):
+    permission = profile_of.PERMISSIONS[tool]
+    kind = profile_of.KINDS[permission]
+    rules = [*BASE, (permission, "*", "allow")]
+    config, _ = made(monkeypatch, {"build": ("primary", rules, {})},
+                     entry({"opencode": (tool,)}, match={field: "x"}))
+    assert not config.forced
+    assert config.unforced[tool] == (
+        f"guard t.g matches {field}, which its permission request does not carry")
+
+
+@pytest.mark.parametrize(("launch_env", "argv", "part", "way_out"), [
+    ({}, ARGV, "not in the test folder", "moxi install turns"),
+    ({"OPENCODE_PURE": "1"}, ARGV, "OPENCODE_PURE disables", "unset OPENCODE_PURE"),
+    ({}, ("/bin/opencode", "--pure", "acp"), "--pure in turns' acp.commands",
+     "remove --pure"),
+])
+def test_a_guarded_launch_refuses_when_the_plugin_will_not_load(
+        monkeypatch, launch_env, argv, part, way_out):
+    rules = [*BASE, ("bash", "*", "allow")]
+    with pytest.raises(ValueError) as caught:
+        made(monkeypatch, {"build": ("primary", rules, {})}, BASH, argv=argv,
+             launch_env=launch_env, plugin=bool(launch_env) or "--pure" in argv)
+    text = str(caught.value)
+    assert "guard t.g" in text and "subagent's calls would go unchecked" in text
+    assert part in text and way_out in text
+
+
+def refusal(env, *entries, argv=ARGV, cwd="/work"):
+    """The launch's refusal and the doctor's, with no OpenCode started; None for neither."""
+    given = ProcessLaunch(argv=argv, cwd=cwd, env=env, guards=entries)
+    said = profile_of.plugin_problem(given)
+    try:
+        process_config(replace(given, runtime_dir=Path("/runtime")))
+    except ValueError as exc:
+        assert str(exc) == said
+    return said
+
+
+@pytest.fixture
+def placed(monkeypatch, tmp_path):
+    """An environment with turns' plugin placed for it, and no OpenCode to run."""
+    monkeypatch.setattr(opencode, "run_opencode", lambda *_a, **_k: (opencode.COULD_NOT_RUN, ""))
+    monkeypatch.setattr(opencode_plugin, "ping_argv", lambda: ["/x/ping"])
+    env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
+           "MOXI_HOME": str(tmp_path / "mx")}
+    opencode_plugin.place(env)
+    return env
+
+
+def test_a_placed_plugin_lets_the_launch_go_whatever_the_configs_plugin_list_says(placed):
+    assert refusal(placed, BASH) is None
+    # OpenCode adds every plugin list and folder together, so a list never takes one out.
+    assert refusal({**placed, CONFIG_ENV: '{"plugin": []}'}, BASH) is None
+    assert refusal({**placed, "OPENCODE_PURE": "0"}, BASH) is None
+
+
+@pytest.mark.parametrize("more", [
+    {"XDG_CONFIG_HOME": "/elsewhere"}, {"OPENCODE_PURE": "1"}, {"OPENCODE_PURE": "true"}])
+def test_the_launchs_own_env_decides_whether_the_plugin_loads(
+        placed, monkeypatch, more):
+    monkeypatch.setattr(opencode, "run_opencode", lambda *_a, **_k: pytest.fail("started"))
+    said = refusal({**placed, **more}, BASH)
+    [(name, value)] = more.items()
+    assert name in said and (name == "OPENCODE_PURE" or f"set to {value} to place it" in said)
+
+
+def test_a_changed_plugin_file_is_not_counted_on(placed):
+    target = opencode_plugin.plugin_dir(placed) / opencode_plugin.PLUGIN_FILE
+    target.write_text("export default {}", encoding="utf-8")
+    assert "differs from the plugin this turns ships" in refusal(placed, BASH)
+
+
+def test_every_guard_that_needs_the_plugin_is_named(monkeypatch):
+    monkeypatch.setattr(opencode, "run_opencode", lambda *_a, **_k: pytest.fail("started"))
+    other = replace(entry({"opencode": ("task",)}, who="agents"), id="t.other")
+    kinds = replace(entry({"acp": ("read",)}), id="t.kinds")
+    said = refusal({"HOME": "/nowhere"}, BASH, other, kinds)
+    assert said.startswith("guards t.g, t.kinds, t.other need turns' OpenCode plugin")
+
+
+def test_one_limit_covers_every_step_of_a_launch(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(profile_of.time, "monotonic", lambda: now[0])
+    ran = Cli({"build": ("primary", BASE, {})})
+
+    def slow(*args, **kwargs):
+        now[0] += 70
+        return ran(*args, **kwargs)
+
+    monkeypatch.setattr(opencode_plugin, "points", lambda _env=None: {"pre": True})
+    monkeypatch.setattr(opencode, "run_opencode", slow)
+    config = process_config(ProcessLaunch(argv=ARGV, cwd="/work", env={}, guards=(BASH,),
+                                          runtime_dir=Path("/runtime")))
+    assert [run[4] for run in ran.runs] == [180, 110]
+    assert config.start_deadline - now[0] == 40
+
+
+def test_a_list_that_passes_the_limit_ends_the_launch_with_a_plain_reason(monkeypatch):
+    with pytest.raises(TimeoutError) as caught:
+        made(monkeypatch, {"build": ("primary", BASE, {})}, BASH, code=opencode.TIMED_OUT)
+    assert "needs the network" in str(caught.value) and "Error" not in str(caught.value)
+
+
+def test_a_settings_mismatch_refuses_a_guarded_launch(monkeypatch):
+    rules = [*BASE, ("bash", "*", "allow")]
+    ran = Cli({"build": ("primary", rules, {})})
+    monkeypatch.setattr(opencode, "run_opencode", ran)
+    settings = Path("/cfg/opencode/plugins") / opencode_plugin.SETTINGS_FILE
+    monkeypatch.setattr(opencode_plugin, "points", lambda _env=None: {
+        "pre": False, "after": False,
+        "reason": f"{settings} doesn't name this environment's ping",
+    })
+    with pytest.raises(ValueError) as caught:
+        process_config(ProcessLaunch(argv=ARGV, cwd="/work", env={"A": "1"},
+                                     runtime_dir=Path("/runtime"), guards=(BASH,)))
+    text = str(caught.value)
+    assert "guard t.g" in text and "subagent's calls would go unchecked" in text
+    assert "doesn't name this environment's ping" in text
+    assert "moxi install turns" in text
+
+
+def test_a_guard_that_covers_no_reported_call_needs_no_plugin(monkeypatch):
+    rules = [*BASE, ("bash", "*", "allow")]
+    config, _ = made(monkeypatch, {"build": ("primary", rules, {})},
+                     entry({"opencode": ("shell",)}), plugin=False)
+    assert config.plugin_contact is None
+
+
+def test_no_call_step_guard_needs_no_plugin(monkeypatch):
+    config, ran = made(monkeypatch, {}, plugin=False)
+    assert config.plugin_contact is None and not ran.runs
+
+
+def test_a_guarded_launch_gets_a_fresh_plugin_contact(monkeypatch):
+    rules = [*BASE, ("bash", "*", "allow")]
+    config, ran = made(monkeypatch, {"build": ("primary", rules, {})}, BASH)
+    assert config.plugin_contact is not None
+    path, value = config.plugin_contact
+    assert path == Path("/runtime/opencode-plugin-contact") and value
+    sent = json.loads(config.env[opencode_plugin.CONTACT_ENV])
+    assert sent == {"path": str(path), "value": value}
+    assert all(run[5] == profile_of.PLUGIN_READY_LINE for run in ran.runs)
+
+
+def test_a_guard_with_only_acp_kinds_is_matched_by_kind():
+    by_kind = entry({"acp": ("execute",)})
+    assert by_kind.covers("bash", None, {}, kind="execute")
+    assert not by_kind.covers("execute", None, {}, kind="edit")
+    wanted, _ = profile_of.covered([by_kind])
+    assert wanted == {"bash": {"bash"}}
+    own = entry({"acp": ("execute",), "opencode": ("write",)})
+    assert not own.covers("bash", None, {}, kind="execute")
+
+
+def test_an_edits_request_reads_as_the_tools_own_input():
+    diff = ("Index: /w/a.txt\n====\n--- /w/a.txt\n+++ /w/a.txt\n@@ -1,2 +1,3 @@\n"
+            " keep\n-old\n+new\n+++ plus\n")
+    raw = {"filepath": "/w/a.txt", "diff": diff}
+    assert tool_input("write", raw)["content"] == "new\n++ plus"
+    assert tool_input("edit", raw)["newString"] == "new\n++ plus"
+    assert tool_input("edit", raw)["filePath"] == "/w/a.txt"
+    assert tool_input("bash", {"command": "ls"}) == {"command": "ls"}
+
+
+def test_output_that_is_not_an_agent_list_is_unread():
+    assert profile_of.parse_agents("") is None
+    assert profile_of.parse_agents("build (primary)\n  oops") is None
+    assert profile_of.parse_agents('build (primary)\n  [{"x": 1}]') is None
+
+
+@pytest.fixture
+def hosted(turns_env, tmp_path, monkeypatch):
+    """A host on the fake agent under OpenCode's profile, with `bash` forced for build."""
+    started = []
+
+    def start(*, kind="execute", mode="build", title="bash", deny=(),
+              contact: str | None = None, initialize_delay: float | None = None,
+              session_new_delay: float | None = None,
+              start_timeout_s: float = 30.0, agent_env=None, resume=None, **fields):
+        seen = []
+
+        def config(given):
+            seen.append(given)
+            env = {"FAKE_ACP_OPTIONS": "config", **(agent_env or {})}
+            plugin_contact = None
+            if contact is not None:
+                path = tmp_path / f"contact-{len(started)}"
+                plugin_contact = (path, "right-value")
+                env[opencode_plugin.CONTACT_ENV] = json.dumps(
+                    {"path": str(path), "value": "right-value"})
+            return ProcessConfig(env=env, unset=(CONFIG_ENV,),
+                                 forced={"build": frozenset({"bash"})},
+                                 unforced={"read": "why"},
+                                 start_deadline=time.monotonic() + start_timeout_s,
+                                 start_waiting=profile_of.PLUGIN_READY_LINE,
+                                 start_timeout_failure="plugins need the network once",
+                                 plugin_contact=plugin_contact,
+                                 plugin_failure="guard t.g needs the plugin; the plugin is "
+                                                "placed but did not load")
+
+        for name, value in (("FAKE_ACP_KIND", kind), ("FAKE_ACP_AGENT_MODE", mode),
+                            ("FAKE_ACP_CALL_TITLE", title), (CONFIG_ENV, "{}")):
+            monkeypatch.setenv(name, value)
+        if contact is not None:
+            monkeypatch.setenv("FAKE_ACP_PLUGIN_CONTACT", contact)
+        if initialize_delay is not None:
+            monkeypatch.setenv("FAKE_ACP_INITIALIZE_DELAY", str(initialize_delay))
+        if session_new_delay is not None:
+            monkeypatch.setenv("FAKE_ACP_SESSION_NEW_DELAY", str(session_new_delay))
+        profile = replace(PROFILE, command=lambda _s, _e: (sys.executable, str(FAKE)),
+                          server_name="moxi-test-acp", process_config=config, **fields)
+        host, endpoint = launch(profile, cwd=tmp_path, instructions="the seat",
+                                resume=resume)
+        started.append(endpoint)
+        host.guards = GuardRunner(
+            host.name, settings=lambda: ([], 3000), reads_name=True, acp_match=True,
+            load=lambda _on: Loaded(on=tuple(deny)))
+        host.guards.reload()
+        return host, endpoint, seen
+
+    yield start
+    for endpoint in started:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+
+
+def test_a_forced_ask_is_allowed_once_by_policy(hosted):
+    # An ask-step guard judges only an ask the person would see.
+    host, endpoint, seen = hosted(deny=[found({"acp": ("execute",)}, step="ask")])
+    assert seen[0].instructions.read_text(encoding="utf-8") == "the seat"
+    ended = endpoint.wait(endpoint.deliver("ask-permission", by="test").id, "ended", 5)
+    assert '"optionId": "once"' in ended.answer
+    assert [r["by"] for r in host._interactions.values()] == ["policy"]  # noqa: SLF001
+    record = json.loads((endpoint.dir / "agent.json").read_text(encoding="utf-8"))
+    assert record["unguarded"] == {"read": "why"}
+
+
+def test_a_forced_ask_is_told_to_listeners_only_as_it_closes(hosted):
+    # It is asked so that the guards see the call; no person is waited for.
+    _host, endpoint, _ = hosted()
+    told = []
+    ask = endpoint._ask  # noqa: SLF001 -- seam test
+
+    def record(event, **kw):
+        if event.event == "interaction":
+            told.append(event.interaction["by"])
+        return ask(event, **kw)
+
+    endpoint._ask = record  # noqa: SLF001 -- seam test
+    assert endpoint.wait(endpoint.deliver("ask-permission", by="test").id, "ended", 5).outcome \
+        == "answer"
+    assert told == ["policy"]
+
+
+@pytest.mark.parametrize("contact", ["missing", "wrong"])
+def test_a_plugin_that_does_not_make_the_right_first_contact_refuses(hosted, contact):
+    with pytest.raises(ValueError) as caught:
+        hosted(contact=contact)
+    assert str(caught.value) == (
+        "guard t.g needs the plugin; the plugin is placed but did not load")
+
+
+def test_the_plugins_right_first_contact_opens_the_session(hosted):
+    host, _, _ = hosted(contact="right")
+    assert host.session_id
+
+
+def test_a_slow_initialize_says_opencode_is_getting_plugins_ready(
+        hosted, capsys, monkeypatch):
+    monkeypatch.setattr("moxi_turns.acp.host.WAITING_AFTER_S", 0.1)
+    hosted(contact="right", initialize_delay=1)
+    assert "OpenCode is getting its plugins ready" in capsys.readouterr().err
+
+
+def test_a_slow_session_new_has_the_same_plain_reason(hosted, monkeypatch):
+    monkeypatch.setattr("moxi_turns.acp.host.STEP_WAIT_S", 0.2)
+    with pytest.raises(TimeoutError) as caught:
+        hosted(contact="right", session_new_delay=3, start_timeout_s=1)
+    assert str(caught.value) == "plugins need the network once"
+
+
+def test_a_plugin_install_that_misses_the_start_bound_has_a_plain_reason(hosted):
+    with pytest.raises(TimeoutError) as caught:
+        hosted(contact="right", initialize_delay=3, start_timeout_s=0.1)
+    assert str(caught.value) == "plugins need the network once"
+
+
+def test_a_start_with_no_deadline_that_is_not_answered_says_so_once(
+        turns_env, tmp_path, monkeypatch):
+    monkeypatch.setattr("moxi_turns.acp.host.STEP_WAIT_S", 0.5)
+    profile = replace(PROFILE, command=lambda _s, _e: (sys.executable, str(FAKE)),
+                      server_name="moxi-test-acp", process_config=lambda _given: ProcessConfig())
+    for variable, method in (("FAKE_ACP_INITIALIZE_DELAY", "initialize"),
+                             ("FAKE_ACP_SESSION_NEW_DELAY", "session/new")):
+        with pytest.raises(TimeoutError) as caught:
+            launch(profile, cwd=tmp_path, env={**os.environ, variable: "3"})
+        assert str(caught.value) == f"ACP {method} timed out after 0.5 s"
+
+
+def test_a_turn_the_plugin_judges_is_not_ended_for_a_hook_never_heard(hosted):
+    host, endpoint, _ = hosted(contact="right", deny=[found({"opencode": ("task",)})])
+    assert host.hook_server is not None
+    assert endpoint.wait(endpoint.deliver("hello", by="test").id, "ended",
+                         5).outcome == "answer"
+
+
+def test_every_session_that_reaches_the_plugins_address_is_judged(hosted):
+    host, _, _ = hosted(contact="right")
+    assert host.owns_session(host.session_id) and host.owns_session("child-1")
+    assert not host.owns_session("") and not host.owns_session(None)
+
+
+def test_the_plugins_input_is_judged_as_the_tool_gets_it(hosted):
+    host, _, _ = hosted(contact="right", deny=[
+        found({"opencode": ("write",)}, match={"filePath": "secret"})])
+    frame = {"tool_name": "write", "session_id": "child-1",
+             "tool_input": {"filePath": "/w/secret", "filepath": "/w/other"}}
+    assert host.pre_tool(frame) == {"deny": "no"}
+
+
+def test_a_request_that_gives_no_kind_is_not_read_as_the_calls_own(hosted):
+    host, _, _ = hosted()
+    host._update({"sessionUpdate": "tool_call", "toolCallId": "c-1",  # noqa: SLF001
+                  "title": "bash", "kind": "execute"}, session_id=host.session_id)
+    call = host._tool_call_of({"toolCall": {"toolCallId": "c-1"}})  # noqa: SLF001
+    assert host._tool_name(call) == ("bash", True) and "kind" not in call  # noqa: SLF001
+
+
+def test_a_stop_ends_an_agent_that_outlives_its_input_and_the_plugins_server(hosted):
+    from moxi import proc
+
+    host, endpoint, _ = hosted(contact="right", agent_env={"FAKE_ACP_OUTLIVE_EOF": "1"})
+    agent = proc.ProcId(host.agent_pid, host.agent_started)
+    endpoint.stop("the test ended")
+    assert endpoint.wait_closed(20)
+    assert not proc.alive(agent)
+    assert not host.hook_server._thread.is_alive()  # noqa: SLF001 -- it serves no more
+
+
+def test_the_plugin_asks_the_hosts_session_only_guard(hosted):
+    guard = found({"opencode": ("task",)}, who="agents")
+    host, _, _ = hosted(contact="right", deny=[guard])
+    data = {"tool_name": "task", "tool_input": {}, "session_id": "child-1",
+            "tool_use_id": "call-1", "cwd": "/work", "agent_id": "child-1"}
+    out = io.StringIO()
+    assert guards_ping.run(
+        "opencode", stream=io.StringIO(json.dumps(data)), out=out,
+        env={**os.environ, opencode_plugin.HOST_ENV: str(host.hooks)}, host=True) == 0
+    assert json.loads(out.getvalue())["deny"] == "no"
+
+
+def test_a_guard_refuses_a_forced_ask_by_the_tools_own_name(hosted):
+    _, endpoint, _ = hosted(deny=[found({"opencode": ("bash",)})])
+    ended = endpoint.wait(endpoint.deliver("ask-permission", by="test").id, "ended", 5)
+    assert '"optionId": "no"' in ended.answer
+
+
+def test_the_plugins_call_is_judged_by_a_guard_matched_by_kind(hosted):
+    host, _, _ = hosted(contact="right", deny=[found({"acp": ("execute",)})])
+    frame = {"tool_name": "bash", "tool_input": {"command": "ls"}, "session_id": "child-1",
+             "agent_id": "child-1"}
+    assert host.pre_tool(frame) == {"deny": "no"}
+    assert host.pre_tool({**frame, "tool_name": "read"}) == {}
+
+
+def test_tools_only_the_plugin_judges_are_not_called_unguarded(hosted, capsys):
+    _, endpoint, _ = hosted(contact="right")
+    assert "judged only by turns' plugin in this launch: read (why)" in capsys.readouterr().err
+    record = json.loads((endpoint.dir / "agent.json").read_text(encoding="utf-8"))
+    assert record["plugin_judged"] == {"read": "why"} and "unguarded" not in record
+
+
+def test_a_mode_switch_while_a_turn_runs_leaves_a_forced_ask_to_the_guards(hosted):
+    # A permission is forced only where no agent asks for it, so the mode says nothing more.
+    host, endpoint, _ = hosted(mode="plan")
+    ended = endpoint.wait(endpoint.deliver("ask-permission", by="test").id, "ended", 5)
+    assert '"optionId": "once"' in ended.answer
+    assert [r["by"] for r in host._interactions.values()] == ["policy"]  # noqa: SLF001
+
+
+@pytest.mark.parametrize("given", [
+    {"kind": "other"},                      # a folder outside the project
+    {"title": "webfetch", "kind": "fetch"},  # a tool with no forced ask
+])
+def test_an_ask_the_host_did_not_force_is_the_persons(hosted, given):
+    host, endpoint, _ = hosted(**given)
+    delivery = endpoint.deliver("ask-permission", by="test")
+    deadline = time.monotonic() + 5
+    while not endpoint.interactions():
+        assert time.monotonic() < deadline, "no interaction opened"
+        time.sleep(0.01)
+    [record] = endpoint.interactions()
+    assert record["closed_at"] is None
+    assert host.answer_interaction(record["interaction"], {"option": "no"})
+    assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
+
+
+def test_the_doctor_names_the_unguarded_tools(monkeypatch):
+    monkeypatch.setattr(profiles, "_load", lambda: None)
+    monkeypatch.setattr(profiles, "_PROFILES",
+                        {"opencode": replace(PROFILE, guard_check=None, guard_gaps=None)})
+    monkeypatch.setattr(doctor, "_found_command", lambda _word: "/x/opencode")
+    ran = []
+    from moxi import proc
+
+    monkeypatch.setattr(proc, "run", lambda argv, **_k: ran.append(argv) or SimpleNamespace(
+        returncode=0, stdout=b"1.19.5\n", stderr=b""))
+
+    def rows(records):
+        return {r.name: r for r in doctor._acp_rows({}, records)}  # noqa: SLF001
+
+    clean = rows([])
+    assert clean["ACP opencode"].state == "ok" and ran == [("/x/opencode", "--version")]
+    assert "path reference" in clean["ACP opencode MCP"].detail
+    assert clean["ACP opencode guards"].state == "ok"
+    assert "read, glob, grep" in clean["ACP opencode guards"].detail
+    record = {"harness": "opencode", "started": 1.0, "unguarded": {"read": "no input"}}
+    warned = rows([(object(), {}, record)])["ACP opencode guards"]
+    assert warned.state == "warn" and "read (no input)" in warned.detail
+    record = {"harness": "opencode", "started": 1.0, "plugin_judged": {"read": "no input"}}
+    judged = rows([(object(), {}, record)])["ACP opencode guards"]
+    assert judged.state == "ok" and "by turns' plugin: read (no input)" in judged.detail
+
+
+def test_the_doctor_gives_each_harness_its_own_guard_row(turns_env, tmp_path, monkeypatch):
+    from moxi_turns.acp import muse
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "no-settings"))
+    monkeypatch.setattr(profiles, "_load", lambda: None)
+    monkeypatch.setattr(profiles, "_PROFILES", {
+        "muse": muse.PROFILE,
+        "opencode": replace(PROFILE, guard_check=lambda _launch: "the plugin is not placed",
+                            guard_gaps=None)})
+    monkeypatch.setattr(doctor, "_found_command", lambda _word: "/x/found")
+    from moxi import proc
+
+    monkeypatch.setattr(proc, "run", lambda _argv, **_k: SimpleNamespace(
+        returncode=0, stdout=b"1.0\n", stderr=b""))
+    rows = [r for r in doctor._acp_rows({}, [])  # noqa: SLF001
+            if r.name.endswith(" guards")]
+    assert [(r.name, r.state) for r in rows] == [
+        ("ACP muse guards", "ok"), ("ACP opencode guards", "fail")]
+    assert "turns' hooks judge every tool call" in rows[0].detail
+    assert rows[1].detail == "the plugin is not placed"
+
+
+@pytest.mark.parametrize(("loads", "state", "how"), [
+    (True, "ok", "judged only by turns' plugin"), (False, "warn", "unguarded")])
+def test_the_doctor_names_a_gap_before_any_launch(monkeypatch, loads, state, how):
+    monkeypatch.setattr(doctor, "_found_command", lambda word: word)
+    monkeypatch.setattr(opencode_plugin, "points",
+                        lambda _env=None: {"pre": loads, "reason": "not placed"})
+    monkeypatch.setattr("moxi_turns.guards.load", lambda env=None: Loaded(
+        on=(found({"opencode": ("comms_*", "shell")}),)))
+    row = doctor._acp_guard_row(PROFILE, {})  # noqa: SLF001
+    assert row.state == state and f"{how}" in row.detail and "comms_* (" in row.detail
+    assert "shell" not in row.detail
+
+
+def test_the_doctor_names_a_field_mismatch_and_reads_the_commands_flags(monkeypatch):
+    monkeypatch.setattr(doctor, "_found_command", lambda word: word)
+    monkeypatch.setattr(opencode_plugin, "points", lambda _env=None: {"pre": True})
+    monkeypatch.setattr("moxi_turns.guards.load", lambda env=None: Loaded(
+        on=(found({"opencode": ("bash",)}, match={"workdir": "x"}),)))
+    assert "matches workdir" in doctor._acp_guard_row(PROFILE, {}).detail  # noqa: SLF001
+    settings = {"acp.commands": {"opencode": ["/x/opencode", "--pure", "acp"]}}
+    row = doctor._acp_guard_row(PROFILE, {}, {}, settings)  # noqa: SLF001
+    assert row.state == "fail" and "remove --pure" in row.detail
+
+
+def test_the_doctor_uses_the_launchs_plugin_refusal(monkeypatch):
+    monkeypatch.setattr(doctor, "_found_command", lambda word: word)
+    reason = ("guard t.g needs turns' OpenCode plugin because a subagent's calls would "
+              "go unchecked; run `moxi install turns`")
+    profile = replace(PROFILE, guard_check=lambda _launch: reason)
+    row = doctor._acp_guard_row(profile, {})  # noqa: SLF001
+    assert row.state == "fail" and row.detail == reason
+
+
+def test_the_profile_is_registered():
+    assert "opencode" in profiles.names() and profiles.get("opencode") is PROFILE
+    assert PROFILE.command({}, {"PATH": ""})[-1] == "acp"
+
+
+# -- OpenCode's child and retry marks ----------------------------------------------------
+
+CHILD_TITLE = "Explore the codebase"
+OPTIONS = [{"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+           {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+           {"optionId": "no", "name": "Reject", "kind": "reject_once"}]
+SCHEMA = {"type": "object", "properties": {"colour": {"type": "string"}}}
+
+
+def until(check, timeout_s=5.0):
+    deadline = time.monotonic() + timeout_s
+    while not (got := check()):
+        assert time.monotonic() < deadline, "it never came"
+        time.sleep(0.01)
+    return got
+
+
+def child_mark(parent, child="ses_child", **more):
+    mark = {"id": child, "parentID": parent, "depth": 1, "title": CHILD_TITLE, **more}
+    return {"opencode/child-session": {k: v for k, v in mark.items() if v is not None}}
+
+
+def retry_mark(attempt, message="Rate limit exceeded"):
+    return {"opencode/retry": {
+        "attempt": attempt, "nextRetryAt": "2026-10-02T12:00:05.000Z",
+        "error": {"type": "provider.rate-limit", "message": message, "status": 429,
+                  "response": {"body": "the-response-body"}, "retryAfterMs": 5000}}}
+
+
+def emit(host, update):
+    host._call("test/emit", {"method": "session/update",  # noqa: SLF001 -- seam test
+                             "params": {"sessionId": host.session_id, "update": update}})
+
+
+def emit_request(host, number, method, params):
+    host._call("test/emit", {"id": f"emitted-{number}",  # noqa: SLF001 -- seam test
+                             "method": method,
+                             "params": {"sessionId": host.session_id, **params}})
+
+
+def chunk(text, meta=None):
+    update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
+    return update if meta is None else {**update, "_meta": meta}
+
+
+def child_call(host, call="call_1", tool="read", status="pending", **more):
+    """The first update of a child's call, as OpenCode sends it under the prompt's id."""
+    return {"sessionUpdate": "tool_call", "toolCallId": f"ses_child:{call}",
+            "title": f"{CHILD_TITLE}: {tool}", "name": tool, "kind": "read",
+            "status": status, "_meta": child_mark(host.session_id), **more}
+
+
+def held(hosted, **given):
+    """A host whose prompt the fake agent holds until `finish`."""
+    host, endpoint, _ = hosted(**given)
+    delivery = endpoint.deliver("hold-me", by="test")
+    until(lambda: host._pending is not None)  # noqa: SLF001
+    return host, endpoint, delivery
+
+
+def finish(host, endpoint, delivery, how="answer"):
+    if how == "answer":
+        host._call("test/finish", {})  # noqa: SLF001 -- seam test
+    elif how == "cancel":
+        assert host.cancel() == "sent"
+    else:
+        host._call("test/finish", {  # noqa: SLF001 -- seam test
+            "error": {"code": -32603, "message": "the model failed"}})
+    return endpoint.wait(delivery.id, "ended", 5)
+
+
+def children(host):
+    return {a.id: a for a in host.agents().entries}
+
+
+def retry_lines(host):
+    return [item for item in latest(host) if item.get("event") == "retry"]
+
+
+def latest(host):
+    items = {}
+    for item in host.chat()["items"]:
+        items[item["id"]] = item
+    return list(items.values())
+
+
+def answers(log, number):
+    return [json.loads(line).get("result") for line in log.read_text().splitlines()
+            if json.loads(line).get("id") == f"emitted-{number}"]
+
+
+def opened(endpoint, count=1):
+    return until(lambda: len(endpoint.interactions()) >= count and endpoint.interactions())
+
+
+def test_the_marks_are_read_only_in_their_own_shape():
+    mark = child_mark("ses_123")
+    assert profile_of.child_of({"_meta": mark}) == ("ses_child", CHILD_TITLE, "ses_123")
+    assert profile_of.agent_of({"_meta": mark}) == "ses_child"
+    assert profile_of.child_of({"_meta": child_mark("ses_123", title=3)}) == (
+        "ses_child", None, "ses_123")
+    assert profile_of.retry_of({"_meta": retry_mark(2)}) == (2, "Rate limit exceeded")
+    assert profile_of.retry_of({"_meta": {"opencode/retry": None}}) == "over"
+    assert profile_of.retry_of({"_meta": {}}) is None
+    assert profile_of.retry_of({"_meta": retry_mark(attempt=True)}) is None
+
+
+def test_a_profile_without_the_mark_readers_has_none():
+    assert profiles.test_profile(("x",)).child_of is None
+    assert profiles.test_profile(("x",)).retry_of is None
+    assert [p for p in profiles.names()
+            if profiles.get(p).child_of or profiles.get(p).retry_of] == ["opencode"]
+
+
+def test_a_marked_update_lists_its_child_as_a_running_subagent(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, child_call(host))
+    child = children(host)["ses_child"]
+    assert (child.kind, child.state, child.description, child.parent_id) == (
+        "subagent", "running", CHILD_TITLE, None)
+    assert child.busy
+    deeper = child_mark("ses_child", child="ses_grandchild", title="Look closer")
+    emit(host, chunk("deeper", deeper))
+    assert children(host)["ses_grandchild"].parent_id == "ses_child"
+    # A later mark with no title keeps the title; a call's title never replaces it.
+    emit(host, chunk("more", child_mark(host.session_id, title=None)))
+    emit(host, {**child_call(host, "call_2"), "title": "Something else: grep"})
+    assert children(host)["ses_child"].description == CHILD_TITLE
+    finish(host, endpoint, delivery)
+
+
+def test_a_childs_text_is_its_own_and_not_the_answer(hosted):
+    host, endpoint, delivery = held(hosted)
+    late = host.late_pieces
+    emit(host, chunk("main before. "))
+    emit(host, chunk("child text", child_mark(host.session_id)))
+    emit(host, chunk("main after."))
+    ended = finish(host, endpoint, delivery)
+    assert ended.answer == "main before. main after."
+    texts = {item["text"]: item.get("agent_id") for item in latest(host)
+             if item["kind"] == "message" and item.get("role") == "agent"}
+    assert texts == {"main before. ": None, "child text": "ses_child", "main after.": None}
+    assert host.late_pieces == late
+
+
+def test_a_childs_updates_open_no_turn_and_are_no_late_pieces(hosted):
+    host, endpoint, _ = hosted()
+    ended = endpoint.wait(endpoint.deliver("hello", by="test").id, "ended", 5)
+    assert ended.outcome == "answer"
+    late = host.late_pieces
+    emit(host, chunk("child text", child_mark(host.session_id)))
+    emit(host, child_call(host))
+    assert host.late_pieces == late and endpoint.ledger.open is None
+    assert children(host)["ses_child"].state == "unknown"
+
+
+@pytest.mark.parametrize("how", ["answer", "cancel", "error"])
+def test_the_prompts_response_leaves_a_running_child_unknown(hosted, how):
+    host, endpoint, delivery = held(hosted)
+    emit(host, child_call(host))
+    assert children(host)["ses_child"].busy
+    finish(host, endpoint, delivery, how)
+    child = children(host)["ses_child"]
+    assert (child.state, child.final, child.busy) == ("unknown", None, False)
+    idle = endpoint.deliver("next", only_if_idle=True, refuse_agents=True)
+    assert endpoint.wait(idle.id, "ended", 5).outcome == "answer"
+
+
+def test_a_mark_in_a_later_turn_makes_the_child_running_again(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, child_call(host))
+    finish(host, endpoint, delivery)
+    assert children(host)["ses_child"].state == "unknown"
+    delivery = endpoint.deliver("hold-me again", by="test")
+    until(lambda: host._pending is not None)  # noqa: SLF001
+    emit(host, chunk("back", child_mark(host.session_id)))
+    assert children(host)["ses_child"].state == "running"
+    finish(host, endpoint, delivery)
+
+
+def test_a_clear_forgets_a_marked_child(hosted):
+    from moxi_turns.harness import CommandRequest
+
+    host, endpoint, delivery = held(hosted)
+    emit(host, child_call(host))
+    finish(host, endpoint, delivery)
+    host.command(CommandRequest("c1", "clear"))
+    assert "ses_child" not in children(host)
+
+
+@pytest.mark.parametrize("when", ["after-update", "first-sign", "after-response"])
+def test_a_childs_permission_request_is_the_childs(hosted, tmp_path, when):
+    log = tmp_path / "agent.jsonl"
+    host, endpoint, delivery = held(hosted, agent_env={"FAKE_ACP_LOG": str(log)})
+    if when == "after-update":
+        emit(host, child_call(host, tool="bash", kind="execute"))
+    if when == "after-response":
+        finish(host, endpoint, delivery)
+    emit_request(host, 1, "session/request_permission", {
+        "toolCall": {"toolCallId": "ses_child:call_1", "title": "ls -la", "kind": "execute",
+                     "name": "bash", "rawInput": {"command": "ls -la"},
+                     "_meta": child_mark(host.session_id)},
+        "options": OPTIONS})
+    [record] = opened(endpoint)
+    assert (record["agent_id"], record["session_id"]) == ("ses_child", host.session_id)
+    assert [o["option"] for o in record["options"]] == ["once", "always", "no"]
+    assert record["by"] is None
+    assert children(host)["ses_child"].state == (
+        "unknown" if when == "after-response" else "running")
+    assert endpoint.answer_interaction(record["interaction"], {"option": "once"})
+    assert until(lambda: answers(log, 1)) == [
+        {"outcome": {"outcome": "selected", "optionId": "once"}}]
+    if when != "after-response":
+        finish(host, endpoint, delivery)
+
+
+def test_a_request_without_the_mark_beside_a_running_child_is_the_main_sessions(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, child_call(host))
+    emit(host, {"sessionUpdate": "tool_call", "toolCallId": "call_9", "title": "webfetch",
+                "kind": "fetch", "status": "pending"})
+    emit_request(host, 1, "session/request_permission", {
+        "toolCall": {"toolCallId": "call_9", "title": "https://example.com",
+                     "kind": "fetch"}, "options": OPTIONS})
+    [record] = opened(endpoint)
+    assert record["agent_id"] is None
+    finish(host, endpoint, delivery)
+
+
+def judged(hosted, deny, *, named=True, tool="read", kind="read"):
+    """A child's request for `tool`, whose first update's title has the child's prefix:
+    its interaction once it is answered or left open."""
+    host, endpoint, delivery = held(hosted, deny=deny)
+    update = child_call(host, tool=tool, kind=kind)
+    if not named:
+        update.pop("name")
+    emit(host, update)
+    call = {"toolCallId": "ses_child:call_1", "title": f"{CHILD_TITLE}: {tool}",
+            "kind": kind, "rawInput": {}, "_meta": child_mark(host.session_id)}
+    if named:
+        call["name"] = tool
+    emit_request(host, 1, "session/request_permission",
+                 {"toolCall": call, "options": OPTIONS})
+    [record] = until(lambda: list(host._interactions.values()))  # noqa: SLF001
+    time.sleep(0.05)
+    return host, endpoint, delivery, dict(host._interactions[record["interaction"]])  # noqa: SLF001
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_guard_on_the_tools_own_name_refuses_a_childs_request(hosted, named):
+    host, endpoint, delivery, record = judged(
+        hosted, [found({"opencode": ("read",)})], named=named)
+    assert (record["by"], record["how"]) == ("policy", "answered")
+    finish(host, endpoint, delivery)
+
+
+@pytest.mark.parametrize(("who", "refused"), [("agents", True), ("main", False)])
+def test_a_childs_request_is_judged_as_a_subagents_call(hosted, who, refused):
+    host, endpoint, delivery, record = judged(
+        hosted, [found({"opencode": ("read",)}, who=who)])
+    assert (record["by"] == "policy") is refused
+    if not refused:
+        assert record["closed_at"] is None
+        host.answer_interaction(record["interaction"], {"option": "no"})
+    finish(host, endpoint, delivery)
+
+
+def test_a_forced_permission_is_allowed_by_policy_only_for_the_main_agent(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, {"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "bash",
+                "kind": "execute", "status": "pending"})
+    emit_request(host, 1, "session/request_permission", {
+        "toolCall": {"toolCallId": "call_1", "title": "ls", "kind": "execute",
+                     "rawInput": {"command": "ls"}}, "options": OPTIONS})
+    until(lambda: [r for r in host._interactions.values()  # noqa: SLF001
+                   if r["by"] == "policy"])
+    emit(host, child_call(host, call="call_2", tool="bash", kind="execute"))
+    emit_request(host, 2, "session/request_permission", {
+        "toolCall": {"toolCallId": "ses_child:call_2", "title": "ls", "kind": "execute",
+                     "name": "bash", "rawInput": {"command": "ls"},
+                     "_meta": child_mark(host.session_id)}, "options": OPTIONS})
+    [record] = opened(endpoint)
+    assert record["agent_id"] == "ses_child" and record["by"] is None
+    host.answer_interaction(record["interaction"], {"option": "no"})
+    finish(host, endpoint, delivery)
+
+
+@pytest.mark.parametrize(("call", "agent"), [
+    ("ses_child:call_q", "ses_child"), ("ses_child:call_unknown", None), (None, None),
+    ("ended", None)])
+def test_a_childs_question_goes_under_the_child_by_its_call(hosted, call, agent):
+    host, endpoint, delivery = held(hosted)
+    emit(host, child_call(host, call="call_q", tool="question"))
+    if call == "ended":
+        emit(host, {"sessionUpdate": "tool_call_update", "toolCallId": "ses_child:call_q",
+                    "status": "completed", "_meta": child_mark(host.session_id)})
+        call = "ses_child:call_q"
+    params = {"mode": "form", "message": f"{CHILD_TITLE}: Which colour?",
+              "requestedSchema": SCHEMA}
+    if call is not None:
+        params["toolCallId"] = call
+    emit_request(host, 1, "elicitation/create", params)
+    [record] = opened(endpoint)
+    assert record["agent_id"] == agent and record["session_id"] == host.session_id
+    host.answer_interaction(record["interaction"], {"action": "decline"})
+    finish(host, endpoint, delivery)
+
+
+# -- the retry line
+
+
+def test_a_retry_shows_one_line_that_changes_until_it_is_over(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(1)})
+    [line] = retry_lines(host)
+    assert (line["kind"], line["state"], line["turn_id"], line.get("agent_id")) == (
+        "moxi", "retrying", host._turn_id, None)  # noqa: SLF001
+    assert line["text"] == ("OpenCode is retrying a failed request (attempt 1): "
+                            "Rate limit exceeded")
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(2)})
+    [again] = retry_lines(host)
+    assert again["id"] == line["id"] and again["state"] == "retrying"
+    assert "(attempt 2)" in again["text"]
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": None}})
+    [over] = retry_lines(host)
+    assert (over["id"], over["state"], over["text"]) == (
+        line["id"], "retried",
+        "OpenCode retried a failed request (attempt 2): Rate limit exceeded")
+    # A second step counts from 1 again: a new line.
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(1)})
+    assert [one["state"] for one in retry_lines(host)] == ["retried", "retrying"]
+    emit(host, chunk("done"))
+    assert finish(host, endpoint, delivery).outcome == "answer"
+    assert "the-response-body" not in json.dumps(host.chat())
+
+
+@pytest.mark.parametrize("how", ["answer", "cancel", "error"])
+def test_a_retry_open_when_the_response_comes_is_ended(hosted, how):
+    host, endpoint, delivery = held(hosted)
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(2)})
+    turn_id = host._turn_id  # noqa: SLF001
+    finish(host, endpoint, delivery, how)
+    [line] = retry_lines(host)
+    assert (line["state"], line["turn_id"], line["text"]) == (
+        "ended", turn_id, "OpenCode was retrying a failed request (attempt 2) when the "
+                          "turn ended: Rate limit exceeded")
+
+
+def test_a_childs_retry_is_its_own_line(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(1)})
+    emit(host, {"sessionUpdate": "session_info_update",
+                "_meta": {**retry_mark(3), **child_mark(host.session_id)}})
+    emit(host, {"sessionUpdate": "session_info_update",
+                "_meta": {"opencode/retry": None, **child_mark(host.session_id)}})
+    lines = retry_lines(host)
+    assert [(one.get("agent_id"), one["state"]) for one in lines] == [
+        (None, "retrying"), ("ses_child", "retried")]
+    assert "ses_child" in children(host)
+    finish(host, endpoint, delivery)
+
+
+def test_a_retry_message_is_cut_to_its_first_line(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, {"sessionUpdate": "session_info_update",
+                "_meta": retry_mark(1, "first line\nsecond line")})
+    emit(host, {"sessionUpdate": "session_info_update",
+                "_meta": {**retry_mark(1, "x" * 500), **child_mark(host.session_id)}})
+    short, long = retry_lines(host)
+    assert short["text"].endswith(": first line")
+    assert long["text"].endswith(": " + "x" * 200)
+    finish(host, endpoint, delivery)
+
+
+BAD_MARKS = [None, "a string", ["a", "list"], {}, {"title": CHILD_TITLE},
+             {"id": "ses_child"}, {"parentID": "P"}, {"id": 3, "parentID": "P"},
+             {"id": "", "parentID": "P"}, {"id": "ses_child", "parentID": 7},
+             {"id": "ses_child", "parentID": ""}]
+
+
+@pytest.mark.parametrize("meta", [None, "a string", ["a"], *(
+    {"opencode/child-session": mark} for mark in BAD_MARKS)])
+def test_a_child_mark_of_another_shape_is_no_mark(hosted, meta):
+    host, endpoint, delivery = held(hosted)
+    update = chunk("main text")
+    if meta is not None:
+        update["_meta"] = meta
+    emit(host, update)
+    call = {"toolCallId": "call_1", "title": "ls", "kind": "execute",
+            "rawInput": {"command": "ls"}}
+    if meta is not None:
+        call["_meta"] = meta
+    emit_request(host, 1, "session/request_permission", {"toolCall": call,
+                                                          "options": OPTIONS})
+    [record] = opened(endpoint)
+    assert record["agent_id"] is None and children(host) == {}
+    host.answer_interaction(record["interaction"], {"option": "no"})
+    assert finish(host, endpoint, delivery).answer == "main text"
+
+
+def test_a_child_mark_naming_the_session_itself_is_no_mark(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, chunk("mine", child_mark("ses_parent", child=host.session_id)))
+    assert children(host) == {}
+    assert finish(host, endpoint, delivery).answer == "mine"
+
+
+BAD_RETRIES = ["a string", ["a"], {}, {"attempt": 1}, {"attempt": "1", "error": {
+    "message": "m"}}, {"attempt": True, "error": {"message": "m"}},
+    {"attempt": 0, "error": {"message": "m"}}, {"attempt": 1.5, "error": {"message": "m"}},
+    {"attempt": 1, "error": "m"}, {"attempt": 1, "error": {"message": ""}},
+    {"attempt": 1, "error": {"message": 5}}, {"attempt": 1, "error": {}}]
+
+
+@pytest.mark.parametrize("mark", ["missing", None, *BAD_RETRIES])
+def test_a_retry_mark_of_another_shape_shows_nothing(hosted, mark):
+    host, endpoint, delivery = held(hosted)
+    meta = {} if mark == "missing" else {"opencode/retry": mark}
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": meta})
+    assert retry_lines(host) == []
+    emit(host, chunk("done"))
+    assert finish(host, endpoint, delivery).outcome == "answer"
+
+
+def test_a_retry_mark_is_not_the_agent_acting_on_the_prompt(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(1)})
+    assert finish(host, endpoint, delivery).KIND == "lost"
+    assert [line["state"] for line in retry_lines(host)] == ["ended"]
+
+
+@pytest.mark.parametrize("mark", BAD_RETRIES)
+def test_a_retry_mark_of_another_shape_leaves_an_open_line(hosted, mark):
+    host, endpoint, delivery = held(hosted)
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(1)})
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": mark}})
+    [line] = retry_lines(host)
+    assert line["state"] == "retrying"
+    finish(host, endpoint, delivery)
+
+
+def test_a_retry_mark_with_no_prompt_running_shows_nothing(hosted):
+    host, endpoint, _ = hosted()
+    endpoint.wait(endpoint.deliver("hello", by="test").id, "ended", 5)
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(1)})
+    assert retry_lines(host) == [] and endpoint.ledger.open is None
+
+
+def test_a_replay_lists_no_child_and_shows_no_retry(hosted):
+    from moxi_turns.acp.profiles import Sessions
+
+    updates = [chunk("replayed", child_mark("ses_123")),
+               {"sessionUpdate": "session_info_update",
+                "_meta": {**retry_mark(1), **child_mark("ses_123")}}]
+    host, endpoint, _ = hosted(resume="saved-2", agent_env={
+        "FAKE_ACP_REPLAY_UPDATES": json.dumps(updates)},
+        sessions=Sessions(resume=False, load=True, close=True))
+    assert [item["text"] for item in latest(host)] == ["replayed"]
+    assert children(host) == {} and retry_lines(host) == []
+    # A replay while a prompt runs reads neither mark either.
+    delivery = endpoint.deliver("hold-me", by="test")
+    until(lambda: host._pending is not None)  # noqa: SLF001
+    host._replaying = True  # noqa: SLF001 -- seam test
+    for update in updates:
+        host._update(update, session_id=host.session_id)  # noqa: SLF001
+    host._replaying = False  # noqa: SLF001
+    assert children(host) == {} and retry_lines(host) == []
+    finish(host, endpoint, delivery)

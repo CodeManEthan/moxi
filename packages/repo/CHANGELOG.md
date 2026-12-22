@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Three more facts for the git hooks page. A piece left behind by a module's uninstall
+  says when that module went (`inkwell was uninstalled at 16:10 and left its piece`):
+  the install listener keeps one time per module and forgets it on a reinstall. A spec
+  keeps when the committer last pushed each branch, and when a branch's run of failed
+  pushes began (one `since` per failing branch, dropped once a push clears it): `last
+  pushed <t>`, and `since <t>` on a failing push. A `Spec` takes `doc`, its one line,
+  and `timer`, the `<module>/<name>` of the timer that runs it; the opened `Auto-commit`
+  row shows the line and, with services installed, links the timer's row. A module
+  answers for its spec with the words its config gives now through the entry-point group
+  `moxi.repo.specs` (`<module>.<name>` for the spec `<module>/<name>`), so a config change
+  can't leave saved words or a Services link behind; a spec no module answers for shows
+  its saved words while its module is installed, and none once it is gone. `doc`,
+  `timer` and the `moxi.repo.specs` group are interface 4.
+- The committer's lock and the hooks lock no longer give up a few ms before their wait
+  on Windows under Python 3.13 and later.
+
+## 0.1.3 (2026-12-18)
+
 - `moxi_repo.api.reads_anonymously(url)` says whether a remote reads with no
   credentials, asking its https form with a clean git environment.
 - The committer no longer stages in the work tree's index. A pass reads `HEAD` once,

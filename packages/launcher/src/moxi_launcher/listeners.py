@@ -6,6 +6,8 @@ is asked: turns' endpoint reads this module when it starts, and imports each fun
 its own thread at its first ask.
 
 The ready recorder observes `ready`, `gone` and `load` (its answer is ignored). The
+ACP recorder (`listen_acp`) observes `ready` and `interaction` for a launch on the
+`acp` target. The
 Codex seat listener, the handoff pointer and the line for each child that starts only
 when asked answer `start`, the event whose answers turns adds to start context; turns
 asks them only when the launcher is on its `start.order`, and joins their answers in the
@@ -16,7 +18,9 @@ child's `turn`, a parent's `invocation` and a parent's `gone`; the reminder row
 floor keeping turns from asking it on a launch with no such child. The status row
 (`listen_status`) answers `after-tool` with one line for each child that sets `status`
 and each of that child's own children, while the child's firing is open; its floor keeps
-turns from asking it on the main loop of a launch with no such child.
+turns from asking it on the main loop of a launch with no such child. The hold
+(`listen_handoff.hold`) answers `stop`: a build job's marked run that stops past its stop
+mark with no state in its hand-off file is held once, with a line naming that file.
 
 **A launch belongs to the one session process the launcher started for it.** Each launch
 stamps `MOXI_LAUNCHER_REQUEST` into its session's environment, and every process the session
@@ -52,6 +56,7 @@ LISTENERS = (
     (("ready", "gone", "load"), "moxi_launcher.listen_ready:observe"),
     (("start",), "moxi_launcher.listen_codex:answer"),
     (("start",), "moxi_launcher.listen_handoff:answer"),
+    (("stop",), "moxi_launcher.listen_handoff:hold"),
     (("start",), "moxi_launcher.listen_children:start"),
     (("prompt",), "moxi_launcher.listen_children:prompt",
      {"wait_ms": "moxi_launcher.listen_children:wait_ms",
@@ -66,6 +71,7 @@ LISTENERS = (
     (("after-tool",), "moxi_launcher.listen_status:after_tool",
      {"floor": "moxi_launcher.listen_status:floor"}),
     (("gone",), "moxi_launcher.listen_children:gone"),
+    (("ready", "interaction"), "moxi_launcher.listen_acp:observe"),
 )
 
 #: The launch's stamp: the request id of the launch that started the session.

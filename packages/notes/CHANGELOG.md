@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+- The snapshot spec says what runs it, for repo's Git hooks page: `commits and pushes
+  your notes on its own` (or `commits your notes on its own` with no push remote; none
+  while neither a session's end nor the timer starts a snapshot), and the timer
+  `notes/snapshot` while `snapshot.timer` is on. notes answers for the spec in repo's
+  `moxi.repo.specs` group, so the page reads both from notes' live config and switching
+  the triggers off removes stale words before another snapshot pass. It needs repo
+  interface 4, which no released moxi-repo carries yet.
+- Landing. Branches a cloud session pushed to an export's repo (`notes-cloud/<id>`) land
+  into the row's notes folder on the snapshot cycle, a row at most once every five
+  minutes, with the new `export.auto_land` setting (true). A file changed here since the
+  export is never overwritten: the session's copy goes beside it as
+  `<stem>.cloud-<id>.<ext>`, a path landing won't write in place goes under
+  `cloud-<id>/`, and a deletion of a file changed here is left; each is a waiting item.
+  Unchanged means git would stage the export's blob for the file, and under `redact` that
+  the redaction gives it back as it is. `moxi notes export land NAME [BRANCH] [--apply]
+  [--json]` lands by hand, a dry run unless `--apply`; `moxi notes export waiting
+  [NAME]... [--done PATH] [--json]` lists and clears the waiting items. The snapshot's
+  prepare step leaves out landing's temporary files. A session path with an empty, `.`,
+  `..` or `.git` part is left out (`notes/unsafe-path`), nothing is written outside the
+  row's folder, and git checks each object landing fetches. A failed fetch leaves the
+  doctor record `land.<name>`; the `exports` doctor row warns while items wait and when
+  `export.auto_land` is on with the snapshot timer off.
+- Filing a handoff no longer gives up its lock wait a few ms early on Windows under
+  Python 3.13 and later.
+
+## 0.1.2 (2026-12-18)
+
+- Interface 3 adds `tree_at`, which writes a read-only copy of a notes folder as it stood
+  just before a moment: from the last commit before it, with no later commit beneath it,
+  for a folder in a git work tree, with the gap to that commit, else the files with every
+  time before it, less the globs it is given to leave out, and lists each file the copy
+  lacks with why. See "A notes folder as it stood at a moment".
+- On Windows `tree_at` copies a file from a folder in no git work tree when it was changed
+  some time after it was made, where it left every such file out as `changed`, and leaves
+  out a file moved into the folder, renamed or given an older modification time after the
+  moment, as it does on Linux and macOS. On every system a link, a pipe or another file
+  put at a file's path while the folder is copied is left out, never followed or waited
+  on, and so are the files of a folder swapped for a link or another folder.
+  On Linux a file another program holds a lease on is waited for, up to 50 seconds, then
+  named in the error.
 - A new `sets` setting names the secrets sets that judge files and commit authors,
   as loadout's push does; it defaults to credentials and private-names. When it
   leaves out private-names, the push gate judges a push whose remote reads without

@@ -179,6 +179,14 @@ def test_a_note_the_session_took_is_not_red(conn):
     assert not got.red and not got.relaunch.note_not_taken
 
 
+def test_a_note_held_back_is_not_red(conn):
+    run = ran(conn, "changed", kind="relaunch", mode="self", word="later-turn")
+    store.add_run_event(conn, run.run_id, "note", {"verdict": "not-sent",
+                                                   "why": "the session asked again"})
+    got = read(conn)
+    assert not got.red and not got.relaunch.note_not_taken
+
+
 def test_the_run_that_made_a_launch_counts_as_its_first(conn):
     launched(conn, request_id="r2", session_id=NEW, relaunch_of="r1")
     store.learn_session(conn, "r2", NEW, "minted")
@@ -370,6 +378,30 @@ def test_keep_warm_says_a_short_lifetime_leaves_no_window(conn):
     assert got.said == "keep warm: on (no window: lifetime 300 s)"[len("keep warm: "):]
     assert cache.reads == [("claude", SID)]
     assert read(conn, cache=FakeCache()).keep_warm.window is None
+
+
+def test_a_codex_keep_warm_line_reads_its_lifetime_with_a_read_only_store(conn,
+                                                                          monkeypatch):
+    """A Codex model on a measured row reads with a drift store, so the line can say
+    whether its lifetime leaves a window."""
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "codex", "opencode"))
+    conn.execute("UPDATE launches SET harness = 'codex', target = 'headless', slot = NULL, "
+                 "values_json = '{\"keep_warm\": \"on\"}' WHERE request_id = 'r1'")
+    opened, options = [], []
+
+    class Measured(FakeCache):
+        def open_store(self, *, learn):
+            opened.append(learn)
+            return "the store"
+
+        def read(self, harness, session_id, **given):
+            options.append(given)
+            return super().read(harness, session_id, **given)
+
+    cache = Measured(ttl=300.0)
+    got = read(conn, cache=cache).keep_warm
+    assert got.on and got.window == "no window: lifetime 300 s"
+    assert opened == [False] and options[0]["store"] == "the store"
 
 
 @pytest.mark.parametrize("missing", ["turns", "cache"])

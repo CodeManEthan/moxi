@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi import paths
+from moxi import files, paths
 from moxi.paths import Layout
 from moxi_dev.testing import console_script
 
@@ -255,6 +256,65 @@ def test_two_first_runs_agree_on_one_device_id(home):
     assert len(ids) == 1 and ids == {paths.device_id(home)}
 
 
+def refuse_device_id_opens(monkeypatch, *, times: int | None = None) -> list[int]:
+    """Make opening `device-id` raise `PermissionError`, the first `times` times or always;
+    gives the list that grows by one at each open."""
+    real = io.open
+    opens = []
+
+    def refusing(file, *args, **kwargs):
+        if not isinstance(file, int) and Path(file).name == paths.DEVICE_ID:
+            opens.append(1)
+            if times is None or len(opens) <= times:
+                raise PermissionError(13, "Permission denied", str(file))
+        return real(file, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", refusing)
+    return opens
+
+
+def test_a_device_id_read_on_windows_waits_for_the_file_being_put_in_place(
+        home, monkeypatch):
+    me = paths.device_id(home)
+    monkeypatch.setattr(paths, "_WINDOWS", True)
+    monkeypatch.setattr(files, "_WINDOWS", True)
+    monkeypatch.setattr(files, "POLL", 0.001)
+    opens = refuse_device_id_opens(monkeypatch, times=1)
+    assert paths.device_id(home) == me
+    assert len(opens) == 2
+    opens.clear()
+    assert paths.device_label(env=home, create=False) == me
+    assert len(opens) == 2
+
+
+def test_a_device_id_read_refused_throughout_on_windows_raises_after_the_wait(
+        home, monkeypatch):
+    paths.device_id(home)
+    monkeypatch.setattr(paths, "_WINDOWS", True)
+    monkeypatch.setattr(files, "_WINDOWS", True)
+    monkeypatch.setattr(files, "REPLACE_RETRY", 0.05)
+    monkeypatch.setattr(files, "POLL", 0.001)
+    opens = refuse_device_id_opens(monkeypatch)
+    for read in (lambda: paths.device_id(home),
+                 lambda: paths.device_label(env=home, create=False)):
+        opens.clear()
+        start = time.monotonic()
+        with pytest.raises(PermissionError):
+            read()
+        assert time.monotonic() - start >= 0.05
+        assert len(opens) >= 2
+
+
+def test_a_device_id_read_elsewhere_is_tried_once(home, monkeypatch):
+    paths.device_id(home)
+    monkeypatch.setattr(paths, "_WINDOWS", False)
+    monkeypatch.setattr(files, "_WINDOWS", False)
+    opens = refuse_device_id_opens(monkeypatch)
+    with pytest.raises(PermissionError):
+        paths.device_id(home)
+    assert opens == [1]
+
+
 def test_a_label_read_without_create_never_writes_the_id(home):
     where = Path(home["MOXI_HOME"], "state", "moxi", "device-id")
     assert paths.device_label("cache", home, create=False) is None
@@ -269,8 +329,6 @@ def test_a_label_read_without_create_never_writes_the_id(home):
 def test_two_threads_of_one_process_agree_on_one_device_id(home, monkeypatch):
     """The second thread waits for the first one's lock instead of being refused by it."""
     import threading
-
-    from moxi import files
 
     barrier = threading.Barrier(2)
     real_write = files.atomic_write

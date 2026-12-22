@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- `moxi ui shots` shoots a project's pages for `moxi rounds render` with no code of the
+  project's: the tracked pages of a static site under `--site`, or the routes of the
+  project's own server, started from the words after `--`. It serves them on the
+  loopback, shoots them in Playwright's headless browser at the asked widths, and writes
+  `index.json`. It needs the `testing` extra and `python -m playwright install chromium`.
+  The README's "A generic shot runner" has the config line to copy.
+- For module authors: `/m/ui/client.js` has `upload(module, path, file, onProgress)`,
+  which sends a file to a page's upload route with the session key and
+  `Content-Type: application/octet-stream`, reports the bytes sent as they go, and
+  resolves as `api` does.
+- For module authors: the test kit's one sign-in opens no page, so on WebKit it no
+  longer starts a module's page server while its sign-in context closes.
+- A browser session opened from the operator's own terminal, and a phone paired from one,
+  now carries that person mark. Module page servers can read it through ui interface 4's
+  `person()`; the shell adds `X-Moxi-Person: 1` only to marked proxied requests and strips
+  a browser-supplied copy. Settings passes a marked request to each of its own `moxi config`
+  write children as `MOXI_UI_PERSON=1`; unmarked children carry no value.
+- For module authors: every test shell puts a failing stand-in for every core harness
+  program ahead of the machine's programs on `PATH`. A fake harness a test put first in
+  its temporary files still wins. Page servers and commands they start can no longer
+  reach a real harness merely because it is installed on the machine running the tests.
+
+## 0.2.9 (2026-12-18)
+
 - A shell opened on a phone whose page another worker of the gateway controls
   now waits for the gateway's `/sw.js` to take the page before it loads anything, so the
   takeover's load of the page no longer cuts what the shell had started. While the

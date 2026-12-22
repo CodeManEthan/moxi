@@ -18,7 +18,8 @@ runs at a time.
 What a pass reads, each only when its module is installed:
 
 * `cache`: cache's read of the session's clock (`recycle.cache_read`), local file reads.
-  `state` is `warm` or `cold` (any other kind gives no fact), `until` when the cache goes
+  A Codex session is read with the pass's one read-only drift store (`recycle.drift_store`,
+  opened at the first Codex launch the pass reads), as keep-warm's ask reads it. `state` is `warm` or `cold` (any other kind gives no fact), `until` when the cache goes
   cold, and `estimated` whether that rests on a lifetime no request named. `until`
   changes only when the session made a new request: a value within a second of the one
   last published for the launch and session is that one.
@@ -96,13 +97,16 @@ CACHE_KINDS = ("warm", "cold")
 CACHE_ESTIMATES: dict[str, tuple[str, str]] = {
     "claude": ("ttl_source", "config"),
     "codex": ("basis", "measured"),
+    "opencode": ("basis", "measured"),
     "pi": ("ttl_source", "default"),
 }
 #: How sessions finds each cached harness's transcript root. None tells sessions to
-#: search its configured and known roots.
+#: search its configured and known roots; `host` takes the database the live host
+#: reports (`recycle.host_report`), else None.
 TRANSCRIPT_ROOTS: dict[str, str | None] = {
     "claude": "projects_root",
     "codex": "sessions",
+    "opencode": "host",
     "pi": None,
 }
 
@@ -256,9 +260,13 @@ def read_cache(each: Pass, launch: Launch) -> dict[str, Any]:
     """`cache`, from cache's read of the session's clock."""
     if not catalog.traits(launch.row.harness).cache or each.cache is None:
         return {}
+    drift = None
+    if launch.row.harness == "codex":
+        drift = each.shared("drift", lambda: each.call(recycle.drift_store, each.cache,
+                                                       launch.row))
     now = time.time()
     clock = each.call(recycle.cache_read, each.cache, launch.row, launch.session_id,
-                      each.env, now=now)
+                      each.env, now=now, store=drift)
     each.clocks[launch.request_id] = (clock, now)
     kept = each.joiner.until_of(launch.request_id, launch.session_id)
     return {"cache": cache_fact(launch.row.harness, clock, now, kept)}
@@ -291,12 +299,14 @@ def activity_of(records: Any) -> dict[str, Any] | None:
 
 
 def transcripts_root(sessions: Any, row: store.LaunchRow,
-                     env: Mapping[str, str]) -> Any | None:
+                     env: Mapping[str, str], *, session_id: str | None = None) -> Any | None:
     """The root a launch's transcripts are under, as cache reads it for the same row:
     for Claude, sessions' projects root over the row's recorded `CLAUDE_CONFIG_DIR` (None,
     sessions' own root, when it recorded none); for Codex, its sessions directory; for
-    Pi, None so sessions searches its configured and known roots. A harness whose
-    `catalog.traits` disable cache reads has no transcript root."""
+    OpenCode, the database turns' live host of `session_id` reports (None, sessions' own
+    rule, with no `session_id`, no live host or no report); for Pi, None so sessions
+    searches its configured and known roots. A harness whose `catalog.traits` disable
+    cache reads has no transcript root."""
     if not catalog.traits(row.harness).cache:
         return None
     root_kind = (TRANSCRIPT_ROOTS[row.harness] if row.harness in catalog.HARNESSES
@@ -305,6 +315,10 @@ def transcripts_root(sessions: Any, row: store.LaunchRow,
         return recycle.codex_sessions(row, env)
     if root_kind == "projects_root":
         return recycle.claude_projects(sessions, row)
+    if root_kind == "host":
+        if session_id is None:
+            return None
+        return recycle.host_report(session_id).get("cache_source")
     assert root_kind is None
     return None
 
@@ -313,7 +327,8 @@ def read_activity(each: Pass, launch: Launch) -> dict[str, Any]:
     """`activity`, from the newest turn of the session's transcript."""
     if not catalog.traits(launch.row.harness).cache or each.sessions is None:
         return {}
-    root = transcripts_root(each.sessions, launch.row, each.env)
+    root = transcripts_root(each.sessions, launch.row, each.env,
+                            session_id=launch.session_id)
     found = each.call(each.sessions.find, launch.row.harness, launch.session_id, root=root)
     source = next((hit.source for hit in found.hits if not hit.compressed), None)
     if source is None:
@@ -462,7 +477,9 @@ def work(each: Pass, launch: Launch) -> dict[str, Any]:
     has no fact."""
     facts: dict[str, Any] = {}
     traits = catalog.traits(launch.row.harness)
-    if launch.session_id is None or (not traits.cache and traits.turns == "none"):
+    if launch.session_id is None or (
+            not traits.cache and catalog.turns_by(launch.row.harness, launch.row.target)
+            == "none"):
         return facts
     for read in READS:
         try:

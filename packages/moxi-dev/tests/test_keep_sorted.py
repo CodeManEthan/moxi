@@ -6,9 +6,12 @@ The blocks here are built from lines, so this file holds no block of its own."""
 from __future__ import annotations
 
 import subprocess
+import unittest
 from pathlib import Path
 
-from moxi_dev import keep_sorted, release
+import pytest
+
+from moxi_dev import keep_sorted, prose
 
 MARK = "keep-sorted"
 ROOT = Path(__file__).resolve().parents[1]
@@ -119,6 +122,30 @@ def test_a_package_with_a_block_and_no_test_is_unguarded(tmp_path):
         str(found[0])]
 
 
+# --- no repository, or one git can't read ------------------------------------------------
+
+
+def test_check_skips_where_the_files_are_in_no_repository(tmp_path):
+    held = [str(at) for at in tmp_path.resolve().parents if (at / ".git").exists()]
+    assert held == [], "this test needs a temp directory outside any git repository"
+    package = tmp_path / "copy" / "packages" / "p"
+    package.mkdir(parents=True)
+    (package / "m.py").write_text(block('"b",', '"a",'), encoding="utf-8")
+    with pytest.raises(unittest.SkipTest, match="not in a git repository"):
+        keep_sorted.check(package)
+
+
+@pytest.mark.parametrize("holder", ["the package", "a directory above it"])
+def test_check_fails_where_there_is_a_repository_and_git_fails(tmp_path, holder):
+    package = tmp_path / "copy" / "packages" / "p"
+    package.mkdir(parents=True)
+    root = package if holder == "the package" else tmp_path / "copy"
+    # What a worktree's copy holds: a `.git` file naming a repository that isn't there.
+    (root / ".git").write_text(f"gitdir: {tmp_path / 'gone'}\n", encoding="utf-8")
+    with pytest.raises(subprocess.CalledProcessError):
+        keep_sorted.check(package)
+
+
 # --- accepted -----------------------------------------------------------------------------
 
 
@@ -198,14 +225,14 @@ def test_additions_in_one_gap_conflict(tmp_path):
                   block('"b",', '"cc",', '"d",', '"f",')) > 0
 
 
-# --- release.prose_lines ------------------------------------------------------------------
+# --- prose.prose_lines --------------------------------------------------------------------
 
 
 def test_prose_lines_leave_out_fences_of_backticks_and_tildes():
     text = "a\n```\nb\n````\nc\n~~~\nd\n```\ne\n~~~\nf\n   ```py\ng\n```\nh\n"
-    assert list(release.prose_lines(text)) == [(1, "a"), (5, "c"), (11, "f"), (15, "h")]
+    assert list(prose.prose_lines(text)) == [(1, "a"), (5, "c"), (11, "f"), (15, "h")]
 
 
 def test_prose_lines_close_a_fence_only_with_its_own_character_at_least_as_long():
     text = "````\n```\n~~~~\n````\nout\n"
-    assert list(release.prose_lines(text)) == [(5, "out")]
+    assert list(prose.prose_lines(text)) == [(5, "out")]

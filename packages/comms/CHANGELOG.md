@@ -5,6 +5,125 @@
 - The retired standalone OpenCode server and window are gone. The OpenCode home check
   starts its own bare server, while hosted sessions and their cross-platform console
   handling live in turns.
+- The `send` block reads the address's queue again after a send when the read is refused,
+  gets no answer, can't be read, or comes before comms has queued the message: a second
+  apart and three times more at most, as the Comms page reads a 503 again. A held
+  message's receipt then says how many now wait. The message is still sent once.
+- Comms API interface 8 adds `api.chat_link(identity=None)`, a read of whether the
+  connector holds the identity, an address is recorded and a ring to that chat has
+  worked. Its result contains no session id, rings nothing and writes nothing.
+- `[connector] account` names the Claude account, by its id in the core's accounts list
+  (`moxi.accounts`), that the ring runs `claude -p --cloud` as: the ring runs with that
+  account's environment, or the default Claude account's when it is empty, which with no
+  accounts listed is the process's own, as before. An id the core doesn't list rings
+  nothing; the ring row, `ring_chat`'s answer and the doctor's new `ring account` row say
+  why. comms' config refuses an id that isn't written as one (`ring.ring_env` makes the
+  listing check each time a ring reads the list).
+- Home's Comms row sends the count of messages waiting as its figure `waiting`, in the
+  shape ui's `docs/home.md` sets out, and no items.
+- `moxi comms acp` (also `moxi-comms-acp`) starts an ACP session with a comms name,
+  through turns' ACP host, for each harness turns has an ACP profile for. Mail goes in at
+  turn boundaries, and interrupt mail into a running turn where the session takes it.
+  `copilot`, `muse`, `antigravity` and `grok` are adapter kinds of their own; cache has no
+  clock for them, so their mail is never held for a cold cache.
+- When a permission prompt or a question in a session with a comms name waits for an
+  answer, comms sends each of the session's directors one `[no reply]` notice: who is
+  waiting, on what, and the Sessions page's address. It is answered there, not through
+  comms. A request Moxi's own policy answers sends none. The notice holds up to 200
+  characters of the title the agent gave the request, which may be the command itself;
+  comms adds nothing else of the tool's input.
+- On Windows, an adapter whose bind is refused no longer runs through all three wrapper
+  replacements. A refused bind starts nothing, and the next start or prompt asks the
+  wrapper for one more; the same prompt-paced retry works past the wrapper's cap.
+- The Codex wrapper and comms doctor give turns' reason when turns says its Codex host
+  cannot start here.
+- comms' `[connector]` gains `identities`, more names the connector acts for beside
+  `identity`, and each listed name keeps its own chat address and ring state: the
+  default name's in `chat-address.json`, every other name's in
+  `chat-addresses/<name>.json` in comms' state folder, declared as the
+  `chat-addresses` store. `api.ring_chat` rings a listed name's chat from its own
+  file and answers `off` for a name the connector doesn't act for. An entry Windows
+  keeps as a device name (`con`, `nul`, `com1` and the rest) is refused. The
+  connector keeps the names it read at start until it starts again. With
+  `identities` empty nothing changes.
+- comms' four tools in the Claude apps take an optional `identifier`, the Moxi
+  identifier the chat gave `startup`: a call whose identifier is a name of
+  `[connector] identities` reads, sends and is rung as that name, each bound on its own
+  link; none, or one that names no listed name, acts for `identity` as before, and a
+  malformed one is refused `bad-input`. On a connector older than provider interface
+  6 the listed names are provisioned and wait unbound, and a call naming one is
+  refused `needs-interface-6`. While names are listed, `startup`'s mail line names no
+  name and `startup` records no chat's session, and each name's sends count as the
+  chat's for the asks gate. With `identities` empty nothing changes but the refusal of
+  a malformed identifier.
+
+- A message is booked as handed only when the current binding also retains its complete
+  payload. A failed author or room read, or a delivery-book write that cannot complete,
+  leaves the mail waiting for another release point instead of hiding it. The connector's
+  clear also keeps ordinary mail an earlier check counted but could not list. Restart the
+  daemon and connector after updating; until both restart, the running pair does not have
+  the full delivery and clear protection.
+- With connector interface 9, the wake-up repair line reaches every Moxi tool answer,
+  names the configured startup identity, and appears once. With an older connector,
+  comms' four tools keep adding it themselves.
+- With a connector that offers interface 10, comms tells `startup` what it knows of the
+  session id the chat gave: that mail can wake the chat, that the id was refused before,
+  that the `claude` command can't be found or started, or that the id isn't tested yet. It
+  rings nothing to find out.
+- comms supports macOS for the daemon, the `moxi comms` commands and Claude Code
+  sessions, and its package metadata names macOS. On a real Mac, two Claude Code sessions
+  exchanged mail, a killed adapter was replaced, and mail still arrived after launchd
+  stopped and started the daemon. The daemon's return after a log out and in, and the
+  keychain in a desktop login, aren't checked yet.
+- The README says what works on Windows and what doesn't. Checked there with the real
+  `claude.exe`: the launch, the adapter's replacement, Ctrl-C, Ctrl-Break and a closed
+  console; and with the real OpenCode, its window and a closed console. No mail reaches a Claude Code session there yet, and the Codex wrapper
+  doesn't start.
+- The keychain step's failure line says how to unlock the login keychain when macOS
+  refuses a write over SSH (error -25308), not only when `keyring` calls it locked.
+- The end-to-end smoke (`scripts/smoke.py`) runs in CI on Linux, macOS and Windows.
+  Its session roots now record the shim's pid in the shim's log, and the shim gets no
+  stdin: on Windows a shim that inherited its root's command pipe could block before
+  it ran, so the second session never registered.
+- A send to a session whose cache reads limit-blocked is held for it, not refused.
+- A message can carry the operator's exact words on its last line, `::words {"said": [...],
+  "asked": "..."}`. Comms API interface 8 adds `operator_words(message_id)`, which returns
+  them when the sender may carry them, and otherwise says why not: they count from the
+  connector's names (`connector.identity` and `connector.identities`) and the names in the
+  new setting `words.from` (empty by default), each
+  only for a message it sent while bound as a standing identity, and from the operator's
+  own message. No command, tool or page writes the line in this version.
+- A send whose text ends in a `::words` line is refused (`words-line`), and nothing is
+  sent.
+- Comms API interface 9 adds `replies_to(identity, reply_to, author)`: the replies one
+  name sent to another in answer to one message, each with its attribution, text and id,
+  read through the daemon's existing `replies_to` query, so nothing new is read. A
+  daemon older than the query raises `DaemonError`, with the restart that cures it.
+
+## 0.3.3 (2026-12-19)
+
+- When mail can no longer wake the chat in the Claude apps, comms says so. Each answer of
+  its four connector tools ends with one line telling that chat to call `startup` with its
+  own current session id; a send to the name answers `waiting` with the reason, where it
+  answered `live`; and `policy.queue_owner` and the names in the new setting
+  `connector.ring_alert_to` (empty by default) get one message. This covers an archived or
+  missing session, an id never given, rings that time out or fail, and a `claude` command
+  that can't be found or started.
+- A session id the chat gives `startup` no longer replaces one that works for good until a
+  ring to it is accepted: if it is refused as archived or not found, the earlier id takes
+  its place and the same mail rings it at once.
+- 0.3.2 never reached PyPI: one of its tests was out of date and stopped the release. This
+  version holds its changes too.
+
+## 0.3.2 (2026-12-18)
+
+- Known problem: `moxi comms codex` doesn't work on Windows yet. Turns' Codex host needs a
+  Unix socket, which Python doesn't have there, so the host ends at its start. A headless
+  launch through moxi-launcher can still say it started; the error is in the run's log.
+- The OpenCode hosted adapter takes its cache source and default agent's model from
+  turns' host's report at each register, instead of running `opencode db path` and
+  `opencode debug config` itself. `default_agent_model` now lives in turns; comms
+  imports it from there.
 - The unused standalone OpenCode adapter and the tests that launched it are gone.
   OpenCode bindings use the hosted adapter on turns' host.
 - Operator reply debts now use the configured operator name shown on the message. A
@@ -104,13 +223,15 @@
   session's wrapper replaces it, at most three times in ten minutes, writing what it
   did to the session's log; past that the session's note says mail has stopped and to
   relaunch. The daemon and the listener start none there.
-- `moxi comms codex` (`moxi-comms-codex`) runs on Windows, with a person and headless.
-  The wrapper stays for the session: it starts the adapter, waits for its bind, starts
-  turns' Codex host through its console-script launcher as a plain child in the same
-  console, in a job that ends it if the wrapper is killed, and exits with the host's
-  code. The adapter finds the host's session by its place just under that launcher. A
-  headless host ends when its adapter does. `moxi comms doctor` says, under its `codex`
-  row on Windows, that Codex's sandbox reaching comms' pipe is not proved yet.
+- `moxi comms codex` (`moxi-comms-codex`) has its Windows side, with a person and
+  headless, but doesn't work there until turns' Codex host can start on Windows (the
+  known problem above). The wrapper stays for the session: it starts the adapter, waits
+  for its bind, starts turns' Codex host through its console-script launcher as a plain
+  child in the same console, in a job that ends it if the wrapper is killed, and exits
+  with the host's code. The adapter finds the host's session by its place just under
+  that launcher. A headless host ends when its adapter does. `moxi comms doctor` says,
+  under its `codex` row on Windows, that Codex's sandbox reaching comms' pipe is not
+  proved yet.
 - `moxi comms claude` runs on Windows. The wrapper stays for the session: it starts the
   adapter, waits for its bind, starts `claude` (a `claude.cmd` shim included) as a plain
   child in the same console, in a job that ends it if the wrapper is killed, and exits

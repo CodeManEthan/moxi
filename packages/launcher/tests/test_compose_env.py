@@ -52,9 +52,10 @@ def test_the_launchers_own_stamps_are_named_exactly_so_its_configuration_stays()
                                      "MOXI_LAUNCHER_QUEUE_JOB",
                                      "MOXI_LAUNCHER_KEEP_WARM",
                                      "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY",
-                                     "MOXI_USAGE_ACCOUNT",
+                                     "MOXI_USAGE_ACCOUNT", "MOXI_USAGE_CLI",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
-                                     "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFF",
+                                     "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_AT_COMMIT",
+                                     "MOXI_USAGE_STOP_HANDOFF",
                                      "MOXI_USAGE_STOP_HANDOFFS", "MOXI_USAGE_STOP_ROOT",
                                      "MOXI_USAGE_STOP_WAY_OUT"}
     assert not any(name.endswith("_") for name in found.session_env)
@@ -518,8 +519,37 @@ def test_a_usage_without_the_stop_gets_no_stop_stamps(slot_here, monkeypatch):
     assert common.option_stamps(STOP_LAUNCH) == {"MOXI_USAGE_CROSSING_AT": "2x"}
 
 
+def usage_offering(monkeypatch, *interfaces: int) -> None:
+    """Fake a usage that offers `interfaces` alone, with the two stamps' names."""
+    api = SimpleNamespace(STOP_ROOT_ENV="MOXI_USAGE_STOP_ROOT",
+                          STOP_AT_COMMIT_ENV="MOXI_USAGE_STOP_AT_COMMIT")
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=kw.get("interface") in interfaces,
+                        api=api if kw.get("interface") in interfaces else None)
+        if name == "usage" else real(name, **kw)))
+
+
+def test_the_hand_in_root_and_commit_switch_are_stamped_where_usage_offers_them(
+        monkeypatch):
+    values = {"hand_in_root": "/rounds/r", "stop_at_commit": True}
+    usage_offering(monkeypatch, 11, 13)
+    assert common.option_stamps(values) == {"MOXI_USAGE_STOP_ROOT": "/rounds/r",
+                                            "MOXI_USAGE_STOP_AT_COMMIT": "1"}
+    assert common.option_stamps({"hand_in_root": "", "stop_at_commit": False}) == {}
+
+
+def test_a_usage_that_offers_neither_name_gets_neither_stamp(monkeypatch):
+    values = {"hand_in_root": "/rounds/r", "stop_at_commit": True}
+    usage_offering(monkeypatch, 11)
+    assert common.option_stamps(values) == {"MOXI_USAGE_STOP_ROOT": "/rounds/r"}
+    usage_offering(monkeypatch)
+    assert common.option_stamps(values) == {}
+
+
 def test_a_launch_from_a_stopped_session_scrubs_the_stop_stamps():
     caller = {"PATH": "/usr/bin", "MOXI_USAGE_STOP_AT": "2.5x",
+              "MOXI_USAGE_STOP_AT_COMMIT": "1", "MOXI_USAGE_STOP_ROOT": "/rounds/r",
               "MOXI_USAGE_STOP_HANDOFFS": "/handoffs"}
     assert common.scrub(caller, modules.session_env(), is_windows=False) == {
         "PATH": "/usr/bin"}

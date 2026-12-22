@@ -1,8 +1,11 @@
-"""cache's interface 1, the module other Moxi modules reach (`moxi_cache.api`).
+"""cache's interfaces 1 and 2, the module other Moxi modules reach (`moxi_cache.api`).
 
 cache says what a session's cache is; the caller decides what to do about it. A caller
 that has cache as an optional module reaches this module only through
-`moxi.modules.load("cache", interface=1).api`.
+`moxi.modules.load("cache", interface=...).api`. Interface 2 is interface 1 plus
+`lifetime_s`, `uncovered`, `uncovered_fix` and `claude_dir_words`. cache 0.1.8 offers
+interface 1 and lacks them all, so a caller that uses any of them loads interface 2 and
+treats that release as absent.
 
 * `read(harness, session_id, ...)`: one session's `Clock`, for a Claude, Codex, OpenCode or
   Pi session (`HARNESSES`). Never raises.
@@ -15,10 +18,22 @@ that has cache as an optional module reaches this module only through
 * `Clock`: what `read` gives back.
 * `last_requests(harness, session_id, ...)`: the times of a session's newest requests,
   its main conversation's (the clock's request) and each subagent's, as `Requests`
-  (`read` or `unknown`, `REQUESTS_KINDS`; one `SubagentRequest` per subagent). Claude
-  sessions only. Never raises.
+  (`read` or `unknown`, `REQUESTS_KINDS`; one `SubagentRequest` per subagent). Claude,
+  Codex and OpenCode sessions. Never raises.
+* `lifetime_s(harness, provider, model)` (interface 2): the seconds the lifetime table
+  counts for a model, 0 for a free one, None for one with no row.
+* `TIMED_HARNESSES`: the harnesses whose live sessions the watcher keeps clock records
+  for, so the timer asks about them.
+* `TIMED_HEADLESS_HARNESSES`: harnesses whose live sessions the watcher times too, and
+  whose cache settings a launcher may offer only where it refuses them on a launch with a
+  window. A launcher that knows only `TIMED_HARNESSES` offers neither setting on them.
+  No interface number marks it: a caller looks for the name.
 * `clock_records()`: every clock record the watcher keeps, as written, for display
   (`moxi cache timers` and cache's page both list them through it).
+* `uncovered()` (interface 2): the live Claude sessions with no clock that no account the
+  watcher watches covers, or None while the watcher isn't reading.
+* `uncovered_fix(entries)` and `claude_dir_words(claude_dir)` (interface 2): cache's fix for some
+  uncovered entries and its words for one's folder, so a caller's row says what cache's does.
 * `asking(env)`: the names of the timer subscriptions a watcher started now would ask
   about a process with this environment, the list it would write as a clock record's
   `asks`. Starts nothing, writes nothing.
@@ -43,6 +58,14 @@ from .drift import Store, open_store
 
 #: The harnesses `read` has a clock for.
 HARNESSES = (claude.HARNESS, codex.HARNESS, opencode.HARNESS, pi.HARNESS)
+#: The harnesses whose live sessions the watcher times: it keeps their clock records,
+#: and the timer asks about them.
+TIMED_HARNESSES = (claude.HARNESS, opencode.HARNESS)
+#: Harnesses whose live sessions the watcher times too, and whose cache settings a
+#: launcher may offer only where it refuses them on a launch with a window, where Moxi
+#: can't see a half-typed prompt. Kept apart from `TIMED_HARNESSES`, so a launcher that
+#: knows only that name offers neither setting on them.
+TIMED_HEADLESS_HARNESSES = (codex.HARNESS,)
 
 
 def read(harness, session_id, *, now=None, projects_root=None, turned=True,
@@ -118,7 +141,8 @@ def _read(harness, session_id, *, now, projects_root, turned, cache_source, new_
                  code=_clock.UNKNOWN_HARNESS)
 
 
-def last_requests(harness, session_id, *, projects_root=None, now=None) -> Requests:
+def last_requests(harness, session_id, *, projects_root=None, cache_source=None,
+                  now=None) -> Requests:
     """The times of a session's newest requests: the main conversation's (the request
     `read`'s clock reads) and each subagent's, read through sessions' `subagents` and
     `records_back`.
@@ -128,19 +152,49 @@ def last_requests(harness, session_id, *, projects_root=None, now=None) -> Reque
     or the subagents' folder that can't be read, a file with lines that will not parse
     and no request, among the rest `claude.last_requests` names. `projects_root` is the Claude projects root the session stated, as for `read`;
     with None, sessions' root. `now` (epoch seconds, default the time now) judges a stamp
-    written too far after it. Only a Claude session has subagent files: any other
-    `harness` reads `unknown`, code `unknown-harness`. An exception inside the read is
-    `unknown`, code `read-failed`.
+    written too far after it.
+
+    For an OpenCode session, `cache_source` is its database, as for `read`; the main
+    session's time is its clock's stamp and each child session's, at any depth, is a
+    subagent's (`opencode.last_requests`). For a Codex thread, `cache_source` is the
+    sessions folder, as for `read`; the main thread's time is its clock's stamp, read by
+    the clock's rule, and each subagent thread's, at any depth, is its own newest request
+    (`codex.last_requests`). It takes no drift store and looks up no lifetime, so a model
+    with no row, a changed model or a measured row gives its times. Any other `harness`
+    reads `unknown`, code `unknown-harness`. An exception inside the read is `unknown`,
+    code `read-failed`.
     """
-    if harness != claude.HARNESS:
+    if harness not in (claude.HARNESS, codex.HARNESS, opencode.HARNESS):
         return unknown_requests(_clock.UNKNOWN_HARNESS, "cache reads the newest requests of "
-                                f"claude sessions only, not {harness or 'unknown'}")
+                                f"claude, codex and opencode sessions only, not "
+                                f"{harness or 'unknown'}")
+    now = time.time() if now is None else now
     try:
-        return claude.last_requests(session_id, now=time.time() if now is None else now,
-                                    projects_root=projects_root)
+        if harness == codex.HARNESS:
+            return codex.last_requests(session_id, cache_source=cache_source, now=now)
+        if harness == opencode.HARNESS:
+            return opencode.last_requests(session_id, cache_source=cache_source, now=now)
+        return claude.last_requests(session_id, now=now, projects_root=projects_root)
     except Exception as exc:  # noqa: BLE001 -- any read failure becomes an unknown result
         return unknown_requests(_clock.READ_FAILED,
                                 f"the requests read failed ({type(exc).__name__}: {exc})")
+
+
+def lifetime_s(harness, provider, model) -> int | None:
+    """How long the lifetime table in force (the shipped rows and the user's own) counts a
+    model's prompt cache warm: its row's seconds, 0 for a free row (a cold cache costs
+    nothing there, so no lifetime is counted), or None when no row covers it.
+
+    It answers for a model, before any session runs on it. `read` answers for a session,
+    whose measured row a drift record may have lowered. Claude and Pi sessions' lifetimes
+    aren't in the table, so both give None. A table that can't be loaded raises
+    `table.TableError`, a `ValueError`: no lifetime is known then, which is not None's "no
+    row".
+    """
+    row = _table.load_table().lookup(harness, provider, model)
+    if row is None:
+        return None
+    return 0 if row.free else row.seconds
 
 
 def clock_records() -> list[dict]:
@@ -162,6 +216,38 @@ def clock_records() -> list[dict]:
     except OSError:
         return []
     return sorted(found, key=lambda record: record["session"])
+
+
+def uncovered() -> list[dict] | None:
+    """The live Claude sessions turns lists that have no clock and that no watched account
+    holds, as the watcher's reading names them, so nothing the timer starts acts on them:
+    `{"session", "pid", "folder"}` each, `folder` the Claude folder the session uses, or
+    None when it can't be read. A list, empty when there is none, while the watcher reads
+    (`records.watching` says `fresh`); None when it has stopped, isn't reading or has
+    written no reading, since whether it covers a session isn't known then.
+    """
+    found = records.reading()
+    if found is None or (records.watching(found, clock_records(), time.time()).outcome
+                         != records.FRESH):
+        return None
+    return found[records.UNCOVERED]
+
+
+def uncovered_fix(entries) -> str | None:
+    """(interface 2) The fix for uncovered entries as `uncovered` gives them, the words
+    cache's own doctor row gives: for a session with a folder, one without, or both;
+    None for none. A caller that names some of them gives cache's fix for those."""
+    from . import health
+
+    return health.entries_fix(entries)
+
+
+def claude_dir_words(claude_dir) -> str:
+    """(interface 2) An uncovered entry's `folder` as cache's rows name it: `folder ~/...`
+    with the home written `~`, or that it can't be read for None."""
+    from . import health
+
+    return health.claude_dir_words(claude_dir)
 
 
 def asking(env) -> tuple[str, ...]:
@@ -196,6 +282,27 @@ def projects_root(env=None) -> str:
     return str(_sessions_projects_root(env))
 
 
-__all__ = ["read", "KINDS", "CODES", "MISSING", "open_store", "projects_root", "Clock",
-           "HARNESSES", "clock_records", "asking", "segment", "Segment", "last_requests",
-           "Requests", "SubagentRequest", "REQUESTS_KINDS"]
+__all__ = [
+    "CODES",
+    "Clock",
+    "HARNESSES",
+    "KINDS",
+    "MISSING",
+    "REQUESTS_KINDS",
+    "Requests",
+    "Segment",
+    "SubagentRequest",
+    "TIMED_HARNESSES",
+    "TIMED_HEADLESS_HARNESSES",
+    "asking",
+    "claude_dir_words",
+    "clock_records",
+    "last_requests",
+    "lifetime_s",
+    "open_store",
+    "projects_root",
+    "read",
+    "segment",
+    "uncovered",
+    "uncovered_fix",
+]

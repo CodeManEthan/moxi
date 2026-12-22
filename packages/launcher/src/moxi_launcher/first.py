@@ -106,8 +106,17 @@ SESSIONS_READ_COMMAND = "moxi sessions read"
 CACHE_EVENT = "cache"
 _HEADER_STARTS = ("Brief from launcher, launched by ", "Handoff from launcher, launched by ",
                   "Handoff from launcher, relaunched by ")
+#: The instruction naming a run's own hand-off file. "The work" is this job's own brief,
+#: never the work of whoever asked for it.
 HANDOFF_TO = ("When you stop before the work is done, write your hand-off to {path}. "
-              "Its first line is `state: left`, `state: blocked: <why>`, or `state: done`.")
+              "Its first line is `state: left`, `state: blocked: <why>`, or `state: done`. "
+              "`state: done` means this job's own brief is carried out: a check is done "
+              "once its report is written, whatever it found, and what it leaves open is "
+              "for whoever asked for it, not this job. `state: left` is only for work this "
+              "job's own brief still asks of it, which a fresh run could pick up.")
+#: Added to `HANDOFF_TO` for a run that carries the last run's hand-off.
+CONTINUING = ("If the last run already finished this job's brief, whatever its hand-off "
+              "says, write `state: done` and return.")
 
 #: How long the deliverer waits before asking turns again for a headless first turn's
 #: end, after turns could not hold the wait open while the harness lives, in seconds.
@@ -167,7 +176,9 @@ def text(*, by: str, brief: str | None = None, handoff: str | os.PathLike | None
     are both. `relaunched` marks a relaunch's handoff, whose header says the session was
     relaunched by `by`. `handoff_text` is the handoff's text when the caller has read it
     already; otherwise the file is read here, any readable file, and one that can't be
-    read raises `HandoffUnreadable`.
+    read raises `HandoffUnreadable`. `handoff_to` adds `HANDOFF_TO` before the brief,
+    with `CONTINUING` when the launch also carries a handoff (the last run's), then
+    `context_handoff`.
     """
     brief = brief if brief and brief.strip() else None
     if handoff is None and brief is None:
@@ -175,10 +186,8 @@ def text(*, by: str, brief: str | None = None, handoff: str | os.PathLike | None
     if handoff is None:
         parts = [BRIEF_HEADER.format(actor=by)]
         if handoff_to is not None:
-            instruction = HANDOFF_TO.format(path=os.fspath(handoff_to))
-            if context_handoff:
-                instruction += " " + context_handoff
-            parts.append(instruction)
+            parts.append(_handoff_instruction(handoff_to, context_handoff,
+                                              continuing=False))
         parts.append(brief)
         return "\n\n".join(parts)
     path = os.fspath(handoff)
@@ -189,13 +198,22 @@ def text(*, by: str, brief: str | None = None, handoff: str | os.PathLike | None
         header += "\n" + note
     parts = [header, handoff_text.strip("\n")]
     if handoff_to is not None:
-        instruction = HANDOFF_TO.format(path=os.fspath(handoff_to))
-        if context_handoff:
-            instruction += " " + context_handoff
-        parts.append(instruction)
+        parts.append(_handoff_instruction(handoff_to, context_handoff, continuing=True))
     if brief is not None:
         parts.append(brief)
     return "\n\n".join(parts)
+
+
+def _handoff_instruction(handoff_to: str | os.PathLike, context_handoff: str | None, *,
+                         continuing: bool) -> str:
+    """`HANDOFF_TO` for `handoff_to`, with `CONTINUING` when the run carries the last
+    run's hand-off and then `context_handoff` when given."""
+    instruction = HANDOFF_TO.format(path=os.fspath(handoff_to))
+    if continuing:
+        instruction += " " + CONTINUING
+    if context_handoff:
+        instruction += " " + context_handoff
+    return instruction
 
 
 def relaunch_note(conn: sqlite3.Connection, row: store.LaunchRow) -> str | None:
@@ -391,12 +409,10 @@ def send(conn: sqlite3.Connection, request_id: str, *, pid: int | None = None,
         return _fail(conn, row, NO_TURNS, "turns can't be loaded", leaving=_CLAIMABLE)
     ready_wait_s, first_wait_s = _waits(ready_wait_s, first_wait_s)
 
-    session = _wait_ready(turns, row, pid, ready_wait_s)
+    session = wait_ready(conn, row, turns=turns, pid=pid, timeout=ready_wait_s)
     if isinstance(session, str):
         return _fail(conn, row, NO_READY, session, leaving=_CLAIMABLE, outcome="no-ready")
     session_id = getattr(session, "session_id", None)
-    if catalog.traits(row.harness).turns == "host" and session_id:
-        store.learn_session(conn, request_id, session_id, "sender")
 
     if not store.set_state(conn, request_id, "sending"):
         now = store.get(conn, request_id)
@@ -426,13 +442,25 @@ def _waits(ready_wait_s: float | None, first_wait_s: float | None) -> tuple[floa
     return float(ready_wait_s), float(first_wait_s)
 
 
+def wait_ready(conn: sqlite3.Connection, row: store.LaunchRow, *, turns: Any,
+               pid: int | None, timeout: float) -> Any:
+    """Launch `row`'s ready `Session`, or a string saying why there is none
+    (`_wait_ready`). A session found by its host's process names its id, which the row
+    learns (`learned_by`)."""
+    session = _wait_ready(turns, row, pid, timeout)
+    session_id = None if isinstance(session, str) else getattr(session, "session_id", None)
+    if session_id and catalog.turns_by(row.harness, row.target) == "host":
+        store.learn_session(conn, row.request_id, session_id, learned_by(row))
+    return session
+
+
 def _wait_ready(turns: Any, row: store.LaunchRow, pid: int | None,
                 timeout: float) -> Any:
     """The ready `Session`, or a string saying why there is none, found as the
-    harness's traits say (`catalog.traits`, `turns`): by the host's pid, by the minted
-    session id, or for `none` (a plain harness's launch among them) not at all, so always
-    a string."""
-    found_by = catalog.traits(row.harness).turns
+    harness's traits say (`catalog.turns_by`): by the host's pid (turns' ACP host's for
+    any launch on the `acp` target), by the minted session id, or for `none` (a plain
+    harness's launch among them) not at all, so always a string."""
+    found_by = catalog.turns_by(row.harness, row.target)
     if found_by == "none":
         return f"turns reads no {row.harness} session"
     if found_by == "host":
@@ -450,6 +478,13 @@ def _wait_ready(turns: Any, row: store.LaunchRow, pid: int | None,
         return f"not ready within {timeout:g} s"
     except Exception as exc:  # noqa: BLE001  (turns could not find the session)
         return _why(exc)
+
+
+def learned_by(row: store.LaunchRow) -> str:
+    """The `session_ids` source of a session id learned from launch `row`'s ready
+    session: `acp` on the `acp` target, where turns' ACP host names the id the agent
+    gave, else `sender`."""
+    return "acp" if row.target == catalog.ACP_TARGET else "sender"
 
 
 def host_where(pid: int) -> dict[str, int]:
@@ -666,11 +701,12 @@ def deliver(request_id: str, *, pid: int | None = None, out: TextIO | None = Non
     return outcome.exit_code
 
 
-__all__ = ["BRIEF_HEADER", "CACHE_EVENT", "EVENT", "HANDOFF_HEADER", "HANDOFF_UNREADABLE",
+__all__ = ["BRIEF_HEADER", "CACHE_EVENT", "CONTINUING", "EVENT", "HANDOFF_HEADER", "HANDOFF_UNREADABLE",
            "NO_MESSAGE", "NO_READY", "NO_TURNS", "OUTSIDE_MESSAGE", "RELAUNCH_HEADER",
            "SESSIONS_READ", "SESSIONS_READ_COMMAND", "TURNS_INTERFACE", "TURNS_ENV",
            "TURN_END_RETRY_S",
            "UNCONFIRMED", "WENT_COLD", "HandoffUnreadable", "Outcome", "actor", "deliver",
-           "deliverer_argv", "ends_with_its_turn", "finish_turn", "host_where", "on_argv",
+           "deliverer_argv", "ends_with_its_turn", "finish_turn", "host_where",
+           "learned_by", "on_argv",
            "read_handoff", "ref", "relaunch_note", "run_log", "send", "start_deliverer",
-           "text", "turns_api", "turns_installed"]
+           "text", "turns_api", "turns_installed", "wait_ready"]

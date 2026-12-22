@@ -39,7 +39,7 @@ moxi doctor notes
 | `moxi notes dir [PATH] [--json]` | print the notes directory for PATH (default: here); when it has none, say why and exit 1 |
 | `moxi notes handoffs dir [PATH]` | print that notes directory's `handoffs/` folder |
 | `moxi notes handoffs migrate --identifier IDENTIFIER PATH... [--apply]` | preview or apply non-destructive copies of checked legacy chat handoffs under one identifier; use `--all` instead of paths for every checked legacy file |
-| `moxi notes snapshot` | run one snapshot pass now and print repo's line; after a commit, also export each row the commit touched and print their lines |
+| `moxi notes snapshot` | run one snapshot pass now and print repo's line; after a commit, also export each row the commit touched and print their lines; then land what cloud sessions pushed (see "Notes written in a cloud session") |
 | `moxi notes scan [--json]` | what a snapshot would leave out now, with rules and lines; changes nothing; exit 1 when any file would be left out |
 | `moxi notes inbox list [--json]`, `add SLUG`, `rename SLUG NEW` | inbox one-offs: folders of notes for work with no project |
 | `moxi notes setup` | ask setup's questions again and write what they change |
@@ -48,6 +48,8 @@ moxi doctor notes
 | `moxi notes home-paths [--apply] [--json] [--limit N]` | write each path under your home folder as `~` and each session path as its session id; a dry run unless `--apply` |
 | `moxi notes export [NAME ...] [--all] [--no-push] [--json]` | export each named row, every row with `--all`, or with neither the row whose folder is this folder's notes directory; exit 0 when each exported or was clean, 3 when one was refused, 1 when one failed |
 | `moxi notes export list [--json]` | every export row: name, folder, clone, remote, last export, listed, the code repo it serves, and a row's problem |
+| `moxi notes export land NAME [BRANCH] [--apply] [--json]` | land the branches cloud sessions pushed to row NAME's repo, every `notes-cloud/` branch not yet landed or only BRANCH; a dry run unless `--apply`; exit 0 when every file was written or listed as waiting, 3 when refused, 1 when it failed |
+| `moxi notes export waiting [NAME]... [--done PATH] [--json]` | what landing wrote or left for you to look at, per row; `--done PATH` clears one item |
 
 `MOXI_NOTES_DIR`, set by the launcher for one launch, overrides the computed folder for
 that session and for `moxi notes` run in it. Exit codes: 0 done, 1 an error, no notes
@@ -174,6 +176,14 @@ effect at the next pass; `moxi repo commit` runs it as last saved.
 
 Repo's doctor rows report the last snapshot against its interval, commits not pushed and
 paths left out for over an hour.
+
+Notes also says what runs the spec, for repo's Git hooks page: one line, `commits and pushes
+your notes on its own` (`commits your notes on its own` with no `snapshot.push`), and,
+while `snapshot.timer` is on, the timer `notes/snapshot`, which the page links to on the
+Services page when services is installed. With `snapshot.session_end` and the timer both
+off, only `moxi notes snapshot` takes a snapshot, and the page says nothing. notes answers
+for its spec in repo's `moxi.repo.specs` group, so the page reads these words from notes'
+current config, even before another pass re-saves the spec.
 
 ## Secrets
 
@@ -585,6 +595,141 @@ files and otherwise gives the session the export as last pushed.
 Other modules reach the exports through notes' interface 2 (`exports()`, `export_for()`,
 `export()`, `catalogue()`, `MARKER`, `FORMAT`; see `moxi_notes.api`).
 
+### Notes written in a cloud session
+
+A cloud session that writes under an export's `notes/` folder sends it home on a branch
+of the export's repo, and notes lands that branch into the row's notes folder here. What
+notes reads, and what a session's tool must keep to:
+
+- **The branch.** `notes-cloud/<id>`, `<id>` made only of `a-z`, `0-9` and `-` (Moxi's
+  cloud watcher uses the UTC minute and six hex digits, `20261127t0107-3fa2c1`), one per
+  session, holding commits on top of the export's default branch. Only paths under
+  `notes/` land; one with an empty, `.`, `..` or `.git` part (`.git` in any case or in
+  the forms Windows and macOS read as `.git`) is left out with `notes/unsafe-path`, and
+  nothing landing writes or deletes is outside the row's folder. Landing lists these branches on its own; a branch with any other name is
+  yours and lands only when you name it.
+- **When.** With `export.auto_land` on (the default), every snapshot pass, whether it
+  committed or not, lands each row that has pushed, a row at most once every five
+  minutes. A snapshot pass runs after an agent's turn and on the timer; with no session
+  running here, only the timer runs one, so turn on `snapshot.timer` if notes should land
+  while you're away (`moxi doctor notes` warns while it is off). What landing writes is
+  committed by the next pass, through the gates and the prepare step like any note, and
+  the export after that pass carries it to the export's default branch.
+- **What it writes.** For each file the session changed since the export it started
+  from: when your file here is unchanged since that export, the session's copy is written
+  over it (or the file deleted, when the session deleted it). Unchanged means git would
+  stage exactly the export's blob for it in the notes repo, so a file checked out with
+  CRLF where git converts line endings still reads unchanged, and so does a file holding
+  CRLF that matches the export's blob byte for byte, which `git add` keeps as it is where
+  the committed copy holds CRLF; under `action = redact` it
+  also means the redaction gives your file back as it is, so a secret that is only on
+  your disk is never written over. What is written is the session's copy as git would
+  check it out at that path, with your line endings.
+- **Changed here too.** Your file is never overwritten. The session's copy goes beside
+  it as `<stem>.cloud-<id>.<ext>` (`design.md` gives `design.cloud-20261127t0107-3fa2c1.md`;
+  a name with no dot gets `.cloud-<id>` at its end) and waits for you. A later push of
+  the same branch replaces that copy while it still holds what landing wrote; once you
+  have edited it, the next copy goes to `<stem>.cloud-<id>-2.<ext>`, then `-3`. When the
+  session deleted a file you changed here, the file stays and waits as `deleted`.
+- **Paths it won't write in place.** A path inside another project's or row's folder
+  nested in this one, through a link, into a nested repo, or a name this system can't
+  hold goes to `cloud-<id>/<path>` under the row's folder instead, each character the
+  system refuses made `_`, and waits as `moved`.
+- **Two sessions on one file.** Branches land oldest first, by their first commit not yet
+  landed, so the second session's copy meets the first one's landed file and goes beside
+  it.
+- **A branch from somewhere else.** A branch whose commits don't start from this export
+  (its base holds no marker naming the row) is skipped with a line, and not tried again
+  until it moves.
+
+`moxi notes export waiting` lists each item: its kind (`conflict`, `moved`, `deleted`),
+its path, the original's, the branch, the commit and when, and what to do. An item clears
+by itself once you remove its file (merged into the original, or moved where it belongs),
+or, for `deleted`, once the original is gone; `--done PATH` clears one by hand. `moxi
+doctor notes` warns while any item waits.
+
+`moxi notes export land NAME` runs the same landing for one row now, whatever
+`export.auto_land` says and with no five-minute wait. Without `--apply` it fetches the
+branches and prints what it would write, delete, move and list, and changes nothing in
+the notes folder. With `BRANCH` it lands that branch whatever its name, its beside names
+using the branch name lower-cased with each character outside `a-z`, `0-9` and `-` made
+`-`. `--json` prints one object per branch: `branch`, `tip`, `base`, `written`,
+`deleted`, `waiting` (each with `kind`, `path` and `original`), `left_out` and `line`.
+
+Each landed branch prints `landed <name> from <branch>: <n> written, <d> deleted, <k>
+waiting`; the timer and `moxi notes snapshot` print it after the exports' lines. A fetch
+that fails prints `land <name>: failed: <git's line>` and leaves the doctor record
+`land.<name>`, which the row's next landing that reaches the remote clears. git checks
+each object it fetches (`fetch.fsckObjects`), so a branch whose tree git refuses fails to
+fetch; the row's other branches are fetched one at a time and still land, and the
+refused one prints `land <name>: failed: <branch>: git fetch: <git's line>` and keeps
+the record until it is fixed or deleted. Landing
+fetches into the clone's `refs/moxi-land/` and never checks the clone out or pushes.
+While it writes, a file goes first to `.<name>.moxi-land-<6 hex>.tmp` beside its target;
+a snapshot pass leaves such a file out, and the row's next landing removes one a cut-off
+landing left.
+
+**An export with no row here.** A session can pull an export by its repo or URL. Its
+notes land only on a machine with a row for that repo; where no machine has one, the
+session's branch is the only copy.
+
+**Deleting a landed branch.** Landing never deletes a branch, so branches pile up in the
+export repo and every later clone fetches them. Once `moxi notes export waiting` lists
+nothing from a branch, delete it from the row's clone with `git push origin --delete
+notes-cloud/<id>`. Replacing the repo (see "What stays in an export's history") clears
+them all.
+
+## A notes folder as it stood at a moment
+
+Another module can ask notes for a read-only copy of a notes folder as it stood just
+before a moment, so a test can run against the notes that existed then and nothing
+written since. It is notes' interface 3, `tree_at(at, source_dir, dest, *, exclude=())`
+in `moxi_notes.api`, with no command of its own.
+
+Nothing changed at or after the moment reaches the copy, but by the three routes named
+below for a folder in no git work tree, and every file the folder holds that the copy
+lacks is listed with why.
+
+- **A folder in a git work tree** is copied from one commit of the work tree's `HEAD`: the
+  newest on its first-parent chain with no commit beneath it, itself included, whose
+  commit or author time is at or after the moment, so a commit dated before the moment
+  on top of a later one is passed over. Its files are written from git's own objects,
+  byte for byte: no attributes file (the repo's `.gitattributes`, `.git/info/attributes`
+  or your global one) drops or changes any. The copy holds no `.git` and nothing
+  committed later, and the work tree and its history are only read. Notes written after
+  that commit and before the moment are missing; the result says how long that gap is
+  (`lag_s`), and `in_commit` is false when the commit holds nothing at the folder's
+  place. Files git holds at the folder's place that the commit lacks are left out as
+  `committed-later` when `HEAD` holds them (committed after that commit), or
+  `uncommitted` when only the index does (staged, never committed). Files git doesn't
+  track are left out as `untracked`, or `ignored` when a git ignore rule covers them. A
+  work tree with no such commit is refused, and so is a folder in a work tree where git
+  can't be run or fails: it is never copied as a plain folder.
+- **A folder in no git work tree** is copied file by file. A file is copied only when every
+  time the system keeps for it is before the moment: its modification time, its last
+  change of any kind (which a copy into the folder sets, and a move too on the common
+  file systems, NTFS included) and its creation time where the system keeps one. Any
+  other file is left out as `changed`, since its earlier text is unknown, and so is one
+  that changes or is replaced while it is copied, or whose folder is replaced (a folder
+  replaced before its files are listed is itself listed, as `changed` or `symlink`). So a
+  file only renamed, or whose attributes changed, after the moment is left out as well.
+  Two routes still copy a file put in the folder after the moment, because all its times are older: a whole folder
+  moved in, on any system, which changes the moved folder's times but not its files', and
+  a file moved in on a file system where a move sets no time. Such a file's bytes date
+  from before the moment; only its place in the folder is later. By a third route the
+  bytes can be later than the moment: FAT and exFAT keep no time of last change of any
+  kind, so a file rewritten there after the moment can be copied with its new text when
+  its modification time is set back, and on FAT32, whose times go in steps of 2 seconds,
+  when it was rewritten less than 2 seconds after the moment. On Linux, a file another
+  program holds a lease on (a file server may) is waited for, up to 50 seconds; a lease
+  kept longer fails the copy with an error that names the file.
+
+`exclude` takes globs under the folder, as an export row's `exclude` does. Excluded files,
+symbolic links, anything that isn't a plain file (a submodule, a pipe) and names this
+system can't hold are left out too, and the result lists each with why (`excluded`,
+`symlink`, `special`, `unwritable-name`). The copy's files are made read-only, and its
+folders too but on Windows, which keeps no read-only bit on a folder.
+
 ## Doctor
 
 `moxi doctor notes` shows these rows:
@@ -597,7 +742,7 @@ Other modules reach the exports through notes' interface 2 (`exports()`, `export
 | `filter` | under redact: the driver, its attribute and its interpreter in place, not required | `fail` when one is missing under redact; `warn` for `required = true`, a driver written for another interpreter, or leftovers under leave-out |
 | `allowlist` | both files read, each where secrets accepts it | `fail` on a line that can't be read, or a git dir with no private allowlist; `warn` for a `.secrets-allow-private` at the root |
 | `topics` | with projects: every topic's folder exists and holds no `.git` | `warn` for a missing folder or a `.git` in one; `off` without projects |
-| `exports` | every export row keeps its rules and its clone is on `origin`'s default branch | `fail` naming each row with a problem; `warn` while a row's remote holds files an export took out (see "What stays in an export's history"); `off` with no rows |
+| `exports` | every export row keeps its rules and its clone is on `origin`'s default branch; each row's last push and last landing | `fail` naming each row with a problem; `warn` while a row's remote holds files an export took out (see "What stays in an export's history"), while a row has waiting items from cloud sessions or its last landing failed, and when `export.auto_land` is on, `snapshot.timer` off and a row has pushed; `off` with no rows |
 
 The fix for each setup row is `moxi notes setup`.
 
@@ -626,6 +771,7 @@ at the next read.
 | `export.include_binaries` | `false` | whether an export takes binary files when its row doesn't say |
 | `export.after_snapshot` | `true` | after a snapshot pass that committed, export each row whose export the commit touched |
 | `export.inline_files` | `500` | the most files an export inside a cloud start judges; a row with more is given as last pushed |
+| `export.auto_land` | `true` | after each snapshot pass, land the branches cloud sessions pushed to each export's repo, a row at most once every five minutes; off, only `moxi notes export land` lands them |
 
 The export rows are notes' `exports` table, which `moxi config notes` lists too (see
 "Exports").
@@ -856,7 +1002,7 @@ read or filed.
 
 What a chat that reads these tools can do with what it read, and what redaction doesn't
 catch, is in the connector's
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-notes-v0.1.1/packages/connector/docs/security.md).
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-notes-v0.1.2/packages/connector/docs/security.md).
 Read it before you turn the tools on.
 
 ## Install
@@ -897,4 +1043,4 @@ parses no module's printed output.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-notes-v0.1.1/packages/notes/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-notes-v0.1.2/packages/notes/LICENSE).

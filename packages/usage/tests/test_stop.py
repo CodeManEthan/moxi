@@ -14,7 +14,7 @@ import pytest
 
 from moxi import modules
 from moxi_sessions import api as sessions
-from moxi_usage import stop, thresholds
+from moxi_usage import mark, stop, thresholds
 
 from conftest import write_config
 
@@ -206,6 +206,141 @@ def test_a_compaction_under_the_warn_mark_latches_nothing(where):
     env = {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}
     assert stop.decide(call(where, env=env, record_path=str(transcript.path))) is None
     assert stop.latched("claude", SESSION) is None
+
+
+# --- estimated marks --------------------------------------------------------------------
+# A model the table can't price is stopped at an estimate: NEWER borrows OLDER's ratios,
+# NOBODY takes the standing ones and the assumed window, which never caps the stop.
+
+UPDATE = "for the real numbers run moxi usage prices update"
+OLDER, NEWER, NOBODY = "claude-quill-3-1", "claude-quill-3-2", "claude-nobody-9"
+QUILL = f"""[[model]]
+id = "{OLDER}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 1000000
+"""
+SAID = {NEWER: f"estimated from {OLDER}; {UPDATE}",
+        NOBODY: f"estimated from standing ratios; {UPDATE}"}
+
+
+@pytest.fixture()
+def steady(monkeypatch):
+    """g stays the starting growth, so a big request doesn't move the mark it crosses."""
+    monkeypatch.setattr(thresholds, "STARTING_WEIGHT_CALLS", 10 ** 15)
+
+
+def estimated_at(model, mark_name, *, hard, settled_calls=4, settled_at=40_000,
+                 read=20_000):
+    """The least context of the request after `settled_calls` at `settled_at` that is at
+    or past `model`'s estimated mark, as the guard reads it after that request."""
+    fold = thresholds.Fold()
+    for _ in range(settled_calls):
+        fold.add(thresholds.Call(settled_at, cache_read=read, write_5m=0, write_1h=0,
+                                 model=model))
+
+    def limit(state):
+        point = thresholds.point(state, marks=(mark_name,))
+        mark.bound_thresholds(point, hard_mark=mark_name if hard else None,
+                              reported_window=None)
+        return point.marks[mark_name].tokens
+
+    candidate = limit(fold)
+    for _ in range(20):
+        future = fold.copy()
+        future.add(thresholds.Call(candidate, cache_read=1_000, write_5m=0, write_1h=0,
+                                   model=model))
+        found = limit(future)
+        if candidate >= found:
+            return candidate
+        candidate = found
+    raise AssertionError(f"the estimated {mark_name} mark did not settle")
+
+
+def estimated_record(model, *, request_at=None, compact_at=None):
+    write_config(QUILL)
+    transcript = sessions.testing.ClaudeTranscript(Path(sessions.root("claude")),
+                                                   session_id=SESSION)
+    for _ in range(4):
+        transcript.user("go")
+        transcript.assistant("ok", usage=sessions.testing.usage(
+            input_tokens=20_000, cache_read=20_000, cache_write=0), model=model)
+    if compact_at is not None:
+        transcript.compaction(pre_tokens=compact_at)
+    if request_at is not None:
+        transcript.user("go")
+        transcript.assistant("ok", usage=sessions.testing.usage(
+            input_tokens=request_at - 1_000, cache_read=1_000, cache_write=0), model=model)
+    transcript.flush()
+    return transcript
+
+
+@pytest.mark.parametrize("model,mark_name", [(NEWER, "1.5x"), (NOBODY, "5x")])
+@pytest.mark.parametrize("below", [True, False])
+def test_the_guard_stops_at_an_estimated_mark_and_says_so(where, steady, model, mark_name,
+                                                           below):
+    write_config(QUILL)
+    at = estimated_at(model, mark_name, hard=True)
+    if model == NOBODY:
+        assert at > 180_000                      # the assumed window never caps the stop
+    transcript = estimated_record(model, request_at=at - 1 if below else at)
+    env = stamps(where, mark_name)
+    reason = stop.decide(call(where, env=env, record_path=str(transcript.path)))
+    if below:
+        assert reason is None and stop.latched("claude", SESSION) is None
+        return
+    sentence = f"The mark for {model} is {SAID[model]}."
+    assert reason.startswith(f"{stop.stop_text(env)} {sentence} (")
+    held = json.loads(stop.latch_file("claude", SESSION).read_text())
+    assert held["estimate"] == {"model": model, "from": OLDER if model == NEWER else None}
+    assert held["threshold"] == at
+    assert stop.decide(call(where, env=env, record_path=str(transcript.path))) == reason
+    stop.reset()                                 # a fresh process reads the latch
+    assert stop.decide(call(where, env=env, record_path=str(transcript.path))) == reason
+
+
+def test_a_refusal_after_the_models_row_came_in_says_only_what_the_mark_rested_on(where):
+    write_config(QUILL)
+    at = estimated_at(NEWER, "1.5x", hard=True)
+    transcript = estimated_record(NEWER, request_at=at)
+    env = stamps(where, "1.5x")
+    assert stop.decide(call(where, env=env, record_path=str(transcript.path))) is not None
+    write_config(QUILL + "\n" + QUILL.replace(OLDER, NEWER))
+    stop.reset()
+    reason = stop.decide(call(where, env=env, record_path=str(transcript.path)))
+    assert reason.startswith(f"{stop.stop_text(env)} The mark for {NEWER} is estimated "
+                             f"from {OLDER}. (")
+
+
+def test_a_compaction_past_an_estimated_warn_mark_latches_and_says_so(where, steady):
+    write_config(QUILL)
+    warn = estimated_at(NEWER, "1x", hard=False, settled_calls=3)
+    transcript = estimated_record(NEWER, compact_at=warn)
+    env = {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}
+    reason = stop.decide(call(where, env=env, record_path=str(transcript.path)))
+    assert f"The mark for {NEWER} is {SAID[NEWER]}." in reason
+    held = stop.latched("claude", SESSION)
+    assert (held["mark"], held["estimate"]) == ("1x", {"model": NEWER, "from": OLDER})
+
+
+def test_a_queue_stops_fixed_text_gets_the_sentence_too(where):
+    assert stop.latch("claude", SESSION, mark="1.5x", tokens=400_000, threshold=399_000,
+                      model=NOBODY, at=NOW, purpose=stop.QUEUE,
+                      estimate={"model": NOBODY, "from": None})
+    env = queue_stamps(where)
+    reason = stop.decide(call(where, env=env))
+    assert reason.startswith(f"{stop.stop_text(env)} The mark for {NOBODY} is "
+                             f"{SAID[NOBODY]}. (")
+
+
+def test_stop_state_reads_the_estimated_warn_mark_as_the_notice_does(where, steady):
+    write_config(QUILL)
+    transcript = estimated_record(NOBODY, request_at=170_000)
+    found = stop.stop_state(SESSION, harness="claude", stamps={"MOXI_USAGE_WARN_AT": "2x"},
+                            record_path=str(transcript.path))
+    assert found.threshold == min(estimated_at(NOBODY, "2x", hard=False), 180_000)
+    assert found.reason is None and found.past_mark is (170_000 >= found.threshold)
 
 
 def test_the_guard_reads_a_codex_compacted_line_at_the_newest_request(where):
@@ -1344,6 +1479,22 @@ def test_with_no_commit_the_switch_latches_nothing(repo, make):
     run.request(crossing_tokens() + 500, "call_y")
     assert judged(repo, run, "call_y") is None
     assert stop.latched(run.harness, SESSION) is None
+
+
+def test_a_commit_past_an_estimated_warn_mark_latches_and_says_so(repo):
+    run = ClaudeRun()
+    write_config("")                              # the run's model is no longer priced
+    crossing = estimated_at(COMMIT_MODEL, "1x", hard=False, read=20_000)
+    run.request(crossing, "call_x")
+    assert judged(repo, run, "call_x") is None
+    commit(repo.work)
+    run.request(crossing + 500, "call_y")
+    reason = judged(repo, run, "call_y")
+    assert reason is not None and (f"The mark for {COMMIT_MODEL} is estimated from "
+                                   f"standing ratios; {UPDATE}. (") in reason
+    held = stop.latched("claude", SESSION)
+    assert (held["mark"], held["tokens"]) == ("1x", crossing)
+    assert held["estimate"] == {"model": COMMIT_MODEL, "from": None}
 
 
 def test_a_commit_by_the_crossing_call_latches_at_the_next_call(repo):

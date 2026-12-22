@@ -227,6 +227,19 @@ def queued_entry(harness: str) -> rotation.Entry:
                           values={})
 
 
+def test_wrap_marks_note_names_turns_reason_its_codex_host_cant_start(monkeypatch):
+    """A headless Codex entry's wrap_marks note says why turns' host can't start here,
+    as presets check does, and stays as it was when turns gives no reason."""
+    entry = dataclasses.replace(queued_entry("codex"), target="headless")
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: "it doesn't run on Windows yet")
+    assert tick.wrap_marks_note(entry, links=frozenset({"turns"}), host=None) == (
+        "wrap_marks can't reach its runs: turns' Codex host can't start here"
+        " (it doesn't run on Windows yet)")
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: None)
+    assert tick.wrap_marks_note(entry, links=frozenset({"turns"}), host=None) == (
+        "wrap_marks can't reach its runs: turns' Codex host can't start here")
+
+
 def probe_steer_reach(harness, monkeypatch):
     """A queued entry's check: why a wrap-up steer can't reach its runs."""
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
@@ -350,7 +363,7 @@ def probe_transcripts_root(harness, monkeypatch):
     """Home finds a transcript root only when the harness has a cache."""
     sessions = SimpleNamespace(projects_root=lambda env: "/cache/projects")
     row = launch_row(harness, env_json=json.dumps({"CLAUDE_CONFIG_DIR": "/cache"}))
-    return joiner.transcripts_root(sessions, row, {}) is not None
+    return joiner.transcripts_root(sessions, row, {}, session_id=SID) is not None
 
 
 def probe_joiner_work(harness, monkeypatch):
@@ -442,8 +455,8 @@ SITES = {
                                            (True, True, False)),
 }
 #: The composer's sites: what composes a harness's launch, which `catalog.plain` names.
-COMPOSER_SITES = ("cli._catalog", "compose.compose", "compose.context",
-                  "presets._not_carried_problem", "presets.mode_of",
+COMPOSER_SITES = ("cli._catalog", "compose.acp.compose", "compose.compose",
+                  "compose.context", "presets._not_carried_problem", "presets.mode_of",
                   "tick.launch_request", "wrapup._first_turn_exit")
 
 
@@ -474,28 +487,82 @@ def test_every_site_gives_today_s_answers_for_claude_codex_and_each_plain_harnes
         assert answer(site, harness, monkeypatch) == plain, harness
 
 
-#: The sites where OpenCode still gets a plain harness's answer: its `cache` and
-#: `batch_prompt` traits stay a plain harness's, and it binds no identity of its
+#: The sites where OpenCode still gets a plain harness's answer: its
+#: `batch_prompt` trait stays a plain harness's, and it binds no identity of its
 #: own, so the page offers it no default name. Its `identity` trait is `wrapper`,
-#: so the name-sequence sites give it Codex's answer.
-OPENCODE_PLAIN_SITES = ("targets.command_of", "keepwarm._ask",
-                        "recycle._expiry", "recycle.cache_read",
-                        "joiner.cache_fact", "joiner.transcripts_root",
-                        "pagehandlers.default_harnesses")
+#: so the name-sequence sites give it Codex's answer, and its `cache` trait is on,
+#: so the cache sites do too.
+OPENCODE_PLAIN_SITES = ("targets.command_of", "pagehandlers.default_harnesses")
 
 
 @pytest.mark.parametrize("site", SITES)
 def test_opencode_gets_section_4s_from_b3_column_at_every_site(
         site, fake, monkeypatch):
     del fake
+    monkeypatch.setattr(recycle, "host_report",
+                        lambda session_id, **kwargs: {"cache_source": "/data/opencode.db"})
     _, codex, plain = SITES[site][2]
     want = plain if site in OPENCODE_PLAIN_SITES else codex
     assert same(answer(site, "opencode", monkeypatch)) == same(want), site
 
 
 def test_opencode_declares_the_traits_its_host_launch_has():
-    assert traits_of("opencode") == Traits(fork=True, identity="wrapper",
+    assert traits_of("opencode") == Traits(cache=True, fork=True, identity="wrapper",
                                            resume=True, turns="host")
+
+
+def test_opencode_s_cache_reads_take_the_live_host_s_report(monkeypatch):
+    report = {"cache_source": "/data/opencode.db",
+              "agent_model": {"agent": "build", "model": "openai/gpt-5.6"}}
+    monkeypatch.setattr(recycle, "host_report", lambda session_id, **kwargs: dict(report))
+    read = []
+    api = SimpleNamespace(read=lambda *a, **k: read.append((a, k)) or object())
+    recycle.cache_read(api, launch_row("opencode"), SID, {})
+    assert read == [(("opencode", SID), report)]
+    assert joiner.transcripts_root(object(), launch_row("opencode"), {},
+                                   session_id=SID) == "/data/opencode.db"
+    assert joiner.transcripts_root(object(), launch_row("opencode"), {}) is None
+    clock = SimpleNamespace(kind="warm", ttl_s=1800.0, age_s=10.0,
+                            ttl_source="config", basis="documented")
+    assert joiner.cache_fact("opencode", clock, 1_000.0)["estimated"] is False
+
+
+def test_opencode_s_cache_reads_pass_nothing_without_a_live_host(monkeypatch):
+    monkeypatch.setattr(recycle, "host_report", lambda session_id, **kwargs: {})
+    read = []
+    api = SimpleNamespace(read=lambda *a, **k: read.append((a, k)) or object())
+    recycle.cache_read(api, launch_row("opencode"), SID, {})
+    assert read == [(("opencode", SID), {})]
+
+
+class _Hosted:
+    def __init__(self, info):
+        self._info, self.closed = info, False
+
+    @property
+    def info(self):
+        return dict(self._info)
+
+    def close(self):
+        self.closed = True
+
+
+def test_the_host_report_keeps_the_set_keys_and_closes_the_session():
+    hosted = _Hosted({"harness": "opencode", "cache_source": "/data/opencode.db",
+                      "agent_model": None})
+    asked = []
+    turns = SimpleNamespace(find=lambda **k: asked.append(k) or hosted)
+    assert recycle.host_report(SID, turns=turns) == {"cache_source": "/data/opencode.db"}
+    assert asked == [{"session_id": SID}] and hosted.closed
+
+
+def test_the_host_report_is_empty_with_no_turns_no_session_or_a_failed_find():
+    def failing(**k):
+        raise RuntimeError("no answer")
+
+    assert recycle.host_report(SID, turns=None) == {}
+    assert recycle.host_report(SID, turns=SimpleNamespace(find=lambda **k: None)) == {}
+    assert recycle.host_report(SID, turns=SimpleNamespace(find=failing)) == {}
 
 
 def test_pi_declares_the_traits_its_launch_has():
@@ -786,3 +853,46 @@ def test_a_standin_wrapper_harness_gets_the_wrapper_rules(fake):
     assert caught.value.harness == harness
     catalog.refuse_wrapper_flags(harness, None, ["--mini"])
     catalog.refuse_wrapper_flags(harness, "ann", [])
+
+
+# -- which harnesses cache times ------------------------------------------------------------
+
+
+def loaded(api, *, ok=True):
+    return lambda name, *, interface=None: SimpleNamespace(ok=ok, api=api, reason="")
+
+
+@pytest.mark.parametrize("api, ok, want", [
+    (SimpleNamespace(TIMED_HARNESSES=("claude", "opencode")), True, ("claude", "opencode")),
+    (SimpleNamespace(TIMED_HARNESSES=("claude", "opencode"), TIMED_HEADLESS_HARNESSES=(
+        "codex",)), True, ("claude", "opencode", "codex")),
+    (SimpleNamespace(TIMED_HARNESSES=("claude",), TIMED_HEADLESS_HARNESSES=(
+        "codex", "claude")), True, ("claude", "codex")),
+    (SimpleNamespace(TIMED_HARNESSES=("claude",), TIMED_HEADLESS_HARNESSES="codex"), True,
+     ("claude",)),
+    (SimpleNamespace(TIMED_HEADLESS_HARNESSES=("codex",)), True, ("claude",)),
+    (SimpleNamespace(), True, ("claude",)),
+    (SimpleNamespace(TIMED_HARNESSES="claude"), True, ("claude",)),
+    (None, False, ("claude",)),
+])
+def test_the_timed_harnesses_are_cache_s_else_claude_alone(monkeypatch, api, ok, want):
+    from moxi import modules
+
+    monkeypatch.setattr(modules, "load", loaded(api, ok=ok))
+    assert catalog.cache_timed() == want
+
+
+def test_the_cache_rows_are_offered_on_opencode_only_where_cache_times_it(monkeypatch):
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode"))
+    assert catalog.CONDITIONS["cache-timer"]("opencode") is None
+    assert catalog.CONDITIONS["cache-timer"]("codex") == (
+        "needs cache to time codex sessions, and cache times only claude, opencode sessions")
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude",))
+    assert catalog.CONDITIONS["cache-timer"]("opencode") == (
+        "needs cache to time opencode sessions, and cache times only claude sessions")
+    assert catalog.CONDITIONS["cache-timer"](None) is None
+
+
+def test_the_cache_rows_are_offered_on_codex_where_cache_times_it_headless(monkeypatch):
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode", "codex"))
+    assert catalog.CONDITIONS["cache-timer"]("codex") is None

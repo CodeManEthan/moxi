@@ -358,21 +358,47 @@ def test_the_gate_matrix_passes():
     assert loopback().gate_matrix(page.PAGE)
 
 
-def test_the_page_has_two_reads_and_one_stream_and_no_act():
+def test_the_page_routes_are_sorted_and_only_the_phone_reaches_the_gateway():
     exported = loopback().export(page.PAGE)
     routes = {route["path"]: route for route in exported["routes"]}
-    assert list(routes) == [
+    assert {path: route["kind"] for path, route in routes.items()} == {
         # keep-sorted start
-        "/api/events",
-        "/api/hooks",
-        "/api/sessions",
-        "/api/shells",
+        "/api/answer": "act",
+        "/api/answer-phone": "act",
+        "/api/answer-status": "read",
+        "/api/cancel": "act",
+        "/api/chat": "read",
+        "/api/events": "read",
+        "/api/hooks": "read",
+        "/api/interactions": "read",
+        "/api/interrupt": "act",
+        "/api/next": "act",
+        "/api/options": "read",
+        "/api/options/set": "act",
+        "/api/release": "act",
+        "/api/send": "act",
+        "/api/sessions": "read",
+        "/api/shells": "read",
         # keep-sorted end
-    ]
-    assert all(r["kind"] == "read" and not r["gateway"] for r in routes.values())
-    assert not routes["/api/sessions"]["stream"]
-    assert routes["/api/events"]["stream"]
-    assert list(routes["/api/events"]["topics"]) == ["sessions"]
+    }
+    assert list(routes) == sorted(routes)
+    assert sorted(path for path, route in routes.items() if route["gateway"]) == [
+        "/api/answer-phone", "/api/answer-status", "/api/chat", "/api/events",
+        "/api/interactions"]
+    assert [path for path, route in routes.items() if route["confirmed"]] == [
+        "/api/answer-phone"]
+    assert routes["/api/answer-phone"]["status"] == "/api/answer-status"
+    assert not routes["/api/answer"]["confirmed"]
+    assert routes["/api/answer"]["body"] == routes["/api/answer-phone"]["body"]
+    assert list(routes["/api/answer"]["body"]) == ["session", "interaction", "option",
+                                                   "action", "content"]
+    for path in ("/api/send", "/api/next", "/api/interrupt"):
+        assert list(routes[path]["body"]) == ["session", "text"]
+        assert list(routes[path]["returns"]) == ["delivery", "state"]
+    assert list(routes["/api/release"]["body"]) == ["session", "turn_id"]
+    assert list(routes["/api/options/set"]["body"]) == ["session", "config_id", "value"]
+    assert [path for path, route in routes.items() if route["stream"]] == ["/api/events"]
+    assert list(routes["/api/events"]["topics"]) == ["chat", "interactions", "sessions"]
     assert list(routes["/api/sessions"]["returns"]) == ["now", "listed", "harness_names",
                                                         "detail", "home", "reach", "sessions"]
     assert list(routes["/api/shells"]["query"]) == ["harness", "session"]
@@ -391,9 +417,51 @@ def test_the_page_has_two_reads_and_one_stream_and_no_act():
     assert page.PAGE.idle_s == 300 and page.PAGE.health is None
 
 
+def _marks(shape: dict, prefix: str = "") -> dict[str, str]:
+    """Every marked field under an exported shape, by its dotted path."""
+    found: dict[str, str] = {}
+    for key, value in shape.items():
+        if not isinstance(value, dict):
+            continue
+        if value.get("mark") is not None:
+            found[prefix + key] = value["mark"]
+        items = value.get("items")
+        if isinstance(items, dict) and "type" in items:
+            items = {"[]": items}
+        if isinstance(items, dict):
+            for sub, marks in _marks(items, prefix + key + ".").items():
+                found[sub.replace(".[].", "[].").replace(".[]", "[]")] = marks
+    return found
+
+
+def test_the_phone_shapes_redact_tool_input_and_handle_paths():
+    exported = loopback().export(page.PAGE)
+    routes = {route["path"]: route for route in exported["routes"]}
+    interaction = _marks(routes["/api/interactions"]["returns"])
+    assert interaction == {
+        "interactions[].title": "scrub",
+        "interactions[].detail.title": "scrub",
+        "interactions[].detail.locations[].path": "path",
+        "interactions[].detail.rawInput": "redact",
+        "interactions[].options[].name": "scrub",
+        "interactions[].schema": "scrub",
+    }
+    chat = _marks(routes["/api/chat"]["returns"])
+    assert chat["items[].input"] == "redact"
+    assert chat["items[].locations[].path"] == "path"
+    assert chat["items[].interaction.detail.rawInput"] == "redact"
+    assert chat["items[].interaction.detail.locations[].path"] == "path"
+    for key in ("text", "reason", "title", "content", "plan"):
+        assert chat[f"items[].{key}"] == "scrub"
+    topics = routes["/api/events"]["topics"]
+    assert topics["interactions"]["items"] == routes["/api/interactions"]["returns"][
+        "interactions"]["items"]
+    assert topics["chat"]["items"]["items"] == routes["/api/chat"]["returns"]
+
+
 def test_the_docstring_lists_the_table_paths_in_the_table_order():
     listed = [line.split()[1] for line in page.__doc__.splitlines()
-              if line.lstrip().startswith("GET ")]
+              if line.lstrip().startswith(("GET ", "POST "))]
     exported = loopback().export(page.PAGE)
     assert listed == [route["path"] for route in exported["routes"]]
 
@@ -977,8 +1045,9 @@ def test_has_box_is_true_for_claude_alone(odd, harness, has_box):
     assert row["has_box"] is has_box
 
 
-def test_the_codex_and_opencode_adapters_never_say_draft():
-    """`has_box` leaves these out because their `live()` is always `draft` false."""
+def test_codex_never_says_draft_and_opencode_says_it_only_with_a_window():
+    """`has_box` leaves these out: Codex's `live()` is always `draft` false, and
+    OpenCode's is true only for a window's box it can't read."""
     from moxi_turns.codex import CodexHarness
     from moxi_turns.opencode import OpenCodeHarness
     from moxi_turns.results import Agents
@@ -992,7 +1061,10 @@ def test_the_codex_and_opencode_adapters_never_say_draft():
     opencode = object.__new__(OpenCodeHarness)
     for agents in (Agents((busy,), complete=True, at=0.0), Agents((), complete=False, at=0.0)):
         opencode.agents = lambda agents=agents: agents
+        opencode.window = None
         assert opencode.live().draft is False
+        opencode.window = object()
+        assert (opencode.live().draft, opencode.live().box) == (True, None)
 
 
 @pytest.mark.parametrize(("setup", "draft", "agents", "live_error"), [
@@ -1626,14 +1698,36 @@ def test_the_page_states_its_group_and_order_among_the_pages():
 def test_the_project_facts_component_is_declared_inline_with_the_contracts_attributes():
     from moxi_turns import module
 
-    assert set(module.COMPONENTS) == {"page", "project-facts"}
+    assert module.COMPONENTS.keys() == {"page", "project-facts", "session-facts"}
     facts = module.COMPONENTS["project-facts"]
     assert (facts["script"], facts["place"], facts["contract"]) == ("project-facts.js", "inline", 1)
     assert "home" not in facts and "band_unless" not in facts
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {
         "projects": "string", "open": "string"}
     assert loopback().export(page.PAGE)["assets"] == ["build-stamp.txt", "page.js",
-                                                      "project-facts.js"]
+                                                      "project-facts.js", "session-facts.js"]
+
+
+def test_the_session_facts_component_is_homes_facts_about_sessions():
+    from moxi_turns import module
+
+    facts = module.COMPONENTS["session-facts"]
+    assert (facts["script"], facts["place"], facts["contract"]) == ("session-facts.js", "block", 1)
+    assert (facts["home"], facts["home_as"], facts["about"], facts["order"]) == (
+        True, "facts", "session", 20)
+    assert "attributes" not in facts and "band_unless" not in facts
+
+
+def test_the_shells_component_check_places_every_component_turns_declares():
+    from moxi_turns import module
+
+    snapshot = pytest.importorskip("moxi_ui.snapshot", reason="ui is not installed")
+    assets = loopback().export(page.PAGE)["assets"]
+    placed, refused = snapshot.check_components("turns", module.COMPONENTS, has_page=True,
+                                                assets=assets)
+    assert refused == []
+    seat = {item["name"]: item for item in placed}["session-facts"]
+    assert (seat["home_as"], seat["about"]) == ("facts", "session")
 
 
 def test_the_page_leaves_the_band_where_sessions_is_installed():

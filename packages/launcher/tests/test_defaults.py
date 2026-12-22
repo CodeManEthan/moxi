@@ -168,22 +168,23 @@ def test_a_wrong_typed_live_row_keeps_its_control_with_the_refusal(conditions):
 
 def test_a_name_both_harnesses_have_is_one_row_with_each_doc():
     for name in ("model", "add_dir"):
-        claude, codex, grok = (catalog.load(h)[name] for h in ("claude", "codex", "grok"))
+        claude, codex = (catalog.load(h)[name] for h in ("claude", "codex"))
         assert (claude.type, claude.default) == (codex.type, codex.default)
-        assert (claude.type, claude.default) == (grok.type, grok.default)
+    claude, grok = (catalog.load(h)["model"] for h in ("claude", "grok"))
+    assert (claude.type, claude.default) == (grok.type, grok.default)
+    # Grok Build refuses --add-dir when a session starts, so its catalog has no row.
+    assert "add_dir" not in catalog.load("grok")
     listed = rows()
     assert listed["add_dir"]["line"] == (
-        "Claude Code, Codex, Grok Build and Antigravity launches all read it. Claude Code: "
-        "Another directory the "
+        "Antigravity, Claude Code and Codex launches all read it. Antigravity: "
+        "Another directory the session's tools may reach; may be given more than once. "
+        "Claude Code: Another directory the "
         "session's tools may reach; may be given more than once. Codex: Another directory "
-        "the session may write to; may be given more than once. Grok Build: Another "
-        "directory the session's tools may reach; may be given more than once. "
-        "Antigravity: Another directory the session's tools may reach; may be given more "
-        "than once.")
+        "the session may write to; may be given more than once.")
     # Each harness is named as a person knows it, OpenCode and Pi included.
     assert listed["model"]["line"].startswith(
-        "Claude Code, Codex, Grok Build, Muse Code, Antigravity, OpenCode and Pi launches "
-        "all read it. Claude Code: The model: ")
+        "Antigravity, Claude Code, Codex, Copilot CLI, Grok Build, Muse Code, OpenCode "
+        "and Pi launches all read it. Antigravity: The model. ")
     assert " OpenCode: The model, as provider/model." in listed["model"]["line"]
     assert listed["model"]["line"].endswith(" Pi: The model, as provider/id.")
     # A name only Claude and Codex have keeps the line both read.
@@ -362,6 +363,15 @@ def test_a_value_its_row_refuses_is_not_written(name, value, problem, conditions
     assert text() == OPERATOR
 
 
+def test_the_settings_save_refuses_prompt_words_without_changing_the_file():
+    write(OPERATOR)
+    with pytest.raises(ConfigError) as caught:
+        change("extra_flags", "set", '["build it"]', ALL)
+    assert caught.value.key == "extra_flags"
+    assert caught.value.problem.startswith("the word 'build it' from [defaults]")
+    assert text() == OPERATOR
+
+
 def test_a_key_that_can_only_be_cleared_is_refused_a_value():
     write('[defaults]\nsession_id = "x"\n')
     with pytest.raises(ConfigError) as caught:
@@ -436,11 +446,12 @@ def test_relaunch_and_a_slot_target_save_in_either_order(order, conditions):
     assert presets.read().defaults == values
     row = rows(RECYCLES)["recycle_at_limit"]
     assert row["refused"] is None
-    # A Claude launch with no preset relaunches itself; Codex, OpenCode and Pi can't.
+    # A Claude launch with no preset relaunches itself; the others listed can't.
     assert row["warning"] == " ".join(
         f"recycle_at_limit relaunch does nothing on {who} launch with no preset: it is a "
         f"{harness} launch, and only a Claude session can be exited and relaunched; launch "
         "the seat on Claude." for who, harness in (("a Codex", "codex"),
+                                                  ("a Copilot CLI", "copilot"),
                                                   ("an OpenCode", "opencode"),
                                                   ("a Pi", "pi")))
 

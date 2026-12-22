@@ -15,11 +15,12 @@ from moxi_rounds import ci_times, module, notices, paths, render_step, sweeping,
 
 
 def test_the_module_loads_at_interface_one_with_its_read_api():
-    for iface in (1, 2, 3, 4, 5, 6, 7, 8):
+    for iface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12):
         found = modules.load("rounds", interface=iface)
         assert found.state == modules.PRESENT, found.reason
         assert found.api is moxi_rounds.api
-    assert modules.load("rounds", interface=9).state != modules.PRESENT
+    for iface in (10, 13):
+        assert modules.load("rounds", interface=iface).state != modules.PRESENT
 
 
 def test_the_announcement_names_the_command_the_settings_and_their_check():
@@ -52,14 +53,24 @@ def test_the_optional_modules_are_ui_notes_turns_comms_repo_machines_and_the_con
     assert dict(found.gated) == {}
 
 
-def test_the_announcement_declares_no_variable_of_its_own():
+def test_the_announcement_declares_the_queue_run_stamp_and_the_quiet_ticket():
     found = modules.load("rounds")
-    assert dict(found.internal_env) == {} and dict(found.session_env) == {}
+    assert dict(found.internal_env) == {
+        "MOXI_LAUNCHER_QUEUE_RUN":
+            "launcher stamp: the request id of the queued command run this process "
+            "belongs to, read by a waiting check to tell the queue when it leaves and "
+            "rejoins the command count",
+        "MOXI_ROUNDS_QUIET_TICKET":
+            "quiet gate stamp: the live ticket file of the gated rounds process that "
+            "started this one, so a gated verb it runs writes no ticket of its own",
+    }
+    assert dict(found.session_env) == {}
 
 
 def test_the_stores_are_ci_times_the_index_the_shots_the_logs_and_the_trials():
     found = modules.load("rounds")
-    assert set(found.stores) == {"ci_times", "index", "shots", "sweeps", "notices", "trials"}
+    assert set(found.stores) == {"ci_times", "index", "shots", "stalls", "sweeps",
+                                 "notices", "trials"}
     times = found.stores["ci_times"]
     assert (times["root"], times["path"], times["kind"]) == ("cache", ci_times.CACHE_DIR,
                                                              "dir")
@@ -82,6 +93,10 @@ def test_the_stores_are_ci_times_the_index_the_shots_the_logs_and_the_trials():
     assert (stalled["root"], stalled["path"], stalled["kind"]) == (
         "state", notices.RECORD, "jsonl")
     assert stalled["rebuildable"] is False and stalled["retention"] == "keep"
+    stalls = found.stores["stalls"]
+    assert (stalls["root"], stalls["path"], stalls["kind"]) == (
+        "state", notices.STALLS, "jsonl")
+    assert stalls["rebuildable"] is False and stalls["retention"] == "keep"
     trials = found.stores["trials"]
     assert (trials["root"], trials["path"], trials["kind"]) == ("cache", "trial.jsonl",
                                                                 "jsonl")
@@ -107,7 +122,7 @@ def test_every_timer_switch_passes_the_core_switch_check():
 
 
 def test_the_package_declares_psutil_itself():
-    project = tomllib.loads((Path(module.__file__).parents[2] / "pyproject.toml")
+    project = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml")
                             .read_text(encoding="utf-8"))["project"]
     assert any(one.startswith("psutil>=") for one in project["dependencies"])
 

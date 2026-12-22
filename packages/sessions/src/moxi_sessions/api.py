@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 11, the module other Moxi modules import
+"""sessions' interfaces 2 to 17, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -24,8 +24,29 @@ whose `kinds` names `other` gets none of them, and one that names `unmapped` get
 Interface 11 is interface 10 plus Muse Code's full record mapping (interface 10's
 `muse` mapper mapped only a model completion), `muse.CHECKED_VERSIONS`, and
 `testing.MuseSession`.
-Every call of interface 7 behaves as it did.
-A caller loads sessions with the newest interface whose names it uses.
+Interface 12 is interface 11 plus the cut list (`make_cut_list`, `CutListMade`,
+`find_markers`, `MarkerHits`, `MarkerHit`) and the roots a tool call reaches
+(`named_under`).
+Interface 13 is interface 12 with no new name: the number says Grok's and Muse's readers
+are right. A `records_since` on a file that ends on a held prompt is `complete`, an
+assistant message's writer is `model`, `session_of` names a Muse session, and a Muse
+header with no recorded `cwd` gives its workspace root.
+Interface 14 is interface 13 plus `named_under`'s `exceptions` and `strict`, the
+variables a tool call changes (`changed_env`) and the loopback origin a text names
+(`find_loopback`).
+
+Interface 15 is interface 14 with no new name: an Antigravity prompt, answer, thought,
+tool call and tool output, which interface 13 gave as `unmapped` or not at all, come as
+`message`, `tool_call` and `tool_result` records, and a caller whose `kinds` names
+`unmapped` no longer gets them. Its requests are what they were.
+Every call of interface 7 behaves as it did for the other harnesses.
+Interface 16 is interface 15 plus uploads (`upload_files`, `uploads`, `remove_upload`,
+`formats`, the format contract and the groups `moxi.sessions.formats` and
+`moxi.sessions.stored`), and the upload store as a root of `held_in` `UPLOADED`.
+Interface 17 is interface 16 plus how a cut list's entries check out now
+(`check_cut_list`, `CutListCheck`).
+A caller loads sessions with the newest interface whose names it uses, or whose readers
+it relies on.
 
 The one shape (`moxi_sessions.shape`):
 
@@ -44,8 +65,8 @@ Finding sessions:
 
 * `find(harness, session_id, *, root=None, include_archives=False)`: where a harness keeps
   a session's records, with every root asked and its outcome (`Found`, `Probe`, `Hit`).
-  With no root it asks every non-archive root; for Claude that is the reading process's
-  account, then `claude.account_dirs`. `include_archives=True` asks the archive folders
+  With no root it asks every non-archive root: the reading process's root, then every
+  configured account in the core `accounts` list. `include_archives=True` asks the archive folders
   afterwards (interface 6), and `Found.unknown` says a folder didn't answer.
 * `sources(harness, *, root=None, modified_since=None, heads=True)`: every source under a
   root, with its reuse keys (`Listing`, `Listed`).
@@ -83,12 +104,64 @@ Archive folders (interface 6; `moxi_sessions.archives` says how a folder answers
 
 sessions never writes, moves, deletes or locks anything in an archive folder.
 
+The cut list (interface 12; `moxi_sessions.cutlist` says what it holds):
+
+* `make_cut_list(at, dest, *, exclude_sessions=(), session_cuts=None, harnesses=None)`:
+  write the list of the Claude Code, Codex and Pi transcript files as they stood at the
+  moment `at`, each with the byte it is read to and the hash of the bytes before it, to
+  `dest` (`CutListMade`: the counts, the harnesses left out and what could not be read).
+  `session_cuts` maps a session to an earlier moment it is cut at instead.
+* `find_markers(at, markers, *, harnesses=None)`: for each session, its earliest record
+  before `at` whose text holds one of the `markers` lines, read from every file such a
+  list would hold (`MarkerHits`, `MarkerHit`: the time, the marker, the file, and the
+  record's kind and writer).
+* `check_cut_list(path)` (interface 17): how the entries of the cut list at `path`
+  check out now, as a read through it checks them (`CutListCheck`: the entries, those
+  changed, gone or in an archive folder that doesn't answer, and the sessions with an
+  entry changed or gone).
+
+The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how a call
+is read), with `exceptions`, `strict` and the two other calls in interface 14:
+
+* `named_under(call, roots, *, reach=False, escapes=(), exceptions=None, strict=False)`:
+  the roots of `roots` that turns' tool call `call` reaches, read as the transcript-read
+  guard reads a call's paths as written (no glob, variable or `cd` of a shell command is
+  followed), with every file a write call touches as turns' `touched_files` reads them:
+  each root a path it names is at or under, through a form, as written or real, under
+  none of the folders `exceptions` maps that root to; with `reach`, also each root at or
+  under a path it searches below or a shell command's working folder, whatever its
+  exceptions. A shell command running a `moxi` verb named in `escapes` passes. `strict`
+  reads the call for a guard that fails closed: every tool by its input, every spelling
+  of a path, and an escaped command's assignments and redirects. Raises ValueError for a
+  Pi path Pi's reader can't place and, with `strict`, for any call it can't read or that
+  is past its bounds (`moxi_sessions.strictread`), and LookupError when a call needs
+  turns' reader and turns can't be loaded.
+* `changed_env(call, names)`: the first variable of `names` a command in `call` may set or
+  unset, or None: one whose whole name a word holds other than to read it (`$NAME`).
+  Raises ValueError when the command can't be read.
+* `find_loopback(text)`: the first loopback origin in `text`, read as `cut_local` reads
+  one, or None.
+
 Each harness's transcript retention (interface 3):
 
 * `retention(env=None)`: how long each harness keeps its transcripts, as set: Claude
   Code's `cleanupPeriodDays`, Codex's compression switch and its archive folder, and that
   sessions reads no setting for OpenCode (`Retention`, with the lines a setup prints).
   It reads and changes nothing else.
+
+Uploads (interface 16; `moxi_sessions.uploads` and `moxi_sessions.formats` say how):
+
+* `upload_files(paths, *, names=None, format=None)`: read one set of export files into
+  the upload store (`UploadResult`, each session `added`, `updated`, `unchanged`, `kept`,
+  `here` or `refused`), then call each `moxi.sessions.stored` entry point with each
+  harness and the ids it added or updated.
+* `uploads(harness=None)`: what the store holds, as the record says (`StoredSession`).
+* `remove_upload(harness, session, *, app=None)`: remove one stored session.
+* `formats()`: every format an upload asks, in order. A format (`FORMATS_GROUP`, the
+  entry-point group `moxi.sessions.formats`) has `name`, `doc`, `claims(member)`,
+  `read(member)` and optionally `pick(members)`; it reads a `Member` and yields a
+  `FileSession` or an `OpenCodeSession` (`MemberSession`), and `pick` answers a `Pick`.
+  `STORED_GROUP` names `moxi.sessions.stored`.
 
 The list of sessions (interface 4; `moxi_sessions.lists` says what each answers):
 
@@ -195,12 +268,20 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("read_back",), "reader"),
     **dict.fromkeys(("writer", "WRITERS", "OPENING", "opening", "OUTPUT_WRAPPERS",
                      "opens_with_output", "opens_with_tag"), "writer"),
-    **dict.fromkeys(("cut_local",), "pathcut"),
+    **dict.fromkeys(("cut_local", "find_loopback"), "pathcut"),
+    **dict.fromkeys(("named_under",), "readguard"),
+    **dict.fromkeys(("changed_env",), "strictread"),
+    **dict.fromkeys(("make_cut_list", "CutListMade", "find_markers", "MarkerHits",
+                     "MarkerHit", "check_cut_list", "CutListCheck"), "cutlist"),
     **dict.fromkeys(("Unreadable",), "errors"),
     **dict.fromkeys(("Source", "Header", "root", "root_origin", "roots", "HarnessRoot",
                      "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN"),
                     "source"),
     **dict.fromkeys(("cowork_dirs",), "cowork"),
+    **dict.fromkeys(("upload_files", "uploads", "remove_upload", "UploadResult",
+                     "MemberResult", "SessionResult", "StoredSession"), "uploads"),
+    **dict.fromkeys(("formats", "Member", "Pick", "FileSession", "OpenCodeSession",
+                     "MemberSession"), "formats"),
     **dict.fromkeys(("archive_dirs", "archive_answers", "ArchiveAnswer"), "archives"),
     **dict.fromkeys(("find", "sources", "corpus", "subagents", "session_of", "Found", "Probe",
                      "Hit", "Listing", "Listed", "SubagentListing", "Subagent"), "find"),
@@ -216,7 +297,18 @@ _HOMES: dict[str, str] = {
 __all__ = [*_HOMES]
 
 
+#: Names that are another module's under a name of their own here.
+_ALIASES = {"FORMATS_GROUP": ("formats", "GROUP"), "STORED_GROUP": ("formats", "STORED_GROUP")}
+
+__all__ += [*_ALIASES]
+
+
 def __getattr__(name: str) -> Any:
+    if name in _ALIASES:
+        home_module, own = _ALIASES[name]
+        value = getattr(importlib.import_module(f"{__package__}.{home_module}"), own)
+        globals()[name] = value
+        return value
     home = _HOMES.get(name)
     if home is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -138,7 +138,8 @@ def test_agents_counts_every_listed_kind_and_names_held_front_mail(
     asks = [ask(rig, f"ask {n}") for n in range(4)]
     replies = [post(rig, f"reply {n}", reply_to=mid) for n, mid in enumerate(asks)]
     urgent = [post(rig, f"urgent {n}", interrupt=True) for n in range(4)]
-    assert wait_until(lambda: int(link.unread({"limit": 0})["total"]) == 8)
+    # `total` counts a message before its payload is stored, and `agents` counts payloads.
+    assert wait_until(lambda: len(link.unread({"front": "only"})["messages"]) == 8)
 
     got, _ = call(tools, "agents")
     assert got.structured["front"] == 8
@@ -192,7 +193,10 @@ def test_a_front_read_failure_after_send_keeps_the_message_id(
 def test_clear_requires_the_written_bound_splits_large_digests_and_keeps_history(
         rig, tools, link):
     ids = [post(rig, f"old {n}") for n in range(700)]
-    assert wait_until(lambda: int(link.unread({"limit": 0}).get("total") or 0) == 700)
+    assert wait_until(
+        lambda: int(link.unread({"limit": 0}).get("total") or 0) == 700,
+        interval=0.1,
+    )
     got, _ = call(tools, "check_messages", {"limit": 1})
     bound = got.structured["clear_upto"]
     assert bound == ids[-1]
@@ -257,6 +261,212 @@ def test_clear_is_forgotten_on_restart_and_keeps_held_and_above_bound(
     remaining, _ = call(tools, "check_messages", {"limit": 10})
     assert {m["id"] for m in remaining.structured["messages"]} == {held_id, above}
     assert below not in {m["id"] for m in remaining.structured["messages"]}
+
+
+@pytest.mark.parametrize("rebind", [False, True])
+def test_clear_keeps_mail_the_bound_counted_before_its_payload_was_available(
+        rig, tools, link, monkeypatch, rebind):
+    real_attribute = rig.daemon.attribute
+    readable = [False]
+
+    def delayed_attribute(msg, *, live=False):
+        if "payload later" in msg.content and not readable[0]:
+            raise RuntimeError("author unavailable")
+        return real_attribute(msg, live=live)
+
+    monkeypatch.setattr(rig.daemon, "attribute", delayed_attribute)
+    message_id = post(rig, "payload later")
+    assert wait_until(lambda: link.unread({"limit": 0})["unlisted"] == [message_id])
+    clear_me = post(rig, "clear me")
+    page = post(rig, "page")
+    assert wait_until(lambda: len(link.pending()) == 2)
+
+    first, _ = call(tools, "check_messages", {"limit": 1})
+    bound = first.structured["clear_upto"]
+    assert [message["id"] for message in first.structured["messages"]] == [page]
+    readable[0] = True
+
+    if rebind:
+        old_client = link._require()
+        old_client.close()
+
+        def rebound():
+            try:
+                return link.bound and link._require() is not old_client
+            except DaemonOffline:
+                return False
+
+        assert wait_until(rebound)
+
+    cleared, _ = call(tools, "check_messages", {"clear_upto": bound})
+    assert cleared.structured["cleared"] == 1
+    assert cleared.structured["kept"] == 1
+    assert clear_me not in {payload["message_id"] for payload in link.pending()}
+    assert "mail the earlier check couldn't list" in cleared.text
+    again, _ = call(tools, "check_messages", {"limit": 1})
+    assert [message["id"] for message in again.structured["messages"]] == [message_id]
+
+
+def test_clear_keeps_an_unlisted_message_after_another_calls_digest_returns(
+        rig, tools, link):
+    held = post(rig, "held by another call")
+    clear_me = post(rig, "clear me")
+    page = post(rig, "page")
+    assert wait_until(lambda: len(link.pending()) == 3)
+    digest = link.open_digest([held])["digest"]
+
+    first, _ = call(tools, "check_messages", {"limit": 1})
+    assert [message["id"] for message in first.structured["messages"]] == [page]
+    bound = first.structured["clear_upto"]
+    link.settle(digest, handled=False)
+    assert wait_until(lambda: held in {payload["message_id"] for payload in link.pending()})
+
+    cleared, _ = call(tools, "check_messages", {"clear_upto": bound})
+    assert cleared.structured["cleared"] == 1
+    assert cleared.structured["kept"] == 1
+    assert clear_me not in {payload["message_id"] for payload in link.pending()}
+    again, _ = call(tools, "check_messages", {"limit": 1})
+    assert [message["id"] for message in again.structured["messages"]] == [held]
+
+
+def test_an_older_daemons_answer_without_unlisted_keeps_the_old_clear_behavior(
+        rig, tools, link, monkeypatch):
+    ids = [post(rig, f"old daemon {n}") for n in range(3)]
+    assert wait_until(lambda: len(link.pending()) == 3)
+    real_unread = link.unread
+
+    def without_unlisted(params=None):
+        answer = dict(real_unread(params))
+        answer.pop("unlisted", None)
+        return answer
+
+    monkeypatch.setattr(link, "unread", without_unlisted)
+    first, _ = call(tools, "check_messages", {"limit": 1})
+    cleared, _ = call(
+        tools, "check_messages", {"clear_upto": first.structured["clear_upto"]})
+    assert cleared.structured["cleared"] == 2
+    assert cleared.structured["kept"] == 0
+    assert {message["id"] for message in first.structured["messages"]} == {ids[-1]}
+
+
+def test_check_offers_no_clear_when_every_unshown_message_is_unlisted(
+        rig, tools, link):
+    held = post(rig, "held elsewhere")
+    assert wait_until(lambda: len(link.pending()) == 1)
+    link.open_digest([held])
+
+    got, _ = call(tools, "check_messages", {"limit": 1})
+
+    assert got.structured["messages"] == []
+    assert got.structured["clear_upto"] is None
+
+
+def test_check_offers_no_clear_when_only_old_urgent_or_reply_mail_waits(
+        rig, tools, link):
+    first_urgent = post(rig, "old urgent one", interrupt=True)
+    second_urgent = post(rig, "old urgent two", interrupt=True)
+    assert wait_until(lambda: len(link.pending()) == 2)
+    rig.clock.advance(25 * 3600)
+
+    got, _ = call(tools, "check_messages", {"limit": 1})
+
+    assert got.structured["front"] == []
+    assert [message["id"] for message in got.structured["messages"]] == [second_urgent]
+    assert got.structured["more_waiting"] == 1
+    assert got.structured["clear_upto"] is None
+    assert "clear up to" not in got.text
+
+    # Drain the remaining urgent message, then verify the same for old replies.
+    rest, _ = call(tools, "check_messages", {"limit": 1})
+    assert [message["id"] for message in rest.structured["messages"]] == [first_urgent]
+
+    ask_one = ask(rig, "first question?")
+    ask_two = ask(rig, "second question?")
+    reply_one = post(rig, "old reply one", reply_to=ask_one)
+    reply_two = post(rig, "old reply two", reply_to=ask_two)
+    assert wait_until(lambda: len(link.pending()) == 2)
+    rig.clock.advance(25 * 3600)
+
+    got_reply, _ = call(tools, "check_messages", {"limit": 1})
+
+    assert got_reply.structured["front"] == []
+    assert [message["id"] for message in got_reply.structured["messages"]] == [reply_two]
+    assert got_reply.structured["more_waiting"] == 1
+    assert got_reply.structured["clear_upto"] is None
+    assert "clear up to" not in got_reply.text
+    assert reply_one in {payload["message_id"] for payload in link.pending()}
+
+
+def test_clear_after_check_during_a_claim_keeps_or_lists_the_message(
+        rig, tools, link, monkeypatch):
+    old_a = post(rig, "clearable old a")
+    old_b = post(rig, "page old b")
+    assert wait_until(lambda: len(link.pending()) == 2)
+
+    real_hand = rig.daemon.books.hand
+    real_channel_name = rig.record.channel_name
+    at_hand = threading.Event()
+    release_hand = threading.Event()
+    release_after_hand = threading.Event()
+    known = {old_a, old_b}
+
+    def hold_hand(name, message_id, binding_id):
+        result = real_hand(name, message_id, binding_id)
+        if name == ME and str(message_id) not in known:
+            at_hand.set()
+            release_hand.wait(5)
+        return result
+
+    def hold_after_hand(channel_id):
+        if at_hand.is_set():
+            release_after_hand.wait(5)
+        return real_channel_name(channel_id)
+
+    monkeypatch.setattr(rig.daemon.books, "hand", hold_hand)
+    monkeypatch.setattr(rig.record, "channel_name", hold_after_hand)
+
+    posted_box: list[str] = []
+    first_box: list = []
+    reader_started = threading.Event()
+
+    def run_check():
+        reader_started.set()
+        first_box.append(call(tools, "check_messages", {"limit": 1})[0])
+
+    poster = threading.Thread(
+        target=lambda: posted_box.append(post(rig, "arriving in the gap")),
+        daemon=True,
+    )
+    poster.start()
+    try:
+        assert at_hand.wait(5), "claim never reached books.hand"
+        reader = threading.Thread(target=run_check, daemon=True)
+        reader.start()
+        assert reader_started.wait(5)
+        time.sleep(0.05)
+        release_hand.set()
+        reader.join(5)
+        assert not reader.is_alive()
+    finally:
+        release_hand.set()
+        release_after_hand.set()
+        poster.join(5)
+
+    assert len(posted_box) == 1 and len(first_box) == 1
+    gap_id = posted_box[0]
+    first = first_box[0]
+
+    shown_ids = [message["id"] for message in first.structured["messages"]]
+    if gap_id not in shown_ids:
+        assert wait_until(lambda: gap_id in {p["message_id"] for p in link.pending()})
+    bound = first.structured["clear_upto"]
+    assert bound is not None
+    cleared, _ = call(tools, "check_messages", {"clear_upto": bound})
+    assert cleared.structured["cleared"] >= 1
+
+    if gap_id not in shown_ids:
+        remaining, _ = call(tools, "check_messages", {"limit": 10})
+        assert gap_id in [message["id"] for message in remaining.structured["messages"]]
 
 
 def test_a_held_urgent_message_is_released_as_front_on_the_next_call(

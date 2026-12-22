@@ -95,6 +95,7 @@ NOTIFICATIONS = {
     "session.gone": ("reason",),
     "interaction.opened": ("interaction",),
     "interaction.closed": ("interaction",),
+    "chat.items": ("items", "cursor"),
 }
 
 #: The error codes a caller can meet: JSON-RPC's and the hello's from `moxi.ipc`, then
@@ -113,38 +114,40 @@ ERRORS = {
 
 #: Each capability, and whether Claude Code, Codex and OpenCode offer it.
 CAPABILITIES = {
+    # keep-sorted start
+    "after-tool": (True, True, False),
+    "agents": (True, True, True),
+    "cancel": (False, False, False),
+    "chat": (False, False, False),
+    "clear": (True, True, True),
+    "compact": (True, True, True),
     "deliver": (True, True, True),
+    "environ": (True, True, True),
+    "exit": (True, False, False),
+    "fork": (True, False, False),
+    "guards": (True, True, False),
+    "interaction-guards": (False, False, False),
+    "interactions": (False, False, False),
+    "keep": (True, True, True),
+    "mcp-token": (False, True, False),
     "only-if-idle": (True, True, True),
+    "options": (False, False, False),
+    "reply-text": (True, True, False),
+    "shells": (False, True, False),
+    "stale-agents": (True, False, False),
     "steer": (True, True, False),
     "stop-handler": (True, True, True),
-    "clear": (True, False, False),
-    "exit": (True, False, False),
-    "compact": (True, True, True),
-    "agents": (True, True, True),
-    "shells": (False, True, False),
     "stop-shells": (True, True, False),
-    "guards": (True, True, False),
-    "after-tool": (True, True, False),
-    "usage": (True, True, False),
-    "reply-text": (True, True, False),
-    "mcp-token": (False, True, False),
-    "environ": (True, True, True),
-    "fork": (True, False, False),
-    "keep": (True, True, True),
-    "stale-agents": (True, False, False),
-    "interactions": (False, False, False),
-    "chat": (False, False, False),
-    "options": (False, False, False),
-    "cancel": (False, False, False),
     "turn-end": (False, False, False),
-    "interaction-guards": (False, False, False),
+    "usage": (True, True, False),
+    # keep-sorted end
 }
 
 #: Each method, the capability it needs (None: always there), and its result's keys
 #: (a value's kind where the result is a value).
 METHODS = {
     "session": (None, {"harness", "pid", "endpoint_pid", "session_id", "earlier", "cwd",
-                       "nonce", "started", "endpoint_version", "mod_version"}),
+                       "nonce", "started", "endpoint_version", "mod_version", "code"}),
     "facts": (None, "facts"),
     "agents": ("agents", "agents"),
     "shells": ("shells", {"entries", "complete", "at"}),
@@ -166,13 +169,25 @@ METHODS = {
     "launched": (None, {"taken", "state", "end"}),
     "invocation": (None, {"state", "end"}),
     "invocation.register": (None, {"state", "end"}),
+    "invocation.renew_life": (None, {"taken", "state", "end"}),
     "report": (None, {"held", "reason", "invocation"}),
     "interactions": ("interactions", {"interactions"}),
     "interaction.answer": ("interactions", {"taken"}),
+    "chat": ("chat", {"items", "cursor"}),
+    "options": ("options", {"options"}),
+    "options.set": ("options", {"taken"}),
+    "cancel": ("cancel", {"result"}),
+    "turn.end": ("turn-end", {"taken"}),
 }
 
 #: The fields of the `session` answer that may be absent.
-SESSION_OPTIONAL = {"transport", "trouble"}
+SESSION_OPTIONAL = {
+    "after_tool_dropped",
+    "agent_model",
+    "cache_source",
+    "transport",
+    "trouble",
+}
 
 #: One sample of every value, nested values filled in.
 SAMPLES = [
@@ -214,6 +229,7 @@ NOTE_SAMPLES = [
     results.TurnEnded("t", "s", 2, "error", error="429 Too Many Requests",
                       stop_reason="max_tokens"),
     results.Gone("the session ended"),
+    results.ChatItems(({"id": "chat-1", "kind": "message", "cursor": 4},), 4),
 ]
 
 
@@ -281,31 +297,33 @@ def test_each_adapter_offers_its_column_of_the_capability_table():
 #: Each capability's ACP columns, in document order: ACP Claude, ACP Codex,
 #: ACP OpenCode, Copilot, Muse, Antigravity and Grok. `profile` is the document's word.
 ACP_CAPABILITIES = {
+    # keep-sorted start
+    "after-tool": ("profile",) * 7,
+    "agents": ("yes",) * 7,
+    "cancel": ("yes",) * 7,
+    "chat": ("yes",) * 7,
+    "clear": ("yes",) * 7,
+    "compact": ("profile",) * 7,
     "deliver": ("yes",) * 7,
+    "environ": ("yes",) * 7,
+    "exit": ("yes",) * 7,
+    "fork": ("no",) * 7,
+    "guards": ("profile",) * 7,
+    "interaction-guards": ("profile",) * 7,
+    "interactions": ("profile",) * 7,
+    "keep": ("yes",) * 7,
+    "mcp-token": ("no",) * 7,
     "only-if-idle": ("yes",) * 7,
+    "options": ("yes",) * 7,
+    "reply-text": ("no",) * 7,
+    "shells": ("no",) * 7,
+    "stale-agents": ("no",) * 7,
     "steer": ("yes", "yes", "no", "no", "no", "yes", "yes"),
     "stop-handler": ("yes",) * 7,
-    "clear": ("yes",) * 7,
-    "exit": ("yes",) * 7,
-    "compact": ("profile",) * 7,
-    "agents": ("yes",) * 7,
-    "shells": ("no",) * 7,
     "stop-shells": ("profile",) * 7,
-    "guards": ("profile",) * 7,
-    "after-tool": ("profile",) * 7,
+    "turn-end": ("profile",) * 7,
     "usage": ("profile",) * 7,
-    "reply-text": ("no",) * 7,
-    "mcp-token": ("no",) * 7,
-    "environ": ("yes",) * 7,
-    "fork": ("no",) * 7,
-    "keep": ("yes",) * 7,
-    "stale-agents": ("no",) * 7,
-    "interactions": ("profile",) * 7,
-    "chat": ("no",) * 7,
-    "options": ("no",) * 7,
-    "cancel": ("no",) * 7,
-    "turn-end": ("no",) * 7,
-    "interaction-guards": ("profile",) * 7,
+    # keep-sorted end
 }
 
 
@@ -340,12 +358,20 @@ def test_the_table_and_the_document_agree():
         assert any(f"`{method}`" in heading for heading in headings), method
 
 
+def test_the_complete_session_result_and_the_document_agree():
+    fields = DOC.split("### `session`\n\nResult: `{", 1)[1].split("}`.", 1)[0]
+    documented = {
+        field.removesuffix("?") for field in fields.replace("\n", " ").split(", ")
+    }
+    assert documented == METHODS["session"][1] | SESSION_OPTIONAL
+
+
 def test_the_refusals_and_names_the_document_spells():
     delivery = DOC.split("A delivery's refusal `reason` is one of:\n", 1)[1].split("\n\n")[0]
     assert [_names(line)[0] for line in delivery.splitlines() if line.startswith("- ")] \
         == list(results.DELIVERY_REFUSALS)
     command = DOC.split("A command's refusal `reason` is one of", 1)[1].split("\n\n")[0]
-    assert set(_names(command)) - {"compact", "stop_shells"} == set(results.COMMAND_REFUSALS)
+    assert set(_names(command)) - {"clear", "compact", "stop_shells"} == set(results.COMMAND_REFUSALS)
     assert "`gone` is not a refusal on the wire" in DOC
     assert results.REFUSED_GONE not in results.DELIVERY_REFUSALS + results.COMMAND_REFUSALS
     outcomes = DOC.split("- `outcome` is one of", 1)[1].split("\n- ")[0]

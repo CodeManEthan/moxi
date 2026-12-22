@@ -29,6 +29,7 @@ SCRIPTS = {
     "moxi-comms-codex": "moxi_comms.adapters.codex:main",
     "moxi-comms-opencode": "moxi_comms.adapters.opencode_wrapper:main",
     "moxi-comms-pi": "moxi_comms.adapters.pi_wrapper:main",
+    "moxi-comms-acp": "moxi_comms.adapters.acp_wrapper:main",
     "moxi-comms-provision": "moxi_comms.provision:main",
 }
 
@@ -198,7 +199,7 @@ def test_the_announcement_offers_codex_and_gates_its_script():
     assert module.SETTINGS == "settings.toml"
     assert set(module.OPTIONAL) == set(PYPROJECT["project"]["optional-dependencies"])
     assert module.GATED == {"moxi-comms-codex": "codex"}
-    assert module.API == "moxi_comms.api" and module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7})
+    assert module.API == "moxi_comms.api" and module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9})
     assert module.RESERVED_NAMES == ["comms-notices"]
 
 

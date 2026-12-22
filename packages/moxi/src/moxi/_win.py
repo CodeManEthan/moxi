@@ -10,7 +10,8 @@ calls it needs when first called, so importing this module costs nothing anywher
   default owner) and its effective access list grants access to no one else.
 - `make_private_dir(path)` creates one such directory and leaves an existing one alone;
   `private_file(path)` creates a new file whose access list grants only the current user.
-- `user_sid()` is the current user's SID as text, `S-1-5-21-...`.
+- `user_sid()` is the current user's SID as text, `S-1-5-21-...`; `account_sid(name)` is
+  the SID of the account a name stands for, or None when Windows can't resolve it.
 - `known_folder(name)` is one of the user's own folders (roaming and local application
   data, the profile), asked of the shell and not read from the environment;
   `hold_known_folders()` asks for them all at once and keeps the answers.
@@ -36,7 +37,7 @@ calls it needs when first called, so importing this module costs nothing anywher
 - `process_handle(pid)`, `wait_process(handle, timeout_ms)`, `terminate_process(handle)`
   and `close_handle(handle)` open, wait on, end and close one process's handle.
 - `PseudoConsole` is a pseudo-console (ConPTY) of a given size with one process started
-  on it inside a `Job`, and `pseudo_console_here()` says whether this Windows has one
+  on it inside a `Job`, whose output it reads and to whose input it writes keys, and `pseudo_console_here()` says whether this Windows has one
   (Windows 10 1809 and later). Its calls are bound apart from the rest, so a Windows
   without them loses nothing else.
 
@@ -271,6 +272,10 @@ def _bind():
                                      w.LPCWSTR, ctypes.c_int, w.DWORD, void_pointer_pointer, void_pointer_pointer, void_pointer_pointer, void_pointer_pointer, void_pointer_pointer)
     api.SetNamedSecurityInfoW = bind(advapi32, "SetNamedSecurityInfoW", w.DWORD,
                                      w.LPWSTR, ctypes.c_int, w.DWORD, void_pointer, void_pointer, void_pointer, void_pointer)
+    api.LookupAccountNameW = bind(advapi32, "LookupAccountNameW", w.BOOL, w.LPCWSTR,
+                                  w.LPCWSTR, void_pointer, ctypes.POINTER(w.DWORD),
+                                  w.LPWSTR, ctypes.POINTER(w.DWORD),
+                                  ctypes.POINTER(ctypes.c_int))
     api.GetAce = bind(advapi32, "GetAce", w.BOOL, void_pointer, w.DWORD, void_pointer_pointer)
     api.EqualSid = bind(advapi32, "EqualSid", w.BOOL, void_pointer, void_pointer)
     api.GetNamedPipeClientProcessId = bind(kernel32, "GetNamedPipeClientProcessId", w.BOOL,
@@ -333,6 +338,25 @@ def _token_sid(kind: int) -> _Sid:
 def user_sid() -> str:
     """The current user's SID as text, read from this process's token."""
     return _token_sid(_TOKEN_USER).text()
+
+
+def account_sid(name: str) -> str | None:
+    """The SID, as text, of the account `name` stands for (`DOMAIN\\user`, `user@domain`
+    or a bare name), or None when Windows can't resolve it."""
+    api = _bind()
+    ctypes, w = api.ctypes, api.w
+    size, domain_size, use = w.DWORD(), w.DWORD(), ctypes.c_int()
+    # The first call fails and gives the two sizes; for an unknown name both stay 0.
+    api.LookupAccountNameW(None, name, None, ctypes.byref(size), None,
+                           ctypes.byref(domain_size), ctypes.byref(use))
+    if not size.value:
+        return None
+    buffer = ctypes.create_string_buffer(size.value)
+    domain = ctypes.create_unicode_buffer(domain_size.value or 1)
+    if not api.LookupAccountNameW(None, name, buffer, ctypes.byref(size), domain,
+                                  ctypes.byref(domain_size), ctypes.byref(use)):
+        return None
+    return _sid_text(ctypes.addressof(buffer))
 
 
 def _sid_text(pointer: int) -> str:
@@ -1288,6 +1312,8 @@ def _bind_console():
                               ctypes.POINTER(PROCESS_INFORMATION))
     api.ReadFile = bind("ReadFile", w.BOOL, w.HANDLE, ctypes.c_void_p, w.DWORD,
                         ctypes.POINTER(w.DWORD), ctypes.c_void_p)
+    api.WriteFile = bind("WriteFile", w.BOOL, w.HANDLE, ctypes.c_void_p, w.DWORD,
+                         ctypes.POINTER(w.DWORD), ctypes.c_void_p)
     api.GetExitCodeProcess = bind("GetExitCodeProcess", w.BOOL, w.HANDLE,
                                   ctypes.POINTER(w.DWORD))
     api.CancelSynchronousIo = bind("CancelSynchronousIo", w.BOOL, w.HANDLE)
@@ -1307,11 +1333,15 @@ class PseudoConsole:
     while it runs (or before it started), and `wait(timeout_ms)` says whether it ended in
     that time (true when none was started); `terminate()` ends it with exit code 1.
     `close_console()` closes the console (`ClosePseudoConsole`), which ends what is still
-    attached to it; `cancel_read(thread_id)` stops a `read` another thread is blocked in;
-    `close()` closes the console and lets go of every handle.
+    attached to it; `cancel_io(thread_id)` stops a `read` or `write` another thread is
+    blocked in; `close()` closes the console and lets go of every handle.
 
-    Nothing is ever written to the console's input. Its write end is held open, unused,
-    until `close`, so the console never sees its input end.
+    `write(data)` writes bytes to the console's input, which the console reads as keys
+    (`\r` Enter, `\x1b` Esc, `\x03` Ctrl+C), and returns how many it took. It waits
+    while the input pipe is full, so a caller that must not wait writes from a thread of
+    its own; a console that no longer reads its input raises `OSError`. Nothing else is
+    ever written there: the input's write end is held open until `close`, so the console
+    never sees its input end.
     """
 
     def __init__(self, columns: int, rows: int):
@@ -1326,6 +1356,7 @@ class PseudoConsole:
         if not api.CreatePipe(ctypes.byref(in_read), ctypes.byref(in_write), None, 0):
             raise _error("CreatePipe")
         self._handles.append(in_write.value)
+        self._in_write = in_write.value
         try:
             if not api.CreatePipe(ctypes.byref(out_read), ctypes.byref(out_write), None, 0):
                 raise _error("CreatePipe")
@@ -1412,6 +1443,15 @@ class PseudoConsole:
             return b""
         raise _error("ReadFile", code)
 
+    def write(self, data: bytes) -> int:
+        api = _bind_console()
+        ctypes = api.ctypes
+        buffer = ctypes.create_string_buffer(data, len(data))
+        took = api.w.DWORD()
+        if not api.WriteFile(self._in_write, buffer, len(data), ctypes.byref(took), None):
+            raise _error("WriteFile", ctypes.get_last_error())
+        return took.value
+
     def exit_code(self) -> int | None:
         api = _bind_console()
         if not self._process:
@@ -1436,7 +1476,7 @@ class PseudoConsole:
         if console:
             _bind_console().ClosePseudoConsole(console)
 
-    def cancel_read(self, thread_id: int) -> None:
+    def cancel_io(self, thread_id: int) -> None:
         api = _bind_console()
         thread = api.OpenThread(_THREAD_TERMINATE, False, thread_id)  # noqa: FBT003 -- Win32 API arguments are positional
         if thread:

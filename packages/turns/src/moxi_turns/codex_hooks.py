@@ -1,16 +1,21 @@
 """Codex hook flags, their per-launch trust, the host's ping server, and the hook path
-over `moxi.ipc` a host that runs Claude Code headless uses.
+over `moxi.ipc` a host that runs Claude Code headless uses, as the Codex host does on
+Windows.
 
 What each session hook raises on the endpoint and answers is one function,
 ``answer_hook`` (and ``answer_tool`` for a tool hook), which both servers call: the
 Codex ``HookServer`` on its raw Unix socket with line frames, and ``IpcHookServer``
 over ``moxi.ipc``'s whole protocol (JSON-RPC 2.0, the ``rpc.hello`` first) at
 ``moxi.ipc.address("turns", "<endpoint name>-hooks")``, a Unix socket on Linux and
-macOS and a named pipe on Windows. The ping takes the second path with ``--hooks
-NAME`` in place of ``--socket PATH`` and makes the address itself, so no address is on
-a hook command; ``hook_command`` writes such a command in the one form ``sh``, Git Bash
-and ``cmd.exe`` read alike. That host renders each answer in Claude Code's hook form
-(``render_claude``), and the ping prints it as given. On that path a PostToolUse
+macOS and a named pipe on Windows. The Codex host uses ``HookServer`` on Linux and
+macOS and ``IpcHookServer`` on Windows (``answers_over_ipc``), and its commands carry
+the address either way (``--socket ADDRESS``): the ping speaks ``moxi.ipc`` to an
+address that is a pipe (``is_pipe``) and the raw socket to any other. The other hosts'
+pings take the second path with ``--hooks NAME`` and make the address themselves, so no
+address is on their hook commands; ``hook_command`` writes such a command in the one
+form ``sh``, Git Bash and ``cmd.exe`` read alike. ``IpcHookServer`` renders each answer
+in Claude Code's hook form (``render_claude``), the same block, refusal and context the
+raw socket's ping prints, and the ping prints it as given. On the ``--hooks`` path a PostToolUse
 command names, with ``--io-tool``, each tool some after-tool row names; for a call of
 one the ping forwards the call's ``tool_input`` and ``tool_response``, or, when they
 would pass ``IO_MAX_BYTES``, neither and ``tool_io_dropped`` (``fit_io``). A Codex
@@ -19,8 +24,8 @@ ping forwards neither.
 The ping (``main``) forwards a hook to the host. Run with ``--guards-only`` it has no
 host: it judges one tool call in its own process (``guards_ping``).
 
-Hook commands carry their socket path on the command line because Codex runs them with
-the session's saved environment. SessionStart and UserPromptSubmit return listener text
+Codex's hook commands carry their address on the command line because Codex runs them
+with the session's saved environment. SessionStart and UserPromptSubmit return listener text
 through ``moxi_turns.hooks``. Stop uses a two-phase block: the ping flushes the block to
 stdout and acknowledges that write. No hook closes a turn: Stop and Interrupt are Codex
 asking or telling, and the turn ends on Codex's own word (see ``codex``). A
@@ -29,7 +34,11 @@ Stop answered unblocked marks the turn ending, so it takes no more steers.
 SessionStart fires inside a thread's first turn. Codex says ``resume`` there when the
 thread was reloaded before it had any turn; while the host holds the thread unturned
 (``start_source``), that ``resume`` is asked of the listeners as ``startup``, and once
-the answer is out the host clears the mark (``start_answered``).
+the answer is out the host clears the mark (``start_answered``): ``HookServer`` once it
+has sent the answer, ``IpcHookServer`` once the ping says it holds it
+(``RECEIVED_METHOD``), so an answer that never reached the ping leaves the mark. The
+first SessionStart of a thread the host's clear opened is asked as ``clear``, whatever
+Codex says, and raises no Ready, since the clear raised it (``start_raised``).
 
 A subagent's hooks run turns' commands too. Its input carries the root thread's
 ``session_id`` and the subagent's own ``agent_id`` (absent, not null, on the main loop),
@@ -74,11 +83,13 @@ so the call runs. A call or a table it can't read refuses. A deny guard turned o
 still refuses through a dead host until the next launch, which fails closed.
 
 One judge per call. turns also places a guards-only hook in the user's own Codex config
-(`codex_user`), and Codex runs it beside the host's hooks on a hosted call. The host sets
-`HOST_ENV` on its app-server, so that hook reads the host's socket, and before judging it
-asks the host (`HOLDS`) whether it holds the call's thread now and whether its launch's
-matcher names the call's tool. It passes the call at once only on a yes to both, since
-the host's own hook then judges it; on anything else (no socket, no answer within
+(`codex_user`), and Codex runs it beside the host's hooks on a hosted call. The Codex host
+sets `HOST_ENV` and the ACP Codex profile sets `IPC_HOST_ENV` on their app-servers, so that
+hook reads the host's address and before judging asks the host (`HOLDS` on the raw socket,
+`HOLDS_METHOD` over `moxi.ipc`) whether it holds the
+call's thread now and whether its launch's matcher names the call's tool. It passes the call
+at once only on a yes to both, since the host's own hook then judges it; on anything else
+(nothing at the address, no answer within
 `HOLDS_WAIT_S`, another thread, a tool the matcher doesn't name) it judges the call
 itself (`host_answers`).
 
@@ -100,6 +111,7 @@ _STARTED = time.time()
 
 import argparse
 import base64
+import contextvars
 import hashlib
 import json
 import logging
@@ -172,14 +184,20 @@ _PLAIN_ALTERNATION = re.compile(r"[A-Za-z0-9_|]+")
 #: The ping's console script.
 PING_SCRIPT = "moxi-turns-ping"
 #: The variable a host sets on its app-server, so every hook Codex runs for its session
-#: reads it: the host's hook socket. The user-level guards hook asks the host there
-#: whether it answers for a call (`HOLDS`).
+#: reads it: the host's hook address (its socket, or its pipe on Windows). The
+#: user-level guards hook asks the host there whether it answers for a call (`HOLDS`).
 HOST_ENV = "MOXI_TURNS_CODEX_HOST"
+#: The shared ACP host's `moxi.ipc` hook-server name, inherited by Codex's hooks.
+IPC_HOST_ENV = "MOXI_TURNS_CODEX_ACP_HOST"
 #: The question the user-level guards hook asks the host: does it hold the call's thread
 #: now, and does its launch's matcher name the call's tool. Answered `{"ok", "holds"}`.
 HOLDS = "holds"
+#: The `moxi.ipc` method that asks whether an ACP host judges one call itself.
+HOLDS_METHOD = "hook.holds"
 #: How long the user-level guards hook waits for the host's answer, in seconds.
 HOLDS_WAIT_S = 1.0
+#: The beginnings of a named pipe's address, compared without regard to case.
+PIPE_PREFIXES = ("\\\\.\\pipe\\", "\\\\?\\pipe\\")
 #: The characters a matcher regex escapes in a pattern's literal parts.
 _REGEX_META = frozenset("\\.+*?()|[]{}^$")
 
@@ -192,6 +210,20 @@ def hooks_socket(endpoint_dir) -> Path:
     """The hooks' socket of the endpoint in `directory`: in it, or on the short path
     when that is too long for a socket address."""
     return Path(protocol.endpoint_socket(endpoint_dir, protocol.CODEX_HOOKS_SOCK))
+
+
+def answers_over_ipc() -> bool:
+    """Whether the Codex host answers its hooks over `moxi.ipc` (`IpcHookServer`, at a
+    named pipe) rather than on its raw socket (`HookServer`): on Windows, and there
+    whether or not this Python has Unix sockets."""
+    return sys.platform == "win32"
+
+
+def is_pipe(address) -> bool:
+    """Whether a hook address names a named pipe: it begins with ``\\\\.\\pipe\\`` or
+    ``\\\\?\\pipe\\``, in any case. A socket path on Linux or macOS never does."""
+    return isinstance(address, str) and \
+        address[:len(PIPE_PREFIXES[0])].lower() in PIPE_PREFIXES
 
 
 def key_source(*, windows: bool | None = None) -> str:
@@ -503,12 +535,13 @@ def hook_fields(data: dict, *, source: str | None = None, event: str | None = No
 
 def io_fields(data: dict) -> dict:
     """A PostToolUse's `tool_input` (an object) and `tool_response` where it has them,
-    and `tool_io_dropped` where it is true."""
+    and `tool_io_dropped` where it is true. Copilot calls the result `tool_result`."""
     fields: dict = {}
     if isinstance(data.get("tool_input"), dict):
         fields["tool_input"] = data["tool_input"]
-    if "tool_response" in data:
-        fields["tool_response"] = data["tool_response"]
+    for key in ("tool_result", "tool_response"):
+        if key in data:
+            fields["tool_response"] = data[key]
     if data.get("tool_io_dropped") is True:
         fields["tool_io_dropped"] = True
     return fields
@@ -534,8 +567,10 @@ def fit_io(ask: dict) -> dict:
 @dataclass(frozen=True)
 class HookAnswer:
     """What a session hook answers: `reply`, the frame the server sends back, and
-    `on_sent`, which the server calls once that reply is out, or None. A reply holding
-    `block` is a Stop block, which the ping says it has printed."""
+    `on_sent`, or None. `HookServer` calls `on_sent` once it has sent that reply;
+    `IpcHookServer` marks the answer with `receipt` and calls `on_sent` when the ping says
+    it holds the answer (`RECEIVED_METHOD`). A reply holding `block` is a Stop block,
+    which the ping says it has printed."""
 
     reply: dict
     on_sent: Callable[[], None] | None = None
@@ -554,8 +589,8 @@ def answer_hook(harness, frame: dict) -> HookAnswer:
     with, or None to answer it empty, for a host that runs a process per turn and says
     which of their starts are the session's), `ready_at_load` (False when the host's
     load raised no Ready, so a start's or resume's SessionStart raises it), and Codex's
-    `start_source`, `start_answered`, `guards_ready`, `mcp_ready`, `on_compacted`,
-    `place_prompt` and `prompt_seen`."""
+    `start_source`, `start_raised`, `start_answered`, `guards_ready`, `mcp_ready`,
+    `on_compacted`, `place_prompt` and `prompt_seen`."""
     event = frame.get("event")
     if event not in EVENT_NAMES:
         return HookAnswer({"ok": False, "error": f"unknown hook event {event!r}"})
@@ -577,16 +612,19 @@ def answer_hook(harness, frame: dict) -> HookAnswer:
             # Codex says `resume` at the first turn of a thread reloaded before it
             # had any; while the thread has had no turn, that is its start.
             source = start_source(source)
-        # The accepted load raised this start's or resume's Ready.
-        loaded = (event == "SessionStart" and source in ("startup", "resume")
-                  and getattr(harness, "ready_at_load", True))
+        # The accepted load raised this start's or resume's Ready, and a clear the host
+        # ran raised its new thread's.
+        start_raised = getattr(harness, "start_raised", None)
+        loaded = event == "SessionStart" and (
+            (source in ("startup", "resume") and getattr(harness, "ready_at_load", True))
+            or (start_raised is not None and start_raised(source)))
         # The guards are read again at each ready; their notes join its context.
         guards_ready = getattr(harness, "guards_ready", None)
         notes = guards_ready() if guards_ready is not None else []
         context = endpoint.ready(source, harness.session_id, announce=not loaded)
         if not loaded:
-            # The load settled the MCP servers at its own ready; this one settles them
-            # again (a compaction's two readys each do, or join a settle running).
+            # The load, or the clear, settled the MCP servers at its own ready; this one
+            # settles them again (a compaction's two readys each do, or join a settle running).
             mcp_ready = getattr(harness, "mcp_ready", None)
             if mcp_ready is not None:
                 mcp_ready()
@@ -678,6 +716,11 @@ class HookServer:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._event_lock = threading.RLock()
+
+    @property
+    def address(self) -> str:
+        """The hook address the pings are given: the socket's path."""
+        return str(self.socket_path)
 
     def start(self) -> "HookServer":
         if self.socket_path.exists():
@@ -792,11 +835,17 @@ class HookServer:
 
 
 #: The `moxi.ipc` hook path: the name's suffix after the endpoint's own name, the
-#: protocol versions its hello offers, and its two methods.
+#: protocol versions its hello offers, and its methods.
 HOOKS_SUFFIX = "-hooks"
 HOOKS_VERSIONS = (1, 1)
 HOOK_METHOD = "hook"
 PRINTED_METHOD = "hook.printed"
+#: The ping's word that it holds an answer marked `receipt`, so the server runs that
+#: answer's `on_sent`.
+RECEIVED_METHOD = "hook.received"
+#: The most the ping waits for the answer to `RECEIVED_METHOD`, in seconds; it waits half
+#: of what is left of its own wait when that is less.
+RECEIVED_WAIT_S = 1.0
 #: How many hooks the `moxi.ipc` hook server answers at once: a Stop waits on the stop
 #: handler while parallel subagents' tool hooks are answered beside it.
 HOOK_WORKERS = 8
@@ -876,6 +925,10 @@ def render_claude(event: str, reply: dict) -> str | None:
     return envelope(event, context) if isinstance(context, str) and context else None
 
 
+#: The connection whose `hook` call `IpcHookServer.answer` is answering, set for the call.
+_ASKING: contextvars.ContextVar = contextvars.ContextVar("moxi_turns_hook_asking")
+
+
 class IpcHookServer:
     """A host's hook server on `moxi.ipc`: JSON-RPC 2.0, one message per line, the
     `rpc.hello` first, at `moxi.ipc.address("turns", name)` (a Unix socket on Linux and
@@ -888,7 +941,16 @@ class IpcHookServer:
     Codex server answers them. Claude Code names a turn by its `prompt_id`, which the
     frame carries as `turn_id`. `render` gives the line (`render_opencode` for OpenCode's
     host), and a tool hook from a session the host doesn't answer for adds `foreign`
-    true and no line, so the asker judges the call itself."""
+    true and no line, so the asker judges the call itself. A Codex host on Windows
+    answers its hooks here too, and its pings print the line as the raw socket's would.
+
+    An answer with an `on_sent` (a Codex host's first `SessionStart`) also carries
+    `receipt` true, and the server keeps that `on_sent` with the connection that asked.
+    Once the ping holds the answer it calls `hook.received` on that connection, and the
+    server runs the `on_sent` there, at most once, on a worker thread and outside the
+    event lock; no other connection can run it, and it goes when its connection does.
+    Every other answer carries no `receipt`. `hook.holds` answers the user-level guards
+    hook's question (`HOLDS`) as `HookServer` does."""
 
     def __init__(self, harness, name: str, *, times: hooktimes.Recorder | None = None,
                  render: Callable[[str, dict], str | None] | None = None):
@@ -900,6 +962,9 @@ class IpcHookServer:
         self._event_lock = threading.RLock()
         #: How many Stop blocks the pings said they printed (`hook.printed`).
         self.printed = 0
+        #: The `on_sent` of each connection whose answer waits for `hook.received`.
+        self._waiting: dict = {}
+        self._waiting_lock = threading.Lock()
         self._loop = None
         self._server = None
         self._thread: threading.Thread | None = None
@@ -933,7 +998,8 @@ class IpcHookServer:
         async def main() -> None:
             try:
                 server = await ipc.serve(self.address, self._handle,
-                                         hello=ipc.Hello(HOOKS_VERSIONS))
+                                         hello=ipc.Hello(HOOKS_VERSIONS),
+                                         on_close=self._closed)
             except BaseException as exc:
                 ready.set_exception(exc)
                 return
@@ -965,19 +1031,47 @@ class IpcHookServer:
             protocol.remove_lock(self.address)
         self.times.close()
 
+    def _closed(self, conn) -> None:
+        """A connection ended: an `on_sent` still waiting on it goes with it."""
+        with self._waiting_lock:
+            self._waiting.pop(conn, None)
+
     async def _handle(self, conn, method: str, params) -> dict:
         from moxi import aio, ipc
 
         if method == HOOK_METHOD:
+            # The offload carries the context, so `answer` knows the connection asking.
+            _ASKING.set(conn)
             return await aio.offload(self.answer, params)
+        if method == HOLDS_METHOD:
+            params = params if isinstance(params, dict) else {}
+            answers = getattr(self.harness, "answers_for", None)
+            session_id, tool = params.get("session_id"), params.get("tool_name")
+            holds = False
+            if answers is not None and isinstance(session_id, str) \
+                    and isinstance(tool, str):
+                try:
+                    holds = bool(answers(session_id, tool))
+                except Exception:  # noqa: BLE001 -- a host fault answers for nothing
+                    log.exception("the %s host could not say whether it answers a call",
+                                  getattr(self.harness, "name", "hook"))
+            return {"ok": True, "holds": holds}
         if method == PRINTED_METHOD:
             self.printed += 1
+            return {"ok": True}
+        if method == RECEIVED_METHOD:
+            with self._waiting_lock:
+                on_sent = self._waiting.pop(conn, None)
+            if on_sent is not None:
+                await aio.offload(on_sent)
             return {"ok": True}
         raise ipc.RpcError(-32601, f"no method {method!r}")
 
     def answer(self, params) -> dict:
         """One `hook` call answered: the event raised on the endpoint and its answer
-        rendered."""
+        rendered. An answer with an `on_sent` carries `receipt` true, and its `on_sent`
+        waits with the connection that asked for that connection's `hook.received`;
+        called outside a connection's call it waits on none and never runs."""
         params = params if isinstance(params, dict) else {}
         event = params.get("event")
         given = params.get("input")
@@ -990,14 +1084,13 @@ class IpcHookServer:
             frame.update(io_fields(given))
         if "turn_id" not in frame and "prompt_id" in frame:
             frame["turn_id"] = frame["prompt_id"]
+        on_sent = None
         if event in TOOL_EVENT_NAMES:
             reply = answer_tool(self.harness, frame)
         else:
             with self._event_lock:
                 answered = answer_hook(self.harness, frame)
-                if answered.on_sent is not None:
-                    answered.on_sent()
-            reply = answered.reply
+            reply, on_sent = answered.reply, answered.on_sent
         if not reply.get("ok"):
             return {"ok": False, "error": reply.get("error", "the host did not answer")}
         if reply.get("foreign"):
@@ -1006,17 +1099,65 @@ class IpcHookServer:
         if (frame.get("session_id") == self.harness.session_id
                 and not isinstance(stamp, bool) and isinstance(stamp, (int, float))):
             self.times.add(TIMED_AS.get(event, event), (time.time() - stamp) * 1000)
-        return {"ok": True, "line": self.render(event, reply),
-                "block": bool(reply.get("block"))}
+        result = {"ok": True, "line": self.render(event, reply),
+                  "block": bool(reply.get("block"))}
+        if on_sent is not None:
+            conn = _ASKING.get(None)
+            if conn is not None:
+                with self._waiting_lock:
+                    if not conn.closed:
+                        self._waiting[conn] = on_sent
+            result["receipt"] = True
+        return result
+
+
+def _unanswered(ping) -> str | None:
+    """The refusal a ping prints once its hook has ended with no answer, or None: only a
+    `PreToolUse` ping carrying a table, for a call that table covers."""
+    if ping.answered or ping.event != "PreToolUse" or ping.refuse is None:
+        return None
+    return _deny(ping.event, CANNOT_CHECK) if refuses(ping.refuse, ping.data) else None
+
+
+def _left(deadline: float) -> float:
+    """Seconds left until `deadline` (a `time.monotonic()` time), never below zero."""
+    return max(0.0, deadline - time.monotonic())
+
+
+def _hello_by(client, deadline: float) -> None:
+    """`client.hello` ended by `deadline`: the client is closed then if the hello is
+    still waiting, and the hello raises."""
+    timer = threading.Timer(_left(deadline), client.close)
+    timer.daemon = True
+    timer.start()
+    try:
+        client.hello(HOOKS_VERSIONS)
+    finally:
+        timer.cancel()
 
 
 class _IpcPing:
-    """The ping's `moxi.ipc` path (`--hooks`): forward the hook to the host's
-    `IpcHookServer` and print the line it answers."""
+    """The ping's `moxi.ipc` path: forward the hook to the host's `IpcHookServer` and
+    print the line it answers. With `--hooks NAME` it makes the address from its own
+    environment; with `--socket` naming a pipe (a Codex host's on Windows) it is given
+    the `address` whole, since Codex runs hooks with the session's saved environment,
+    and it sends a `PreToolUse` with its `tool_input` or not at all (`fit_io` stays on the
+    `--hooks` path). Connecting, the hello and the call all end by one deadline, `wait_s`
+    after the body starts. An answer marked `receipt` is acknowledged with
+    `hook.received` before anything is printed; that call waits at most
+    `RECEIVED_WAIT_S` and half of what is left, and its failure costs nothing but a log
+    line."""
 
-    def __init__(self, name: str, event: str, source: str | None, wait_s: float,
-                 stamp: float | None = None, io_tools=()):
+    def __init__(self, name: str | None, event: str, source: str | None, wait_s: float,
+                 stamp: float | None = None, io_tools=(), refuse: str | None = None, *,
+                 address: str | None = None):
         self.name = name
+        #: The address given on the command line (`--socket`), or None to make it.
+        self.address = address
+        #: The deny guards' cover rule (`refuse_table`), on a `PreToolUse` ping only.
+        self.refuse = refuse
+        self.data: dict = {}
+        self.answered = False
         self.event = event
         self.source = source
         self.wait_s = wait_s
@@ -1029,27 +1170,48 @@ class _IpcPing:
     def body(self, data: dict) -> str | None:
         from moxi import ipc
 
-        self.client = ipc.connect(ipc.address("turns", self.name),
-                                  timeout_s=min(PING_TIMEOUT, self.wait_s))
-        self.client.hello(HOOKS_VERSIONS)
-        ask = fit_io({"event": self.event, "source": self.source,
-                      "input": hook_fields(data, source=self.source, event=self.event,
-                                           io_tools=self.io_tools)})
+        deadline = time.monotonic() + self.wait_s
+        self.data = data
+        address = self.address if self.address is not None \
+            else ipc.address("turns", self.name)
+        self.client = ipc.connect(address, timeout_s=min(PING_TIMEOUT, self.wait_s))
+        _hello_by(self.client, deadline)
+        ask = {"event": self.event, "source": self.source,
+               "input": hook_fields(data, source=self.source, event=self.event,
+                                    io_tools=self.io_tools)}
+        if self.address is None:
+            ask = fit_io(ask)
         if self.stamp is not None:
             ask["stamp"] = self.stamp
-        reply = self.client.call(HOOK_METHOD, ask, timeout_s=self.wait_s)
+        reply = self.client.call(HOOK_METHOD, ask, timeout_s=_left(deadline))
         if not isinstance(reply, dict) or not reply.get("ok"):
             raise RuntimeError((reply or {}).get("error", "the hook host did not answer"))
         self.block = bool(reply.get("block"))
         line = reply.get("line")
+        if reply.get("receipt") is True:
+            self._received(deadline)
         return line if isinstance(line, str) and line else None
+
+    def _received(self, deadline: float) -> None:
+        """Tell the server this ping holds its answer (`RECEIVED_METHOD`). A failure, or
+        no answer in time, is logged and the answer is printed all the same."""
+        wait_s = min(RECEIVED_WAIT_S, _left(deadline) / 2)
+        try:
+            if wait_s <= 0:
+                raise TimeoutError("no time is left to say the answer came")
+            self.client.call(RECEIVED_METHOD, timeout_s=wait_s)
+        except Exception as exc:  # noqa: BLE001 - the answer is printed whatever this does
+            log.warning("hook %s could not say its answer came: %s", self.event, exc)
 
     @staticmethod
     def render(event: str, line: str) -> str:
         """The host rendered the line already."""
         return line
 
+    unanswered = _unanswered
+
     def on_emitted(self, text) -> None:
+        self.answered = True
         try:
             if self.block and self.client is not None:
                 self.client.call(PRINTED_METHOD, timeout_s=PING_TIMEOUT)
@@ -1135,12 +1297,7 @@ class _Ping:
             self.conn.close()
             self.conn = None
 
-    def unanswered(self) -> str | None:
-        """The refusal to print once the hook has ended with no answer, or None: only a
-        `PreToolUse` ping carrying a table, for a call that table covers."""
-        if self.answered or self.event != "PreToolUse" or self.refuse is None:
-            return None
-        return _deny(self.event, CANNOT_CHECK) if refuses(self.refuse, self.data) else None
+    unanswered = _unanswered
 
 
 def _block(event: str, reason: str) -> str:
@@ -1159,14 +1316,32 @@ def _deny(event: str, reason: str) -> str:
 def host_answers(data: dict, env=None, *, wait_s: float = HOLDS_WAIT_S) -> bool:
     """Whether the host `HOST_ENV` names in `env` (`os.environ` when None) answers for
     this `PreToolUse` call: it holds the call's thread and its matcher names the call's
-    tool. A missing socket, one that doesn't answer within `wait_s`, or any other answer
-    is no."""
-    path = (os.environ if env is None else env).get(HOST_ENV)
+    tool. `HOST_ENV` names a raw socket, or a pipe (`is_pipe`), asked over `moxi.ipc`
+    (`HOLDS_METHOD`) at that address; `IPC_HOST_ENV` names an ACP host's `moxi.ipc` hook
+    server. Nothing at the address, no answer within `wait_s` (all steps together), or
+    any other answer is no."""
+    source_env = os.environ if env is None else env
+    path = source_env.get(HOST_ENV)
+    ipc_name = source_env.get(IPC_HOST_ENV)
     session_id, tool = data.get("session_id"), data.get("tool_name")
-    if not path or not isinstance(session_id, str) or not session_id \
+    if (not path and not ipc_name) or not isinstance(session_id, str) or not session_id \
             or not isinstance(tool, str) or not tool:
         return False
     deadline = time.monotonic() + wait_s
+    if not path or is_pipe(path):
+        from moxi import ipc
+
+        try:
+            address = path or ipc.address("turns", ipc_name, env=source_env)
+            with ipc.connect(address, timeout_s=wait_s) as client:
+                _hello_by(client, deadline)
+                reply = client.call(HOLDS_METHOD, {"session_id": session_id,
+                                                   "tool_name": tool},
+                                    timeout_s=_left(deadline))
+        except (OSError, ValueError, ipc.IpcError):
+            return False
+        return isinstance(reply, dict) and reply.get("ok") is True \
+            and reply.get("holds") is True
     conn = None
     try:
         conn = protocol.connect(path, wait_s)
@@ -1182,8 +1357,9 @@ def host_answers(data: dict, env=None, *, wait_s: float = HOLDS_WAIT_S) -> bool:
 
 def main(argv=None) -> int:
     """The ping: forward one hook to its host and print the answer. `--socket` names a
-    Codex host's raw socket; `--hooks` names a host's `moxi.ipc` hook server
-    (`IpcHookServer`), whose address the ping makes itself. With `--guards-only` it
+    Codex host's hook address: its raw socket, or, when it is a pipe (`is_pipe`), its
+    `moxi.ipc` hook server (`IpcHookServer`) at that address; `--hooks` names a host's
+    `moxi.ipc` hook server, whose address the ping makes itself. With `--guards-only` it
     judges the call itself, with no host (`guards_ping`); with `--harness` and no event,
     it is OpenCode's plugin's ping, which asks turns' OpenCode host first
     (`guards_ping`)."""
@@ -1208,11 +1384,13 @@ def main(argv=None) -> int:
 
     from .hooks.run import emit, run
 
-    if args.hooks is not None:
+    if args.hooks is not None or is_pipe(args.socket):
         ipc_ping = _IpcPing(args.hooks, args.event, args.source, args.wait_s, _STARTED,
-                            io_tools=args.io_tool)
+                            io_tools=args.io_tool, refuse=args.refuse_unanswered,
+                            address=args.socket)
         run(args.event, ipc_ping.body, seconds=args.wait_s, on_error=ipc_ping.error,
             on_emitted=ipc_ping.on_emitted, render=ipc_ping.render)
+        _refuse_unanswered(ipc_ping, emit)
         return 0
 
     ping = _Ping(Path(args.socket), args.event, args.source, args.wait_s, _STARTED,
@@ -1222,26 +1400,32 @@ def main(argv=None) -> int:
     kwargs = {"render": render} if render is not None else {}
     run(args.event, ping.body, seconds=args.wait_s, on_error=ping.error,
         on_emitted=ping.on_emitted, **kwargs)
-    # The wall is down and nothing was printed: a covered call is refused here.
+    _refuse_unanswered(ping, emit)
+    return 0
+
+
+def _refuse_unanswered(ping, emit) -> None:
+    """The wall is down and nothing was printed: a covered call is refused here."""
     refusal = ping.unanswered()
     if refusal is not None:
         try:
             emit(refusal)
         except OSError as exc:
-            log.warning("Codex hook %s could not print its refusal: %s", args.event, exc)
-    return 0
+            log.warning("hook %s could not print its refusal: %s", ping.event, exc)
 
 
 __all__ = [
     "CommandFormError", "HOOK_METHOD", "HOOKS_SUFFIX", "HOOKS_VERSIONS", "HookAnswer",
     "IO_ENVELOPE_BYTES", "IO_FIELDS", "IO_MAX_BYTES",
-    "IpcHookServer", "PRINTED_METHOD", "UNSAFE_CHARS", "answer_hook", "answer_tool",
+    "IpcHookServer", "PRINTED_METHOD", "RECEIVED_METHOD", "RECEIVED_WAIT_S",
+    "UNSAFE_CHARS", "answer_hook", "answer_tool", "answers_over_ipc",
     "fit_io", "hook_command", "hooks_name", "io_fields", "render_claude",
     "render_opencode",
     "EVENTS", "EVENT_NAMES", "EVERY_TOOL", "HookEvent", "HookServer", "HooksUntrusted",
     "KEY_SOURCE_POSIX", "KEY_SOURCE_WINDOWS", "PING_EVENTS", "POST_TOOL", "PRE_TOOL",
     "TOOL_EVENTS", "TOOL_EVENT_NAMES",
-    "CANNOT_CHECK", "HOLDS", "HOLDS_WAIT_S", "HOST_ENV", "PING_SCRIPT", "TRUSTED",
+    "CANNOT_CHECK", "HOLDS", "HOLDS_METHOD", "HOLDS_WAIT_S", "HOST_ENV",
+    "IPC_HOST_ENV", "PING_SCRIPT", "TRUSTED",
     "command", "handler", "hook_fields", "hook_key", "hooks_socket", "host_answers",
     "key_source", "main", "matcher", "names", "read_refuse_table", "refuse_table",
     "refuses", "selects", "session_flags",

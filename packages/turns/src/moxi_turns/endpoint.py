@@ -89,13 +89,16 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from moxi import modules
 from moxi.paths import Layout
 
+from . import code as turns_code
 from . import config as turns_config
 from . import held_copy as turns_held_copy
 from . import invocations as turns_invocations
 from . import kept as turns_kept
 from . import listeners as turns_listeners
+from . import one_home as turns_one_home
 from . import report as turns_report
 from . import run_limit as turns_run_limit
 from . import tool_list as turns_tool_list
@@ -130,12 +133,20 @@ PENDING_TTL_S = 300.0
 SHELL_REPORT_MARGIN_S = 5.0
 #: The reason an expired delivery or command settles with, and `entering` returns.
 EXPIRED = "expired"
+#: The refusals of a steer asked with `deliver_if_refused` that hand its text to
+#: `deliver`: no turn runs to take it.
+_STEER_FALLBACK = ("idle", "loading")
 #: How long `open()` waits for the address to be served, and `stop()` for its loop to end.
 OPEN_WAIT_S = 10.0
 #: How long the endpoint's stop waits for the calls answering on a thread (`wait`,
 #: `command`) to answer before it closes the server. They answer at once then, since
 #: every delivery and command has settled.
 ANSWER_WAIT_S = 1.0
+#: How long a reporting child's endpoint goes on asking, at its start, whether its
+#: parent's endpoint can count its life bound again, and telling it that a steer started
+#: the run limit again, while no answer comes; and how often it asks.
+RENEW_FOR_S = 5.0
+RENEW_STEP_S = 0.5
 #: How often a `hold_wait` looks whether its holds were released while it waits.
 HOLD_STEP_S = 0.2
 #: What a reporting child's Stop keeps of `stop_handler.wait_ms` after its wait for an
@@ -202,6 +213,12 @@ class Handed:
     #: The invocation a reporting child's later brief carries (`deliver` with
     #: `invocation`): the child's report duty moves to it when its turn starts.
     invocation: str | None = None
+    #: A steer asked with `deliver_if_refused`: refused `idle` or `loading`, its text is
+    #: handed to `deliver` once.
+    deliver_if_refused: bool = False
+    #: For a steer asked with `restart_limit`, whether it started the run limit's seconds
+    #: again when it was admitted; None for any other delivery.
+    limit_restarted: bool | None = None
 
     @property
     def agent(self) -> str | None:
@@ -372,15 +389,27 @@ class _Holder:
 
 
 class Endpoint:
-    """The core of one endpoint."""
+    """The core of one endpoint.
+
+    Given no registry, it loads the installed listeners, and refuses to start
+    (`moxi_turns.one_home.OtherHome`) when the session's environment puts Moxi's places elsewhere than this
+    process's own."""
 
     def __init__(self, harness: Harness, *, env: Mapping[str, str] | None = None,
                  registry: turns_listeners.Registry | None = None,
-                 session_id: str | None = None):
+                 session_id: str | None = None,
+                 plugin_file: os.PathLike[str] | str | None = None):
         self.harness = harness
         #: The session's environment: the endpoint inherits it, and listeners get it.
         self.env: dict[str, str] = dict(os.environ if env is None else env)
+        #: Whether the files already held by this process still match its install.
+        self._code = turns_code.Held(harness.name, self.env, plugin_file=plugin_file)
         self.layout = Layout(turns_config.MODULE)
+        entries = None
+        if registry is None:
+            # The installed listeners run in this process and read its own environment.
+            entries = modules.extensions(turns_listeners.GROUP)
+            turns_one_home.refuse_other_home(entries, self.env)
         self._config = turns_config.reader(self.env)
         settings = self._config.start()          # a ConfigError here refuses the start
         #: How long a Stop waits for the stop handler's answer.
@@ -393,7 +422,7 @@ class Endpoint:
         #: The bound on an unsettled delivery or command (`PENDING_TTL_S`).
         self.pending_ttl_s = PENDING_TTL_S
         self.registry = registry if registry is not None \
-            else turns_listeners.load(env=self.env)
+            else turns_listeners.load(entries, env=self.env)
         #: The session's prompt bound: `listen.wait_ms`, or a longer bound a `prompt` row
         #: asks for this session (its `wait_ms` option). Decided once, from the
         #: session's environment, so the harness's hook waits it too.
@@ -531,6 +560,12 @@ class Endpoint:
         #: The session's Stop bound: the most the endpoint takes to answer a Stop. Each
         #: harness layer that carries the Stop waits `STOP_MARGIN_S` past it.
         self.stop_bound_s = self.stop_wait_s + self.await_s
+        #: Whether the parent's endpoint can count this child's life bound again. False
+        #: until it is known, and no steer starts the run limit again while it is.
+        self.parent_renews_life = False
+        #: The invocations whose parent is being told that the time limit started again,
+        #: one thread each, with whether it owes the parent another word.
+        self._renewing: dict[str, bool] = {}
         #: The turn the run limit's line was steered into (`at_limit` `as-is`).
         self._limit_told: Turn | None = None
         #: A test's hook: when set, `await answer_hook(method, handed)` runs after a
@@ -587,6 +622,9 @@ class Endpoint:
         self._write_hello()
         threading.Thread(target=self._expiry_loop, daemon=True,
                          name="turns-endpoint-expiry").start()
+        if self._may_restart_limit():
+            threading.Thread(target=self._learn_parent, daemon=True,
+                             name="turns-endpoint-parent").start()
         try:
             turns_held_copy.remove_old(self.env)
         except Exception:  # noqa: BLE001 - a sweep that fails never stops an open
@@ -720,6 +758,7 @@ class Endpoint:
         if closed:
             protocol.remove_lock(self.address)
         self._end_life()
+        self._code.close()
         self._closed.set()
         log.info("endpoint %s ended: %s", self.nonce, reason)
 
@@ -747,8 +786,11 @@ class Endpoint:
     def session(self) -> dict[str, Any]:
         """The `session` method's answer. `pid` is the harness process, the root of the
         session's tree; `endpoint_pid` is this process, which serves the endpoint.
+        `cache_source` and `agent_model` are the host's report on its prompt cache (the
+        OpenCode host's both, the Codex host's the first), each only when it has one.
         `after_tool_dropped`, once there is one, counts per after-tool row the calls of a
         tool it names whose input and result would not fit a message."""
+        code = self.refresh_code()
         with self._lock:
             answer = {
                 "harness": self.harness.name,
@@ -761,6 +803,7 @@ class Endpoint:
                 "started": self.started_at,
                 "endpoint_version": self.version,
                 "mod_version": self.harness.mod_version,
+                "code": code,
             }
             transport = getattr(self.harness, "transport", None)
             if transport:
@@ -768,10 +811,24 @@ class Endpoint:
             trouble = getattr(self.harness, "trouble", None)
             if trouble:
                 answer["trouble"] = trouble
+            for key in ("agent_model", "cache_source"):
+                value = getattr(self.harness, key, None)
+                if value is not None:
+                    answer[key] = value
         dropped = self._after_tool.dropped()
         if dropped:
             answer["after_tool_dropped"] = dropped
         return answer
+
+    def refresh_code(self) -> dict:
+        """Look at held code, at most once a second. Never raises."""
+        try:
+            reading = self._code.look()
+        except Exception as exc:  # noqa: BLE001 -- held-code trouble cannot stop turns
+            reading = {"state": "unknown", "packages": [], "since": None,
+                       "why": f"the held-code reading failed: {exc}"}
+        reading["asked"] = []
+        return reading
 
     def _write_hello(self) -> None:
         hello = {"address": self.address, "protocol": protocol.VERSION, **self.session()}
@@ -853,8 +910,10 @@ class Endpoint:
             if announce:
                 self._emit(Ready(source, self.ledger.session_id, time.time()))
                 self._command_ready(source)
-            event = self._event("ready", source=source,
-                                record_path=getattr(self.harness, "record_path", None))
+            event = self._event(
+                "ready", source=source,
+                record_path=getattr(self.harness, "record_path", None),
+                acp_initialize=getattr(self.harness, "acp_initialize", None))
         # The floors are read beside the listeners' asks, and any change is handed over
         # before this returns, so it reaches the harness before the ready's context.
         refresh = None
@@ -907,10 +966,9 @@ class Endpoint:
         `senders` the event carries as `delivery_by` and `delivery_senders` (None for a
         prompt turns did not hand in). A wake prompt includes its hidden items only while
         this call is still inside `prompt_wait_s` plus `RUNNER_ASK_MARGIN_S`; past that
-        they stay queued. When that delivery is a steer the harness held
-        (`on_steer_held`), the event's `text` is the steer's text: the harness's prompt
-        only points at the text it holds, and the listeners read what the steer says, as
-        they read a delivery's prompt. `opens` is true when the prompt opens a turn, false
+        they stay queued. The event's `text` is the delivery's text as sent, for a
+        delivery as for a steer: the harness's prompt may report the text as the
+        harness holds it, and the listeners read what was sent. `opens` is true when the prompt opens a turn, false
         when it joins one already running; the adapter says where it knows, else it is
         true when no main-loop turn is open now."""
         if self._gone is not None:
@@ -926,7 +984,7 @@ class Endpoint:
             else:
                 self._pending_own = is_own
         by, senders = (None, None) if d is None else (d.spec.by, d.spec.senders)
-        if d is not None and d.spec.kind == "steer":
+        if d is not None:
             text = d.spec.text
         if d is not None:
             self._move_duty(d)
@@ -1169,11 +1227,10 @@ class Endpoint:
         A `hold_wait` running on them returns at once. Released before any `hold_wait`
         asked, a hold that holds a placed report hands it in as a delivery of its own
         (`Report from NAME:` and its text), steered into the running turn or a turn of
-        its own when none runs, since no prompt will carry it. Returns False when no hold
-        is open under the id."""
+        its own when none runs, since no prompt will carry it (`_steer_else_deliver`).
+        Returns False when no hold is open under the id."""
         lost = []
         placed: list[tuple[str, str]] = []
-        running = False
         with self._lock:
             later = self._later.get(hold_id)
             if later is None or later.released.is_set():
@@ -1182,8 +1239,6 @@ class Endpoint:
             asked = later.asked
             if not asked:
                 self._later.pop(hold_id, None)
-                turn = self.ledger.open
-                running = turn is not None and not turn.ending
                 for f in later.holding:
                     hold = self._holds.pop(f.invocation, None)
                     if hold is None:
@@ -1203,10 +1258,9 @@ class Endpoint:
         log.info("hold.release session=%s hold=%s children=%s reason=%s",
                  self.ledger.session_id, hold_id, ",".join(later.children), reason)
         for invocation, line in placed:
-            d = self.steer(line, by="turns") if running else self.deliver(line, by="turns")
+            how, d = self._steer_else_deliver(line, by="turns")
             log.info("report.release-placed session=%s invocation=%s how=%s delivery=%s",
-                     self.ledger.session_id, invocation,
-                     "steer" if running else "deliver", d.id)
+                     self.ledger.session_id, invocation, how, d.id)
         for told in lost:
             self._tell_lost(**told)
         return True
@@ -1220,9 +1274,7 @@ class Endpoint:
         inv = self.invocations.get(invocation)
         if inv is None or inv.end not in LOST_ENDS:
             return None
-        turn = self.ledger.open
-        return {"inv": inv, "meta": self._fired_meta.get(invocation),
-                "running": turn is not None and not turn.ending}
+        return {"inv": inv, "meta": self._fired_meta.get(invocation)}
 
     def register_child(self, invocation: str, child: str, *, hold: str = "none",
                        wait_s: float = 0.0, launch_s: float | None = None,
@@ -1774,6 +1826,7 @@ class Endpoint:
             with contextlib.suppress(ValueError):
                 self._queue.remove(d.id)
             ended_id = self._end_lost_fork_invocation(d, reason)
+            self._chat_delivery(d, "failed", reason)
         if ended_id is not None:
             self.invocations.tell_end(ended_id)
         self._pump()
@@ -1830,7 +1883,10 @@ class Endpoint:
         effect, a steer the harness had no turn for, a harness that would not take the
         text). The text never ran. A reason the contract does not name for a delivery
         (an adapter's own word, such as `gone` for a hand-off that failed) reads
-        `unsupported`: the harness turned it down after the endpoint offered it."""
+        `unsupported`: the harness turned it down after the endpoint offered it.
+
+        A steer asked with `deliver_if_refused` and refused `idle` or `loading` hands its
+        text to `deliver` once, after the lock is released (`_fall_back`)."""
         if reason not in DELIVERY_REFUSALS and reason != EXPIRED:
             log.info("delivery %s refused by the adapter (%s); it reads unsupported",
                      delivery_id, reason)
@@ -1850,16 +1906,21 @@ class Endpoint:
                              started=refused if handed.started is None else None,
                              ended=refused)
             ended_id = self._end_lost_fork_invocation(d, reason)
+            self._chat_delivery(d, "failed", reason)
+            fall_back = d.spec.kind == "steer" and d.deliver_if_refused
         if ended_id is not None:
             self.invocations.tell_end(ended_id)
+        if fall_back:
+            self._fall_back(d, reason)
         self._pump()
 
     def on_steered(self, delivery_id: str) -> None:
         """The harness took a steer into the running turn (Claude: `$.session.append`
         resolved without a deny; Codex: `turn/steer` answered). The delivery reads
         `Started` on the turn it was recorded against, the turn lists it, and watchers get
-        `turn.steered`. A word on a steer that has settled meanwhile (expired, the endpoint
-        ending) changes nothing."""
+        `turn.steered`. A steer that started the run limit again is told to the parent
+        again from here (`_renew_at_parent`). A word on a steer that has settled meanwhile
+        (expired, the endpoint ending) changes nothing."""
         with self._lock:
             d = self._deliveries.get(delivery_id)
             if d is None or d.state != _STEERING or d.turn is None:
@@ -1883,6 +1944,8 @@ class Endpoint:
                 self._settle(d, ended=Ended(turn.turn_id, turn.outcome or "error",
                                             answer=turn.answer))
             self._cond.notify_all()
+            self._chat_delivery(d, "steered")
+        self._renew_at_parent(d)
 
     def on_steer_held(self, delivery_id: str) -> None:
         """The harness took a steer, but the turn it went into ended before any request
@@ -1920,11 +1983,14 @@ class Endpoint:
                 turn.steered.remove(d.id)
             log.info("steer %s was held at the end of turn %s; it opens a turn of its own",
                      d.id, turn.turn_id if turn is not None else None)
+            self._drop_restart(d)
             d.turn = None
             d.state = _QUEUED
             d.handed_at = None
             self._queue.appendleft(d.id)
             self._cond.notify_all()
+            self._chat_delivery(d, "held")
+        self._renew_at_parent(d)        # its own turn has the whole limit from its start
         self._pump()
 
     def on_steer_carried(self, delivery_id: str) -> bool:
@@ -1966,6 +2032,7 @@ class Endpoint:
                 self._settle(d, ended=Ended(last.turn_id, last.outcome or "error",
                                             answer=last.answer))
             self._cond.notify_all()
+            self._chat_delivery(d, "steered")
         self._pump()
         return True
 
@@ -2045,7 +2112,8 @@ class Endpoint:
             started = time.monotonic()
         with self._lock:
             judged = reporter.judge()
-            reason, act = reporter.decide(judged, past_limit=self._past_limit())
+            reason, act = reporter.decide(judged, past_limit=self._past_limit(),
+                                          can_search=not self._limit_reached())
             if act is not None:
                 self.ledger.ending()
         if act is not None:
@@ -2093,11 +2161,139 @@ class Endpoint:
 
     def _past_limit(self) -> bool:
         """Under the lock: whether the open turn of a reporting child with a seconds run
-        limit has run past it."""
+        limit has run past it, counted from the turn's start or its latest restart."""
         turn = self.ledger.open
         limit_s = self.reporter.limit_s if self.reporter is not None else 0
-        return bool(limit_s and turn is not None and turn.started_at
-                    and time.time() - turn.started_at >= limit_s)
+        if not limit_s or turn is None or not turn.started_at:
+            return False
+        return time.time() - (turn.limit_started_at or turn.started_at) >= limit_s
+
+    def _limit_reached(self) -> bool:
+        """Under the lock: whether the run limit refuses the open turn's tools by now: past
+        its seconds, or with its calls spent."""
+        turn = self.ledger.open
+        return self._past_limit() or (turn is not None and turns_run_limit.calls_spent(
+            self.ledger.session_id, turn.started_at, self.env))
+
+    def hold_report(self, text: str) -> str:
+        """The reporting child handed in `text`: its reporter keeps it as the candidate
+        and answers (`Reporter.hold`). Raises `report.NoReportOwed` or `ValueError`."""
+        with self._lock:
+            can_search = not self._limit_reached()
+        return self.reporter.hold(text, can_search=can_search)
+
+    def _may_restart_limit(self) -> bool:
+        """Whether a steer can start this session's run limit again, as far as the session
+        itself goes: a child session that reports to its parent, with a seconds limit, on a
+        harness whose guards read the restart."""
+        reporter = self.reporter
+        return bool(reporter is not None and reporter.limit_s
+                    and reporter.duty.target == "parent" and self.harness.guards_read_restarts)
+
+    def _learn_parent(self) -> None:
+        """On a thread of its own, from the endpoint's start: learn whether the parent's
+        endpoint can count this child's life bound again (`parent_renews_life`). No answer
+        within `RENEW_FOR_S`, or an endpoint too old for the call, leaves it False."""
+        answer = self._until_answered(self.reporter.parent_renews_life)
+        self.parent_renews_life = answer is True
+        if answer is not True:
+            log.info("run-limit.no-restarts session=%s parent=%s: %s; a steer will not start "
+                     "the run limit again", self.ledger.session_id, self.reporter.duty.parent,
+                     "its endpoint did not answer" if answer is None
+                     else "its turns is too old to move the life bound")
+
+    def _renew_at_parent(self, d: Handed) -> None:
+        """Outside the lock, when steer `d` was admitted, when the harness took it and when
+        it was held for a turn of its own: if it started the run limit again, tell the
+        parent, so the child's life bound there counts again too. The admission tells it at
+        once because a harness may take the steer only after a tool call that outlasts the
+        old bound. A steer then not taken leaves the bound later than it need be; the
+        child's own limit still ends it.
+
+        One thread tells for an invocation, one word at a time (`_tell_renewals`); asked
+        while it runs, it sends one more word after the one in flight."""
+        reporter = self.reporter
+        if not d.limit_restarted or reporter is None or not reporter.owes:
+            return
+        invocation = reporter.duty.invocation
+        with self._lock:
+            running = invocation in self._renewing
+            self._renewing[invocation] = True
+        if not running:
+            threading.Thread(target=self._tell_renewals, args=(invocation,), daemon=True,
+                             name="turns-endpoint-renew").start()
+
+    def _tell_renewals(self, invocation: str) -> None:
+        """On a thread of its own: tell the parent that the time limit of `invocation`
+        started again, and again for as long as a newer word came meanwhile."""
+        reporter = self.reporter
+        while True:
+            with self._lock:
+                if not self._renewing[invocation]:
+                    del self._renewing[invocation]
+                    return
+                self._renewing[invocation] = False
+            answer = self._until_answered(lambda: reporter.renew_life(invocation))
+            with self._lock:
+                newer = self._renewing[invocation]
+            if answer is None:
+                if not newer:
+                    log.warning("run-limit.parent-untold session=%s invocation=%s: the parent "
+                                "was not told that the time limit started again; its older "
+                                "life bound stands", self.ledger.session_id, invocation)
+            elif answer.get("taken") is not True and reporter.owes:
+                self._log_not_renewed(invocation, answer)
+
+    def _log_not_renewed(self, invocation: str, answer: Mapping[str, Any]) -> None:
+        """The parent's `answer` moved no life bound while the child still owes a report:
+        the invocation had ended, or it is open with no bound to move or one just passed."""
+        if answer.get("end") is not None:
+            log.warning("run-limit.parent-ended session=%s invocation=%s: the invocation had "
+                        "ended %s before the parent was told that the time limit started "
+                        "again", self.ledger.session_id, invocation, answer.get("end"))
+        else:
+            log.info("run-limit.parent-not-renewed session=%s invocation=%s: the parent holds "
+                     "it %s and moved no life bound when told that the time limit started "
+                     "again", self.ledger.session_id, invocation, answer.get("state"))
+
+    def _until_answered(self, ask: Callable[[], Any]) -> Any:
+        """`ask()` again every `RENEW_STEP_S` while it answers None, for `RENEW_FOR_S` at
+        most and while the endpoint serves; its answer, or None."""
+        deadline = time.monotonic() + RENEW_FOR_S
+        while True:
+            answer = ask()
+            if answer is not None or time.monotonic() >= deadline \
+                    or self._stopping.wait(RENEW_STEP_S):
+                return answer
+
+    def _restart_limit(self, d: Handed, turn: Turn) -> None:
+        """Under the lock: steer `d`, asked with `restart_limit` and admitted into `turn`,
+        starts the run limit's seconds again, and its text gains the line that says so
+        (left out once the turn's calls are spent, when time alone admits none). Only in a
+        session that may restart it (`_may_restart_limit`), still owes its report, and
+        whose parent can move its own bound; anywhere else nothing moves."""
+        reporter = self.reporter
+        d.limit_restarted = (self._may_restart_limit() and reporter.owes
+                             and self.parent_renews_life)
+        if not d.limit_restarted:
+            return
+        turn.limit_restarts[d.id] = time.time()
+        if not turns_run_limit.calls_spent(self.ledger.session_id, turn.started_at, self.env):
+            line = turns_report.LIMIT_RESTARTED_LINE.format(seconds=reporter.limit_s)
+            d.spec = replace(d.spec, text=f"{d.spec.text}\n\n{line}")
+        log.info("run-limit.restarted session=%s steer=%s turn=%s", self.ledger.session_id,
+                 d.id, turn.turn_id)
+
+    def _drop_restart(self, d: Handed) -> None:
+        """Under the lock: the turn steer `d` was recorded against did not take it, so the
+        turn's run limit no longer counts from it: the latest restart still standing
+        counts, else the turn's start. Another turn's restarts are left as they are. A
+        steer asked with `restart_limit` is no longer a prompt to the report's check
+        either, whether or not it restarted the limit."""
+        if self.reporter is not None and d.limit_restarted is not None:
+            self.reporter.prompt_not_taken(d.id)
+        if d.turn is not None:
+            d.turn.limit_restarts.pop(d.id, None)
 
     def _steer_limit_line(self) -> None:
         """Steer `report.LIMIT_LINE` into a reporting child's open turn once it passes its
@@ -2174,21 +2370,59 @@ class Endpoint:
         """The session ended."""
         self.stop(reason)
 
-    # -- interactions ---------------------------------------------------------------
+    # -- ACP chat and interactions --------------------------------------------------
+
+    def chat_items(self, items: list[dict[str, Any]], cursor: int) -> None:
+        """Tell watchers which in-memory ACP chat items changed."""
+        from .results import ChatItems
+
+        with self._lock:
+            self._emit(ChatItems(tuple(dict(item) for item in items), cursor))
+
+    def chat(self, since: int = 0) -> dict[str, Any]:
+        """Read an ACP host's in-memory chat after ``since``."""
+        read = getattr(self.harness, "chat", None)
+        return read(since) if read is not None else {"items": [], "cursor": 0}
+
+    def options(self) -> list[dict[str, Any]]:
+        read = getattr(self.harness, "options", None)
+        return read() if read is not None else []
+
+    def option_set(self, config_id: str, value: Any) -> bool:
+        write = getattr(self.harness, "option_set", None)
+        return bool(write is not None and write(config_id, value))
+
+    def cancel(self) -> str:
+        cancel = getattr(self.harness, "cancel", None)
+        return str(cancel()) if cancel is not None else "refused"
+
+    def turn_end(self, turn_id: str) -> bool:
+        release = getattr(self.harness, "release", None)
+        return bool(release is not None and release(turn_id))
 
     def interaction_opened(self, record: dict[str, Any]) -> None:
-        """Record one opened interaction, tell watchers and listeners."""
+        """Record one opened interaction and tell watchers. The listeners are told by
+        `interaction_waits`, once policy has judged it."""
         with self._lock:
             self._interactions[str(record["interaction"])] = dict(record)
             self._emit(InteractionOpened(dict(record)))
+
+    def interaction_waits(self, interaction: str) -> None:
+        """Policy has judged this interaction: tell the listeners if it is still open."""
+        with self._lock:
+            record = self._interactions.get(interaction)
+            if record is None or record.get("closed_at") is not None:
+                return
             event = self._event("interaction", interaction=dict(record))
         self._ask(event)
 
     def interaction_closed(self, record: dict[str, Any]) -> None:
-        """Record one closed interaction and tell watchers."""
+        """Record one closed interaction, tell watchers and listeners."""
         with self._lock:
             self._interactions[str(record["interaction"])] = dict(record)
             self._emit(InteractionClosed(dict(record)))
+            event = self._event("interaction", interaction=dict(record))
+        self._ask(event)
 
     def interactions(self) -> list[dict[str, Any]]:
         """The open interactions, in the order they opened."""
@@ -2238,6 +2472,13 @@ class Endpoint:
         with self._lock:
             turn = self.ledger.open
             return turn.started_at if turn is not None else None
+
+    def limit_started_at(self) -> float | None:
+        """When the run limit's seconds last started again in the open turn, or None when
+        nothing restarted them or no turn is open."""
+        with self._lock:
+            turn = self.ledger.open
+            return turn.limit_started_at if turn is not None else None
 
     async def live_async(self) -> Live | None:
         """`read_live` on the loop, never blocking it."""
@@ -2346,6 +2587,37 @@ class Endpoint:
                 for slot in holder.asks.values():
                     slot[0].set()
 
+    def _steer_else_deliver(self, text: str, *, by: str | None) -> tuple[str, Handed]:
+        """Outside every lock: deliver `text`, something turns places or tells as a
+        delivery of its own, once. Steered into the running turn, or handed in as a turn
+        of its own when the steer is refused because none runs (`idle`, `loading`), by the
+        endpoint here or later by the adapter (`on_refused`). `steer` reads whether a turn
+        runs under its own hold of the lock, so nothing is read first. A harness that
+        cannot steer gets `deliver`. Answers the first act (`steer` or `deliver`) and its
+        delivery."""
+        if "steer" not in self.harness.can:
+            return "deliver", self.deliver(text, by=by)
+        d = self.steer(text, by=by, deliver_if_refused=True)
+        if d.early is not None:
+            self._fall_back(d, d.early.reason)
+        return "steer", d
+
+    def _fall_back(self, d: Handed, reason: str) -> None:
+        """Outside every lock: steer `d`, asked with `deliver_if_refused`, was refused
+        for `reason`. Refused `idle` or `loading`, its text and `by` go to `deliver`, the
+        new delivery a record of its own; `gone` hands in nothing, the endpoint ending;
+        any other reason loses the text, logged as an error."""
+        if self._gone is not None:
+            return
+        if reason in _STEER_FALLBACK:
+            handed = self.deliver(d.spec.text, by=d.spec.by)
+            log.info("steer.fell-back session=%s steer=%s delivery=%s reason=%s",
+                     self.ledger.session_id, d.id, handed.id, reason)
+        elif reason != "gone":
+            log.error("steer.hand-in-lost session=%s steer=%s reason=%s: its text is not "
+                      "handed in (%d characters)", self.ledger.session_id, d.id, reason,
+                      len(d.spec.text))
+
     def deliver(self, text: str, *, ref: str | None = None, only_if_idle: bool = False,
                 if_turn_number: int | None = None, refuse_draft: bool = False,
                 refuse_agents: bool = False, by: str | None = None,
@@ -2385,6 +2657,7 @@ class Endpoint:
             d.invocation = invocation
             if not only_if_idle:
                 self._admit(d)
+                self._chat_delivery(d, "queued")
                 return d
             reason = self._unable("only-if-idle")
             reading = self.ledger.read()
@@ -2392,13 +2665,16 @@ class Endpoint:
                 reason = self._busy_refusal(reading, if_turn_number)
             if reason is not None:
                 self._refuse(d, reason, early=True)
+                self._chat_delivery(d, "failed", reason)
                 return d
             d.version_seen = reading.version
             self._hand_submit(d)
+            self._chat_delivery(d, "queued")
             return d
 
     def steer(self, text: str, *, ref: str | None = None, by: str | None = None,
-              senders: tuple[str, ...] = (), own: bool = False) -> Handed:
+              senders: tuple[str, ...] = (), own: bool = False,
+              deliver_if_refused: bool = False, restart_limit: bool = False) -> Handed:
         """The text into the running turn: `idle` when none runs (or the open one is
         ending), `loading` with no accepted load. Never waits on the harness: the steer is
         recorded against the open turn and its `append` put on the worker under one hold
@@ -2409,9 +2685,23 @@ class Endpoint:
 
         In a child that owes a report, a steer from another session (any but turns' own,
         `own`) is refused `idle` too once the turn has run past its run limit's seconds,
-        and one admitted is told to the report's check (`Reporter.steered_in`)."""
+        and one admitted is told to the report's check (`Reporter.steered_in`).
+
+        `restart_limit`: the caller says the text is a prompt the person typed, so the
+        child's run limit counts its seconds again from here, once this admits the steer.
+        `limit_restarted` on the answer says whether it did (`_restart_limit`: a child
+        session reporting to its parent; ignored anywhere else). The call count stays the
+        turn's. A steer the harness then does not take brings the earlier start back.
+        Whether or not the limit restarted, the child's next report is answered, and a
+        Stop that quotes the steer says, to search for it first (`Reporter.steered_in`).
+
+        `deliver_if_refused`, kept on the steer's record: refused `idle` or `loading` by
+        the adapter, the steer's text and `by` go to `deliver` once (`on_refused`). A
+        refusal decided here is the caller's to fall back on (`_steer_else_deliver`)."""
         with self._lock:
             d = self._new("steer", text, ref, by=by, senders=tuple(senders))
+            d.deliver_if_refused = deliver_if_refused
+            d.limit_restarted = False if restart_limit else None
             reason = self._unable("steer")
             turn = self.ledger.open
             if reason is None and (turn is None or turn.ending):
@@ -2421,10 +2711,13 @@ class Endpoint:
                 reason = "idle"
             if reason is not None:
                 self._refuse(d, reason, early=True)
+                self._chat_delivery(d, "failed", reason)
                 return d
             if watched:
-                self.reporter.steered_in(d.id, text, by)
+                self.reporter.steered_in(d.id, text, by, from_person=restart_limit)
                 self._cond.notify_all()
+            if restart_limit:
+                self._restart_limit(d, turn)
             d.state = _STEERING
             d.turn = turn
             d.handed_at = time.monotonic()
@@ -2433,7 +2726,9 @@ class Endpoint:
             except Exception:  # noqa: BLE001 - the adapter's own state; logged
                 log.exception("the adapter failed to note steer %s", d.id)
             self._worker.put(self._handoff(d, self.harness.append))
-            return d
+            self._chat_delivery(d, "queued")
+        self._renew_at_parent(d)
+        return d
 
     def fork(self, text: str, *, by: str, ref: str | None = None, keep: bool = False,
              round_timeout_s: float | None = None, name: str | None = None,
@@ -2552,9 +2847,12 @@ class Endpoint:
 
     def _fork_ended(self, delivery_id: str, answer: str | None, outcome: str,
                     rows: list[dict[str, Any]], *, defer_retry: bool) -> str:
-        """`fork_ended`'s decision, the outcome rows it owes added to `rows`."""
+        """`fork_ended`'s decision, the outcome rows it owes added to `rows`. A report
+        the check placed as a delivery of its own is handed in once the lock is released
+        (`_steer_else_deliver`), before the rounds are settled."""
         settled: list[Handed] = []
         final_answer = answer
+        handed: str | None = None
         with self._publishing_wake_floor():
             with self._lock:
                 d = self._deliveries.get(delivery_id)
@@ -2565,7 +2863,7 @@ class Endpoint:
                     self._settle(d, started=Started(None) if d.started is None else None,
                                  ended=Ended(None, outcome, answer=answer))
                     return "accepted"
-                verdict = self._check_fork_answer(d, answer, rows)
+                verdict, handed = self._check_fork_answer(d, answer, rows)
                 if verdict == "retry":
                     agent = d.agent
                     retry = self._new("fork", self._fork_retry_text(d), d.ref, keep=d.keep,
@@ -2592,11 +2890,13 @@ class Endpoint:
                 settled = chain
                 if verdict in ("failed", "retired"):
                     final_answer = None
-        for handed in settled:
+        if handed is not None:
+            self._steer_else_deliver(handed, by="turns")
+        for round_ in settled:
             with self._lock:
-                if handed.state != _DONE:
-                    self._settle(handed,
-                                 started=Started(None) if handed.started is None else None,
+                if round_.state != _DONE:
+                    self._settle(round_,
+                                 started=Started(None) if round_.started is None else None,
                                  ended=Ended(None, outcome if verdict != "failed" else "error",
                                              answer=final_answer))
         return verdict
@@ -2614,9 +2914,10 @@ class Endpoint:
     # -- a child fork's report check ---------------------------------------------------
 
     def _check_fork_answer(self, d: Handed, answer: str | None,
-                           rows: list[dict[str, Any]]) -> str:
+                           rows: list[dict[str, Any]]) -> tuple[str, str | None]:
         """Under the lock: check a child fork round's answer. Return the adapter's
-        decision and place an accepted report by its invocation before returning. The
+        decision and the text to hand in as a delivery of its own once the lock is
+        released (or None), placing an accepted report by its invocation first. The
         outcome row of an end the table took, or of a report that came after the end, is
         added to `rows`, which the caller writes once the lock is released; an end the
         table did not take adds none, since the end it holds has its row."""
@@ -2640,7 +2941,7 @@ class Endpoint:
                 log.info("report.refused session=%s invocation=%s try=%d: %s",
                          self.ledger.session_id, invocation, self._fork_tries[key],
                          verdict.reason)
-                return "retry"
+                return "retry", None
             log.warning("report.failed session=%s invocation=%s: %s",
                         self.ledger.session_id, invocation, verdict.reason)
             self._fork_rows.add(invocation)
@@ -2652,7 +2953,7 @@ class Endpoint:
                              "by": "endpoint"})
             else:
                 self._fork_rows.discard(invocation)
-            return "failed"
+            return "failed", None
         if verdict.verdict == "nothing-found" and not duty.deliver_nothing_found:
             self._fork_rows.add(invocation)
             if self.invocations.ended(invocation, "nothing-found", None,
@@ -2662,43 +2963,41 @@ class Endpoint:
                              "tries": self._fork_tries.get(key, 0) + 1, "by": "endpoint"})
             else:
                 self._fork_rows.discard(invocation)
-            return "nothing-found"
-        if not self._place_child_report(invocation, answer or "", child):
+            return "nothing-found", None
+        placed, handed = self._place_child_report(invocation, answer or "", child)
+        if not placed:
             rows.append({"parent": self.ledger.session_id, "child": child,
                          "invocation": invocation, "outcome": "late",
                          "tries": self._fork_tries.get(key, 0) + 1, "by": "endpoint"})
-            return "retired"
+            return "retired", None
         rows.append({"parent": self.ledger.session_id, "child": child,
                      "invocation": invocation,
                      "outcome": "nothing-found" if verdict.verdict == "nothing-found"
                      else "passed",
                      "tries": self._fork_tries.get(key, 0) + 1, "by": "endpoint"})
-        return "nothing-found" if verdict.verdict == "nothing-found" else "accepted"
+        return ("nothing-found" if verdict.verdict == "nothing-found" else "accepted",
+                handed)
 
     def _fork_retry_text(self, d: Handed) -> str:
         reason = self._fork_reason.get(d.agent or d.id, "it did not pass")
         return (f"Your previous answer was refused by the report check: {reason}. "
                 "Answer again with a report that passes it.")
 
-    def _place_child_report(self, invocation: str, text: str, child: str) -> bool:
-        """Place a subagent child's accepted report by its invocation: into its open
-        hold, kept for the next prompt, hidden for a wake, logged, or handed in while
-        running; then end the invocation `passed`."""
+    def _place_child_report(self, invocation: str, text: str,
+                            child: str) -> tuple[bool, str | None]:
+        """Under the lock: end a subagent child's invocation `passed` and place its
+        accepted report where `_placement` says: into its open hold, kept for the next
+        prompt, hidden for a wake or logged. Answers whether the end was taken, and the
+        text the caller hands in as a delivery of its own once the lock is released
+        (`_steer_else_deliver`), or None."""
         taken = self.invocations.ended(
             invocation, "passed", "the subagent's report was placed", by="endpoint")
         if not taken["taken"]:
             log.info("report.nowhere session=%s invocation=%s child=%s: the invocation "
                      "is %s; its text goes nowhere (%d characters)",
                      self.ledger.session_id, invocation, child, taken["state"], len(text))
-            return False
-        handed = self._place_where_registered(invocation, child, text)
-        if handed is not None:
-            turn = self.ledger.open
-            if turn is not None and not turn.ending:
-                self.steer(handed, by="turns")
-            else:
-                self.deliver(handed, by="turns")
-        return True
+            return False, None
+        return True, self._place_where_registered(invocation, child, text)
 
     def _placement(self, invocation: str) -> str:
         """Under the endpoint lock: where a report for `invocation` handed in with its
@@ -2774,13 +3073,8 @@ class Endpoint:
                                  "end=%s how=%s", self.ledger.session_id, invocation,
                                  inv.child, decided, "own" if handed is not None
                                  else self._placement(invocation))
-                    turn = self.ledger.open
-                    running = turn is not None and not turn.ending
             if handed is not None:
-                if running:
-                    self.steer(handed, by="turns")
-                else:
-                    self.deliver(handed, by="turns")
+                self._steer_else_deliver(handed, by="turns")
         except Exception:
             if answer is None or not answer["taken"]:
                 raise
@@ -2965,6 +3259,12 @@ class Endpoint:
             return c.result
 
     # -- internals ---------------------------------------------------------------------
+
+    def _chat_delivery(self, d: Handed, state: str, reason: str | None = None) -> None:
+        """Project a delivery for an ACP host without making chat part of the core."""
+        project = getattr(self.harness, "chat_delivery", None)
+        if project is not None and d.spec.kind in ("deliver", "steer"):
+            project(d.spec, state, reason)
 
     def _new(self, kind: str, text: str, ref: str | None = None, *, keep: bool = False,
              **checks) -> Handed:
@@ -3180,6 +3480,7 @@ class Endpoint:
         """Under the lock: `d` reads `Lost` `expired`."""
         d.expired = True
         lost = Lost(f"{EXPIRED}: the harness {what} within {self.pending_ttl_s:g} s")
+        self._drop_restart(d)
         d.turn = None
         self._settle(d, started=lost, ended=lost)
 
@@ -3194,7 +3495,8 @@ class Endpoint:
 
     def _unsteer(self, d: Handed) -> None:
         """Under the lock: a steer settling without the harness taking it leaves the turn
-        it was recorded against."""
+        it was recorded against, and no longer restarts its run limit."""
+        self._drop_restart(d)
         if d.turn is not None and d.id in d.turn.steered:
             d.turn.steered.remove(d.id)
             d.started = None
@@ -3492,8 +3794,6 @@ class Endpoint:
             if inv.id in self._hold_told:   # the hold closed and told it already
                 self._hold_told.discard(inv.id)
                 held = True
-            turn = self.ledger.open
-            running = turn is not None and not turn.ending
             meta = self._fired_meta.get(inv.id)
             fork_row = inv.id in self._fork_rows
             self._fork_rows.discard(inv.id)
@@ -3505,7 +3805,7 @@ class Endpoint:
         if gone:
             return
         if inv.end in LOST_ENDS and not held:
-            self._tell_lost(inv, meta, running=running)
+            self._tell_lost(inv, meta)
         reported = ("passed", "nothing-found", "failed", "undeliverable", "unchecked")
         if inv.launch is not None and inv.end not in reported:
             self._cancel_fork(inv.launch)
@@ -3520,15 +3820,13 @@ class Endpoint:
         self._ask(self._event("invocation", invocation=inv.id, child=inv.child,
                               end=inv.end, reason=inv.reason))
 
-    def _tell_lost(self, inv: turns_invocations.Invocation, meta: Fired | None, *,
-                   running: bool) -> None:
+    def _tell_lost(self, inv: turns_invocations.Invocation, meta: Fired | None) -> None:
         """Outside every lock: tell the session `inv`'s lost end in its one line, steered
-        into the running turn or handed in as a turn of its own."""
+        into the running turn or handed in as a turn of its own (`_steer_else_deliver`)."""
         line = _lost_line(inv, meta.lost_notice if meta is not None else "")
-        d = self.steer(line, by="turns") if running else self.deliver(line, by="turns")
+        how, d = self._steer_else_deliver(line, by="turns")
         log.info("report.lost-told session=%s invocation=%s end=%s how=%s delivery=%s",
-                 self.ledger.session_id, inv.id, inv.end,
-                 "steer" if running else "deliver", d.id)
+                 self.ledger.session_id, inv.id, inv.end, how, d.id)
 
     @staticmethod
     def _writes_row(inv: turns_invocations.Invocation) -> bool:

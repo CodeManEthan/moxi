@@ -8,6 +8,8 @@
 - `transaction` runs a block in one `BEGIN IMMEDIATE` transaction.
 - `migrate` walks the store's `user_version` forward through a list of steps, each step
   and its version bump in one transaction, so two processes never run a step twice.
+- `may_change` holds the same gate and transaction for a schema repair outside the
+  numbered steps.
 - `update` opens a store, runs one change in one transaction and closes it.
 
 The caller owns a connection's lifetime: a daemon keeps one, a command opens and closes
@@ -52,6 +54,37 @@ class StoreTooNew(StoreError):
         where = path or "the store"
         super().__init__(f"{where} is at schema version {version}, newer than the {known} "
                          "this version knows; upgrade the module that owns it")
+
+
+class StoreUpgradeRefused(StoreTooNew):
+    """Loose code was not allowed to move another Moxi copy's store forward."""
+
+    def __init__(self, path: str, version: int, known: int, source, owner):
+        self.path = path
+        self.version = version
+        self.known = known
+        self.source = source.kind
+        self.checkout = source.root if source.kind == "checkout" else None
+        self.owner = owner.kind if owner is not None else None
+        self.owner_root = owner.root if owner is not None else None
+        where = path or "the store"
+        runner = (f"the checkout at {source.root}" if source.kind == "checkout"
+                  else "this loose copy of Moxi")
+        if owner is None:
+            whose = "has no store owner claim"
+        elif owner.kind == "installed":
+            whose = f"belongs to the installed Moxi environment at {owner.root}"
+        else:
+            whose = f"belongs to the checkout at {owner.root}"
+        from . import CHECKOUT_STORE_UPGRADE_ENV
+
+        StoreError.__init__(
+            self,
+            f"{where} is at schema version {version}; {runner} knows version {known}, but "
+            f"the store {whose}. Nothing was changed. Use or upgrade the Moxi that owns "
+            f"the store, or set {CHECKOUT_STORE_UPGRADE_ENV}=1 for this command to let "
+            "this code upgrade it."
+        )
 
 
 def connect(path: str | os.PathLike, *, private: bool = True, create: bool = True,
@@ -242,20 +275,34 @@ def migrate(conn: sqlite3.Connection,
     that raises rolls back its own changes and leaves the store at the version before it.
 
     A store whose version is past `len(steps)` was written by a newer version of its
-    module: `StoreTooNew`.
+    module: `StoreTooNew`. Loose code that does not own a store with a pending step
+    raises `StoreUpgradeRefused` before the step runs, and leaves a note of it that
+    `moxi doctor` shows. A store at version 0 is never
+    refused. Code that owns no store may also finish one that such code began, until an
+    installed copy or a checkout claims it or other code opens it at its own version.
     """
+    from . import _store_claim
+
     known = len(steps)
     while True:
-        if _version(conn) == known:
+        version = _version(conn)
+        if version > known:
+            raise StoreTooNew(_db_path(conn), version, known)
+        if version == known:
+            _store_claim.claim_current(conn, known)
             return known
+        found = _store_claim.source()  # every filesystem look is before the write lock
+        test_owned = _store_claim.test_owned(conn, found, version)
         conn.execute("BEGIN IMMEDIATE")
         try:
             version = _version(conn)
             if version > known:
                 raise StoreTooNew(_db_path(conn), version, known)
             if version == known:
+                _store_claim.in_use(conn, found)
                 conn.execute("COMMIT")
                 return known
+            _gate(conn, found, version, known, test_owned=test_owned)
             step = steps[version]
             if callable(step):
                 step(conn)
@@ -265,11 +312,62 @@ def migrate(conn: sqlite3.Connection,
             if not conn.in_transaction:
                 raise StoreError(f"migration step {version + 1} ended its own transaction")
             conn.execute(f"PRAGMA user_version = {version + 1}")
+            _store_claim.after_step(conn, found, version + 1)
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
             raise
+
+
+@contextmanager
+def may_change(conn: sqlite3.Connection, *, known: int) -> Iterator[sqlite3.Connection]:
+    """Hold one transaction in which a non-numbered schema repair may run.
+
+    The loaded Moxi packages are judged before the write lock. Under the lock the store's
+    version and claim are read again, and the same rule as a pending migration step is
+    applied. A store past ``known`` raises `StoreTooNew`; refused loose code raises
+    `StoreUpgradeRefused` and leaves the same note for `moxi doctor` as `migrate`. The
+    caller must check that a repair is needed before entering, check again inside, and
+    make every repair write inside the block.
+    """
+    from . import _store_claim
+
+    version = _version(conn)
+    if version > known:
+        raise StoreTooNew(_db_path(conn), version, known)
+    found = _store_claim.source()
+    test_owned = _store_claim.test_owned(conn, found, version)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        version = _version(conn)
+        if version > known:
+            raise StoreTooNew(_db_path(conn), version, known)
+        _gate(conn, found, version, known, test_owned=test_owned)
+        yield conn
+        if not conn.in_transaction:
+            raise StoreError("the schema repair ended its own transaction")
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def _gate(conn: sqlite3.Connection, found, version: int, known: int, *,
+          test_owned: bool | None) -> None:
+    """Ask the gate under the write lock. A refusal ends the transaction first, then
+    leaves its note for `moxi doctor`, which never waits or fails."""
+    from . import _store_claim
+
+    try:
+        _store_claim.before_step(conn, found, version, known,
+                                 StoreUpgradeRefused, test_owned=test_owned)
+    except StoreUpgradeRefused as exc:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        _store_claim.note_refusal(exc)
+        raise
 
 
 def _version(conn: sqlite3.Connection) -> int:
@@ -337,5 +435,5 @@ def update(path: str | os.PathLike, fn: Callable[[sqlite3.Connection], T],
         conn.close()
 
 
-__all__ = ["StoreError", "StoreTooNew", "connect", "connect_read_only", "transaction",
-           "migrate", "update"]
+__all__ = ["StoreError", "StoreTooNew", "StoreUpgradeRefused", "connect",
+           "connect_read_only", "transaction", "migrate", "may_change", "update"]

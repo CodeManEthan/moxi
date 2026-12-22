@@ -1,7 +1,8 @@
 """The composers: one launch's resolved values in, its argv and environment out.
 
 `compose(values, ctx)` is pure. It picks the harness's composer (`compose.claude`,
-`compose.codex`, `compose.pi`, `compose.opencode`, or `compose.plain` for every plain harness, `catalog.plain`), which
+`compose.codex`, `compose.pi`, `compose.opencode`, `compose.plain` for every plain harness
+(`catalog.plain`), or `compose.acp` for any launch on the `acp` target), which
 works out the launch's mode, applies the modes rule, spells every row the mode takes in
 its fixed order, places the opening prompt before every flag, stamps the environment and
 refuses what is past a size limit. `values` are the launch's
@@ -10,7 +11,7 @@ holds everything else a composer reads.
 
 `context(...)` gathers that `ctx` for one launch: the installed modules, the texts the
 launch names (its brief, handoff and instructions files are read here, and the settings
-its own `--settings` gives when the launcher merges per-run settings), a Codex
+its own `--settings` gives, taken from the resolver that read and judged them), a Codex
 or Pi launch's folder trust (`codex_trust`, which reads Codex's config or Pi's
 `trust.json`, or `folder_trust`, which reads a plain harness's saved JSON), a Pi fork's
 parent session file (`fork.recorded_file`) and full model window
@@ -40,9 +41,9 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, presets,
-                settings, skills, slots, store)
-from . import claude, codex, common, opencode, pi, plain
+from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, own_key,
+                presets, settings, skills, slots, store)
+from . import acp, claude, codex, common, opencode, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
                      identity_block, scrub, stamps, write_prompt)
@@ -66,9 +67,14 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     """Compose one launch with its harness's composer: the general one for a plain
     harness."""
     harness = values.get("harness") or "claude"
-    if catalog.plain(harness):
+    if values.get("target") == acp.TARGET:
+        composition = acp.compose(values, ctx)
+    elif catalog.plain(harness):
         composition = plain.compose(values, ctx)
     elif harness not in COMPOSERS:
+        if harness in catalog.HARNESSES:
+            raise NotYet("harness", f"{harness} runs over ACP only, so it has no "
+                         f"{values.get('target')} launch", "launch with --target acp")
         raise ValueError(f"no composer for harness {harness!r}")
     else:
         composition = COMPOSERS[harness].compose(values, ctx)
@@ -116,7 +122,8 @@ def context(values: Mapping[str, object], *, request_id: str,
             env: Mapping[str, str] | None = None,
             child_env: Mapping[str, str] | None = None,
             modules: frozenset[str] | None = None, create: bool = False,
-            replay: Mapping[str, object] | None = None) -> Context:
+            replay: Mapping[str, object] | None = None,
+            given: catalog.Settings | None = None) -> Context:
     """Gather the context of one launch. `mode` is the resolver's, None to let the
     composer work it out. `create` lets notes make its handoff folder when it is missing
     (a launch); `preview` leaves it alone. The launcher's own handoff folder is never made
@@ -125,7 +132,8 @@ def context(values: Mapping[str, object], *, request_id: str,
     `environ` is the caller's environment; `child_environ` the one the child's is built
     from, which turns' launch additions are asked with (default `environ`; a replay's
     differs). `replay` holds the `Context` fields a replay sets (`posture`, `resume`,
-    `fork_of`, `relaunched`, `extra_stamps`). A harness whose catalog names its `links`
+    `fork_of`, `relaunched`, `extra_stamps`). `given` is the launch's settings as its
+    resolver read them, which are read here only when it did not. A harness whose catalog names its `links`
     sees only those of the installed modules."""
     env = dict(os.environ if env is None else env)
     child = env if child_env is None else dict(child_env)
@@ -164,20 +172,19 @@ def context(values: Mapping[str, object], *, request_id: str,
             git_dirs, git_line = folder_trust.git_dirs(str(values["cwd"]))
 
     user_settings = None
-    if ((not compaction_enabled and harness == "claude")
-            or common.skip_key_owed(harness, defaults)
-            or (keeps and harness == "claude") or trust_slot):
-        given = common.given_settings(values)
-        if given is not None:
-            try:
-                user_settings = common.read_settings(given, str(values.get("cwd") or "."))
-            except Unreadable as exc:
-                if not trust_slot:
-                    raise
-                raise folder_trust.TrustUnsettled(
-                    "settings", f"your settings value can't be read as a JSON object "
-                    f"({exc.problem}), so the launcher can't add this folder's trust to "
-                    "it", "fix the value, or launch agy in a terminal") from exc
+    if given is None and (harness in catalog.POSTURE_SETTINGS or trust_slot):
+        given = catalog.read_settings(str(harness), values,
+                                      cwd=str(values.get("cwd") or "."))
+    if given is not None:
+        try:
+            user_settings = common.settings_content(given)
+        except Unreadable as exc:
+            if not trust_slot:
+                raise
+            raise folder_trust.TrustUnsettled(
+                "settings", f"your settings value can't be read as a JSON object "
+                f"({exc.problem}), so the launcher can't add this folder's trust to "
+                "it", "fix the value, or launch agy in a terminal") from exc
 
     trust = None
     if harness == "codex" and values.get("cwd"):
@@ -219,8 +226,18 @@ def context(values: Mapping[str, object], *, request_id: str,
             harness, cwd=values.get("cwd") or None, env=launch_env)
     host = (host_script() if harness == "codex"
             else opencode_host_script() if harness == "opencode" else None)
+    acp_launch = values.get("target") == acp.TARGET
+    acp_warnings: tuple[str, ...] = ()
+    if acp_launch:
+        presets.acp_command(harness, launch_env)
+        # Read here and not with the posture rows, so a resume or a relaunch, which keeps
+        # its stored values, is checked against the files as they are now.
+        acp_cwd = str(values.get("cwd") or os.getcwd())
+        if not values.get("off_posture"):
+            presets.check_posture_files(harness, acp_cwd, launch_env)
+        acp_warnings = presets.check_acp_guards(harness, acp_cwd, launch_env)
     additions = None
-    if harness in ADDITIONS and "turns" in links and not comms:
+    if harness in ADDITIONS and "turns" in links and not comms and not acp_launch:
         granted = common.commands(values)
         base = {**scrub(launch_env, moxi_modules.session_env()),
                 **stamps(request_id, turns=True, granted=granted)}
@@ -238,7 +255,9 @@ def context(values: Mapping[str, object], *, request_id: str,
                    handoff_text=handoff_text,
                    instructions=str(instructions) if instructions else None,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
-                   user_settings=user_settings, compaction_enabled=compaction_enabled,
+                   settings=given, user_settings=user_settings,
+                   compaction_enabled=compaction_enabled,
+                   own_key=own_key.kept(harness, launch_env),
                    codex_context_window=codex_context_window, codex_trust=trust,
                    pi_trust=pi_trust, pi_fork_file=pi_fork_file,
                    plain_trust=plain_trust, trusted_workspaces=trusted_workspaces,
@@ -248,6 +267,11 @@ def context(values: Mapping[str, object], *, request_id: str,
                    skills=listing,
                    skills_dir=str(Layout(MODULE).state_dir(launch_env) / skills.SETTINGS_DIR),
                    moxi=moxi_command(), host=host,
+                   acp_host=presets.acp_host() if acp_launch else None,
+                   acp_off_posture=(acp_launch and bool(values.get("off_posture"))
+                                    and presets.acp_takes_off_posture(harness)),
+                   acp_needs_guards=acp_launch and values.get("needs_guards") is True,
+                   acp_warnings=acp_warnings,
                    comms_wrapper=comms and presets.comms_wrapper(harness, comms_api),
                    comms_codex=codex_comms and presets.comms_codex(),
                    comms_codex_resume=(codex_comms and bool((replay or {}).get("resume"))
@@ -327,7 +351,8 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
     replay = _replay(request)
-    if (values.get("harness") or "claude") in store.MINTED and not session_id:
+    if ((values.get("harness") or "claude") in store.MINTED and not session_id
+            and values.get("target") != acp.TARGET):
         session_id = str(uuid.uuid4())
     if replay is None and (getattr(resolved, "scratch", False)
                            or (values.get("scratch") and not values.get("cwd"))):
@@ -342,6 +367,8 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
                 "or launch in a folder of your own")
     if hasattr(resolved, "off_posture"):
         values["off_posture"] = bool(resolved.off_posture)
+    if getattr(resolved, "needs_guards", False):
+        values["needs_guards"] = True
     ctx = context(values, request_id=request_id, session_id=session_id,
                   mode=getattr(resolved, "mode", None),
                   by=getattr(request, "actor", None),
@@ -351,7 +378,8 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
                   preset_name=getattr(resolved, "preset_name", None),
                   env=env, child_env=child_env, modules=modules,
                   create=create, replay=_with_fork_name(
-                      replay if replay is not None else _stamped(request), fork_of_name))
+                      replay if replay is not None else _stamped(request), fork_of_name),
+                  given=getattr(resolved, "settings", None))
     return compose(values, ctx)
 
 

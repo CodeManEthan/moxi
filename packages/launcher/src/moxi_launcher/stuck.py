@@ -14,6 +14,7 @@ only after secrets has redacted it.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -65,11 +66,15 @@ class Reading:
 
 
 def read(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, *,
-         cache: Any = LOOK, now: float | None = None) -> Reading:
+         cache: Any = LOOK, now: float | None = None,
+         env: Mapping[str, str] | None = None) -> Reading:
     """Read the unanswered inputs of ``session_id`` after its newest model request.
 
     ``unknown`` when cache is absent, older than ``last_requests``, or its read is not
-    ``read``.  No caller acts on an unknown reading.
+    ``read``.  No caller acts on an unknown reading.  A session whose host reports its
+    cache (OpenCode's) is read with the database the host reports, ``cache_source``; a
+    Codex session with its launch's sessions directory (``recycle.codex_sessions`` over
+    ``env``, this process's environment by default).
     """
     api = _cache_api() if cache is LOOK else cache
     last_requests = getattr(api, "last_requests", None)
@@ -85,6 +90,13 @@ def read(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, *,
     root = recycle.claude_projects(api, row)
     if root is not None:
         options["projects_root"] = root
+    if recycle.CACHE_ROOTS.get(row.harness) == "host":
+        source = recycle.host_report(session_id).get("cache_source")
+        if source is not None:
+            options["cache_source"] = source
+    elif recycle.CACHE_ROOTS.get(row.harness) == "cache_source":
+        options["cache_source"] = recycle.codex_sessions(
+            row, os.environ if env is None else env)
     try:
         requests = last_requests(row.harness, session_id, **options)
     except Exception as exc:  # noqa: BLE001 -- an unread request history acts on nothing
@@ -101,13 +113,15 @@ def read(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, *,
 def after(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, run_id: str,
           *, cache: Any = LOOK, slots_api: Any = LOOK, secrets_api: Any = LOOK,
           comms: Any = LOOK,
-          current: Mapping[str, Any] | None = None, now: float | None = None) -> Reading:
+          current: Mapping[str, Any] | None = None,
+          env: Mapping[str, str] | None = None, now: float | None = None) -> Reading:
     """Check after an input's run ended, mark a newly stuck stretch, and tell when on.
 
     The check is idempotent for one stretch.  Its event is written before either tell,
-    so a failed tell never writes a second stuck mark on a retry.
+    so a failed tell never writes a second stuck mark on a retry. ``env`` is the
+    caller's environment, read as ``read`` reads it.
     """
-    found = read(conn, row, session_id, cache=cache, now=now)
+    found = read(conn, row, session_id, cache=cache, now=now, env=env)
     if not found.stuck or _marked(conn, row, session_id, found.newest_request_at):
         return found
     detail = {
@@ -128,7 +142,7 @@ def after(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, run_i
                         cache=job.LOOK if cache is LOOK else cache,
                         slots_api=job.LOOK if slots_api is LOOK else slots_api,
                         comms=job.LOOK if comms is LOOK else comms,
-                        current=current, now=now)
+                        current=current, env=env, now=now)
     return found
 
 

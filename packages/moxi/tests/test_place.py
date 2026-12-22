@@ -24,7 +24,7 @@ import moxi.paths
 from conftest import DIR_LINK, WINDOWS, is_link, link_dir, link_text
 from moxi import place
 from moxi.place import Item
-from moxi_dev.testing import PROC_WAIT_S, can_symlink, need_symlinks, timed_slack
+from moxi_dev.testing import PROC_WAIT_S, can_symlink, console_script, need_symlinks, timed_slack
 
 
 @pytest.fixture(autouse=True)
@@ -402,13 +402,13 @@ def test_a_row_s_harness_table_keys_change_nothing_the_placer_does(home, tmp_pat
 
 
 def test_a_new_row_the_harness_table_skips_still_places(home):
-    set_core("harnesses", [{"name": "copilot", "skills": "~/.copilot/skills",
-                            "programs": ["bin/copilot"]}])
+    set_core("harnesses", [{"name": "kilo", "skills": "~/.kilo/skills",
+                            "programs": ["bin/kilo"]}])
     rows, skipped = place.harnesses()
-    assert rows["copilot"].skills == home / ".copilot" / "skills" and skipped == []
+    assert rows["kilo"].skills == home / ".kilo" / "skills" and skipped == []
     from moxi import harnesses
 
-    assert "copilot" not in harnesses.known()
+    assert "kilo" not in harnesses.known()
 
 
 def test_the_built_in_skills_and_agents_come_from_the_harness_s_own_dir(home, tmp_path,
@@ -768,8 +768,7 @@ def _plan_while_git_hangs(tmp_path, monkeypatch, skill, how) -> float:
     `occupant` with its reason, and return how long `plan` took."""
     bin_dir = tmp_path / "slow-bin"
     bin_dir.mkdir()
-    (bin_dir / "git").write_text("#!/bin/sh\nexec sleep 40\n")
-    (bin_dir / "git").chmod(0o755)
+    console_script(bin_dir, "git", "import time\ntime.sleep(40)\n")
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
     targets = []
     for name in ("one", "two"):
@@ -795,7 +794,6 @@ def _plan_while_git_hangs(tmp_path, monkeypatch, skill, how) -> float:
     return took
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in git is a shell script")
 @pytest.mark.parametrize("how", ["git_s", "each call"])
 def test_an_occupant_stays_cause_occupant_when_git_does_not_answer(
         tmp_path, monkeypatch, skill, how):
@@ -806,7 +804,6 @@ def test_an_occupant_stays_cause_occupant_when_git_does_not_answer(
 
 
 @pytest.mark.timed
-@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in git is a shell script")
 @pytest.mark.parametrize("how", ["git_s", "each call"])
 def test_an_occupant_stays_cause_occupant_when_git_does_not_answer_in_time(
         tmp_path, monkeypatch, skill, how, timed_reading):

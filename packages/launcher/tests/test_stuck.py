@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -261,3 +262,98 @@ def test_the_api_reads_false_without_a_launch_or_readable_requests(conn, monkeyp
 
     assert api.stuck("not-launched") is False
     assert api.stuck(SID) is False
+
+
+class AskedCache:
+    def __init__(self):
+        self.asked = []
+
+    def last_requests(self, harness, session_id, **options):
+        self.asked.append((harness, session_id, options))
+        return SimpleNamespace(kind="read", newest_at=None, reason=None)
+
+
+def opencode_row(conn, request_id="oc"):
+    store.insert(conn, request_id=request_id, by="ann", harness="opencode",
+                 target="headless", cwd="/work", values={}, argv=["opencode"], env={},
+                 posture="operator", session_id="ses_1")
+    return store.get(conn, request_id)
+
+
+def test_an_opencode_count_reads_requests_from_the_database_the_host_reports(
+        conn, monkeypatch):
+    from moxi_launcher import recycle
+
+    monkeypatch.setattr(recycle, "host_report",
+                        lambda session_id, **kw: {"cache_source": "/data/opencode.db",
+                                                  "agent_model": None})
+    cache = AskedCache()
+    assert stuck.read(conn, opencode_row(conn), "ses_1", cache=cache).kind == "read"
+    assert cache.asked == [("opencode", "ses_1", {"cache_source": "/data/opencode.db"})]
+
+
+def test_an_opencode_count_with_no_live_host_passes_no_database(conn, monkeypatch):
+    from moxi_launcher import recycle
+
+    monkeypatch.setattr(recycle, "host_report", lambda session_id, **kw: {})
+    cache = AskedCache()
+    stuck.read(conn, opencode_row(conn), "ses_1", cache=cache)
+    assert cache.asked == [("opencode", "ses_1", {})]
+
+
+def test_a_claude_count_asks_the_host_for_nothing(conn, monkeypatch):
+    from moxi_launcher import recycle
+
+    monkeypatch.setattr(recycle, "host_report",
+                        lambda session_id, **kw: pytest.fail("asked the host"))
+    cache = AskedCache()
+    stuck.read(conn, row(conn), SID, cache=cache)
+    assert "cache_source" not in cache.asked[0][2]
+
+
+def codex_row(conn, *, env=None, request_id="cx"):
+    store.insert(conn, request_id=request_id, by="ann", harness="codex",
+                 target="headless", cwd="/work", values={}, argv=["codex"],
+                 env=env or {}, posture="operator", session_id="thread-1")
+    return store.get(conn, request_id)
+
+
+def test_a_codex_count_reads_requests_under_the_launch_s_sessions_dir(conn, monkeypatch):
+    from moxi_launcher import recycle
+
+    monkeypatch.setattr(recycle, "host_report",
+                        lambda session_id, **kw: pytest.fail("asked the host"))
+    cache = AskedCache()
+    row = codex_row(conn, env={"CODEX_HOME": "/home/you/.cx"})
+    assert stuck.read(conn, row, "thread-1", cache=cache, env={}).kind == "read"
+    [(harness, session, options)] = cache.asked
+    assert (harness, session) == ("codex", "thread-1")
+    assert Path(options["cache_source"]) == Path("/home/you/.cx/sessions")
+
+
+def test_a_codex_count_takes_the_codex_home_of_the_env_it_is_given(conn):
+    cache = AskedCache()
+    stuck.read(conn, codex_row(conn), "thread-1", cache=cache,
+               env={"CODEX_HOME": "/home/you/.other"})
+    assert Path(cache.asked[0][2]["cache_source"]) == Path("/home/you/.other/sessions")
+
+
+def test_the_check_after_a_run_reads_codex_sessions_in_the_env_it_is_given(conn,
+                                                                          monkeypatch):
+    started = []
+    monkeypatch.setattr(outside, "restart",
+                        lambda *args, **kwargs: started.append(kwargs))
+    cache = AskedCache()
+    env = {"CODEX_HOME": "/home/you/.other"}
+    stuck.after(conn, codex_row(conn), "thread-1", "run-1", cache=cache, slots_api=Slots(),
+                secrets_api=Secrets(), comms=None, current={"relaunch.stuck": "restart"},
+                env=env)
+    assert Path(cache.asked[0][2]["cache_source"]) == Path("/home/you/.other/sessions")
+
+
+def test_an_outside_restart_with_no_reading_counts_in_the_env_it_is_given(conn):
+    cache = AskedCache()
+    assert outside.restart(conn, codex_row(conn), "thread-1", cache=cache,
+                           current={"relaunch.stuck": "restart"},
+                           env={"CODEX_HOME": "/home/you/.other"}) is None
+    assert Path(cache.asked[0][2]["cache_source"]) == Path("/home/you/.other/sessions")

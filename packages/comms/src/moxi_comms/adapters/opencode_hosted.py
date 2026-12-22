@@ -6,13 +6,11 @@ What differs from Codex's adapter is data:
   * the session record is the roster's session file (`opencode_record`): the session id
     once the session is found, the launch that found it, the launch's model when the
     wrapper chose one, and the launch's notices as status lines;
-  * the cache source is OpenCode's database, from `opencode db path`, and every
-    `register` reports the default agent's model, from `opencode debug config`. Both
-    commands run in the row's directory under the launch's environment, with
-    `OPENCODE_CONFIG_CONTENT` set to what turns' host sets:
-    `turns.opencode.launch_config` over the options `turns.opencode.launch_args` read
-    from the host's line. A command that fails reports nothing, and the daemon reads
-    what needed it as `unknown`;
+  * the cache source and the default agent's model are turns' host's report: each
+    `register` asks the turns session for its `session` answer again, and the report
+    takes `cache_source` and `agent_model` from that answer. Before the session is
+    found, or when the host read neither, the report carries neither, and the daemon
+    reads what needed it as `unknown`;
   * on Windows the host is found under its console-script launcher (`by_launcher`).
 
 A window's `/new` reaches the hosted body as turns' `Ready(clear)`, which adopts the
@@ -24,8 +22,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import subprocess
 import time
 
 from . import headless as headless_mod
@@ -38,8 +34,6 @@ log = logging.getLogger("comms.opencode.hosted")
 ADAPTER_KIND = "opencode"
 #: The harness name of the sessions an OpenCode adapter takes.
 HARNESS = "opencode"
-#: How long one of OpenCode's own reads (`db path`, `debug config`) may run.
-READ_TIMEOUT_S = 30.0
 
 
 def by_launcher(sessions, launched: int, ancestry=None):
@@ -92,20 +86,15 @@ class OpenCodeHostedAdapter(HostedAdapter):
                  exit_rule: headless_mod.ExitRule | None = None,
                  watch_clock=time.monotonic, headless_tick_s: float = headless_mod.TICK_S,
                  launched=None, sessions=None, options=None, instructions=None,
-                 model: str | None = None, notices=(), run_opencode=None):
+                 model: str | None = None, notices=()):
         self._sessions = sessions
         #: The host line's options (`turns.opencode.launch_args`) and the instructions
-        #: file the host is given: what OpenCode's own reads run under.
+        #: file the host is given, kept as the wrapper handed them in.
         self.options = dict(options or {})
         self.instructions = instructions
         #: The model the wrapper chose for a roster launch, and the launch's notices.
         self.model = model
         self.notices = list(notices)
-        #: `run_opencode(args)`: (exit code, stdout) of `opencode <args>` under the
-        #: launch's config in the agent's directory. A test hands in its own.
-        self.run_opencode = run_opencode or self._run_opencode
-        self._cache_source: str | None = None
-        self._agent_model: dict | None = None
         super().__init__(
             agent, socket_path=socket_path, find=find, harness_pid=harness_pid,
             claim_socket=claim_socket, alive=alive, on_bound=on_bound,
@@ -129,51 +118,42 @@ class OpenCodeHostedAdapter(HostedAdapter):
         found.close()
         return found.pid
 
-    # ------------------------------------------------------------------ OpenCode's reads
-    def _run_opencode(self, args) -> tuple:
-        import moxi_turns
+    # ------------------------------------------------------------------ the host's report
+    def _host_report(self, *, refresh: bool) -> tuple:
+        """`(cache_source, agent_model)` from the turns session's `session` answer.
 
-        env = config_env(dict(os.environ), self.options, self.instructions)
-        binary = moxi_turns.opencode.resolve_binary(env.get("PATH"))
-        if binary is None:
-            self.log.warning("opencode %s for %s: no opencode binary resolves",
-                             " ".join(args), self.agent.qualified)
-            return -1, ""
-        try:
-            out = subprocess.run([binary, *args], capture_output=True, text=True, env=env,
-                                 cwd=str(self.agent.cwd), timeout=READ_TIMEOUT_S,
-                                 stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError) as exc:
-            self.log.warning("opencode %s failed for %s: %s", " ".join(args),
-                             self.agent.qualified, exc)
-            return -1, ""
-        return out.returncode, out.stdout
-
-    def probe(self) -> None:
-        """Ask OpenCode where its database is and which model the default agent runs on."""
-        code, out = self.run_opencode(["db", "path"])
-        path = out.strip().splitlines()[-1].strip() if code == 0 and out.strip() else ""
-        self._cache_source = path or None
-        code, out = self.run_opencode(["debug", "config"])
-        named = None
-        if code == 0:
-            try:
-                named = opencode_record.default_agent_model(json.loads(out))
-            except ValueError:
-                named = None
-        self._agent_model = named
+        With `refresh` the session is asked for that answer again, so a register
+        never carries a read an older server start made. No session yet, a session
+        that offers no fresh answer, or a host that read neither fact gives
+        `(None, None)`."""
+        session = self.session
+        if session is None:
+            return None, None
+        if refresh:
+            ask = getattr(session, "refresh", None)
+            if callable(ask):
+                try:
+                    ask()
+                except Exception as exc:  # noqa: BLE001 -- the last answer stands
+                    self.log.warning("the session answer could not be read again "
+                                     "for %s: %s", self.agent.qualified, exc)
+        source = getattr(session, "cache_source", None)
+        model = getattr(session, "agent_model", None)
+        return (source if isinstance(source, str) and source else None,
+                dict(model) if isinstance(model, dict) else None)
 
     def cache_source(self) -> str | None:
-        """OpenCode's database, as the last `register`'s read found it."""
-        return self._cache_source
+        """OpenCode's database, as turns' host last reported it."""
+        return self._host_report(refresh=False)[0]
 
     def session_report(self, *, register: bool) -> dict:
-        """The hosted body's report, with the default agent's model. Each `register`
-        asks OpenCode again, so a reconnect never carries an older read."""
+        """The hosted body's report, with the host's cache source and agent model.
+        Each `register` asks the turns session for its answer again, so a reconnect
+        never carries an older read."""
         if register:
-            self.probe()
+            self._host_report(refresh=True)
         report = super().session_report(register=register)
-        report["agent_model"] = self._agent_model
+        report["agent_model"] = self._host_report(refresh=False)[1]
         return report
 
     # ------------------------------------------------------------------ the record
@@ -216,8 +196,14 @@ def main(argv=None) -> int:
     return wrapper_main(argv)
 
 
-__all__ = ["ADAPTER_KIND", "HARNESS", "OpenCodeHostedAdapter", "READ_TIMEOUT_S",
-           "by_launcher", "config_env", "main"]
+__all__ = [
+    "ADAPTER_KIND",
+    "HARNESS",
+    "OpenCodeHostedAdapter",
+    "by_launcher",
+    "config_env",
+    "main",
+]
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -3,9 +3,14 @@ candidate, including reuse, fallbacks, flake records and source groups."""
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_queue_batch import (IN_SCOPED, OTHER, ROUND, configure, events, fake,
@@ -268,6 +273,234 @@ def test_passing_at_both_commits_records_the_fallback_and_uses_the_old_path_same
     assert queue().member(ROUND, "B1").state == queue_file.HELD
 
 
+def only_the_tip(repo):
+    """The public repo's push rule for the fake: a push to `ci/main` of any commit but
+    main's tip is refused."""
+    def refuse(commit: str, ref: str) -> str | None:
+        tip = repo.rev("main")
+        if ref != "ci/main" or commit == tip:
+            return None
+        return (f"a branch under ci/* goes out only at the tip of refs/heads/main, which "
+                f"is at {tip[:12]}, not {commit[:12]}\nsee the push rule")
+    return refuse
+
+
+MOVE_TABLE = ('move = { jobs = ["mac *"], label = "hosted", slots = 5, after_s = 1200, '
+              'to = "other", route = ["tool", "route"], unroute = ["tool", "unroute"] }')
+
+
+def configure_with_move(configure, setting: str) -> None:
+    """`setting` with a queued-job move added to its `ci` table."""
+    configure(setting[:-2] + ", " + MOVE_TABLE + " }")
+
+
+def a_confirmation_on(repo, ready, fake, lander_pass, configure,
+                      retests: list[dict]) -> queue_file.Batch:
+    """A lone member confirmed: its batch on main `M` is red, its focused retest passes
+    at `M` and fails at the candidate, so a confirmation batch is built on `M` with `M`
+    as its comparison. The confirmation's own retest runs by `retests`."""
+    configure_retest(configure, repo, RETEST_WITH_REF)
+    ready()
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    install_retest(fake, [
+        {IN_SCOPED["test"]: retesting.PASSED},
+        {IN_SCOPED["test"]: retesting.PASSED},
+        {IN_SCOPED["test"]: retesting.FAILED},
+        *retests,
+    ])
+    drive_red(lander_pass)
+    initial, confirmation = queue().batches
+    assert initial.why == batching.CONFIRM_WHY
+    assert confirmation.role == batching.CONFIRMATION
+    assert confirmation.comparison == confirmation.main == repo.rev("main")
+    return confirmation
+
+
+def move_main(repo) -> str:
+    repo.git("checkout", "--quiet", "main")
+    return repo.commit("hand.txt", "a commit made by hand")
+
+
+def head_pushes(fake, head: str) -> list[str]:
+    return [ref for commit, ref in fake.pushes if commit == head and ref == "ci/main"]
+
+
+def test_a_red_batch_whose_comparison_head_is_refused_after_the_target_moved_is_rebuilt_on_the_tip(
+        repo, ready, fake, lander_pass, configure):
+    confirmation = a_confirmation_on(repo, ready, fake, lander_pass, configure, [
+        {IN_SCOPED["test"]: retesting.PASSED}] * 3)
+    head = confirmation.main
+    fake.refuse_push = only_the_tip(repo)
+    tip = move_main(repo)
+    lander_pass(2 * batching.ABSENT_S)
+    assert head_pushes(fake, head) == []
+    said = lander_pass(3 * batching.ABSENT_S)
+    assert head_pushes(fake, head) == ["ci/main"]
+    ended = queue().batch(confirmation.id)
+    assert ended.why == batching.MOVED_WHY
+    retest = next(one for one in ended.runs if one.get("kind") == batching.RETEST)
+    assert retest["why"] == "not reproduced at the candidate"
+    assert any("refused the push" in line and "rebuilt on the target's tip" in line
+               for line in said)
+    rebuilt = queue().running()
+    assert (rebuilt.role, rebuilt.main) == (batching.CONFIRMATION, tip)
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert not any(one.get("kind") == batching.GAVE_UP for one in queue().head_runs)
+
+
+def refuse_every_main_push(commit: str, ref: str) -> str | None:
+    return "the push word is missing" if ref == "ci/main" else None
+
+
+def compared_with(fake, lander_pass, confirmation: queue_file.Batch, now: float) -> None:
+    """`M`'s full run then reads green: the waiting confirmation compares its failure
+    with it, finds it new and ejects the member."""
+    fake.full_word = ci.GREEN
+    lander_pass(now)
+    comparison = next(one for one in queue().batch(confirmation.id).runs
+                      if one.get("kind") == batching.COMPARISON
+                      and one.get("state") == "read")
+    assert comparison["head"] == confirmation.main
+    assert queue().main_at(confirmation.main)["event"] == queue_file.GREEN
+    assert queue().member(ROUND, "B1").state == queue_file.EJECTED
+
+
+def still_waits_on(confirmation: queue_file.Batch) -> None:
+    assert queue().batch(confirmation.id).why is None
+    assert queue().running().id == confirmation.id
+    assert queue().waiting_on["reason"].startswith(
+        f"the full run of main at {confirmation.main[:12]}")
+
+
+def test_a_comparison_head_that_once_went_out_stays_wanted_after_a_later_push_is_refused(
+        repo, ready, fake, lander_pass, configure):
+    confirmation = a_confirmation_on(repo, ready, fake, lander_pass, configure, [
+        {IN_SCOPED["test"]: retesting.PASSED}] * 3)
+    head = confirmation.main
+    lander_pass(2 * batching.ABSENT_S)
+    lander_pass(3 * batching.ABSENT_S)
+    assert head_pushes(fake, head) == ["ci/main"]
+    fake.refuse_push = only_the_tip(repo)
+    move_main(repo)
+    lander_pass(4 * batching.ABSENT_S)
+    assert head_pushes(fake, head) == ["ci/main", "ci/main"]
+    assert [one["code"] for one in queue().head_runs
+            if one.get("head") == head and one.get("kind") == batching.PUSHED] == [0, 1]
+    still_waits_on(confirmation)
+    compared_with(fake, lander_pass, confirmation, 4 * batching.ABSENT_S + 1)
+
+
+def test_a_refused_comparison_head_whose_run_reads_pending_after_the_target_moved_is_waited_for(
+        repo, ready, fake, lander_pass, configure):
+    confirmation = a_confirmation_on(repo, ready, fake, lander_pass, configure, [
+        {IN_SCOPED["test"]: retesting.PASSED}] * 3)
+    head = confirmation.main
+    fake.refuse_push = refuse_every_main_push
+    lander_pass(2 * batching.ABSENT_S)
+    lander_pass(3 * batching.ABSENT_S)
+    assert head_pushes(fake, head) == ["ci/main"]
+    move_main(repo)
+    fake.full_word = ci.PENDING
+    lander_pass(3 * batching.ABSENT_S + 1)
+    still_waits_on(confirmation)
+    compared_with(fake, lander_pass, confirmation, 3 * batching.ABSENT_S + 2)
+
+
+def test_a_refused_comparison_head_whose_run_a_queued_job_move_reads_first_is_waited_for(
+        repo, ready, fake, lander_pass, configure):
+    """The pass that starts moving a job of `M`'s run records no read of it, so its
+    newest recorded reading is still absent: the batch is not rebuilt all the same."""
+    confirmation = a_confirmation_on(
+        repo, ready, fake, lander_pass, partial(configure_with_move, configure), [
+            {IN_SCOPED["test"]: retesting.PASSED}] * 3)
+    head = confirmation.main
+    fake.refuse_push = refuse_every_main_push
+    lander_pass(2 * batching.ABSENT_S)
+    lander_pass(3 * batching.ABSENT_S)
+    assert head_pushes(fake, head) == ["ci/main"]
+    move_main(repo)
+    fake.full_word = ci.PENDING
+    fake.move_checks[head] = queue_ci.MoveCheck(
+        (queue_ci.MoveJob("303", "mac tests", 1260.0),), 5, to_free=True)
+    lander_pass(3 * batching.ABSENT_S + 1)
+    assert fake.cancels == [("303",)]
+    newest = [one for one in queue().head_runs
+              if one.get("head") == head and one.get("kind") == batching.READ][-1]
+    assert newest["reading"] == ci.ABSENT
+    assert queue().batch(confirmation.id).why is None
+    assert queue().running().id == confirmation.id
+    assert not any(one.get("kind") == batching.GAVE_UP for one in queue().head_runs)
+
+
+def test_the_newest_unread_head_a_retest_failed_at_is_pushed_after_one_look_at_each_batch(
+        monkeypatch):
+    looks: list[str] = []
+
+    class Batch:
+        def __init__(self, main: str, *runs: dict):
+            self.main, self._runs = main, list(runs)
+
+        @property
+        def runs(self) -> list[dict]:
+            looks.append(self.main)
+            return self._runs
+
+    def retest(head: str, verdict: str, state: str = "read") -> dict:
+        return {"kind": batching.RETEST, "state": state, "head": head,
+                "tests": [{"class": verdict}]}
+
+    fails = retesting.FAILS_MAIN
+    batches = [Batch("older", retest("older", fails)),
+               *(Batch(f"plain-{n}") for n in range(50)),
+               # The retest that failed at this head was recorded by another batch.
+               Batch("wanted"), Batch("other", retest("wanted", fails)),
+               Batch("passed", retest("passed", "passed")),
+               Batch("running", retest("running", fails, state="started")),
+               Batch("judged", retest("judged", fails))]
+    record = SimpleNamespace(batches=batches,
+                             main_at=lambda head: {} if head == "judged" else None)
+    monkeypatch.setattr(queue_file, "read", lambda *_: record)
+    monkeypatch.setattr(batching, "owed_heads", lambda _queue: [])
+    monkeypatch.setattr(batching, "QueueGit",
+                        lambda _root: SimpleNamespace(branch=lambda _target: None))
+    said: list[tuple[str, bool]] = []
+    lander = SimpleNamespace(
+        ci=object(), repo="proj-a", env=None, root=None, target_name=lambda: "main",
+        read_said=lambda _target, head, *, push=False: said.append((head, push)))
+    lander.retest_failed_head = partial(batching._Pass.retest_failed_head, lander)
+
+    batching._Pass.main_afterwards(lander)
+
+    assert said == [("wanted", True)]
+    assert sorted(looks) == sorted(one.main for one in batches)
+
+
+def test_no_kept_event_changes_from_an_empty_queue_to_a_red_batch_that_waits_for_main(
+        repo, ready, fake, lander_pass, configure):
+    configure_retest(configure, repo)
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    install_retest(fake, [{IN_SCOPED["test"]: retesting.PASSED}] * 3)
+
+    def same() -> None:
+        text = queue_file.queue_file("proj-a").read_text(encoding="utf-8")
+        assert queue().events == [json.loads(line) for line in text.splitlines()]
+
+    with queue_file.kept("proj-a"):
+        lander_pass(0.0)
+        ready()
+        for now in (0.0, 0.0, batching.ABSENT_S, batching.ABSENT_S + 60):
+            lander_pass(now)
+            same()
+        fake.full_word = ci.RED
+        for now in (60, 120, 180, 240):
+            lander_pass(batching.ABSENT_S + now)
+            same()
+
+    assert any(one.get("kind") == batching.COMPARISON
+               and one.get("state") == "requested" for one in queue().batches[0].runs)
+    assert [one["event"] for one in queue().mains] == [queue_file.RED]
+
+
 @pytest.mark.parametrize("end, why", [
     ("time", "a run ran past its limit"),
     ("memory", "a run ended for memory"),
@@ -287,6 +520,83 @@ def test_a_run_end_falls_back_with_its_stable_reason(
                   if one.get("kind") == batching.RETEST)
     assert (retest["state"], retest["why"], retest["runs"][0]["ended"]) == (
         "fell back", why, end)
+
+
+@pytest.mark.parametrize("plan", [
+    {IN_SCOPED["test"]: retesting.PASSED},
+    {IN_SCOPED["test"]: retesting.FAILED},
+    "time",
+    "could not start",
+    "busy",
+], ids=["passed", "failed", "time", "could-not-start", "busy"])
+def test_each_report_place_is_fresh_for_a_run_and_gone_however_it_ends(
+        repo, ready, fake, lander_pass, configure, tmp_path, monkeypatch, plan):
+    configure_retest(configure, repo)
+    ready()
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    temp = tmp_path / "system-temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    install_retest(fake, [plan] * 3)
+    planned, seen = fake.retest, []
+
+    def run(place, values, report, **kwargs):
+        seen.append((report.parent.parent, list(report.parent.iterdir())))
+        return planned(place, values, report, **kwargs)
+
+    fake.retest = run
+
+    drive_red(lander_pass)
+
+    assert seen and all(one == (temp, []) for one in seen)
+    assert list(temp.iterdir()) == []
+
+
+def test_no_temp_place_for_the_report_falls_back_and_says_why(
+        repo, ready, fake, lander_pass, configure, tmp_path, monkeypatch):
+    configure_retest(configure, repo)
+    ready()
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    calls = install_retest(fake, [])
+    lander_pass(0.0)
+    lander_pass(0.0)
+    with monkeypatch.context() as gone:
+        gone.setattr(tempfile, "tempdir", str(tmp_path / "gone"))
+        lander_pass(batching.ABSENT_S)
+
+    retest = next(one for one in queue().batches[0].runs
+                  if one.get("kind") == batching.RETEST)
+    assert retest["state"] == "fell back" and calls == []
+    assert retest["why"].startswith("no temporary folder for the report: ")
+
+
+def test_an_excuse_s_record_names_every_test_its_results_and_both_commits(
+        repo, ready, fake, lander_pass, configure):
+    """What a wrong excuse is found by later."""
+    configure_retest(configure, repo)
+    repo.commit("tests/test_b.py", "def test_two(): pass")
+    main = repo.rev("main")
+    ready()
+    other = {"job": "scoped", "test": "tests/test_b.py::test_two"}
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED, other], ci.ABSENT
+    install_retest(fake, [
+        {IN_SCOPED["test"]: retesting.FAILED, other["test"]: retesting.PASSED},
+        {IN_SCOPED["test"]: retesting.FAILED, other["test"]: retesting.FAILED},
+    ])
+
+    drive_red(lander_pass)
+
+    batch = queue().batches[0]
+    retest = next(one for one in batch.runs if one.get("kind") == batching.RETEST)
+    assert (retest["head"], retest["candidate"], retest["verdict"]) == (
+        main, batch.candidate, "excused")
+    assert [(one["test"], one["main"], one["class"]) for one in retest["tests"]] == [
+        (IN_SCOPED["test"], [retesting.FAILED, retesting.FAILED], retesting.FAILS_MAIN),
+        (other["test"], [retesting.PASSED, retesting.FAILED], retesting.FLAKY_MAIN)]
+    flaky = [one for one in queue().events if one.get("event") == queue_file.FLAKY]
+    assert [(one["test"], one["batch"], one["head"], one["candidate"])
+            for one in flaky] == [(other["test"], batch.id, retest["head"],
+                                   batch.candidate)]
 
 
 @pytest.mark.parametrize(("plan", "why"), [
@@ -415,6 +725,50 @@ def test_a_first_wait_that_runs_out_falls_back_in_that_pass_dated_from_its_start
     assert retest["why"] == "the check line stayed busy"
     assert any(one.get("kind") == batching.COMPARISON
                and one.get("state") == "requested" for one in batch.runs)
+
+
+@pytest.mark.parametrize("steps, wait_s, why", [
+    ([(250, 5), (250, 5), (250, 5)], [600, 350, 100], "the check line stayed busy"),
+    ([(0, 650), (0, 650)], [600, 550], "the retest held the pass for 20 minutes"),
+    ([(0, 1100), (200, 5)], [600, 100], "the retest held the pass for 20 minutes"),
+    ([(600, 650)], [600], "the retest held the pass for 20 minutes"),
+    ([(600, 5), (0, 5), (1, 5)], [600, 0, 0], "the check line stayed busy"),
+], ids=["waits-add-up", "no-run-after-20", "a-wait-ends-at-20", "both", "waits-used-up"])
+def test_a_retest_has_one_limit_for_all_its_waits_and_one_for_the_pass(
+        repo, ready, fake, configure, steps, wait_s, why):
+    """Each step is how long one run waits for its place, then how long it runs."""
+    configure_retest(configure, repo)
+    ready()
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    clock = [0.0]
+    calls = install_retest(fake, [{IN_SCOPED["test"]: retesting.PASSED}] * len(steps))
+    planned, left = fake.retest, list(steps)
+
+    def run(place, values, report, *, wait_s):
+        waits, runs = left.pop(0)
+        if waits > wait_s:
+            clock[0] += wait_s
+            calls.append({"wait_s": wait_s})
+            raise check_line.NotFree("the check line is held", timed_out=True)
+        done = planned(place, values, report, wait_s=wait_s)
+        clock[0] += waits + runs
+        return dataclasses.replace(done, duration_s=float(runs))
+
+    fake.retest = run
+
+    def lander_pass(now: float) -> None:
+        clock[0] = now
+        batching.step("proj-a", candidate_ci=fake, comms=None, say=lambda _line: None,
+                      clock=lambda: clock[0])
+
+    drive_red(lander_pass)
+
+    assert [one["wait_s"] for one in calls] == wait_s and left == []
+    retest = next(one for one in queue().batches[0].runs
+                  if one.get("kind") == batching.RETEST)
+    assert (retest["state"], retest["why"]) == ("fell back", why)
+    assert any(one.get("kind") == batching.COMPARISON
+               and one.get("state") == "requested" for one in queue().batches[0].runs)
 
 
 def test_two_jobs_for_one_test_write_one_flaky_excuse(

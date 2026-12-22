@@ -7,14 +7,15 @@ the named holds across a launch chain."""
 from __future__ import annotations
 
 import os
+import threading
 from types import SimpleNamespace
 
 import pytest
 from moxi import exit as codes
 from moxi import modules, paths, proc
 
-from moxi_launcher import (api, cachetimers, job, keepwarm, recycle, relaunch, store, target,
-                           waits)
+from moxi_launcher import (api, cachetimers, catalog, job, keepwarm, recycle, relaunch, store, target,
+                           waits, watch)
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 NEW = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -112,12 +113,48 @@ class FakeSlots:
 
 
 class FakeCache:
-    def __init__(self, age=IN, ttl=3600.0, kind="warm"):
-        self.age, self.ttl, self.kind, self.reads = age, ttl, kind, []
+    def __init__(self, age=IN, ttl=3600.0, kind="warm", code=None, reason=None):
+        self.age, self.ttl, self.kind = age, ttl, kind
+        self.code, self.reason, self.reads = code, reason, []
 
     def read(self, harness, session_id, **options):
         self.reads.append((harness, session_id, options))
-        return SimpleNamespace(kind=self.kind, age_s=self.age, ttl_s=self.ttl)
+        return SimpleNamespace(kind=self.kind, age_s=self.age, ttl_s=self.ttl,
+                               code=self.code, reason=self.reason)
+
+
+class FakeComms:
+    GLOBAL = "global"
+
+    def __init__(self):
+        self.tells, self.operators = [], []
+        self._keys = set()
+
+    def split_tag(self, name):
+        bare, mark, scope = name.partition("@")
+        return bare, scope if mark else None
+
+    def qualify(self, name, scope):
+        return name if scope == self.GLOBAL else f"{name}@{scope}"
+
+    def policy_directors(self):
+        return ()
+
+    def tell(self, module_name, name, key, to, text, **options):
+        key = tuple(key)
+        if key not in self._keys:
+            self._keys.add(key)
+            self.tells.append(SimpleNamespace(key=key, to=list(to), text=text,
+                                              options=options))
+        return SimpleNamespace(lines=lambda: ())
+
+    def tell_operator(self, module_name, name, key, text, ring_line, *, ring=True):
+        key = tuple(key)
+        if key not in self._keys:
+            self._keys.add(key)
+            self.operators.append(SimpleNamespace(key=key, text=text,
+                                                  ring_line=ring_line, ring=ring))
+        return SimpleNamespace(copy_state="sent", ring_state="rung" if ring else "off")
 
 
 @pytest.fixture
@@ -398,6 +435,126 @@ def test_a_cache_of_six_minutes_or_less_has_no_window(conn, ttl):
 def test_a_cache_read_with_no_lifetime_ends_quietly(conn):
     got = ask(conn, cache=FakeCache(age=None, ttl=None, kind="unknown"))
     assert (got.verdict.outcome, got.verdict.word) == (None, "unknown")
+
+
+def test_an_unknown_cache_is_told_once_until_a_read_closes_its_spell(conn):
+    conn.execute("UPDATE launches SET values_json = ? WHERE request_id = 'r1'", (
+        '{"keep_warm":"on","director":["director"]}',))
+    comms = FakeComms()
+    unknown = FakeCache(age=None, ttl=None, kind="unknown", code="read-failed",
+                        reason="the transcript is unreadable")
+    first = ask(conn, cache=unknown, comms=comms)
+    assert (first.verdict.outcome, first.verdict.word, first.verdict.detail) == (
+        None, "unknown", "the transcript is unreadable")
+    [opened] = [event for event in store.events(conn, "r1")
+                if event.kind == "keep-warm-unread"]
+    assert opened.session_id == SID
+    assert opened.detail == {"word": "unknown", "code": "read-failed",
+                             "reason": "the transcript is unreadable"}
+    [told] = comms.tells
+    assert told.to == ["director"]
+    assert told.key == ("keep-warm-unread", "r1", SID, str(opened.id))
+    assert "read-failed: the transcript is unreadable" in told.text
+    [operator] = comms.operators
+    assert operator.key == told.key + ("operator",) and operator.ring
+
+    ask(conn, cache=unknown, comms=comms)
+    assert len(store.events(conn, "r1")) == 1
+    assert len(comms.tells) == len(comms.operators) == 1
+
+    ask(conn, cache=FakeCache(), comms=comms)
+    assert [event.kind for event in store.events(conn, "r1")] == [
+        "keep-warm-unread", "keep-warm-read"]
+    ask(conn, cache=unknown, comms=comms)
+    assert [event.kind for event in store.events(conn, "r1")] == [
+        "keep-warm-unread", "keep-warm-read", "keep-warm-unread"]
+    assert len(comms.tells) == len(comms.operators) == 2
+
+
+def test_an_ask_and_a_watch_pass_at_once_keep_one_spell_and_one_key(monkeypatch):
+    """Each caller is held once its first look has found no open spell, so both go on to
+    open one; the look under the write lock leaves one spell, told under one key."""
+    conn = store.connect()
+    try:
+        launched(conn, values={"director": ["director"]})
+    finally:
+        conn.close()
+    unknown = FakeCache(age=None, ttl=None, kind="unknown", code="read-failed",
+                        reason="the transcript is unreadable")
+    comms, errors, lines = FakeComms(), [], []
+    both, looks, real = threading.Barrier(2), threading.local(), store.last_event
+
+    def last_event(conn, request_id, kind):
+        found = real(conn, request_id, kind)
+        looks.count = getattr(looks, "count", 0) + 1
+        if looks.count == 2:  # the pair a look reads: the last unread, the last read
+            both.wait(timeout=30)
+        return found
+
+    def asking():
+        conn = store.connect()
+        try:
+            ask(conn, cache=unknown, comms=comms)
+        finally:
+            conn.close()
+
+    def watching():
+        watch.run(comms=comms, rounds_api=None, cache=unknown, say=lines.append)
+
+    def kept(call):
+        try:
+            call()
+        except BaseException as exc:  # noqa: BLE001 -- raised in the test's own thread
+            errors.append(exc)
+
+    monkeypatch.setattr(store, "last_event", last_event)
+    threads = [threading.Thread(target=kept, args=(call,)) for call in (asking, watching)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    assert not any(thread.is_alive() for thread in threads)
+    assert errors == []
+    assert not any("can't be read" in line for line in lines)
+    conn = store.connect()
+    try:
+        [spell] = store.events(conn, "r1")
+    finally:
+        conn.close()
+    key = ("keep-warm-unread", "r1", SID, str(spell.id))
+    assert spell.kind == "keep-warm-unread"
+    assert {told.key for told in comms.tells} == {key}
+    assert {told.key for told in comms.operators} == {key + ("operator",)}
+
+
+def test_cache_unloadable_opens_a_spell_and_tells_the_operator_alone(conn):
+    comms = FakeComms()
+    verdict = keepwarm.ask(SID, conn=conn, turns=FakeTurns(FakeSession()),
+                           slots_api=FakeSlots(), cache=None, comms=comms,
+                           settings=SETTINGS)
+    assert (verdict.outcome, verdict.word) == (None, "cache-unloadable")
+    [event] = store.events(conn, "r1")
+    assert event.kind == "keep-warm-unread"
+    assert event.detail["code"] == "cache-unloadable"
+    assert comms.tells == []
+    [operator] = comms.operators
+    assert operator.key[-1] == "operator"
+
+
+def test_an_unread_cache_dry_run_writes_and_tells_nothing(conn):
+    comms = FakeComms()
+    got = ask(conn, cache=FakeCache(age=None, ttl=None, kind="unknown",
+                                    code="read-failed", reason="no transcript"),
+              comms=comms, dry_run=True)
+    assert got.verdict.word == "unknown"
+    assert store.events(conn, "r1") == []
+    assert comms.tells == comms.operators == []
+
+
+def test_unreadable_turns_facts_open_no_cache_spell(conn):
+    got = ask(conn, session=FakeSession(facts_seq=[RuntimeError("no facts")]))
+    assert (got.verdict.outcome, got.verdict.word) == (None, "unreadable")
+    assert store.events(conn, "r1") == []
 
 
 def test_no_cache_api_at_a_launch_that_keeps_warm_is_a_fault(conn):
@@ -940,7 +1097,8 @@ def test_the_api_opens_and_releases_a_hold_by_request_id(conn):
     assert api.release_hold("r1", "port-cache", conn=conn) == []
 
 
-def test_the_api_refuses_a_launch_unknown_or_not_keeping_warm(conn):
+def test_the_api_refuses_a_launch_unknown_or_not_keeping_warm(conn, monkeypatch):
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude",))
     with pytest.raises(target.NotLaunched):
         api.open_hold("nope", "x", conn=conn)
     launched(conn, request_id="r2", session_id=NEW, values={"keep_warm": "off"})
@@ -954,8 +1112,62 @@ def test_the_api_refuses_a_launch_unknown_or_not_keeping_warm(conn):
     assert refused.value.hint == "keep-warm keeps only claude sessions warm"
 
 
+def test_a_hold_on_an_opencode_launch_follows_whether_cache_times_opencode(
+        conn, monkeypatch):
+    launched(conn, request_id="o1", session_id=NEW, harness="opencode",
+             values={"keep_warm": "off"})
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode"))
+    with pytest.raises(relaunch.Refused) as refused:
+        api.open_hold("o1", "x", conn=conn)
+    assert refused.value.hint == "launch it with keep_warm on to use holds"
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude",))
+    with pytest.raises(relaunch.Refused) as refused:
+        api.open_hold("o1", "x", conn=conn)
+    assert refused.value.hint == "keep-warm keeps only claude sessions warm"
+
+
+def test_an_opencode_session_is_timed_where_cache_times_opencode(monkeypatch):
+    record = {"session": NEW, "seen_at": 100.0, "stale_after": 60.0}
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode"))
+    assert keepwarm.timed("opencode", NEW, [record], 120.0) == record
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude",))
+    assert keepwarm.timed("opencode", NEW, [record], 120.0) is None
+
+
 def test_a_released_hold_blocks_no_clear_and_no_keep_warm(conn):
     store.open_hold(conn, "r1", "port-cache")
     store.release_hold(conn, "r1", "port-cache")
     got = ask(conn, session=FakeSession())
     assert got.verdict.word == "idle"
+
+
+class DriftCache(FakeCache):
+    """A warm cache that also opens drift stores, each one recorded with its `learn`."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.opened = []
+
+    def open_store(self, *, learn):
+        made = SimpleNamespace(learn=learn)
+        self.opened.append(made)
+        return made
+
+
+def test_a_codex_ask_reads_both_times_with_one_read_only_drift_store(conn):
+    launched(conn, request_id="c1", session_id=NEW, harness="codex", target="headless")
+    store.learn_session(conn, "c1", NEW, "sender")
+    cache = DriftCache()
+    session = FakeSession(agents=[agent("a1", description="tests")])
+    session.session_id = NEW
+    got = ask(conn, session=session, cache=cache, which=NEW, request_id="c1")
+    assert got.verdict.outcome == "nudged", got.verdict
+    assert [made.learn for made in cache.opened] == [False]
+    assert len(cache.reads) == 2
+    assert all(read[2]["store"] is cache.opened[0] for read in cache.reads)
+
+
+def test_a_claude_ask_opens_no_drift_store(conn):
+    cache = DriftCache()
+    assert ask(conn, cache=cache).verdict.outcome == "nudged"
+    assert cache.opened == [] and all("store" not in read[2] for read in cache.reads)

@@ -11,7 +11,7 @@ word; the card staying open with its build when the strip moves; the folds of a
 many-stage round; a stage's name beside its line's rail, never on it; a long name and
 branch whole on two lines, with no ellipsis on the board, strip or phone; the full
 flow's board whole at desk width, its column labels clear of each other; a busy operator's board with no text or control cut off
-at desk and phone widths, the band of pages hidden and shown; the busy board's branches
+at desk and phone widths, the band of pages hidden and shown, which is the page's render test; the busy board's branches
 whole in their 38 px lines at desk widths, and wrapped after their hyphens on a board too
 narrow for them, a wider font loaded after the draw included; an unreadable round's
 reason inside the board when it scrolls; a current step's ▼ clear of the line above; each round in one box; a round's
@@ -37,8 +37,8 @@ from playwright.sync_api import expect
 
 import page_kit
 from moxi import modules
-from moxi_rounds import (asking, freezing, log, notices, opening, options, queue_file, ruling,
-                         telling, verdicts)
+from moxi_rounds import (asking, freezing, log, marking, notices, opening, options, queue_file,
+                         ruling, telling, verdicts)
 from page_kit import BUSY, SHUT
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
@@ -623,8 +623,15 @@ def seed_busy_board(own):
                         argv=["false"], exit_code=1, duration_s=2.5, output="/scratch/check-2.log")
 
 
-def test_a_busy_board_cuts_off_no_text_at_any_width(ui_shells, install_options, ui_contexts,
-                                                    ui_clip_check):
+# The Rounds page's render test: with `--ui-shots` the small install's run shoots the busy
+# board for the render judge, and the full install's is skipped, as one page is shot once.
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_a_busy_board_cuts_off_no_text_at_any_width(ui_shells, install, install_options,
+                                                    ui_contexts, ui_clip_check, ui_render,
+                                                    pytestconfig):
+    if install == "full" and pytestconfig.getoption("--ui-shots"):
+        pytest.skip("the small install's run shoots the Rounds page")
     # A shell of its own, holding only the busy board's rounds.
     own = ui_shells(**install_options)
     seed_busy_board(own)
@@ -635,8 +642,12 @@ def test_a_busy_board_cuts_off_no_text_at_any_width(ui_shells, install_options, 
         has=page.locator(f'moxi-ui-rail[data-round="{FOUR_CODES}"][data-line="0"]'))
     expect(line.locator(".phrase .code")).to_have_count(4)
     # Every text and control whole at three desk widths and a phone's, with the shell's
-    # band of pages hidden, shown, and hidden and shown again.
-    ui_clip_check(page)
+    # band of pages hidden, shown, and hidden and shown again; or, with `--ui-shots`, the
+    # page shot at the run's widths for the judge.
+    if install == "small":
+        ui_render(page, module="rounds")
+    else:
+        ui_clip_check(page)
     assert panel.evaluate(ELLIPSES) == []
 
 
@@ -1093,15 +1104,19 @@ def test_stalls_and_unresolved_queue_notices_are_visible(
     own = ui_shells(**ui_shell_options)
     with page_kit.under(own):
         page_kit.seed(page_kit.shell_home(own) / "notes")
-        key = [BUSY, "B1", "check"]
-        notices.append({"event": notices.SEEN, "obligation": key,
-                        "revision": "browser-stall"}, now=0)
-        notices.append({"event": notices.DUE, "obligation": key,
-                        "revision": "browser-stall"}, now=3600)
-        notices.append({"event": notices.SENT, "obligation": key,
-                        "revision": "browser-stall", "delivery": [{
+        notices.append({"event": notices.FREE, "id": "browser-free", "name": BUSY,
+                        "scope": "B1", "step": "check"}, now=0)
+        notices.append({"event": notices.TOLD, "id": "browser-told",
+                        "recipient": "owner-a", "owner": True, "text": "stuck",
+                        "stalls": [{"name": BUSY, "scope": "B1", "step": "check",
+                                    "free": "browser-free",
+                                    "since": "1970-01-01T00:00:00Z"}],
+                        "key": ["stalls", "owner-a", "browser-told"]}, now=3600)
+        notices.append({"event": notices.SENT, "told": "browser-told", "delivery": [{
                             "to": "owner-a", "delivery": telling.ERROR, "owner": True,
                             "why": "socket broke", "message_id": None}]}, now=3600)
+        (notices.record_file().with_name(notices.RECORD)).write_text(
+            "{\"event\": \"seen\", \"obligation\": [\"" + BUSY + "\", \"B9\", \"build\"]}\n")
         queue_file.append("kestrel", {
             "event": queue_file.TOLD, "key": "landed:lead", "to": "lead-a",
             "about": "B1 landed", "text": "B1 landed on main.",
@@ -1113,6 +1128,24 @@ def test_stalls_and_unresolved_queue_notices_are_visible(
     unresolved = panel.get_by_role("region", name="Unresolved queue notices")
     expect(unresolved).to_contain_text("kestrel line 1: B1 landed to lead-a")
     expect(unresolved).to_contain_text("refused (lead-a is unbound)")
+
+
+def test_a_stage_on_hold_is_shown_with_whose_mark_it_is_and_its_pointer(
+        ui_shells, ui_shell_options, times_page):
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        page_kit.seed(page_kit.shell_home(own) / "notes")
+        marking.set_hold(BUSY, "B1", held=True, record="comms:9", by="planner")
+        marking.set_hold("kestrel", held=True, record="comms:4", by="planner")
+    said = ["On hold: B1 (stage's mark, record comms:9)",
+            "On hold: B2, B3, B4, B5, B6 (project's mark, record comms:4)"]
+
+    held = open_panel(times_page(own)).locator(f'[data-on-hold="{BUSY}"]')
+    expect(held).to_have_text(said)
+
+    phone = open_panel_phone(times_page(own, viewport={"width": 390, "height": 844}))
+    phone.locator(f'.roundbox[data-box="{BUSY}"] .sheetbtn').click()
+    expect(phone.locator(f'.sheet [data-on-hold="{BUSY}"]')).to_have_text(said)
 
 
 def test_the_phone_layout_fits_390_px_and_opens_a_sheet(shell, times_page, ui_width_check):

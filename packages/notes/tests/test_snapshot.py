@@ -9,6 +9,7 @@ import time
 import types
 from pathlib import Path
 
+import moxi.modules
 import moxi.paths
 import pytest
 from moxi_repo.api import Prepared, saved_spec
@@ -72,6 +73,52 @@ def test_the_spec_is_built_from_config(notes):
     built = spec.build()
     assert built.author == ("sample-bot", "bot@example.invalid")
     assert (built.min_interval_s, built.push, built.max_bytes) == (300, "origin", 2 * 2**20)
+
+
+def test_the_spec_says_what_runs_it(notes):
+    built = spec.build()
+    assert (built.doc, built.timer) == ("commits your notes on its own", None)
+    configure(snapshot__push="origin", snapshot__timer=True)
+    built = spec.build()
+    assert (built.doc, built.timer) == ("commits and pushes your notes on its own",
+                                        "notes/snapshot")
+    # The timer alone still snapshots on its own.
+    configure(snapshot__session_end=False)
+    assert spec.build().doc == "commits and pushes your notes on its own"
+    # With neither, only `moxi notes snapshot` commits: no line, and no timer.
+    configure(snapshot__timer=False)
+    assert (spec.build().doc, spec.build().timer) == (None, None)
+
+
+def test_the_spec_names_the_timer_notes_declares():
+    from moxi_notes import module
+
+    assert spec.TIMER == f"notes/{next(iter(module.TIMERS))}"
+
+
+def test_a_timer_switched_on_saves_the_spec_again(notes):
+    assert spec.ensure_saved(spec.build()) is True
+    configure(snapshot__timer=True)
+    assert spec.ensure_saved(spec.build()) is True
+    assert saved_spec(notes, "notes/snapshot").timer == "notes/snapshot"
+
+
+def test_repo_reads_the_spec_words_from_live_config(notes):
+    [entry] = [ext for ext in moxi.modules.extensions("moxi.repo.specs")
+               if ext.name == "notes.snapshot"]
+    words = entry.load()
+    assert words is spec.words
+    configure(snapshot__push="origin", snapshot__timer=True)
+    spec.ensure_saved(spec.build())
+    assert words(str(notes), "notes/snapshot") == {
+        "doc": "commits and pushes your notes on its own", "timer": "notes/snapshot"}
+    configure(snapshot__session_end=False, snapshot__timer=False)
+    saved = saved_spec(notes, "notes/snapshot")
+    assert (saved.doc, saved.timer) == ("commits and pushes your notes on its own",
+                                        "notes/snapshot")
+    assert words(str(notes), "notes/snapshot") == {"doc": None, "timer": None}
+    assert words(str(notes.parent), "notes/snapshot") is None
+    assert words(str(notes), "notes/other") is None
 
 
 def test_the_spec_is_saved_only_when_it_differs(notes):
@@ -156,15 +203,30 @@ def test_the_snapshot_verb_runs_one_pass_and_prints_repos_line(notes):
 # --- the settle steps for real -----------------------------------------------------------
 
 def test_an_ended_sessions_edit_is_committed_when_the_interval_ends(notes, monkeypatch):
-    monkeypatch.setattr(spec, "MINUTE", 1)  # the interval in seconds
-    configure(snapshot__interval_minutes=2)
+    configure(snapshot__interval_minutes=15)
     (notes / "a.md").write_text("alpha\n", encoding="utf-8")
     assert snapshot.one_pass()[0].status == "committed"
     (notes / "b.md").write_text("beta\n", encoding="utf-8")
-    ops = snapshot.Real()
-    started = time.time()
-    settle.run(settle.settle(ops), sleep=lambda s: time.sleep(min(s, 0.05)))
-    assert time.time() - started >= 1
+    # The settler and the committer read this clock, and only the settler's sleep moves
+    # it, so how long a step really takes changes nothing.
+    committed = float(git("log", "-1", "--format=%ct", cwd=notes))
+    clock = [committed + 30]
+    monkeypatch.setattr("moxi_repo.committer._now", lambda: clock[0])
+    passes = []
+
+    def one_pass():
+        if len(passes) == 2:
+            pytest.fail(f"a third pass, after {passes}")
+        result, built, ran = snapshot.one_pass()
+        passes.append((result.status, clock[0] - committed))
+        return result, built, ran
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    ops = snapshot.Real(now=lambda: clock[0], pass_fn=one_pass)
+    settle.run(settle.settle(ops), now=ops.now, sleep=sleep)
+    assert passes == [("throttled", 30), ("committed", 15 * 60)]
     assert git("status", "--porcelain", cwd=notes) == ""
     assert len(log(notes)) == 3
     assert ops.read()[1] == 1

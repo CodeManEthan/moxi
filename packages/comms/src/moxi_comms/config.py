@@ -44,11 +44,17 @@ line of doc and, for a few, the one variable that overrides it for one process:
 
     [connector]                             # comms' tools in the Claude apps
     identity       = "claude-app"           # the name they send and receive as
+    identities     = []                     # more names they act for
     wait_default_s = 45                     # send_and_wait's wait, in seconds
     wait_max_s     = 90                     # the longest wait a call may ask for
     ring_chat      = true                   # ring the chat's recorded address
     ring_text      = true                   # a ring carries the mail's text
     claude         = ""                     # the claude command; empty: claude on PATH
+    ring_alert_to  = []                     # also told when the chat can't be woken
+
+    [words]
+    from = ["assistant"]                    # names, besides the connector's, whose
+                                            # messages carry the operator's words
 
     [codex.agents."planner@proj-a"]         # the Codex roster (adapters/codex_roster)
     [opencode.agents."planner@proj-a"]      # the OpenCode roster
@@ -70,6 +76,7 @@ so this module stops it out loud rather than trusting discipline.
 from __future__ import annotations
 
 import os
+import re
 import threading
 import tomllib
 from dataclasses import dataclass, field
@@ -230,20 +237,48 @@ class McpConfig:
 #: The longest `[connector] wait_max_s` may be, in seconds: Cloudflare ends an origin's
 #: answer at 100 s, and a JSON reply sends nothing until the wait is over.
 CONNECTOR_WAIT_CEILING = 99
+#: How an account id is written in the core's accounts list (`moxi.accounts`).
+ACCOUNT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+
+
+#: A `[connector] identities` entry's shape: a Moxi identifier, as interface 4 of the
+#: connector spells it, so a name can be reached by an identifier and used as a file name.
+IDENTIFIER_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
+#: How many more names `[connector] identities` may list, besides `identity`.
+IDENTITIES_MAX = 7
 
 
 @dataclass
 class ConnectorConfig:
     """`[connector]`: what comms' tools in the Claude apps send and receive as, how long
-    `send_and_wait` waits, and how mail rings the chat (`ring_chat`, `ring_text`, the
-    `claude` command). Read by comms' provider when the connector starts it."""
+    `send_and_wait` waits, how mail rings the chat (`ring_chat`, `ring_text`, the
+    `claude` command and the Claude `account` it runs as), and who besides the queue
+    owner is told when rings can't wake it (`ring_alert_to`, read at each alert). The
+    rest is read by comms' provider when the connector starts it."""
 
     identity: str = _default("connector.identity")
+    identities: tuple = ()
     wait_default_s: int = _default("connector.wait_default_s")
     wait_max_s: int = _default("connector.wait_max_s")
     ring_chat: bool = _default("connector.ring_chat")
     ring_text: bool = _default("connector.ring_text")
     claude: str = _default("connector.claude")
+    account: str = _default("connector.account")
+    ring_alert_to: tuple = tuple(_default("connector.ring_alert_to"))
+
+    @property
+    def names(self) -> tuple:
+        """Every name the connector acts for, in order: `identity`, then `identities`."""
+        return (self.identity, *self.identities)
+
+
+@dataclass
+class WordsConfig:
+    """`[words]`: the names, besides the connector's names, whose messages may carry
+    the operator's words (`from`), qualified as `--director` is. A name counts only for a
+    message it sent while bound as a standing identity (`api.operator_words`)."""
+
+    senders: tuple = tuple(_default("words.from"))
 
 
 @dataclass
@@ -278,6 +313,7 @@ class CommsConfig:
     archive: ArchiveConfig = field(default_factory=ArchiveConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
     connector: ConnectorConfig = field(default_factory=ConnectorConfig)
+    words: WordsConfig = field(default_factory=WordsConfig)
     block: bool = _default("block")
     #: The rosters' tables, raw: `{"defaults": {...}, "agents": {...}}`.
     codex: dict = field(default_factory=dict)
@@ -515,6 +551,7 @@ def _typed(settings, path: Path | None) -> CommsConfig:
                               identities=str(v["archive.identities"] or "")),
         mcp=McpConfig(enabled=v["mcp.enabled"], port=v["mcp.port"]),
         connector=connector,
+        words=WordsConfig(senders=_declared(bad, "words.from", v["words.from"])),
         block=v["block"],
         codex=_roster(bad, "codex", v),
         opencode=_roster(bad, "opencode", v),
@@ -525,8 +562,10 @@ def _typed(settings, path: Path | None) -> CommsConfig:
 
 def _connector(bad, v, operator: str) -> ConnectorConfig:
     """`[connector]`, checked: the identity is a plain global name that is neither the
-    operator's nor an agent-N, and the waits are whole seconds with the default inside the
-    cap and the cap under `CONNECTOR_WAIT_CEILING`."""
+    operator's nor an agent-N, the waits are whole seconds with the default inside the
+    cap and the cap under `CONNECTOR_WAIT_CEILING`, and the account is empty or written
+    as an account id is. Whether the core lists that account is the ring's check
+    (`ring.ring_env`), made each time it reads the core's list."""
     from .scoping import NAME_RE, is_auto_name
 
     identity = str(v["connector.identity"]).strip()
@@ -537,6 +576,11 @@ def _connector(bad, v, operator: str) -> ConnectorConfig:
     if identity == operator:
         raise bad("connector.identity", f"is {identity!r}, the operator's own name",
                   "name an identity of the tools' own; they never send as the operator")
+    identities = _identities(bad, v["connector.identities"], identity, operator)
+    if identities and not IDENTIFIER_RE.fullmatch(identity):
+        raise bad("connector.identity", f"is {identity!r}, which no identifier can name",
+                  "name it as a Moxi identifier (lowercase letters, digits and "
+                  "dashes), so every listed name can be reached by an identifier")
     wait_max, wait_default = v["connector.wait_max_s"], v["connector.wait_default_s"]
     if not 1 <= wait_max <= CONNECTOR_WAIT_CEILING:
         raise bad("connector.wait_max_s", f"is {wait_max}",
@@ -545,10 +589,59 @@ def _connector(bad, v, operator: str) -> ConnectorConfig:
     if not 1 <= wait_default <= wait_max:
         raise bad("connector.wait_default_s", f"is {wait_default}",
                   f"set it to a whole number of seconds from 1 to wait_max_s ({wait_max})")
-    return ConnectorConfig(identity=identity, wait_default_s=wait_default,
+    account = str(v["connector.account"] or "").strip()
+    if account and not ACCOUNT_ID_RE.fullmatch(account):
+        raise bad("connector.account", f"is {account!r}",
+                  "name a Claude account by its id in the core's accounts list (letters, "
+                  "digits, _ or -), or leave it empty for the default")
+    return ConnectorConfig(identity=identity, identities=identities,
+                           wait_default_s=wait_default,
                            wait_max_s=wait_max, ring_chat=bool(v["connector.ring_chat"]),
                            ring_text=bool(v["connector.ring_text"]),
-                           claude=str(v["connector.claude"] or "").strip())
+                           claude=str(v["connector.claude"] or "").strip(),
+                           account=account,
+                           ring_alert_to=_declared(bad, "connector.ring_alert_to",
+                                                   v["connector.ring_alert_to"]))
+
+
+def _identities(bad, value, identity: str, operator: str) -> tuple:
+    """`[connector] identities`, checked: each entry a global name that is also a Moxi
+    identifier, a portable file name (`moxi.names.portable_fault`, which refuses
+    Windows' device names), not the operator's, not an `agent-N`, not `identity` and
+    not repeated, at most `IDENTITIES_MAX` of them."""
+    from moxi.names import portable_fault
+
+    from .scoping import is_auto_name
+
+    if len(value) > IDENTITIES_MAX:
+        raise bad("connector.identities", f"lists {len(value)} names",
+                  f"list at most {IDENTITIES_MAX} names besides connector.identity")
+    names = []
+    for item in value:
+        if not isinstance(item, str) or not IDENTIFIER_RE.fullmatch(item.strip()):
+            raise bad("connector.identities", f"holds {item!r}, which is not a Moxi "
+                      "identifier", "name each as a Moxi identifier (lowercase letters, "
+                      "digits and dashes), the name a chat passes to startup")
+        name = item.strip()
+        fault = portable_fault(name)
+        if fault is not None:
+            raise bad("connector.identities", f"holds {name!r}: {fault}",
+                      "name another; each listed name is also a file name on every "
+                      "system")
+        if is_auto_name(name):
+            raise bad("connector.identities", f"holds {name!r}, an agent-N name",
+                      "name a standing global name, not agent-N")
+        if name == operator:
+            raise bad("connector.identities", f"holds {name!r}, the operator's own name",
+                      "name an identity of the tools' own; they never send as the operator")
+        if name == identity:
+            raise bad("connector.identities", f"holds {name!r}, which is connector.identity",
+                      "remove it; connector.identity already names it")
+        if name in names:
+            raise bad("connector.identities", f"holds {name!r} twice",
+                      "list each name once")
+        names.append(name)
+    return tuple(names)
 
 
 def _chain(bad, chain) -> tuple:
@@ -581,14 +674,19 @@ def _names(bad, key: str, value) -> tuple:
 
 
 def _policy_directors(bad, value) -> tuple:
-    """`[policy] directors`: each name qualified once, as `--director` qualifies it (a
-    bare name is the global identity, `name@global` is bare), de-duplicated in order."""
+    """`[policy] directors`, as `_declared` qualifies them."""
+    return _declared(bad, "policy.directors", value)
+
+
+def _declared(bad, key: str, value) -> tuple:
+    """The names `key` lists, each qualified once, as `--director` qualifies it (a bare
+    name is the global identity, `name@global` is bare), de-duplicated in order."""
     from .directors import BadDirector, declare
 
     try:
         return tuple(declare(value))
     except BadDirector as exc:
-        raise bad("policy.directors", f"holds a bad name: {exc}",
+        raise bad(key, f"holds a bad name: {exc}",
                   "write each as name or name@scope (letters, digits, dots, dashes, "
                   "underscores), or remove it") from None
 

@@ -8,17 +8,20 @@ import base64
 import importlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
 import threading
+import time
 import warnings
 from pathlib import Path
 from typing import Any
 
 import pytest
-from moxi_dev.testing import short_dir, wait_for
-from moxi_ui.session import LIMIT
+from moxi_dev.testing import console_script, short_dir, wait_for
+from moxi_ui import testing as kit
+from moxi_ui.session import LIMIT, MAX_AGE
 from moxi_ui.testing import LANDING_PATH, WAIT_S
 from moxi_ui.testing.shell import Session
 from moxi_ui.testing.times import ARRANGEMENTS, TimeArrangement, no_raw_times
@@ -267,13 +270,98 @@ def test_a_shell_and_what_it_starts_carry_the_test_kits_run_name(tmp_path, monke
 def test_a_shells_env_cant_move_it_out_of_its_home(tmp_path):
     from moxi_ui.testing.shell import TestShell, shell_env
 
-    assert shell_env(tmp_path, extra={"PATH": "/opt/bin"})["PATH"] == "/opt/bin"
+    assert shell_env(tmp_path, extra={"PATH": "/opt/bin"})["PATH"] == os.pathsep.join(
+        (str(tmp_path / "bin"), "/opt/bin"))
     for key in ("HOME", "MOXI_HOME", "XDG_STATE_HOME", "TMPDIR", "PYTHONPATH",
                 "MOXI_ANCHOR_HOME"):
         with pytest.raises(ValueError, match=key):
             TestShell(tmp_path, env={key: str(tmp_path / "elsewhere")})
     with pytest.raises(ValueError, match="strings"):
         TestShell(tmp_path, env={"GIT_CONFIG_NOSYSTEM": 1})
+
+
+def test_a_shell_cannot_reach_harness_programs_on_the_outer_path(
+        tmp_path_factory, monkeypatch):
+    from moxi import harnesses, proc
+    from moxi_ui.testing.shell import shell_env, write_stand_ins
+
+    home = tmp_path_factory.mktemp("stand-in-shell")
+    programs = tuple(dict.fromkeys(
+        program for facts in harnesses.built_in().values() for program in facts.programs))
+    with short_dir("outer-harnesses-") as outer:
+        called = outer / "called"
+        for program in programs:
+            console_script(outer, program,
+                           f"open({str(called)!r}, 'a').write({program!r} + '\\n')\n")
+        monkeypatch.setenv("PATH", os.pathsep.join((str(outer), os.environ["PATH"])))
+        write_stand_ins(home)
+        env = shell_env(home)
+        found = [shutil.which(program, path=env["PATH"]) for program in programs]
+        assert all(path is not None and Path(path).parent == home / "bin" for path in found)
+        if os.name == "nt":
+            for program in programs:
+                done = subprocess.run([env["COMSPEC"], "/d", "/c", program], env=env,
+                                      capture_output=True, text=True, timeout=30)
+                assert done.returncode == 1
+        else:
+            for program in programs:
+                assert proc.run([program], env=env, timeout_s=30).returncode == 1
+        assert not called.exists()
+
+
+def test_a_shell_keeps_a_tests_fake_harness_ahead_of_its_stand_in(
+        tmp_path_factory, monkeypatch):
+    from moxi_ui.testing.shell import shell_env, write_stand_ins
+
+    home = tmp_path_factory.mktemp("fake-first-shell")
+    fake_dir = tmp_path_factory.mktemp("fake-harness")
+    fake = console_script(fake_dir, "claude", "print('the test fake')\n")
+    monkeypatch.setenv("PATH", os.pathsep.join((str(fake_dir), os.environ["PATH"])))
+    write_stand_ins(home)
+    env = shell_env(home)
+    assert os.path.samefile(shutil.which("claude", path=env["PATH"]), fake)
+
+
+def test_a_shell_without_a_harness_program_finds_no_fake_or_outer_program(
+        tmp_path_factory, monkeypatch):
+    from moxi import harnesses, proc
+    from moxi_ui.testing.shell import shell_env, write_stand_ins
+
+    home = tmp_path_factory.mktemp("without-harness-shell")
+    programs = tuple(dict.fromkeys(
+        program for facts in harnesses.built_in().values() for program in facts.programs))
+    assert "claude" in programs
+    with short_dir("outer-harnesses-") as outer:
+        called = outer / "called"
+        for program in programs:
+            console_script(outer, program,
+                           f"open({str(called)!r}, 'a').write({program!r} + '\\n')\n")
+        monkeypatch.setenv("PATH", os.pathsep.join((str(outer), os.environ["PATH"])))
+        write_stand_ins(home)
+        assert shutil.which("claude", path=str(home / "bin")) is not None
+        write_stand_ins(home, without=("claude",))
+        env = shell_env(home, without=("claude",))
+        assert str(outer) not in env["PATH"].split(os.pathsep)
+        assert shutil.which("claude", path=env["PATH"]) is None
+        for program in programs:
+            if program == "claude":
+                continue
+            found = shutil.which(program, path=env["PATH"])
+            assert found is not None and Path(found).parent == home / "bin"
+            if os.name == "nt":
+                done = subprocess.run([env["COMSPEC"], "/d", "/c", program], env=env,
+                                      capture_output=True, text=True, timeout=30)
+                assert done.returncode == 1
+            else:
+                assert proc.run([program], env=env, timeout_s=30).returncode == 1
+        assert not called.exists()
+
+
+def test_a_shell_without_refuses_a_name_no_built_in_harness_uses(tmp_path):
+    from moxi_ui.testing.shell import TestShell
+
+    with pytest.raises(ValueError, match="built-in harness programs"):
+        TestShell(tmp_path, without=("not-a-harness-program",))
 
 
 def test_a_shell_given_a_home_keeps_its_files_there(ui_shells, fixture_site):
@@ -579,6 +667,53 @@ def test_the_clip_check_reads_each_width_with_the_band_hidden_and_shown(ui_page,
     assert [(one["width"], one["band"]) for one in read] == [
         (width, state) for width in (1280, 1440, 1920, 390) for state in states]
     expect(ui_page.locator("#moxi-pages")).to_be_hidden()
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_the_stored_sign_in_matches_the_state_a_browser_stores_for_its_own_session(
+        ui_browser, ui_contexts, ui_shells, fixture_site):
+    shell = ui_shells(site=[fixture_site])
+    # Each expiry is held to the clock around its own sign-in: how long a browser takes to
+    # open between the two says nothing about either. A browser may keep whole seconds.
+    built_from = time.time()
+    built = kit._stored_sign_in(shell)
+    built_by = time.time()
+    context = ui_contexts(shell, sign_in=False, service_workers="block")
+    context.route(kit._another_modules, lambda route: route.abort())
+    page = context.new_page()
+    stored_from = time.time()
+    shell.sign_in(page)
+    stored_by = time.time()
+    stored = context.storage_state()
+    page.goto(LANDING_PATH)
+
+    [built_cookie], [stored_cookie] = built["cookies"], stored["cookies"]
+    [built_origin], [stored_origin] = built["origins"], stored["origins"]
+    [built_key], [stored_key] = built_origin["localStorage"], stored_origin["localStorage"]
+    assert built_cookie["value"] != stored_cookie["value"]
+    assert built_key["value"] != stored_key["value"]
+    assert built_from - 1 <= built_cookie["expires"] - MAX_AGE <= built_by + 1
+    assert stored_from - 1 <= stored_cookie["expires"] - MAX_AGE <= stored_by + 1
+    assert built_cookie["sameSite"] == "Strict"
+    if sys.platform == "win32" and ui_browser.browser_type.name == "webkit":
+        # Playwright's WebKit on Windows reports the shell's Strict cookie as "None".
+        built_cookie["sameSite"] = "None"
+    built_cookie = {**built_cookie, "value": "session", "expires": 0}
+    stored_cookie = {**stored_cookie, "value": "session", "expires": 0}
+    built_key = {**built_key, "value": "key"}
+    stored_key = {**stored_key, "value": "key"}
+    assert built_cookie == stored_cookie
+    assert {**built_origin, "localStorage": [built_key]} == {
+        **stored_origin, "localStorage": [stored_key]}
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_the_stored_sign_in_starts_no_page_server(ui_browser, ui_shells, fixture_site):
+    shell = ui_shells(site=[fixture_site])
+    kit._stored_sign_in(shell)
+    assert {row["module"]: row["starts"] for row in shell.servers() if row["starts"]} == {}
 
 
 @pytest.mark.browser

@@ -68,11 +68,27 @@ def registry(monkeypatch):
     return holder
 
 
+def test_the_transcript_mark_row_reads_the_last_record(monkeypatch):
+    from moxi_turns import claude_host
+
+    monkeypatch.setattr(claude_host, "read_field_record", lambda env=None: None)
+    row = doctor._field_row()
+    assert (row.state, row.detail) == ("ok", "not seen yet")
+    monkeypatch.setattr(claude_host, "read_field_record",
+                        lambda env=None: {"version": "2.1.999", "marked": True})
+    row = doctor._field_row()
+    assert row.state == "ok" and "2.1.999" in row.detail
+    monkeypatch.setattr(claude_host, "read_field_record",
+                        lambda env=None: {"version": "2.1.999", "marked": False})
+    row = doctor._field_row()
+    assert row.state == "warn" and "2.1.999" in row.detail
+
+
 def test_the_announcement_declares_the_doctor_budget_and_store():
     modules.reset()
     found = modules.load("turns", interface=2)
     assert found.state == modules.PRESENT, found.reason
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9})
     fork_found = modules.load("turns", interface=3)
     assert fork_found.state == modules.PRESENT, fork_found.reason
     shell_found = modules.load("turns", interface=4)
@@ -127,6 +143,12 @@ def test_an_endpoint_that_dropped_a_tools_input_and_result_gets_a_warn_row(
     assert "a.rows:after 1, cloud.rows:after 2" in row.detail and "4 MiB" in row.detail
 
 
+def only_profile(monkeypatch, profile):
+    """Make `profile` the one ACP profile, without the ones turns ships."""
+    monkeypatch.setattr(profiles, "_load", lambda: None)
+    monkeypatch.setattr(profiles, "_PROFILES", {profile.name: profile})
+
+
 def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
     profile = profiles.Profile(
         name="sample",
@@ -135,7 +157,7 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
         tested="1.2.3",
         version_cmd=("sample-acp", "--version"),
     )
-    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    only_profile(monkeypatch, profile)
     monkeypatch.setattr(doctor, "_found_command", lambda _word: "/bin/sample-acp")
     monkeypatch.setattr(
         moxi_proc, "run",
@@ -145,7 +167,8 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
     records = [(object(), {}, {"harness": "sample", "started": 20.0,
                                "protocol_version": 1, "agent_version": "1.2.3"})]
     rows = list(doctor._acp_rows({}, records))  # noqa: SLF001 -- doctor seam test
-    assert len(rows) == 1 and rows[0].state == "ok"
+    assert [row.name for row in rows] == ["ACP sample", "ACP sample MCP"]
+    assert rows[0].state == "ok"
     assert "command /bin/sample-acp" in rows[0].detail
     assert "version 1.2.3, tested 1.2.3; ACP v1" in rows[0].detail
 
@@ -168,7 +191,7 @@ def test_the_base_acp_row_versions_the_command_in_use(
         tested="9.9",
         version_cmd=("npx", "-y", "@example/acp@1.0.0", "--version"),
     )
-    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    only_profile(monkeypatch, profile)
     monkeypatch.setattr(doctor, "_found_command", lambda _word: found)
     seen = []
 
@@ -180,6 +203,29 @@ def test_the_base_acp_row_versions_the_command_in_use(
     settings = {"acp.commands": {"sample": list(override)}}
     rows = list(doctor._acp_rows(settings, []))  # noqa: SLF001 -- doctor seam test
     assert seen == [expected]
+    assert rows[0].state == "ok"
+
+
+def test_a_profile_can_version_the_platforms_resolved_launch_command(monkeypatch):
+    profile = profiles.Profile(
+        name="sample",
+        title="Sample",
+        command=lambda _settings, _env: ("/tools/sample-bin.exe", "acp"),
+        tested="9.9",
+        version_cmd=("sample", "--version"),
+        version_from_command=True,
+    )
+    only_profile(monkeypatch, profile)
+    monkeypatch.setattr(doctor, "_found_command", lambda word: word)
+    seen = []
+
+    def run(cmd, **_kwargs):
+        seen.append(cmd)
+        return types.SimpleNamespace(returncode=0, stdout=b"sample 9.9\n", stderr=b"")
+
+    monkeypatch.setattr(moxi_proc, "run", run)
+    rows = list(doctor._acp_rows({}, []))  # noqa: SLF001 -- doctor seam test
+    assert seen == [("/tools/sample-bin.exe", "--version")]
     assert rows[0].state == "ok"
 
 
@@ -200,11 +246,13 @@ def test_an_override_replaces_a_separate_default_version_command(
         tested="9.9",
         version_cmd=("python", "--version"),
     )
-    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    only_profile(monkeypatch, profile)
     monkeypatch.setattr(
         doctor, "_found_command",
         lambda word: word if os.path.dirname(word) else f"/tools/{word}",
     )
+    monkeypatch.setattr(profiles.shutil, "which", lambda word, path=None: word
+                        if os.path.dirname(word) else f"/tools/{word}")
     seen = []
 
     def run(cmd, **_kwargs):
@@ -377,7 +425,6 @@ def test_the_store_lives_in_turns_state(state_home):
     assert path.name == hooktimes.FILE and path.is_relative_to(state_home)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
 def test_the_codex_host_times_a_ping_from_its_stamp(monkeypatch, tmp_path):
     from moxi_turns.results import StopFacts
 
@@ -399,14 +446,18 @@ def test_the_codex_host_times_a_ping_from_its_stamp(monkeypatch, tmp_path):
             pass
 
     rec = hooktimes.Recorder("codex", path=tmp_path / "h.jsonl")
-    server = codex_hooks.HookServer(Harness(), tmp_path / "hooks.sock", times=rec).start()
+    if codex_hooks.answers_over_ipc():
+        server = codex_hooks.IpcHookServer(
+            Harness(), codex_hooks.hooks_name("codex-0123456789ab"), times=rec).start()
+    else:
+        server = codex_hooks.HookServer(Harness(), tmp_path / "hooks.sock", times=rec).start()
     try:
         monkeypatch.setattr(codex_hooks, "_STARTED", time.time() - 0.25)
         for event, data in (("UserPromptSubmit", {"session_id": "thread-1"}),
                             ("UserPromptSubmit", {"session_id": "another"})):
             monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(data)))
             monkeypatch.setattr(sys, "stdout", io.StringIO())
-            assert codex_hooks.main(["--socket", str(server.socket_path), event]) == 0
+            assert codex_hooks.main(["--socket", server.address, event]) == 0
     finally:
         server.stop()
     got = hooktimes.read(tmp_path / "h.jsonl")
@@ -499,6 +550,7 @@ def test_with_no_guard_on_the_shipped_guards_read_off_with_their_switch(
     rows = guard_rows()
     assert rows["guards"].state == "ok" and rows["guards"].detail == "no guard is on"
     for gid, key in [("turns.removal", "guards.removal"),
+                     ("turns.kill", "kill_guard.enabled"),
                      ("turns.no-nested-agents", "guards.no_nested_agents"),
                      ("turns.question-mode", "guards.question_mode")]:
         row = rows[f"guard {gid}"]

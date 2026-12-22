@@ -131,6 +131,7 @@ class PiHarness(Harness):
                      "reply-text",
                      "environ", "keep"})
     live_wait_s = LIVE_WAIT_S
+    guards_read_restarts = True
 
     @staticmethod
     def tool_points() -> dict[str, bool]:
@@ -226,7 +227,8 @@ class PiHarness(Harness):
             tc, ids, step = guard_ask(body, session_id=ep.ledger.session_id,
                                       record_path=self.record_path, env=ep.env,
                                       launch_cwd=self.cwd,
-                                      turn_started_at=ep.turn_started_at(), harness=NAME)
+                                      turn_started_at=ep.turn_started_at(),
+                                      limit_start=ep.limit_started_at, harness=NAME)
             return self.guards.ask(tc, ids, step).to_leg()
         if path == leg.PATH_AFTER_TOOL:
             return {"context": after_tool_ask(ep, body)}
@@ -591,9 +593,11 @@ def rows() -> list[moxi_doctor.Row]:
 # -- the process ------------------------------------------------------------------------
 
 
-def run(*, headless: bool = False) -> int:
+def run(*, headless: bool = False,
+        plugin_file: os.PathLike[str] | str | None = None) -> int:
     """`moxi-turns-endpoint --harness pi`: Pi's endpoint, spawned by Pi's extension, never
-    typed by a person. With `headless` its guards run nobody watching. It ends on its
+    typed by a person. With `headless` its guards run nobody watching; `plugin_file` is
+    the extension file Pi loaded, as the extension names it. It ends on its
     SIGTERM, an EPIPE on its stdout, or a change of parent."""
     leg_out = os.fdopen(os.dup(1), "wb", buffering=0)
     os.dup2(2, 1)
@@ -611,7 +615,7 @@ def run(*, headless: bool = False) -> int:
 
     from .endpoint import Endpoint
     try:
-        ep = Endpoint(harness)
+        ep = Endpoint(harness, plugin_file=plugin_file)
     except ConfigError as exc:
         log.error("turns' config cannot be read; no endpoint: %s", exc)
         leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,

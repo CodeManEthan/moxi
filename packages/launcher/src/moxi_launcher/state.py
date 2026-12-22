@@ -46,7 +46,8 @@ from typing import Any
 from moxi import exit as codes
 from moxi import times
 
-from . import jobcap, keepwarm, live, relaunch, selfrecycle, slots, store, target
+from . import (jobcap, keepwarm, live, notices, relaunch, selfrecycle, slots, store,
+               target)
 from .recycle import LOOK, cache_read
 
 #: The outcomes, beside `blocked`, after which a launch needs a look.
@@ -266,9 +267,9 @@ def line(run: store.Run, gone: Any) -> RunLine:
 
 
 def note_not_taken(events: Sequence[store.RunEvent]) -> store.RunEvent | None:
-    """The run's last `note` event when its note was not taken, else None."""
+    """The run's last `note` event when its note was tried and not taken, else None."""
     notes = [e for e in events if e.kind == "note"]
-    if notes and notes[-1].detail.get("verdict") != "taken":
+    if notes and notes[-1].detail.get("verdict") not in ("taken", notices.NOT_SENT):
         return notes[-1]
     return None
 
@@ -375,7 +376,7 @@ def _keep_warm(conn: sqlite3.Connection, row: store.LaunchRow, own: Sequence[sto
               if nudged is not None else 0)
     window = None
     if sid:
-        clock = cache_read(cache, row, sid, env)
+        clock = cache_read(cache, row, sid, env, store=LOOK)
         ttl = getattr(clock, "ttl_s", None) if clock is not None else None
         if keepwarm.no_window(ttl):
             window = f"no window: lifetime {ttl:g} s"

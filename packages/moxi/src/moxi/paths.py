@@ -203,6 +203,17 @@ DEVICE_ENV = "MOXI_DEVICE"
 #: macOS allows 104 bytes in a socket address and Linux 108.
 SOCKET_MAX = 100
 
+#: The most bytes a test run's own tree takes below the temp root it is given, its tests'
+#: Unix sockets included. A root whose resolved path is under `SOCKET_MAX -
+#: TEST_TREE_MAX_BYTES` bytes leaves room for them. It is a run's own folder there (a
+#: separator, a four-character prefix and 6 more: 11), an xdist worker's `/popen-gw<K>`
+#: (up to 12), and the deepest socket a Moxi test binds below its `tmp_path`'s parent
+#: (51, measured), with 2 spare.
+TEST_TREE_MAX_BYTES = 76
+
+#: pytest's own variable for the root its temp folders go under.
+PYTEST_DEBUG_TEMPROOT_ENV = "PYTEST_DEBUG_TEMPROOT"
+
 # Where a socket path too long for its runtime directory goes instead, as
 # `<_SHORT_ROOT>/moxi-<uid>/`: `/tmp`, not `$TMPDIR`, which on macOS is long itself.
 _SHORT_ROOT = "/tmp"
@@ -402,7 +413,7 @@ def device_label(module: str | None = None, env: Mapping[str, str] | None = None
 
     `create=False` only reads, for a reader such as a doctor: it gives None where
     `device_id()` would write the first id, and a state root it can't read raises
-    `OSError`.
+    `OSError`, on Windows after up to a second of trying again.
     """
     prefix = names.env_prefix(module) if module is not None else ""
     return _label(prefix, _env(env), create=create)
@@ -418,11 +429,27 @@ def _label(prefix: str, env: Mapping[str, str], *, create: bool = True) -> str |
 
 
 def _read_id(path: Path) -> str | None:
+    """The id in the file at `path`, or None where the file is missing or empty.
+
+    On Windows an open that meets another process renaming the file into place raises
+    `PermissionError`, so the read is then tried again for as long as `files.replace`
+    tries. `files` is imported only then, which keeps the usual read cheap for a hook.
+    """
+    def read() -> str:
+        return path.read_text(encoding="utf-8")
+
     try:
-        text = path.read_text(encoding="utf-8").strip()
+        try:
+            text = read()
+        except PermissionError:
+            if not _WINDOWS:
+                raise
+            from . import files
+
+            text = files._windows_retry(read)
     except FileNotFoundError:
         return None
-    return text or None
+    return text.strip() or None
 
 
 def _legacy_labels(prefix: str, env: Mapping[str, str]) -> list[str]:
@@ -1238,9 +1265,11 @@ __all__ = [
     "LOCATORS",
     "Layout",
     "NoAnchor",
+    "PYTEST_DEBUG_TEMPROOT_ENV",
     "REAL_PLACES_ENV",
     "SOCKET_MAX",
     "TERMINAL_RECORD",
+    "TEST_TREE_MAX_BYTES",
     "UnfencedTest",
     "anchor_dir",
     "claude_home",

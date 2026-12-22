@@ -2,6 +2,227 @@
 
 ## Unreleased
 
+- `touched_files` reads a Copilot `Write` and `Edit` from `path` and `file_text` or
+  `new_str`, and a Muse `write_file` and `edit_file` from `path` and `content` or
+  `replace`.
+- On Windows the shell-path reader (`shell_paths`) reads a Git Bash drive path in an `sh`
+  command (`/c/Users/...`) as that drive's (`C:\Users\...`), as Git Bash does, so the
+  guards and checks built on it see a call that names a protected folder that way. A
+  bare `/c` is still read as before, since it is far more often `cmd`'s switch.
+- The held-code reading compares the plugin file the harness loaded: Claude Code's runner
+  and Pi's extension name their own file to the endpoint (`moxi-turns-endpoint
+  --plugin-file`), so a session's plugin copy reads as old only when a restart would load
+  a newer one. With no file named, the placed copy counts as before.
+- An ACP profile now says whether tests showed its guards see every call with its prompts
+  off (`prompts_off_proved`) and which launcher modes ask nobody (`no_ask_modes`), and
+  `acp_call_guards` names the call-step guards an ACP host would load for a harness. The
+  launcher reads them, through interface 9, to let an unattended launch run with prompts
+  off. No profile is proved yet, so every harness keeps its prompts; the doctor's guard
+  coverage row says so.
+- On OpenCode 2, a subagent's work is shown as its own: the subagent is listed with its
+  title, its text, calls and permission requests carry its `agent_id` and stay out of the
+  main agent's answer, and its requests are judged as a subagent's calls. While OpenCode
+  retries a failed model request, the chat shows a `retry` line until the retry is over.
+- On Windows the Codex host's hooks can be answered over a named pipe, by the
+  `moxi.ipc` hook server the other hosts use, with the same answers, refusals and
+  first-start handling as its Unix socket on Linux and macOS. The Codex host itself is
+  still refused on Windows.
+- Every long-lived turns process now reports whether it holds Moxi code or a placed
+  harness plugin from before an update. The socket `session` answer carries `code`, and
+  `moxi doctor turns` warns for old sessions with their changed packages and how to
+  restart them, while leaving an unknown reading healthy. Neither waits for installed
+  files to be compared, so a first read after an update can be unknown and a later one
+  settles it.
+- turns can open Codex's Unix-socket app-server on Windows through Winsock. The link's
+  handle is private to the process, its connect is bounded, and a failed connect closes
+  it. The doctor can ask Codex about its hook there, and the short Codex rate-limit pull
+  works there. The Codex host itself remains unavailable on Windows.
+- The doctor's warning about a set `META_API_KEY` moved from turns' Muse rows to the
+  launcher's `muse.api-key` row: the launcher takes the key out and has the setting that
+  keeps it.
+- An endpoint that loads the registered modules' listeners refuses to start when the
+  session's environment puts one of Moxi's places elsewhere than its own process's
+  environment does, before any listener is imported. The listeners, their threads and
+  their children read the process's environment, so they would have used another home
+  than the session's. An endpoint given a registry of its own isn't compared.
+- Grok Build's private ACP extensions now carry questions, mid-turn steering, session
+  notifications, subagents and background tasks. Client hooks registered on every session
+  give Grok pre- and after-tool points, including in always-approve mode and in subagents;
+  a covered call is denied if its guard cannot be judged. Grok's own tool names now cover
+  turns' removal, no-nested-agents, question-mode, tool-list and run-limit guards. The
+  posture check also reads every permission switch documented by Grok 1.0.116 from its
+  managed and requirements layers, including macOS MDM, and refuses unread files.
+- Grok Build can run under the shared ACP host. The host knows it by the extensions it
+  names, keeps its own update off, and ends a turn Grok began by itself on Grok's own notice.
+  Before each session it opens, a clear's included, the host reads the files Grok takes its
+  permission mode from. It refuses where one sets another mode, unless it was started with
+  `--off-posture`. The doctor has rows for the guards, the sandbox and xAI's
+  terms. A call Grok doesn't answer in time is named with Grok's name, and Grok says how to
+  sign in, that it ended before it answered, or that it didn't take its API key.
+- A permission option over ACP is named by its `optionId`, in what is read and in every
+  answer, and a guard with only `acp` entries matches a call by its ACP kind where the
+  harness's tool names are read.
+- turns runs GitHub Copilot CLI over ACP (`copilot --acp`, tested on 1.0.129). Its hooks go
+  in a plugin folder for the launch and judge every tool call, a subagent's included, on
+  Linux, macOS and Windows; a launch whose calls a guard covers is refused where they can't
+  run, and a session that loses them ends before its next prompt. Copilot's session events
+  end a turn while an attached shell still runs. The removal, no-nested-agents and question
+  mode guards cover Copilot. `moxi-turns-acp-host` takes `--mode`, `--keep-stricter`,
+  `--model` and `--agent-arg`, and reads back what it set. A covered launch is refused when
+  workflow scripts can bypass the hooks. Copilot's post-tool hook runs after-tool rows.
+- turns' new `session-facts` component tells Home which sessions are working: it draws
+  nothing and reports, in a `moxi-home-facts` event, a fact per session the Projects
+  page's `live` holds, keyed by the session's claim (`<harness>/<session id>`), with `mark`
+  and `words` `working` while a turn is open, else `idle`. It reads only turns'
+  `/api/sessions`, and nothing on the phone.
+- On Windows, turns says its Codex host doesn't run there yet. `codex_host_refusal()` gives
+  that reason, `codex_extra_installed()` says whether the `codex` extra is there, and
+  `codex_host_available()` answers False on Windows. `moxi-turns-codex-host` exits 1 with
+  the reason before it opens anything, and `moxi doctor turns` keeps the extra row `ok`
+  and adds a `Codex host` row, `off`, with the reason.
+- turns runs Codex over ACP (`codex-acp`, tested on 2.12.1), defaulting to the person's
+  installed Codex or the bundled CLI by setting. Its merged `CODEX_CONFIG` carries AIR,
+  block-form instructions, token-referenced MCP servers and process-wide trusted hooks.
+  A guarded launch turns terminal shells off only when that Codex confirms the switch,
+  and otherwise reports the uncovered input and offers interaction-point guards only.
+- A Codex, Claude, OpenCode or ACP host keeps a stop ask that lands during launch, in a
+  weak-reference callback or in a Python finalizer, and repeated asks leave cleanup whole.
+- The Codex host offers `clear` on a session with no window: it opens a new thread on the
+  same app-server (`thread/start` with `sessionStartSource` `clear`), moves the session to
+  it once Codex has taken its first item, and follows it with one `Ready(clear)`. A clear
+  that fails before that leaves the session on its old thread. The new thread's first turn
+  gets the start text of a cleared session, its MCP servers are settled, and with
+  `stop_shells` the old thread's background terminals are stopped.
+- In a Codex window the host refuses a delivery with `refuse_draft`, and a `clear`, with
+  `draft`: what is typed there can't be read. A delivery with `refuse_draft` went in
+  before. Every other act in a Codex window works as it did, and `facts` still reads
+  `draft` false and `box` null there.
+- The Codex host's `session` answer carries `cache_source`, the `sessions` folder of its
+  Codex home.
+
+- turns runs Muse Code over ACP (`muse acp`, tested on 1.5.1). Its hooks go in a hook file
+  of turns' own for the launch, beside yours, and judge every tool call; a launch whose
+  calls a guard covers is refused where they can't be placed, and a turn ends when none
+  of them runs. `moxi-turns-acp-host` takes `--mode` and `--agent-arg`, sends a prompt
+  Muse refused as busy again, and says in plain words why Muse would not start.
+- A delivery to an ACP session that isn't from the Sessions page and starts with `/` goes
+  in as plain text, under a line naming its sender. What you type on the page goes as typed.
+  A prompt that ends with nothing from the agent is reported to its sender as unanswered.
+- OpenCode runs under the shared ACP host. Its profile lays the session's instructions, MCP
+  servers and guarded permissions over the `OPENCODE_CONFIG_CONTENT` you export and loosens
+  no ask or deny of yours; a value that isn't a JSON object refuses the launch. Permission
+  answers carry ACP's `optionId`. Call-step guards match OpenCode's tools by name, and a
+  guard with only an `acp` row by the call's kind.
+- An OpenCode ACP launch is refused before anything starts when a call-step guard covers one
+  of OpenCode's own tools and turns' OpenCode plugin won't load in it. The launch and
+  `moxi doctor turns` give the same reason and the way out. A launch waits up to 180 seconds
+  for OpenCode to install what its plugins need.
+- Interface 9 adds `shell_paths`, the paths a shell command's text names: as written, and as
+  its own assignments, literal `cd` and globs settle them, in sh, PowerShell and cmd.
+  `ShellPath.near` says where one meets a folder, by text alone, and `glob_links` finds,
+  within fixed limits, the globs a symbolic link carries elsewhere. A guard that protects a
+  folder reads commands with these in place of a reader of its own. `shell_paths` charges
+  each step by the length of the path it handles, keeps a working directory a `cd` joins
+  within a fixed length, and counts the realpath a guard takes of a settled path. Past that
+  bound it stops resolving, and the paths as written are still all there.
+- A time limit on an OpenCode command ends everything the command started, on Windows too.
+- The `interaction` listener event for an open permission prompt or question comes only
+  once policy has judged the request and left it open. A listener is no longer told that a
+  request a guard allows or denies is waiting; it still hears of it when it closes.
+
+## 0.2.12 (2026-12-19)
+
+- `Session.steer` and the wire's `steer` take `restart_limit`, which says the text is a
+  prompt the person typed. In a child that owes its parent a report, the run limit's
+  seconds count again from that steer, for the run-limit guard, the child's Stop and the
+  refusal of late steers alike; the child reads one line naming its seconds, and the
+  seconds' warning can come again. The calls used stay counted. `Delivery.limit_restarted`
+  says whether the seconds started again. They do on Claude Code and Pi sessions with an
+  endpoint of their own; not for a child run headless on a Claude host, nor for one that
+  reports to its caller. A steer the harness does not take brings the earlier start back.
+- The child's endpoint then tells its parent's, through the new call
+  `invocation.renew_life` (`Session.renew_life`), so the child's life bound there counts
+  again too: at once, and again when the harness takes the steer. Where the parent's
+  endpoint is too old for the call, or has not answered, nothing restarts and the steer
+  goes in as before. The module's interface number is 8.
+- The first report a child hands in after such a steer is answered with a request to
+  search for the prompt and send a new report, where before it was only told to stop, and
+  a Stop that quotes such a steer asks the same. Neither does once the run limit refuses
+  the child's tools, except that a child run headless on a Claude host is still asked with
+  its calls spent: its endpoint knows only the seconds.
+
+## 0.2.11 (2026-12-18)
+
+- Known problem: the Codex host doesn't start on Windows yet. It reaches Codex's
+  app-server by a Unix socket, which Python doesn't have there, so it ends with "module
+  'socket' has no attribute 'AF_UNIX'". `codex_host_available()` still answers True.
+- turns offers interface 7, which adds `acp_profile(name)`, the ACP profile registered for
+  a harness or None, and `acp_command(profile, env)`, the command the ACP host starts for
+  it, with the `acp.commands` setting read.
+- An ACP session keeps a chat in its host's memory: the person's messages with their
+  delivery state (`queued`, `delivered`, `steered`, `held` or `failed`), the agent's
+  text and thoughts, its plan, its tool calls, its permission prompts and questions, and
+  what Moxi did (a held stop, a cancel, a release). New socket methods `chat`, `options`,
+  `options.set`, `cancel` and `turn.end`, with the capabilities of the same names, and a
+  `chat.items` notification on `watch`; the client gains `Session.chat`, `options`,
+  `option_set`, `cancel`, `turn_end`, `interactions` and `answer_interaction`. A session
+  resumed with `session/load` replays its history into the chat on the first read.
+- turns' page gains the chat and its acts: `/api/chat`, `/api/interactions` and the
+  `chat` and `interactions` topics on `/api/events`; `/api/send` (a steer where the
+  session offers one, else the next turn), `/api/next`, `/api/interrupt` (cancel, then
+  send), `/api/cancel`, `/api/release`, `/api/options` and `/api/options/set`; and
+  `/api/answer` for the desk. The phone reaches the stream, the chat and interactions
+  reads and `/api/answer-phone`, a confirmed act; a tool's input never reaches it, and
+  paths and text are marked for the gateway's redaction.
+- The chat the page reads now says whether its open turn is one the agent began by
+  itself: `turn_self_started` on the socket `chat` answer, the page reader's chat and
+  `/api/chat` (and its `chat` topic), false when no such turn is open.
+- `prompt.own_origins` now includes `page` by default, so a prompt sent from the
+  Sessions page counts as yours.
+- A listed command in a session with a tool list is no longer refused for characters
+  inside its quotes. One quoting rule, shared by `moxi turns report` and every other
+  listed command, admits single-quoted text holding anything but `'`, and double-quoted
+  text with each backslash, dollar sign, backtick and double quote backslash-escaped
+  (`!` in double quotes is literal), so `moxi launcher child NAME "...(e.g. a, b)..."`
+  runs where before its parentheses refused it. Outside quotes the refused characters and
+  the shell reader's marks refuse as before; a tab or newline is refused quoted or not;
+  quoting never gets a command past a parent refusal. A refused shell call now names every
+  cause it hit, in order (`run_in_background` set, `timeout` set, characters, form, each
+  command no entry admits), each with the form that would pass, before the admitted
+  forms; one with no cause the guard can name gets the whole plain-pipeline rule as
+  before. The report command's refusal is headed by the `run_in_background` or `timeout`
+  it hit. Both fields stay refused on a listed session.
+
+- What turns places or tells as a delivery of its own (a report a let-go hold hands in,
+  a held copy, a subagent child's report, the lost line) is no longer lost when the turn
+  ends just as it comes. One step steers it, holding no lock across the steer or the
+  hand-in; a steer refused `idle` or `loading`, by the endpoint at once or by the
+  harness's `on_refused` later, hands the same text in as a turn of its own, once
+  (`steer.fell-back`). A steer refused for another reason is delivered at most once and
+  logged as an error (`steer.hand-in-lost`); one refused `gone` hands in nothing.
+  `Endpoint.steer` takes `deliver_if_refused`. A subagent child's report is placed under
+  the endpoint's lock.
+
+- `touched_files` reads Claude Code's `MultiEdit` (its `file_path`, and each edit's
+  `new_string` joined by a newline) and `NotebookEdit` (its `notebook_path` and
+  `new_source`), each as one `write` entry, where before they gave none.
+- The OpenCode host reads its database path (`opencode db path`) and the default agent's
+  model (`opencode debug config`) under its server's environment after each server
+  start; the `session` answer carries them as `cache_source` and `agent_model` when the
+  reads succeeded, and `Session.cache_source` and `Session.agent_model` read them.
+  `moxi_turns.opencode.default_agent_model` names the agent from the merged config.
+- The OpenCode host offers `clear`: it creates a session, asks a window to show it
+  (`POST /tui/select-session`) and follows it with one `Ready(clear)`; a window the
+  server would not ask leaves the host on the old session and the clear `failed`. The
+  host's own new session is never followed as a window's `/new`.
+- The OpenCode host gives the listeners' context to the session at every `Ready`: at a
+  clear, a followed `/new` or a compaction it posts it at once with no reply as one
+  synthetic text part, or keeps it for the next delivery when the session is busy or the
+  post fails. Before, it dropped it.
+- The OpenCode host reports a window's prompt box as unread: `draft` is True while a
+  window is open, so turns refuses every command there `draft`, and a delivery that
+  refuses a draft too. Before, it reported no draft.
+
 - Every end of a child's invocation now has one outcome row in turns' reports store,
   written by the side that knows the end: the parent's endpoint writes `child-gone`,
   `unchecked`, `capped`, `no-word`, `launch-failed`, `superseded`, `declined`, the flight

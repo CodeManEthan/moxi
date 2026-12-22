@@ -5,10 +5,16 @@ what `moxi rounds queue` and the doctor say."""
 from __future__ import annotations
 
 import calendar
+import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from pathlib import Path
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -16,7 +22,8 @@ from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
 from test_queue_join import ROUND, configure, ready, repo, round_log  # noqa: F401 -- fixtures
 
-from moxi_rounds import doctor, joining, lander, queue_file, queue_view
+from moxi_rounds import (doctor, joining, lander, queue_file, queue_view, quiet,
+                         rebuilding)
 from moxi_rounds.cli import main
 
 REPO = "proj-a"
@@ -44,6 +51,28 @@ def started(monkeypatch):
 
     monkeypatch.setattr(lander, "start", start)
     return calls
+
+
+# -- the kept events ---------------------------------------------------------------------
+
+def test_a_lander_keeps_the_parsed_events_for_its_whole_run_and_lets_them_go(monkeypatch):
+    join()
+    parsed = []
+    loads = json.loads
+    monkeypatch.setattr(queue_file, "json", SimpleNamespace(
+        loads=lambda raw: parsed.append(1) or loads(raw)))
+    passes = []
+
+    def step(repo):
+        passes.append(len(queue_file.read(repo).events))
+        if len(passes) == 3:
+            end()
+
+    assert lander.run(REPO, say=lambda _line: None, step=step, poll_s=0,
+                      sleep=lambda _s: None) == "settled"
+    assert passes == [1, 1, 1] and len(parsed) == 2
+    parsed.clear()
+    assert len(queue_file.read(REPO).events) == 2 == len(parsed)
 
 
 # -- the queue file ----------------------------------------------------------------------
@@ -116,6 +145,152 @@ def test_the_lander_works_until_nothing_waits():
     assert not lander.held(REPO)
 
 
+def test_each_lander_pass_holds_and_passes_its_own_quiet_ticket():
+    join()
+    tickets: list[Path] = []
+
+    def step(_repo):
+        named = quiet.ticket_name()
+        assert named is not None
+        path = Path(named)
+        ticket = quiet.read_ticket(path)
+        assert ticket is not None and ticket.alive
+        assert ticket.verb == "land" and ticket.repo == REPO
+        tickets.append(path)
+        if len(tickets) == 2:
+            end()
+
+    assert lander.run(REPO, step=step, sleep=lambda _s: None,
+                      say=lambda _line: None) == "settled"
+    assert len(tickets) == 2
+    assert not tickets[-1].exists()
+    assert quiet.ticket_name() is None
+
+
+def test_a_blocked_pass_releases_the_lock_and_starts_a_successor(monkeypatch):
+    join()
+    calls = []
+    pending = quiet.write_pending(["update"])
+
+    def ensure(repo, *, env=None, spawn=None):
+        assert not lander.held(repo, env)
+        calls.append(("ensure", repo))
+        return lander.Started("session", lander.log_file(repo, env))
+
+    def wait_clear(**_kwargs):
+        calls.append(("wait", REPO))
+        quiet.remove(pending.path)
+
+    monkeypatch.setattr(quiet, "wait_clear", wait_clear)
+    monkeypatch.setattr(lander, "ensure", ensure)
+    ran = []
+
+    assert lander.run(REPO, step=ran.append, say=lambda _line: None) == "updated"
+    assert ran == []
+    assert calls == [("wait", REPO), ("ensure", REPO)]
+    assert quiet.live_tickets() == []
+
+
+def test_a_changed_record_stops_the_pass_and_starts_a_successor(monkeypatch):
+    join()
+    stamps = iter([
+        quiet.RecordStamp("done", "first", ("a" * 40,)),
+        quiet.RecordStamp("done", "second", ("b" * 40,)),
+    ])
+    monkeypatch.setattr(quiet, "record_stamp", lambda **_more: next(stamps))
+    calls = []
+    monkeypatch.setattr(quiet, "wait_clear", lambda **_more: calls.append("wait"))
+
+    def ensure(repo, *, env=None, spawn=None):
+        assert not lander.held(repo, env)
+        calls.append("ensure")
+        return lander.Started("session", lander.log_file(repo, env))
+
+    monkeypatch.setattr(lander, "ensure", ensure)
+    ran = []
+
+    assert lander.run(REPO, step=ran.append, say=lambda _line: None) == "updated"
+    assert ran == [] and calls == ["wait", "ensure"]
+    assert quiet.live_tickets() == []
+
+
+def _run_once_with_gone_temp(monkeypatch, tmp_path, action) -> list[str]:
+    """Start a lander after its inherited temporary folder has been removed."""
+    temp_dir = tmp_path / "gone-temp"
+    system_temp_dir = tmp_path / "system-temp"
+    temp_dir.mkdir()
+    system_temp_dir.mkdir()
+    for key in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(key, str(temp_dir))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    assert Path(tempfile.gettempdir()) == temp_dir
+    shutil.rmtree(temp_dir)
+    monkeypatch.setattr(tempfile, "_candidate_tempdir_list",
+                        lambda: [str(system_temp_dir)])
+    join()
+    said = []
+
+    def step(_repo):
+        assert not any(key in os.environ for key in ("TMPDIR", "TEMP", "TMP"))
+        assert Path(tempfile.gettempdir()) == system_temp_dir
+        action()
+        end()
+
+    assert lander.run(REPO, step=step, say=said.append) == "settled"
+    return said
+
+
+def test_a_deleted_inherited_temp_path_does_not_stop_a_generated_rebuild(
+        repo, monkeypatch, tmp_path):
+    repo.commit("generated.txt", "base\n")
+    repo.commit("generate.py", "open('generated.txt', 'w').write('rebuilt\\n')\n")
+    repo.git("checkout", "-qb", "side")
+    repo.commit("generated.txt", "side\n")
+    repo.git("checkout", "-q", "main")
+    repo.commit("generated.txt", "main\n")
+    rebuilt = []
+
+    def action():
+        subprocess.run(["git", "-C", str(repo.root), "merge", "--no-ff", "side"],
+                       capture_output=True, check=False, text=True)
+        rebuilt.append(rebuilding.rebuild(
+            repo.root, {"paths": ["generated.txt"], "timeout_s": 60,
+                        "commands": [shlex.join([sys.executable, "generate.py"])]},
+            "merge side"))
+
+    said = _run_once_with_gone_temp(monkeypatch, tmp_path, action)
+
+    assert rebuilt[0].ok, rebuilt[0]
+    assert sum("using the system temporary folder" in line for line in said) == 1
+
+
+def test_a_deleted_inherited_temp_path_does_not_stop_a_merge_hook(
+        repo, monkeypatch, tmp_path):
+    repo.git("checkout", "-qb", "side")
+    repo.commit("side.txt", "side\n")
+    repo.git("checkout", "-q", "main")
+    repo.commit("main.txt", "main\n")
+    hooks = Path(repo.git("rev-parse", "--git-path", "hooks"))
+    if not hooks.is_absolute():
+        hooks = repo.root / hooks
+    hooks.mkdir(parents=True, exist_ok=True)
+    hook = hooks / "commit-msg"
+    hook.write_text("#!/bin/sh\nset -e\nmade=$(mktemp)\nrm -f \"$made\"\n",
+                    encoding="utf-8")
+    hook.chmod(0o755)
+    merged = []
+
+    def action():
+        merged.append(subprocess.run(
+            ["git", "-C", str(repo.root), "merge", "--no-ff", "-m", "merge", "side"],
+            capture_output=True, check=False, text=True))
+
+    said = _run_once_with_gone_temp(monkeypatch, tmp_path, action)
+
+    assert merged[0].returncode == 0, merged[0].stdout + merged[0].stderr
+    assert sum("using the system temporary folder" in line for line in said) == 1
+
+
 def test_a_member_that_joins_while_the_lander_exits_is_taken(monkeypatch):
     join()
     reads = []
@@ -166,10 +341,17 @@ def test_ensure_starts_a_lander_only_when_a_member_waits_and_none_runs(holder):
 def test_ensure_starts_one_for_a_waiting_member_with_no_lander(repo):
     join()
     spawned = []
-    found = lander.ensure(REPO, spawn=lambda argv, env: spawned.append(argv))
+    env = {**os.environ, quiet.TICKET_ENV: "/state/rounds/quiet/holders/1.json"}
+    found = lander.ensure(
+        REPO,
+        env=env,
+        spawn=lambda argv, env: spawned.append((argv, env)),
+    )
     assert found is not None
-    assert spawned == [lander.argv(REPO)]
-    assert spawned[0][-4:] == ["rounds", "land", "--repo", REPO]
+    assert len(spawned) == 1
+    assert spawned[0][0][-4:] == ["rounds", "land", "--repo", REPO]
+    assert spawned[0][1]["PATH"] == env["PATH"]
+    assert quiet.TICKET_ENV not in spawned[0][1]
 
 
 def test_finish_starts_a_lander_every_time_a_build_joins(ready, started, capsys):
@@ -281,8 +463,17 @@ def test_queue_without_a_repo_shows_every_queue_project(repo, configure, capsys)
 
 def test_the_lander_gets_the_tools_credentials_and_moxi_settings_of_its_starter():
     env = {"PATH": "/bin", "HOME": "/home/u", "SSH_AUTH_SOCK": "/run/agent",
-           "GH_TOKEN": "t", "MOXI_ROUNDS_STATE_HOME": "/s", "OTHER": "x"}
-    assert lander.lander_env(env) == {key: env[key] for key in env if key != "OTHER"}
+           "GH_TOKEN": "t", "MOXI_ROUNDS_STATE_HOME": "/s",
+           quiet.TICKET_ENV: "/state/rounds/quiet/holders/1.json", "OTHER": "x"}
+    assert lander.lander_env(env) == {
+        key: env[key] for key in env if key not in ("OTHER", quiet.TICKET_ENV)
+    }
+
+
+def test_the_lander_keeps_its_starters_temp_paths():
+    env = {"TMPDIR": "/t", "TEMP": "/t1", "TMP": "/t2", "OTHER": "x"}
+    assert lander.lander_env(env) == {"TMPDIR": "/t", "TEMP": "/t1", "TMP": "/t2"}
+    assert lander.lander_env({"PATH": "/bin"}) == {"PATH": "/bin"}
 
 
 def test_without_systemd_run_the_lander_starts_detached_with_no_shell(repo, monkeypatch):

@@ -49,7 +49,8 @@ class FakeCi:
     `landed_word`, when set, for the target's head as `main_of()` gives it, by run 202;
     `read_full`, the target's full run, reads `full_word` by run 303 where it is set and
     else the same, each commit it reads kept in `full_reads`), what a push says
-    (`refusal`, None for a push that goes), the local run's exit code (`local_code`, or
+    (`refusal` for every push, or `refuse_push(commit, ref)` for one; None for a push
+    that goes), the local run's exit code (`local_code`, or
     `local_codes` by commit), and a red run's failures (`failed`, or `failed_at` by
     commit), each commit they are read at kept in `failure_reads`. While `going`, when
     set, reads true, the run is unfinished as GitHub sees it: a rerun is refused
@@ -75,6 +76,7 @@ class FakeCi:
         self.main_of = None
         self.words: dict[str, str] = {}
         self.refusal: str | None = None
+        self.refuse_push = None
         self.local_code = 0
         self.local_codes: dict[str, int] = {}
         self.local_refusal: str | None = None
@@ -128,6 +130,9 @@ class FakeCi:
         self.pushes.append((commit, ref))
         if self.refusal is not None:
             return queue_ci.Said(1, self.refusal)
+        refused = None if self.refuse_push is None else self.refuse_push(commit, ref)
+        if refused is not None:
+            return queue_ci.Said(1, refused)
         return queue_ci.Said(0, "")
 
     def remove(self, place, ref, *, timeout_s=None):
@@ -147,7 +152,7 @@ class FakeCi:
         return queue_ci.HeldRun(tuple(argv), code, self.check_ended, 2.5,
                                 str(place / "carry.log"), {"check_lock": 1})
 
-    def _background(self, place, argv, run):
+    def _background(self, place, argv, run, *, on_done=None):
         gate = self.check_gate
 
         def call(running):
@@ -158,28 +163,33 @@ class FakeCi:
                         raise queue_ci.Ended("the run was ended while it waited")
             return run()
 
-        started = queue_ci.Background(place, argv, call)
+        started = queue_ci.Background(place, argv, call, on_done=on_done)
         self.started.append(started)
         if gate is None:
             started.wait(self.GATE_S)
         return started
 
     def start_check(self, place, argv, values, *, timeout_s, memory_mib=None,
-                    workers=None, alone=False, wait_s=None):
+                    workers=None, alone=False, wait_s=None, command_env=None,
+                    on_done=None):
         record = len(self.checks)
         self.checks.append({})
-        started = self._background(place, argv, lambda: self.check(
-            place, argv, values, timeout_s=timeout_s, memory_mib=memory_mib,
-            workers=workers, alone=alone, wait_s=wait_s, record=record))
+        started = self._background(
+            place, argv, lambda: self.check(
+                place, argv, values, timeout_s=timeout_s, memory_mib=memory_mib,
+                workers=workers, alone=alone, wait_s=wait_s, record=record),
+            on_done=on_done)
         self.checks[record].update({"argv": list(argv), "values": dict(values),
                                     "timeout_s": timeout_s, "memory_mib": memory_mib,
                                     "workers": workers, "alone": alone, "wait_s": wait_s,
-                                    "place": place})
+                                    "place": place, "command_env": command_env})
         return started
 
-    def start_local(self, place, values, *, wait_s=None):
-        return self._background(place, ("ci-local", values["tip"]),
-                                lambda: self.local(place, values, wait_s=wait_s))
+    def start_local(self, place, values, *, wait_s=None, command_env=None,
+                    on_done=None):
+        return self._background(
+            place, ("ci-local", values["tip"]),
+            lambda: self.local(place, values, wait_s=wait_s), on_done=on_done)
 
     def local(self, place, values, *, wait_s=None):
         self.local_waits.append(wait_s)
@@ -1147,6 +1157,30 @@ def test_a_checkout_of_the_target_not_clean_waits_and_the_landing_is_tried_again
     repo.git("rm", "--cached", "--quiet", "tracked.txt")
     (repo.root / "tracked.txt").unlink()
     lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+
+
+def test_a_waiting_landing_does_not_go_ahead_while_the_queue_file_ends_in_half_a_line(
+        repo, ready, fake, lander_pass):
+    ready()
+    lander_pass()
+    (repo.root / "tracked.txt").write_text("not committed", encoding="utf-8")
+    repo.git("add", "tracked.txt")
+    lander_pass()
+    lander_pass()
+    repo.git("rm", "--cached", "--quiet", "tracked.txt")
+    (repo.root / "tracked.txt").unlink()
+    path, main = queue_file.queue_file("proj-a"), repo.rev("main")
+    whole = path.read_bytes()
+    path.write_bytes(whole + b'{"event": "run", "sta')
+
+    with queue_file.kept("proj-a"):
+        said = lander_pass()
+        assert repo.rev("main") == main
+        assert any("proj-a's queue.jsonl ends in a line with no line end" in line
+                   and str(path) in line for line in said)
+        path.write_bytes(whole)
+        lander_pass()
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
 
 

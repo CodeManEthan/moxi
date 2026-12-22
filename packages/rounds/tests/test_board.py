@@ -4,13 +4,18 @@ says of each build given as `steps.Seen`."""
 
 from __future__ import annotations
 
+import dataclasses
 import os
 
 import pytest
+from test_switch_shown import finished as switch_stage_finished
+from test_switch_shown import folded as switch_state
+from test_switch_shown import install as install_switch
+from test_switch_shown import shown as switch_shown
 
-from moxi_rounds import (board, checking, closing, drift, events, freezing, listing, log,
-                         next_step, opening, render_step, ruling, showing, steps,
-                         step_workers, verdicts, workers)
+from moxi_rounds import (board, checking, closing, drift, events, freezing, index,
+                         listing, log, next_step, opening, render_step, ruling, showing, steps,
+                         step_workers, switches, verdicts, workers)
 from moxi_rounds import settings as own
 from moxi_rounds.errors import Unmet
 
@@ -820,6 +825,7 @@ def test_every_type_of_event_rounds_writes_has_a_place_in_the_table():
 
 @pytest.mark.parametrize(("event", "expected"), [
     ({"type": "build.dropped", "stage": "B2"}, ("commission", "B2")),
+    ({"type": "build.level", "stage": "B2", "level": "Plain"}, ("commission", "B2")),
     ({"type": "ruling.recorded", "rules": "B1.M2"}, ("ratify", None)),
     ({"type": "decision.settled", "id": "B1.M2"}, ("ratify", None)),
     ({"type": "decision.raised", "id": "B1.M2"}, ("ratify", None)),
@@ -856,6 +862,7 @@ def test_an_event_belongs_to_the_step_its_fields_say(event, expected):
       "pass": "drift"}, "drift re-check passed"),
     ({"type": "verdict.recorded", "stage": "B1", "verdict": "fold-first"}, "sent back"),
     ({"type": "build.commissioned"}, "commissioned"),
+    ({"type": "build.level", "stage": "B1", "level": "Plain"}, "level set"),
     ({"type": "finding.marked", "id": "B1.L2", "state": "fixed"}, "B1.L2 marked fixed"),
     ({"type": "build.dropped"}, "dropped"),
     ({"type": "verdict.recorded", "stage": "B1", "verdict": "publishable",
@@ -863,6 +870,7 @@ def test_an_event_belongs_to_the_step_its_fields_say(event, expected):
     ({"type": "brief.sized", "stage": "B1", "slice": 2}, "brief sized"),
     ({"type": "ruling.recorded", "id": "B1.M2", "rules": "B1.M2"}, "ruling recorded"),
     ({"type": "ci.read", "reading": "green"}, "CI green"),
+    ({"type": "check.unfinished"}, "check in a cloud session not finished"),
     ({"type": "wait.marked", "id": "B1.W1", "state": "done"}, "job marked done"),
     ({"type": "finish.action", "stage": "B1", "id": "merge", "kind": "merge",
       "state": "ok"}, "finish: merge ok"),
@@ -1038,6 +1046,23 @@ def test_the_operators_cells_count_what_waits_on_the_operator_for_the_round(kit)
                 if one["state"] == "yours")
     assert yours == items.count == len(items.questions)
     assert items.questions == ("Q1",)
+
+
+def test_an_install_step_is_the_directors_switch_and_not_the_operators(kit):
+    kit()
+    view = switch_state(install_switch(), switch_stage_finished("B1"))
+    body = dict(index._switches(view))["N1"]
+    restored = switches.from_body("N1", body)
+    found = dataclasses.replace(switch_shown(view), settings=own.load(),
+                                project_lead="round-lead")
+    made = board.part(found, {}, models={})
+
+    assert restored.kind == switches.INSTALL
+    assert switches.obligation(restored).by == switches.DIRECTOR
+    assert listing.operator_owes(body) is None
+    close = board.close_cell(made, board.Items())
+    assert (close["state"], close["word"], close["by"]) == (
+        "owed", "switch", "round-lead")
 
 
 # -- each stage's facts and the round's versions -----------------------------------------

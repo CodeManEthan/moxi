@@ -88,6 +88,13 @@ Exit codes: 0 done; 1 an act failed, or the state read after it doesn't match; 2
 wrongly; 3 refused; 75 busy, try again. Given several ids, a verb acts on each and exits
 with the worst.
 
+`moxi doctor services` also warns for each timer this account has armed that no services
+row or Moxi unit holds. Its fix is a
+`moxi services add NAME --unit REF --timer --enable` command: `--timer` preserves its
+kind on every system, and `--enable` keeps the already-running schedule on while services
+registers it. When the account's armed timers can't all be read, or the read takes too
+long, one `timer inventory` warning says so and why.
+
 ## Alerts
 
 services has one timer of its own, `alerts`, which runs a pass every 15 minutes once you
@@ -208,11 +215,12 @@ first while one fails, and its `Services` link opens this page filtered to the p
   does it says `Nothing is down.`, counts the rest by state (running, ready, on
   schedule, stopped by hand, off) and says when the supervisor was read. Then the rows
   you added or adopted, by project and then those with no project, and Moxi's own rows
-  by module. Each row says in plain words what it is doing: since when it runs, when a
-  timer last ran, that its runs spend usage. Open a row to see its state,
-  command, unit, folder, schedule, health check, last runs and the supervisor's own
-  words. With no row of your own the page says what a service is and offers `Add a
-  service`. The page, the modules view's block and the Projects page's project facts
+  by module. An open row keeps its place while its state changes; once closed, it moves
+  to the first group if it needs attention. Each row says in plain words what it is
+  doing: since when it runs, when a timer last ran, that its runs spend usage. Open a row
+  to see its state, command, unit, folder, schedule, health check, last runs and the
+  supervisor's own words. With no row of your own the page says what a service is and
+  offers `Add a service`. The page, the modules view's block and the Projects page's project facts
   follow the rows as they change: while any of them is open, services' page server
   reads the supervisor every 5 seconds and runs the health checks every 30, at most
   eight at a time, and it keeps doing so for a while after the last one closes, until
@@ -311,4 +319,4 @@ and the `ui` extra (`moxi-ui`, the browser UI shell) adds the page.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-services-v0.1.2/packages/services/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-services-v0.1.3/packages/services/LICENSE).

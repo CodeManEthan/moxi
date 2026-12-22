@@ -22,6 +22,8 @@ the request, so `response_s` is never shorter than the response, and a reader th
 it to `age_s` reads the cache's age from the request's start rather than its end. An
 input written among the request's own lines (a tool that ran while the response streamed)
 is not the one it answered and is passed over. None where the read finds no such input.
+An OpenCode clock with a lifetime carries 0.0: its stamp is already at or before the
+request's start.
 
 **One skew rule for every clock.** A last request stamped more than `SKEW_LIMIT` seconds
 after now is `unknown`: the system clock may have stepped back, and a negative age read as
@@ -50,10 +52,11 @@ MISSING = _Missing()
 #: How far in the future a last request may be stamped before the read is `unknown`.
 SKEW_LIMIT = 5.0
 
-#: The backward read's block, and how much of a record it reads before it gives up. A
+#: The backward read's block, and how much of a record it reads before it gives up: at
+#: most the limit plus one block, whatever the file's size or the length of its lines. A
 #: read that reaches the limit without the line it needs is `unknown`, never `fresh`: a
-#: long tail with no request is not evidence of no request. Read at each call, so a test
-#: may lower them.
+#: long tail with no request is not evidence of no request, and the reason says how much
+#: was read. Read at each call, so a test may lower them.
 CLOCK_BLOCK = 64 * 1024
 CLOCK_SCAN_LIMIT = 64 * 1024 * 1024
 
@@ -87,6 +90,10 @@ NO_RECORD = "no-record"
 UNREADABLE = "unreadable"
 #: `unknown`: the read reached its byte limit before the evidence it needs.
 SCAN_LIMIT = "scan-limit"
+#: `unknown`: a Claude read reached its byte limit, and every request of the main
+#: conversation it passed was one Claude Code made up itself, as it does for each turn of
+#: a session a usage limit or an API error has stopped.
+LIMIT_BLOCKED = "limit-blocked"
 #: `unknown`: the last request has no readable time.
 NO_STAMP = "no-stamp"
 #: `unknown`: lines that will not parse, and no request that can be read.
@@ -134,6 +141,7 @@ CODES = frozenset({
     UNREADABLE, SCAN_LIMIT, NO_STAMP, MALFORMED, FUTURE_STAMP, CONFIG_ERROR,
     TABLE_NOT_LOADED, UNRECOGNISED, NOT_WHOLE, SPLIT, NOT_OWN, OLDER_HARNESS, NO_REQUEST,
     NO_PAIR, OTHER_THREAD, REVERT, NO_DRIFT_RECORD, DRIFT_HELD, SUBAGENTS_UNREADABLE,
+    LIMIT_BLOCKED,
     CHANGED, COMPRESSED,
 })
 
@@ -154,7 +162,8 @@ class Clock:
     `judged`, (thread id, the newest turn the drift scan judged).
 
     A Claude or Codex clock carries `response_s`, the length of the last response
-    measured from the input it answered (above), or None where the read found none."""
+    measured from the input it answered (above), or None where the read found none; an
+    OpenCode clock with a lifetime carries 0.0."""
 
     kind: str
     age_s: float | None = None

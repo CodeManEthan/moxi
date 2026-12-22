@@ -15,10 +15,12 @@ def test_the_types_are_the_ones_a_log_holds():
         "round.opened", "flow.changed", "lead.changed", "design.frozen", "verdict.recorded",
         "question.asked", "question.changed", "question.answered", "question.replied",
         "question.put", "stage.declared", "stage.changed", "stage.start_set",
+        "hold.marked",
         "ruling.recorded", "ruling.shown", "ruling.tagged", "build.commissioned",
         "build.claimed",
+        "build.level",
         "step.claimed", "step.worker",
-        "act.agent", "check.ran", "check.requested", "ci.read",
+        "act.agent", "check.ran", "check.requested", "check.unfinished", "ci.read",
         "precheck.ran",
         "precheck.started",
         "systems.read",
@@ -97,6 +99,49 @@ def test_a_change_of_lead_needs_the_new_lead_and_may_name_the_one_before():
     events.check("lead.changed", {"lead": "atlas"})
     with pytest.raises(ValueError, match="lead.changed needs lead"):
         events.check("lead.changed", {"was": "kestrel"})
+
+
+LEVEL_SET = {"stage": "B1", "level": "Plain",
+             "as_set": {"runs": "batched", "lands_while_paused": False, "side": "plain"},
+             "rank": 0, "by": "atlas"}
+LEVEL_ALL = {**LEVEL_SET, "build": "a1b2c3", "kind": "fix", "unblocks": "B2",
+             "reason": "the next stage waits on it", "record": "comms:12", "agreed": "R3"}
+
+
+def test_a_level_set_passes_with_all_its_fields_and_with_the_required_ones_alone():
+    events.check("build.level", LEVEL_ALL)
+    events.check("build.level", LEVEL_SET)
+    events.check("build.level", {**LEVEL_SET, "as_set": {
+        "runs": "alone", "lands_while_paused": True, "side": "before",
+        "keeps_urgent_place": True}})
+
+
+def test_a_level_set_refuses_a_field_it_does_not_list():
+    with pytest.raises(ValueError, match="build.level holds no field named colour"):
+        events.check("build.level", {**LEVEL_SET, "colour": "red"})
+
+
+@pytest.mark.parametrize("key", ["stage", "level", "as_set", "rank", "by"])
+def test_a_level_set_without_a_required_field_is_refused(key):
+    fields = {name: value for name, value in LEVEL_ALL.items() if name != key}
+    with pytest.raises(ValueError, match=f"build.level needs {key}"):
+        events.check("build.level", fields)
+
+
+def test_a_self_start_may_name_a_kind_and_passes_without_one():
+    events.check("stage.start_set", {"stage": "B1", "kind": "fix"})
+    events.check("stage.start_set", {"stage": "B1", "builder": "kestrel"})
+    with pytest.raises(ValueError, match="stage.start_set holds no field named colour"):
+        events.check("stage.start_set", {"stage": "B1", "kind": "fix", "colour": "red"})
+
+
+def test_a_join_may_name_its_level_and_passes_without_one():
+    join = {"stage": "B1", "tip": "0" * 40, "main": "1" * 40, "urgent": False}
+    events.check("queue.join", {**join, "level": "Plain", "as_set": LEVEL_SET["as_set"],
+                                "rank": 3})
+    events.check("queue.join", join)
+    with pytest.raises(ValueError, match="queue.join holds no field named colour"):
+        events.check("queue.join", {**join, "level": "Plain", "colour": "red"})
 
 
 def test_a_commission_records_its_render_settings_and_a_stage_its_pages():

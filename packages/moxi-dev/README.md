@@ -11,7 +11,8 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   at a bound (see "The bound on each package's run" below). A root file touches the
   packages whose tests read it, and one no table lists touches every package; no
   dependent is added. `--with-dependents` picks as CI does: the touched packages, every
-  package that depends on one, and every package when the lock or another root file
+  package that depends on one (through a dependency group, only the package that
+  declares it), and every package when the lock or another root file
   changes. Outside `--full`, the lock and the static steps run first, and a failed static
   step stops the check before the packages' steps; a failed import rule stops it before
   any test runs. A test in the `slow`, `browser` or `build` tier runs when a path its
@@ -224,7 +225,7 @@ A file under a package is a test when a directory below the package is named `te
   line prints the root alone (`home folder /home/`), and a segment of a file's path
   that holds one prints as `<private name>`. An empty list finds nothing; a
   list secrets can't read stops the check with exit 2 (`moxi config secrets check`
-  says why).
+  says why), and so does a moxi-dev installed without moxi-secrets, which reads the list.
 - a package-manager command in any file: apt-get, apt, aptitude, dnf, yum, zypper,
   pacman, apk, brew, port, snap, flatpak, choco, winget or scoop, by its name or called
   from a folder (`/usr/bin/apt-get`), followed by a verb such as install, remove,
@@ -482,10 +483,12 @@ holds them:
   comma where the other entries have one, a blank or less-indented line, and a block
   left open, ended without a start or started inside another. It also refuses a heading
   in the package's `README.md` that starts with a number, outside code fences, which it
-  reads with `release.prose_lines`, as the release step reads links.
+  reads with `prose.prose_lines`, as the release step reads links.
 - `unguarded(repo_root)` names each package under `packages/` that holds a marked block
   and no `tests/test_keep_sorted.py`.
-- `check(package_dir)` is both.
+- `check(package_dir)` is both. In a copy of the files that is in no git repository it
+  raises `unittest.SkipTest`, which pytest reports as a skip; where there is a repository
+  and git fails, it fails.
 
 A package opts in with its own `tests/test_keep_sorted.py`, of the same shape as its
 contract test:
@@ -525,11 +528,9 @@ publishing needs on every package, whatever the change touched:
   where a build writes its lines; the first version heading after it is dated
   (`## 0.1.4 (2026-11-08)`), and the headings below that are history. The package's
   version is the newest dated version, or an undated one above it, which the next
-  release takes. A version heading between `## Unreleased` and the newest dated one, a
-  second `## Unreleased`, one below a version heading, and a version below the newest
-  dated one each fail, with the fix. A `CHANGELOG.md` with no `## Unreleased` is still
-  read the old way for now: its first version heading must be the package's version, and
-  a build adds no version heading to match;
+  release takes. No `## Unreleased`, a second one, one below a version heading, a version
+  heading between it and the newest dated one, and a version below the newest dated one
+  each fail, with the fix;
 - where the check reads changed paths (a scoped check, `--base REV` or the default
   `main`), a change may not alter a package's version or raise its floor on another
   package, in its dependencies or any extra. The fork point (`git merge-base`) is
@@ -574,6 +575,43 @@ stopped by one. To install it, put this in `.git/hooks/pre-commit` and make it e
 ```sh
 #!/bin/sh
 exec uv run --locked moxi-dev stamp --staged
+```
+
+## Screenshots of the pages a change touches
+
+`moxi-dev shots` takes the screenshots `moxi rounds render` hands to the render judge, and
+writes their `index.json` (the rounds README, "The render index"). It reads the paths the
+commits from `--since` to HEAD change and finds the pages:
+
+- a changed path under a package's `web/` or `src/<name>/web/`, or its `page.py` or
+  `pagehandlers.py`, names the package; its tests marked `render` are run, and each
+  shoots its page through ui's `ui_render`. A changed module none of whose render tests
+  shot a page is shot on an empty shell, marked `data = "empty"`;
+- a changed path under `packages/ui/web/` or `packages/ui/src/moxi_ui/web/` adds a sample
+  of the other modules' render tests, in the band's order, up to `--max-pages` pages; the
+  rest are listed under `left_out`;
+- each page of `--pages` is shot by its package's render tests; one no module or test
+  shoots is listed under `missing`.
+
+Each package's run is `pytest -m render --ui-shots DIR` in its own directory, in the
+check's environment, so its conftest and the test kit's fence hold. Only pages of modules
+the workspace declares are kept. `--widths` and
+`--dark-widths` reach the fixture as `--ui-shot-widths` and `--ui-shot-dark-widths`.
+`--round`, `--stage`, `--since` and `--at` are given back in the index, with HEAD as its
+`head`. It exits 0 whenever it wrote the index, 1 when a package's run failed before any
+shot, and 2 when it could not start.
+
+A Moxi checkout's render command, in the operator's config:
+
+```toml
+[projects.moxi.render]
+command = ["uv", "run", "--locked", "moxi-dev", "shots", "--root", "{root}",
+           "--round", "{round}", "--stage", "{stage}", "--since", "{since}",
+           "--at", "{shot_at}", "--out", "{shots}", "--widths", "{widths}",
+           "--dark-widths", "{dark_widths}", "--pages", "{pages}",
+           "--max-pages", "{max_pages}"]
+paths = ["packages/*/web/**", "packages/*/src/*/web/**",
+         "packages/*/src/*/page.py", "packages/*/src/*/pagehandlers.py"]
 ```
 
 ## A test run inside an agent's session
@@ -724,8 +762,9 @@ the record along REV's first-parent line (`main`) back N days (7) from REV's tim
 machine on its own, the machine it runs on first. It prints each machine's set factor, its
 newest measured commit and how many commits behind REV it is, its newest tick, and each
 test's newest counted outcome with its reading and budget, a failure's range of commits,
-and the tests with no counted outcome. A line before the machines says how many tests this
-machine's own strict reading covers; `--machine` naming another machine leaves it out.
+and the tests with no counted outcome. A result with no reading shows its failure, skip
+or xfail cause when the record has one. A line before the machines says how many tests
+this machine's own strict reading covers; `--machine` naming another machine leaves it out.
 Exit 1 when a test's newest counted outcome failed on any machine; 3 when some test of a
 machine's set has no counted outcome, or no machine has a complete run in the window; 0
 otherwise. A machine with no complete run and no counted failure is listed and stays out
@@ -892,8 +931,9 @@ can't stop the next tick from bringing in its fix; what measures is the commit's
 5. Take: for each `--take NAME=DIR`, `moxi-dev timed take DIR/NAME --machine NAME`, on
    the same Python, whatever the run did.
 6. The tick file, then the exit: 2 when the lock, the stamp, the checkout, the copy or a
-   take failed, or the run exited 2 or couldn't start; 0 for a tree not settled, which
-   the tick file records; 1 for a run cut at its bound; otherwise the run's own exit.
+   take failed, or the run exited 2 or couldn't start; 0 for a tree not settled or a run
+   that exited 3, which the tick file records; 1 for a run cut at its bound; otherwise
+   the run's own exit.
 
 A change to the tick raises its `TICK_VERSION`, and then `schedule` must run again on each
 machine to copy the new tick in. `show` prints each machine's newest tick's version beside
@@ -906,9 +946,9 @@ named for its start in UTC, a JSON object with `format` (1), `machine`, `started
 `tick_version`, `commit` (null when no tree was settled), `steps` (each of `lock`, `stamp`,
 `tree`, `run` and `take`: `ok`, `failed` or `skipped`, and `tree` also `not settled`),
 `failure` (the first failure line, or null), `not_settled` (the cause, or null), `summary`
-(the run's summary line, or null), `exit`, and `invocation` (systemd's `INVOCATION_ID`). A
-note of your own may read them, from a drop-in on `moxidev-timed.service`; moxi-dev ships
-none.
+(the run's summary line, or null), `run_exit` (the run's exit, or null), `not_measured`
+(the summary's count, or null), `exit`, and `invocation` (systemd's `INVOCATION_ID`). A note
+of your own may read them, from a drop-in on `moxidev-timed.service`; moxi-dev ships none.
 
 ### Measuring on another machine
 

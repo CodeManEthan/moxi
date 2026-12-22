@@ -1,6 +1,6 @@
 """What a module gives the connector to serve its tools, its section of `startup` and its
 part in that tool's session hand-off, and what the connector gives each call: the
-connector's interfaces 1 to 8, the one part of it a provider reaches.
+connector's interfaces 1 to 11, the one part of it a provider reaches.
 
 A provider that has the connector only through an extra reaches this module through
 `moxi.modules.load("connector", interface=N).api`, the way any module reaches an optional
@@ -31,6 +31,28 @@ Interface 8 adds a grant's identity: `Ctx.grant_identity`, `Provider.identity`,
 `Provider.on_identities`, `Provider.check_identity`, `Provider.on_chat_session_as`,
 `Section.read_as`, `IDENTITY_PATTERN` and `IDENTITY_KINDS`. A provider sets them only
 when interface 8 is offered, as it sets `section` only under interface 2.
+Interface 9 adds `Provider.reply_key` and `Provider.reply_line`. A provider declares one
+fixed structured-value key and a plain function of the grant's identity that returns one
+line of text or None. The connector asks every started provider after a tool answers,
+bounds the calls together, and adds each line to the answer under its declared key. The
+line is one line of at most `REPLY_LINE_MAX_CHARS` characters with something visible in
+it (`reply_line_problem`), and the key is none of `RESERVED_KEYS`. Answers given at the
+same time under one identity may share one call of the function.
+Interface 10 adds `SESSION_WORDS`: a function that takes the chat's session id may answer
+one of these words, what its module knows of the id. Takers built for older interfaces
+answer none and work unchanged; a provider answers one only where the interface it loaded
+has `SESSION_WORDS`.
+Interface 11 hands a chat's session id by the calling grant to a provider that declares
+`identity`. A grant that names an identity goes to `on_chat_session_as(session, identity)`
+when the provider declares one, and otherwise to `on_identified_session` or else
+`on_chat_session`. A grant that names none goes to
+`on_identified_session(identifier, session)` when the provider declares one, and otherwise
+to `on_chat_session_as(session, None)` or else `on_chat_session`. A provider that does not
+declare `identity`, and one that declares it but not `on_chat_session_as`, is handed the
+id as before: `on_identified_session`, or else `on_chat_session`. The hand-off does not
+fail for want of the missing function. `on_chat_session_as` may answer False, as
+`on_identified_session` may: the call counts that as not taken, not as failed, and logs
+nothing.
 
 **Identities (interface 8).** A grant (a sign-in or a key) may name an identity, a name
 of `IDENTITY_PATTERN`; the connector gives it no other meaning. A call gets it as
@@ -56,8 +78,9 @@ a plain function of one `str` returning a refusal text or None; the mint of a co
 key that names an identity calls it. `Section.read_as`, when declared, is called in place
 of `read` with the calling grant's identity (an unkeyed section's `read_as(identity)`, a
 keyed one's `read_as(identifier, identity)`); one read at a time runs per section,
-identifier and identity. `on_chat_session_as(session, identity)`, when declared, is called
-in place of `on_chat_session`, with the same thread, wait and logging rules.
+identifier and identity. `on_chat_session_as(session, identity)` takes the chat's session
+id with the grant's identity, under the same thread, wait and logging rules. Interface 11
+says which grant reaches it.
 
 A module offers a provider as an entry of the group `moxi.connector.providers`, named by
 the module and pointing at a `Provider` in its package:
@@ -96,22 +119,38 @@ A provider gives:
 - `on_chat_session`, optional (interface 3): a plain function of one `str` returning
   None, which takes the calling chat's own session id when `startup` is given one;
 - `on_identified_session`, optional (interface 6): a plain function of two `str`, the
-  call's checked identifier and the chat's session id, returning a bool. When a provider
-  declares it, `startup` calls it in place of `on_chat_session`, which it then never
-  calls. `False` says the provider didn't take the id for that identifier: the call
-  counts it as not taken, not as failed, and logs nothing;
+  call's checked identifier and the chat's session id, returning a bool. Where the
+  hand-off selects it, `startup` calls it and does not call `on_chat_session`. `False`
+  says the provider didn't take the id for that identifier: the call counts it as not
+  taken, not as failed, and logs nothing;
 - `note`, optional (interface 3): one line of fixed text `startup` shows above its
   sections.
 
 `startup` requires `identifier` and takes an optional `session`, the calling chat's own
 Claude Code session id. The
 connector checks its form, and hands an id that passes, never one that fails, to the
-`on_identified_session` or else the `on_chat_session` of every started provider that
-declares one, each in a thread of its own started with the call's section reads. It waits for each at most 1 second and never past
+session taker that interface 11 selects for every started provider that declares one, each in
+a thread of its own started with the call's section reads. It waits for each at most 1 second and never past
 the sections' deadline; a function that raises or runs longer is logged and counted, never
-shown to the chat, and never fails `startup`. The function runs off the event loop, so it
+shown to the chat, and never fails `startup`; when no other took the id, `startup` says it
+can't tell whether the id was saved. The function runs off the event loop, so it
 calls nothing of the event loop, and it is called once per `startup` call that gives an
 id, the same id again included.
+
+Under interface 10 each of those functions, `on_chat_session_as` included, may answer one
+of `SESSION_WORDS` for an id it took, and `startup` shows that word's line:
+
+- `works`: the last message sent to this id was accepted, so mail can wake the chat;
+- `refused-before`: a message to this id was refused, as archived or not found. The id is
+  kept all the same;
+- `no-command`: the id is kept, but the `claude` command that would wake the chat couldn't
+  be found or started when last tried;
+- `not-tested`: the id is kept, and nothing is known of it yet.
+
+The provider says only what it already knows, and sends nothing to find out. None, or
+anything that isn't text, says the id was taken and adds no line; so does text that isn't
+one of the words, which is logged without the text. A provider that won't message the chat
+at all answers None.
 
 A `note` is the module's own words with no data in them, like a section's title: one line
 of at most `NOTE_MAX_CHARS` characters. It needs no redaction. A note out of bounds is
@@ -208,6 +247,7 @@ import asyncio
 import collections
 import re
 import threading
+import unicodedata
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
@@ -239,10 +279,20 @@ TITLE_MAX_CHARS = 60
 WHY_MAX_CHARS = 120
 #: A provider's note's longest length (interface 3).
 NOTE_MAX_CHARS = 160
+#: Interface 9: a reply line's fixed key and longest text.
+REPLY_KEY_PATTERN = r"[a-z][a-z0-9_]{0,31}"
+REPLY_LINE_MAX_CHARS = 400
+#: The structured value's keys the connector writes itself, so no provider declares one.
+RESERVED_KEYS = frozenset({"facilitate", "message", "refusal"})
+#: Letters and symbols that show as blank space.
+_BLANK = frozenset("\u115f\u1160\u2800\u3164\uffa0")
 #: Keyless effects one call keeps before one final omission line.
 _DID_MAX_LINES = 16
 #: The final effect line after a call records more than `_DID_MAX_LINES` keyless effects.
 _DID_OVERFLOW = "Further completed work was omitted."
+#: Interface 10: what a session taker may answer of an id it took. Where two providers
+#: answer one, `startup` shows the first in this order.
+SESSION_WORDS = ("works", "refused-before", "no-command", "not-tested")
 #: Interface 4's exact identifier form and longest length.
 IDENTIFIER_PATTERN = r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?"
 #: Interface 8: the form of a grant's identity.
@@ -391,12 +441,13 @@ class Provider:
     #: Interface 2: the provider's section of `startup`, or None.
     section: Section | None = None
     #: Interface 3: what takes the calling chat's session id from `startup`, or None.
-    on_chat_session: Callable[[str], None] | None = None
+    #: From interface 10 it may answer one of `SESSION_WORDS`, as may the two below.
+    on_chat_session: Callable[[str], str | None] | None = None
     #: Interface 3: one line of fixed text `startup` shows above its sections, or None.
     note: str | None = None
     #: Interface 6: what takes the call's identifier and the chat's session id from
     #: `startup` in place of `on_chat_session`, answering False when it didn't take it.
-    on_identified_session: Callable[[str, str], bool] | None = None
+    on_identified_session: Callable[[str, str], bool | str] | None = None
     #: Interface 8: "caller", "none", or None (unset).
     identity: str | None = None
     #: Interface 8: takes the identity of every live grant, for a "caller" provider.
@@ -404,7 +455,12 @@ class Provider:
     #: Interface 8: a refusal text for an identity the provider won't act as, or None.
     check_identity: Callable[[str], str | None] | None = None
     #: Interface 8: takes the calling chat's session id with the grant's identity.
-    on_chat_session_as: Callable[[str, str | None], None] | None = None
+    #: Interface 11: False means the provider did not take the id.
+    on_chat_session_as: Callable[[str, str | None], bool | str | None] | None = None
+    #: Interface 9: the fixed structured-value key for `reply_line`.
+    reply_key: str | None = None
+    #: Interface 9: one line for an answer, from the grant's identity, or None.
+    reply_line: Callable[[str | None], str | None] | None = None
 
 
 def check_identifier(value: object) -> str | None:
@@ -488,6 +544,40 @@ def note_problem(note: object) -> str | None:
     if (not isinstance(note, str) or not note.strip() or len(note) > NOTE_MAX_CHARS
             or any(not ch.isprintable() for ch in note)):
         return f"its note isn't one line of at most {NOTE_MAX_CHARS} characters"
+    return None
+
+
+def reply_problem(provider: object) -> str | None:
+    """Why the connector refuses an interface-9 reply-line declaration, or None."""
+    key = getattr(provider, "reply_key", None)
+    line = getattr(provider, "reply_line", None)
+    if key is None and line is None:
+        return None
+    if (not isinstance(key, str)
+            or re.fullmatch(REPLY_KEY_PATTERN, key, flags=re.ASCII) is None):
+        return f"its reply key isn't a short name ({REPLY_KEY_PATTERN})"
+    if key in RESERVED_KEYS:
+        return "its reply key is reserved by the connector"
+    if not callable(line):
+        return "its reply line can't be called"
+    return None
+
+
+def reply_line_problem(line: object) -> str | None:
+    """Why the connector adds nothing for what a `reply_line` returned, or None: it isn't
+    text, it holds a line break of any kind, it is longer than `REPLY_LINE_MAX_CHARS`, or
+    nothing in it is visible once it is scrubbed."""
+    from .scrub import scrub_text
+
+    if not isinstance(line, str):
+        return "it didn't return text or nothing"
+    if len(line) > REPLY_LINE_MAX_CHARS:
+        return f"its line is over {REPLY_LINE_MAX_CHARS} characters"
+    if line and line.splitlines() != [line]:
+        return "it returned more than one line"
+    if not any(unicodedata.category(ch)[0] in "LNPS" and ch not in _BLANK
+               for ch in scrub_text(line)):
+        return "its line shows nothing"
     return None
 
 
@@ -703,8 +793,11 @@ __all__ = ["BUSY", "Ctx", "FORBIDDEN", "GROUP", "Gate", "HOST_FIELDS",
            "IDENTIFIER_MAX_CHARS", "IDENTIFIER_PATTERN", "IDENTITY_KINDS",
            "IDENTITY_PATTERN", "KIND_MAX_CHARS",
            "KIND_PATTERN", "LEVELS", "LIMIT_AT_ONCE", "LIMIT_CALL_S", "LIMIT_WAIT_S",
-           "Limit", "NOTE_MAX_CHARS", "Provider", "READING_STATES", "Reading", "Result",
-           "SECTION_KINDS", "Section", "StatusRow", "TIMEOUT", "TITLE_MAX_CHARS",
-           "TOOL_FAILED", "Tool", "WHY_MAX_CHARS", "check_identifier",
+           "Limit", "NOTE_MAX_CHARS", "Provider", "READING_STATES", "REPLY_KEY_PATTERN",
+           "REPLY_LINE_MAX_CHARS", "RESERVED_KEYS", "Reading", "Result",
+           "SECTION_KINDS", "SESSION_WORDS", "Section", "StatusRow", "TIMEOUT",
+           "TITLE_MAX_CHARS", "TOOL_FAILED", "Tool", "WHY_MAX_CHARS", "check_identifier",
            "check_identity_name", "declares_identity", "filekit", "identifier_component",
-           "identity_problem", "note_problem", "refused_field", "section_problem"]
+           "identity_problem", "note_problem", "refused_field", "reply_line_problem",
+           "reply_problem",
+           "section_problem"]

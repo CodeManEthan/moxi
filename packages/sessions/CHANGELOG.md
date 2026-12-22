@@ -2,6 +2,205 @@
 
 ## Unreleased
 
+- The strict reading of a call reads Copilot's `Read`, `Grep` and `Glob` and Muse's
+  `read_file` and `search` by their own fields, and both harnesses' writes through
+  `touched_files`. Copilot's `Read` takes `path`. Muse's `search` takes each of its
+  `paths`, or the working folder when it names none. A Copilot `Bash` on Windows is read
+  as `sh` and as PowerShell. The transcript-read guard is unchanged.
+- Reads, listings, memory's corpus walk and the transcript-read guard use the reading
+  process's root first, then every configured account root from the core `accounts` list
+  in order, for Claude Code and Codex alike, before Cowork and archive folders. Roots that
+  resolve to the same place are read once, and an earlier root wins when two hold the same
+  session. With no configured account rows the prior one-root behaviour stays.
+  `claude.account_dirs` is retired with the fix to move its folders to the core list.
+- Codex 0.172.0's rollouts read as 0.153.0's do: its new line kinds and line-1 keys are
+  recognised, so cache reads its sessions' clocks. `moxi doctor sessions` warns on the
+  `codex` row when the newest rollout comes from a later Codex that writes a line kind or
+  line-1 key sessions doesn't know, and says to update Moxi. The test kit's
+  `CodexRollout` writes 0.172.0's shape for that version, and a spawned thread's
+  `session_id` is the root thread's at any depth.
+- The transcript-read guard covers Copilot and Muse. On Copilot it judges `Read` by its
+  `path`, `Grep`, `Glob` and `Bash` as on Claude Code, and on Windows reads `Bash` as
+  PowerShell too. On Muse it judges `read_file` by its `path`, `search` by its `paths`
+  (or the working directory), and `bash`, `bash_input`, `monitor`, `powershell` and
+  `powershell_input` by their command, in the folder `workdir` names. `named_under` reads
+  these calls the same way.
+- The sessions list has `Upload` at the end of its filter line, at the desk: a panel that
+  takes dropped or picked files or a folder and uploads each drop as one set, read by a
+  child the page server starts (`moxi sessions upload --run RUN`, for that child only). It
+  shows each file's bytes sent and what each brought, and the list reads again when it is
+  done. The record keeps a page upload's state and counts by file position, with no name.
+  The doctor's `uploads` row warns of an upload run left behind, which the page's next
+  upload removes, and shows the last finished upload's counts. Needs a moxi-ui with the
+  upload route and the client's `upload()`.
+- The API offers interface 17: `check_cut_list(path)` says how the entries of a cut list
+  check out now, as a read through the list checks them (`CutListCheck`: the entries, how
+  many are changed, gone or in an archive folder that doesn't answer, the sessions, and
+  each session with an entry changed or gone). It reads and writes nothing.
+- sessions' new `session-facts` component gives Home the name typed in the harness for each
+  of the newest sessions: it draws nothing and reports, in a `moxi-home-facts` event, a
+  fact per named session, keyed by the session's claim (`<harness>/<session id>`), with
+  its `name`. It reads the new route `/api/names` once a minute, and nothing on the phone.
+- New route `/api/names` (and `lists.named_sessions`): `{claim, name}` for each of the 100
+  Claude Code sessions in their live root that changed most recently and has a typed name,
+  newest first, the name read as a list's row reads it.
+- Uploads (interface 16): `moxi sessions upload PATH...` reads export
+  files (files, zips or folders, as one set) into sessions' private upload store, laid out
+  as each harness's own root, which every read reaches as a root of kind `uploaded` once
+  made. Built-in formats `claude-code` (transcripts and subagent files copied from a
+  projects folder),
+  `codex` (rollouts) and `opencode-export` (`opencode export` JSON, into the store's
+  database); more through the entry-point group `moxi.sessions.formats`. Each session is
+  `added`, `updated`, `unchanged`, `kept`, `here` (a live, Cowork or newer archive copy
+  holds it) or `refused`; an upload never deletes. `moxi sessions uploads list|remove`,
+  the record `uploads.json`, the lock `uploads.lock`, the settings
+  `uploads.max_file_mib` and `uploads.max_read_mib`, the `uploads` doctor row, and the
+  group `moxi.sessions.stored`, called with the sessions each upload wrote. The module
+  declares the `uploads` and `uploads-record` stores.
+- `moxi sessions list` and the sessions page count an Antigravity conversation's
+  subagents and no longer list each one as a session of its own. The link is the
+  conversation's own tracking files (`tracking_links`, no content read): a conversation
+  that another listed one names is its subagent, marked `subagent` in `sources` and
+  `corpus` with the new `Listed.parent_id`, and one whose parent isn't there stays a main
+  session. `subagents()` lists an Antigravity conversation's direct children, where it
+  answered `unsupported`; a child whose transcript isn't there, and an entry that names no
+  child, is in `unreadable_parts`. A conversation whose tracking folder can't be listed,
+  or whose entries can't be looked at, has no subagent count, and the list says a part
+  could not be read; the rest of the listing still answers.
+- `turn_end` also holds an Antigravity session's turn while its tracking folder can't be
+  listed.
+- The API offers interface 14. `named_under` takes `exceptions` and `strict` beside what
+  it took. `exceptions` names folders under a root that don't count: a path in one, as
+  written and as its real path, doesn't reach that root, while a search from above the
+  root still does. `strict` reads the call for a guard that must fail closed: any tool by
+  its input, a bare word, a link and a `..` after one by the real path, a brace list, a
+  `file:` URL and a path glued to an option, and an escaped command's assignments and
+  redirects, with ValueError for a call it can't read or one past its bounds (10,000
+  lookups, 8 Mi characters of paths, 1 Mi of command, 64 Ki of shell text inside it,
+  20,000 words, and 64 words such as `{`, `!` and `time` opening one command). Each path
+  is resolved once however many roots are asked about. A call that gives neither is read
+  as before, and the transcript-read guard is unchanged.
+- `changed_env(call, names)`, also in interface 14, gives the first of some environment
+  variables a command in a tool call may set or unset, or None: one whose whole name a word
+  holds, as written or as its brace lists make it, other than to read it (`$NAME`).
+- `find_loopback(text)`, also in interface 14, gives the first loopback origin in a text,
+  read as `cut_local` reads one, so a guard can refuse a call that names one.
+- The API offers interface 15, which adds no name: the number tells a caller that
+  Antigravity's reader gives a session's text. A prompt is a user `message` holding what
+  the person asked, without the blocks Antigravity adds to it; a response gives its
+  thought and its answer as the model's `message`s and its tool calls as `tool_call`s,
+  before the `request` it gave already; a tool's output is a `tool_result` with its
+  call's id. A prompt and an output came as `unmapped`, so a read whose `kinds` names
+  `unmapped` no longer gets them. A record of any other type still comes as `unmapped`,
+  with no content. Antigravity's requests, so usage's figures and context marks, and
+  `turn_end` are what they were.
+- `moxi sessions read`, the Sessions page and the connector's `read_session` show that
+  text, redacted as for every harness: `read_session` gives a tool output's size only, and
+  a thought only when `thoughts` is asked for.
+  `moxi sessions read --results` withholds every output of a response when any of its calls
+  names a secret path, and an output the response just before it made no call for, since the
+  record ties an output to its call by place alone.
+- The backward reader joins a long line's blocks once, so a line many blocks long reads
+  in time proportional to its length. It read in time growing with the square of its length.
+- The API offers interface 13, which adds no name: the number tells a caller that Grok
+  Build's and Muse Code's readers have the four fixes below.
+- `records_since` on a Grok Build or Muse Code file that ends on a prompt whose turn
+  hasn't started now says `complete`, where it gave the same cursor and "not complete" at
+  each call. A caller that reads until complete, as usage's index does, never ended on
+  such a file. The prompt still comes, with its turn, from the call that meets the turn.
+  `max_bytes` no longer stops a call while a prompt is held, so a call can read past it,
+  to the line that releases the prompt or the end of the file. usage's context mark no
+  longer takes a read that ends on such a prompt for a catch-up, so it can fire then.
+- Grok Build's and Muse Code's answers and thoughts are the model's: `injected` is false,
+  and `writer` gives `model` where it gave `harness`. The connector's `read_session` shows
+  an answer's text where it gave one line with a size, and a thought, which it left out,
+  when `thoughts` is asked for. A prompt's writer stays `unknown`.
+- `session_of` gives a Muse Code session's id for a path at or under its folder, where it
+  gave the month's folder, and None for the root and the date folders.
+- A Muse Code session whose route facts record no `cwd` takes its workspace root as its
+  folder. Most Muse sessions had no folder; they now show one on the Sessions page and in
+  `moxi sessions list`, and fall under its project there. The page offers such a session's
+  resume command, `muse resume <id>`, to run in that folder, where it offered none. usage's
+  project figures count one from the next time usage reads its file.
+- The transcript-read guard follows what a shell command's own text settles, so it refuses
+  more: a glob that can match a transcript root or something under one, a variable set in the
+  same command, and a path or word after a literal `cd`. `cat ~/.cl*/projects/*/x.jsonl`,
+  `d=~/.claude; ls $d/projects` and `cd ~/.claude && ls projects` got past it before. What it
+  refused before it still refuses. The reader's work is charged by the characters a path
+  takes, a working directory a `cd` joins has a length limit, and the realpath of a settled
+  path counts in that charge, so a long command is still judged from the paths as written.
+  It reads commands with turns' `shell_paths` and needs a turns that offers interface 9; with
+  an older one, shell commands run unjudged and `moxi doctor sessions` warns that they aren't
+  judged until turns is updated. `named_under` gives the answers it gave.
+- In the Sessions page's live chat, text you type while a message is still being sent stays
+  in the box. It was cleared when the first message's answer came.
+
+## 0.2.12 (2026-12-18)
+
+- With turns installed, the Sessions page gains `Waiting on you` above the list and
+  each session page, and a live chat before a main session's stored transcript: every
+  permission option the agent offers, questions drawn from their schema and checked
+  against it before an answer is sent, mode, model and thought pickers, and Send, Next
+  turn, Interrupt, Cancel and, for a turn the agent began by itself, Release. On a
+  paired phone the page shows only the waiting list and a session's live chat, and
+  answers through the gateway's confirmed answer where acts are mounted; sessions'
+  own reads stay desk-only, its one gateway read (`/api/phone`) returning only the
+  shape version.
+
+- `turn_end` holds an Antigravity session's turn for its subagents: the children
+  are the tracking files in the conversation's `.system_generated/subagents/`
+  folder (a regular `*.json` file's presence is the link, its stem the child's
+  conversation id, no content read), listed fresh with no cap through the same
+  `tracking_links` rule the read gives, each child looked for under the same
+  `brain` folder and read by the same rule, its own subagents included. A child
+  still running, one that ends after the parent's last record, one whose record
+  can't be read, a tracking entry that isn't a link (a symlink or non-file named
+  `*.json`, a stem that isn't 1 to 64 ASCII letters, digits, `-` or `_`, or a
+  regular `*.json.*` atomic-write temp; any other name is ignored), a link that
+  names a record already read, and a last record with no
+  time on either side each hold the turn. A whole forward read gives each link
+  as one `unmapped` record naming the file with the child's id, and each entry
+  that isn't a link as one with its name and no id; the read's cap of 64 such
+  records counts the rest as `subagent_tracking_skipped` and is only on what
+  the read gives. This replaces the first tracking rule, which read the lines
+  of `.jsonl` files in the conversation's folder or one folder below whose name
+  held `subagent`. `TurnEnd.links` gives the parent-child links read in an ended
+  tree, so the launcher's two reads must agree on the links as well as the last
+  record.
+- The API offers interface 12. `make_cut_list(at, dest, ...)` writes a cut list: the
+  Claude Code, Codex and Pi transcript files as they stood at a moment, each with the byte
+  it is read to and the hash of the 4 KiB before it, and no record's text. A file last
+  modified 2 seconds or more before the moment is read whole. Any other file is cut
+  before its first record dated at or after the moment, whatever its kind, so nothing
+  dated at or after the moment is listed, and a record dated before the moment that sits
+  after a later-dated one is left out (on Claude Code, the last records before the moment
+  of nearly every session that spans it). `session_cuts` cuts a session at an earlier
+  moment of its own and `exclude_sessions` leaves one out.
+  `find_markers(at, markers, ...)` reads the files such a list would hold for marker
+  lines and gives each session's earliest hit, its time, file, record kind and writer.
+  The new `cut_list` setting names a list, and while it is set past sessions are read only
+  from it, each file up to its entry's byte: `roots()` gives its folders as roots of the
+  new kind `cut`; `sources`, `corpus`, `find` and `subagents` answer from it alone, with
+  each entry's byte as its size (`Hit.size` for a hit); `locate` gives the entry with its
+  bound (`Located.size`), which `moxi sessions read` keeps; and the catalog behind `moxi
+  sessions list` and the page reads each row's head, last turn, prompt, start hooks and
+  subagents' ends only up to the byte. Every read of a source stops at its entry's byte. An
+  entry is read from its live file or else its archive copy, each archive folder tested
+  first so one that doesn't answer is refused, not waited on. One that no longer checks
+  out is refused as changed since the snapshot (`Located.refused`), and a list that can't
+  be read refuses every read. The transcript-read guard covers the list's folders beside
+  the live roots, a folder listed from an archive folder compared as written, never
+  resolved, and while the list can't be read it refuses every call it judges that names a
+  path, and `moxi doctor sessions`' `guard` row warns. `moxi sessions root` prints the list's folders. `moxi doctor sessions`' new `cut
+  list` row counts the entries changed or gone since the cut and those in an archive
+  folder that doesn't answer, testing each archive folder before it opens anything there.
+- `named_under(call, roots, *, reach=False, escapes=())`, also in interface 12, gives the
+  roots a tool call reaches, read by the transcript-read guard's own path reader, with
+  every file a write call touches read by turns' `touched_files` (a Codex patch's files
+  included); with `reach`, also each root under a path the call searches and a shell
+  command's working folder. On Windows and macOS paths are compared in any case. Only the
+  `moxi` verbs the caller names in `escapes` pass. The transcript-read guard is
+  unchanged.
 - Muse Code sessions are read in full: each `session.jsonl` under
   `${MUSE_SESSIONS_DIR:-${XDG_DATA_HOME:-~/.local/share}/muse/sessions}` maps to
   messages, reasoning, tool calls and results, turn markers and one request per

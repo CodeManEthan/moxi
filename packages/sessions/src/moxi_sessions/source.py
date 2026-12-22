@@ -7,10 +7,20 @@ session facts a read found beside its records, taken from the same snapshot as t
 **The roots.** Each harness has one root a read starts from when its caller hands none in:
 Claude Code's projects root, Codex's sessions root and OpenCode's database. Each is the
 config key that names it when one does, else the harness's own default over the
-environment the caller hands in (this process's when it hands in none). Claude can then
-have more live projects roots, one for each account folder in `claude.account_dirs`.
-No reader reaches a root its caller did not give or configure. Pi's root is read by
-`pi_root`, from config `pi.root` or Pi's own rule.
+environment the caller hands in (this process's when it hands in none). Each configured
+account in the core `accounts` list adds the root the harness uses under that account's
+environment. No reader reaches a root its caller did not give or configure. Pi's root is
+read by `pi_root`, from config `pi.root` or Pi's own rule.
+
+**The cut list.** When sessions' config names a cut list (`cut_list`,
+`moxi_sessions.cutlist`), past sessions are read only from it: `roots()` gives the
+folders its entries were listed under, as roots of kind `cut`, and `unpack` stops every
+read of a source at its entry's byte, reading the entry's archive copy when the live file
+no longer checks out. A source the list doesn't hold, or whose entry no longer checks
+out, is refused as `Unreadable` with why, never read past its byte or whole.
+`configured_cut` reads the list once per change of its file, and `check_cut` checks
+entries, testing an archive folder's answer (`archives.archive_answers`) before it opens
+a file there.
 """
 
 from __future__ import annotations
@@ -19,15 +29,20 @@ import json
 import os
 import re
 import sys
-from collections.abc import Mapping
+import threading
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple
 
+from moxi import accounts as moxi_accounts
+from moxi import archives as moxi_archives
 from moxi import harnesses as harness_table
 from moxi import paths as moxi_paths
+from moxi.config import ConfigError
 
 from . import claude, codex, grok, pi
+from .errors import Unreadable
 from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI,
                     UNKNOWN)
 
@@ -62,7 +77,31 @@ class Source(NamedTuple):
 
 def unpack(item: Any) -> tuple[Source, int | None]:
     """A read's source and its size bound: a listing entry carries both, a `Source` has
-    no bound. Raises ValueError for anything else, or a harness sessions does not read."""
+    no bound. Raises ValueError for anything else, or a harness sessions does not read.
+
+    While sessions' config names a cut list, the bound is never past the source's entry's
+    byte, and the source read is the file that entry checks out at (the live file, else
+    its archive copy). A source the list doesn't hold, an entry that no longer checks
+    out, and a list that can't be read raise `Unreadable` with why."""
+    source, bound = plain_unpack(item)
+    try:
+        cut = configured_cut()
+    except ConfigError as exc:
+        raise Unreadable(str(exc)) from None
+    if cut is None:
+        return source, bound
+    entry = cut.entry_for(source)
+    if entry is None:
+        raise Unreadable(cut.not_held(source.path))
+    check = check_cut([entry])[entry]
+    if check.reason is not None:
+        raise Unreadable(check.reason)
+    return (source._replace(path=check.path),
+            entry.byte if bound is None else min(bound, entry.byte))
+
+
+def plain_unpack(item: Any) -> tuple[Source, int | None]:
+    """`unpack` with no cut list read: the source and bound as `item` carries them."""
     bound = None
     if not isinstance(item, Source) and isinstance(getattr(item, "source", None), Source):
         bound = item.size
@@ -394,8 +433,9 @@ def simple_header(source: Source, handle: BinaryIO, end: int) -> Header:
 
 def muse_header(source: Source, handle: BinaryIO, end: int) -> Header:
     """A Muse session's header from its head: the opened line's session id and
-    workspace kind, the route facts' cwd, the metadata line's version and model
-    facts, the first envelope's time, and an automatic name as the title."""
+    workspace kind, the route facts' cwd or, where they give none, the metadata line's
+    workspace root, the metadata line's version and model facts, the first envelope's
+    time, and an automatic name as the title."""
     found: dict[str, Any] = {}
     extra: dict[str, Any] = {}
     for entry in _head_entries(handle, end):
@@ -432,6 +472,9 @@ def muse_header(source: Source, handle: BinaryIO, end: int) -> Header:
             if payload.get("source") == "automatic" \
                     and isinstance(payload.get("new_name"), str):
                 found["title"] = payload["new_name"]
+    workspace_root = extra.get("workspace_root")
+    if "cwd" not in found and isinstance(workspace_root, str) and workspace_root:
+        found["cwd"] = workspace_root
     return Header(harness=MUSE,
                   session_id=found.get("session_id", source.session_id),
                   agent_id=source.agent_id, cwd=found.get("cwd", UNKNOWN),
@@ -788,77 +831,166 @@ COWORK = "cowork"
 CLOUD = "cloud"
 UPLOADED = "uploaded"
 ARCHIVE = "archive"
-HELD_IN = (LIVE, COWORK, CLOUD, UPLOADED, ARCHIVE)
+CUT = "cut"
+HELD_IN = (LIVE, COWORK, CLOUD, UPLOADED, ARCHIVE, CUT)
 
 
 @dataclass(frozen=True)
 class HarnessRoot:
-    """One root sessions reads a harness's sessions from, and its kind (`held_in`)."""
+    """One root sessions reads a harness's sessions from, and its kind (`held_in`). A
+    root of kind `cut` is a folder a cut list's entries were listed under; `cut_from` is
+    the kind that folder had when the list was cut, else None."""
 
     path: Path
     held_in: str
+    cut_from: str | None = None
 
     def as_dict(self) -> dict[str, str]:
-        return {"root": str(self.path), "held_in": self.held_in}
+        out = {"root": str(self.path), "held_in": self.held_in}
+        if self.cut_from is not None:
+            out["cut_from"] = self.cut_from
+        return out
 
 
 def _norm_path(path: str | os.PathLike) -> str:
     return os.path.normpath(os.fspath(path))
 
 
+#: The upload store's folder under sessions' data dir, and where each harness's sessions
+#: sit in it: a Claude Code projects root, a Codex sessions root, an OpenCode database.
+UPLOADS_DIR = "uploads"
+UPLOAD_PARTS = {CLAUDE: ("claude",), CODEX: ("codex",), OPENCODE: ("opencode", "opencode.db")}
+
+
+def uploads_dir(env: Mapping[str, str] | None = None) -> Path:
+    """The upload store: `<sessions data dir>/uploads`, over `env` (this process's
+    environment when None)."""
+    from moxi.paths import Layout
+
+    return Layout("sessions").data_dir(env) / UPLOADS_DIR
+
+
+def upload_root(harness: str, env: Mapping[str, str] | None = None) -> Path:
+    """The upload store's root for `harness`: its `claude` folder (laid out as a projects
+    root), its `codex` folder (laid out as a sessions root) or its OpenCode database."""
+    return uploads_dir(env).joinpath(*UPLOAD_PARTS[harness])
+
+
+def _same_archive_text(one: str | os.PathLike, two: str | os.PathLike) -> bool:
+    """Whether two root spellings name the same place by the archive text rule."""
+    return moxi_archives.archive_below(os.fspath(one), os.fspath(two)) == ()
+
+
 def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
-              existing_cowork_only: bool = True) -> tuple[HarnessRoot, ...]:
+              existing_only: bool = True,
+              include_archives: bool = True,
+              with_cut: bool = True) -> tuple[HarnessRoot, ...]:
+    """The harness's own roots, in shadowing order. Archive folders are included unless
+    `include_archives` is false. With `with_cut`, each folder of the configured cut list
+    (`configured_cut`) that is none of them follows as kind `cut`, so a guard covers
+    both. A cut list that can't be read adds no folder here."""
     from . import archives, cowork
 
     if harness not in HARNESSES:
         raise ValueError(f"{harness!r} is not a harness sessions reads")
+    roots_env = dict(os.environ if env is None else env)
     ordered: list[HarnessRoot] = [HarnessRoot(root(harness, env), LIVE)]
-    seen: set[str] = {_norm_path(ordered[0].path)}
-    if harness == CLAUDE:
-        from .settings import claude_account_dirs
+    seen: set[str] = {moxi_accounts.path_key(ordered[0].path, roots_env)}
+    root_texts = [str(ordered[0].path)]
 
-        roots_env = os.environ if env is None else env
-        home = _home(roots_env)
-        for account_dir in claude_account_dirs():
-            account_root = _expand(account_dir, home) / "projects"
-            key = _norm_path(account_root)
-            if key not in seen:
-                seen.add(key)
-                ordered.append(HarnessRoot(account_root, LIVE))
-        cowork_roots = (cowork.cowork_dirs(env) if existing_cowork_only
-                        else cowork.cowork_candidate_dirs(env))
-        for cowork_root in cowork_roots:
-            key = _norm_path(cowork_root)
-            if key not in seen:
-                seen.add(key)
-                ordered.append(HarnessRoot(cowork_root, COWORK))
-    for archive_dir in archives.archive_dirs(harness):
-        key = _norm_path(archive_dir)
+    def add(path: Path, held_in: str) -> None:
+        key = moxi_accounts.path_key(path, roots_env)
         if key not in seen:
             seen.add(key)
-            ordered.append(HarnessRoot(Path(archive_dir), ARCHIVE))
+            root_texts.append(str(path))
+            ordered.append(HarnessRoot(path, held_in))
+
+    try:
+        listed_accounts = moxi_accounts.listed(harness, roots_env)
+    except ConfigError:
+        listed_accounts = []
+    for account in listed_accounts:
+        if not account.configured:
+            continue
+        account_env = dict(roots_env)
+        for name, value in moxi_accounts.env_for(account).items():
+            if value is None:
+                account_env.pop(name, None)
+            else:
+                account_env[name] = value
+        add(root(harness, account_env), LIVE)
+    if harness == CLAUDE:
+        cowork_roots = (cowork.cowork_dirs(env) if existing_only
+                        else cowork.cowork_candidate_dirs(env))
+        for cowork_root in cowork_roots:
+            add(cowork_root, COWORK)
+    if harness in UPLOAD_PARTS:
+        store = upload_root(harness, env)
+        if not existing_only or os.path.exists(store):
+            add(store, UPLOADED)
+    archive_texts: list[str] = []
+    for archive_dir in archives.archive_dirs(harness) if include_archives else ():
+        archive_text = os.fspath(archive_dir)
+        if any(_same_archive_text(archive_text, known)
+               for known in (*root_texts, *seen, *archive_texts)):
+            continue
+        archive_texts.append(archive_text)
+        ordered.append(HarnessRoot(Path(archive_text), ARCHIVE))
+    if with_cut:
+        try:
+            cut = configured_cut()
+        except ConfigError:
+            cut = None                   # the roots above are still the harness's
+        for item in (cut.roots(harness) if cut is not None else ()):
+            item_text = os.fspath(item.path)
+            if item.cut_from == ARCHIVE:
+                if any(_same_archive_text(item_text, known)
+                       for known in (*root_texts, *seen, *archive_texts)):
+                    continue
+                archive_texts.append(item_text)
+                ordered.append(item)
+                continue
+            key = moxi_accounts.path_key(item.path, roots_env)
+            if key not in seen:
+                seen.add(key)
+                root_texts.append(item_text)
+                ordered.append(item)
     return tuple(ordered)
 
 
 def roots(harness: str, env: Mapping[str, str] | None = None) -> tuple[HarnessRoot, ...]:
     """Every root sessions reads `harness` from, in shadowing order, testing nothing:
 
-    * `claude`: the reading process's live root; each other configured account's live
-      root; each existing Cowork root when `cowork.enabled` is true; each archive folder.
-    * `codex`: live root; each archive folder.
-    * `opencode`: live database.
+    * every harness: the reading process's live root, then each configured account in the
+      core `accounts` list, deduplicated by the core account path rule;
+    * `claude`: each existing Cowork root when `cowork.enabled` is true;
+    * `claude`, `codex` and `opencode` (`UPLOAD_PARTS`): the upload store's root for the
+      harness, once an upload made it;
+    * every harness: each archive folder.
+
+    While sessions' config names a cut list, the folders its entries for `harness` were
+    listed under instead, each of kind `cut`, in the list's order; none for a harness the
+    list leaves out.
 
     Raises `ValueError` for an unknown harness, and `moxi.config.ConfigError` when
-    sessions' config cannot be read.
+    sessions' config, or the cut list it names, cannot be read. A refused core `accounts`
+    setting does not raise: it reads as the implicit accounts only, so the process,
+    Cowork and archive roots still stand.
     """
-    return _roots_of(harness, env, existing_cowork_only=True)
+    if harness not in HARNESSES:
+        raise ValueError(f"{harness!r} is not a harness sessions reads")
+    cut = configured_cut()
+    if cut is not None:
+        return cut.roots(harness)
+    return _roots_of(harness, env, existing_only=True, with_cut=False)
 
 
 def root_kind(harness: str, path: str | os.PathLike,
               env: Mapping[str, str] | None = None) -> str:
     """The `held_in` kind of `path` for `harness`: the matching entry's kind when `path`
     is one of `roots(harness)`, by its text or as the real path of a root that is not an
-    archive folder, else `live` (a plain harness root). `path` itself is compared by its
+    archive folder (nor a cut list's folder listed as one), else `live` (a plain harness
+    root). `path` itself is compared by its
     text alone, never resolved, so comparing touches neither it nor an archive folder."""
     from moxi.config import ConfigError
 
@@ -871,7 +1003,7 @@ def root_kind(harness: str, path: str | os.PathLike,
         if _norm_path(item.path) == wanted:
             return item.held_in
     for item in known:
-        if item.held_in == ARCHIVE:
+        if ARCHIVE in (item.held_in, item.cut_from):
             continue
         try:
             if os.path.realpath(item.path) == wanted:
@@ -881,13 +1013,273 @@ def root_kind(harness: str, path: str | os.PathLike,
     return LIVE
 
 
-__all__ = ["HEAD_LINES", "HEAD_BYTES", "Source", "Header", "unpack", "sidecar_labels",
-           "file_header", "claude_header", "claude_head_name", "claude_named_head",
-           "codex_header", "codex_head", "opencode_header",
-           "codex_root", "opencode_root", "muse_root", "muse_header", "grok_root",
-           "antigravity_root",
-           "pi_root", "pi_session_dir", "grok_header", "pi_header", "simple_header",
-           "root",
-           "root_origin", "RootOrigin", "ROOT_KEYS", "FILE_HEADERS",
-           "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN",
-           "HarnessRoot", "roots", "root_kind"]
+# --- the cut list ---------------------------------------------------------------------------
+
+#: How an entry that no longer checks out is refused.
+CHANGED_SINCE = "changed since the snapshot"
+#: A `CutCheck`'s kind for an entry whose archive folder doesn't answer; the other kinds
+#: are `cutlist.CHANGED` and `cutlist.GONE`.
+OFFLINE = "offline"
+#: Why a file that isn't there no longer checks out.
+_GONE_FILE = "the file is gone"
+
+
+def _cut_key(path: str | os.PathLike) -> str:
+    """A path as a cut list's entries are looked up by: normalized by its text, and on
+    Windows without regard to case."""
+    return os.path.normcase(os.path.normpath(os.fspath(path)))
+
+
+class ConfiguredCut:
+    """The cut list sessions' config names, as read (`configured_cut`).
+
+    * `path`: the list's file; `at`: the moment it was cut for (epoch seconds);
+      `harnesses` and `left_out`: the harnesses it holds and leaves out; `entries`: its
+      entries in file order.
+    * `roots(harness)`: the folders its entries for `harness` were listed under, each of
+      kind `cut`, in the list's order.
+    * `listed(harness, root)`: the entries of transcripts (main and subagent files)
+      listed under `root`, in the list's order.
+    * `entry_for(source)`: the entry whose file, or archive copy, is `source`'s path.
+    """
+
+    def __init__(self, path: Path, cut_list: Any):
+        from .cutlist import TOOL_RESULT
+
+        self.path = path
+        self.at = cut_list.at
+        self.harnesses = cut_list.harnesses
+        self.left_out = cut_list.left_out
+        self.entries = cut_list.entries
+        self._roots: dict[str, dict[str, HarnessRoot]] = {}
+        self._listed: dict[tuple[str, str], list] = {}
+        self._by_path: dict[str, list] = {}
+        for entry in self.entries:
+            key = _cut_key(entry.root)
+            self._roots.setdefault(entry.harness, {}).setdefault(
+                key, HarnessRoot(Path(entry.root), CUT, cut_from=entry.held_in))
+            if entry.role != TOOL_RESULT:
+                self._listed.setdefault((entry.harness, key), []).append(entry)
+            for named in (entry.path, entry.archive):
+                if named is not None:
+                    self._by_path.setdefault(_cut_key(named), []).append(entry)
+
+    def roots(self, harness: str) -> tuple[HarnessRoot, ...]:
+        return tuple(self._roots.get(harness, {}).values())
+
+    def root_of(self, harness: str, root: str | os.PathLike) -> HarnessRoot | None:
+        """The cut root `root` names for `harness`, by its text, or None."""
+        return self._roots.get(harness, {}).get(_cut_key(root))
+
+    def listed(self, harness: str, root: str | os.PathLike) -> tuple:
+        return tuple(self._listed.get((harness, _cut_key(root)), ()))
+
+    def entry_for(self, source: Source) -> Any:
+        """The entry for `source`'s file and agent (the first at its path when none
+        names the agent), or None when the list holds none for that harness."""
+        found = [entry for entry in self._by_path.get(_cut_key(source.path), ())
+                 if entry.harness == source.harness]
+        for entry in found:
+            if entry.agent == source.agent_id:
+                return entry
+        return found[0] if found else None
+
+    def not_held(self, what: str) -> str:
+        """Why something the list doesn't hold is not read, in words."""
+        return (f"{what} is not in the cut list {self.path} (cut_list): while it is set, "
+                "past sessions are read only from it")
+
+
+_cut_lock = threading.Lock()
+_cut_kept: dict[str, tuple[tuple[int, ...], ConfiguredCut]] = {}
+_checked: dict[tuple[Any, str], tuple[int, ...]] = {}
+
+
+def _signature(st: os.stat_result) -> tuple[int, ...]:
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def configured_cut() -> ConfiguredCut | None:
+    """The cut list sessions' config names (`cut_list`), or None when it names none. Read
+    again only when its file changes. Raises `moxi.config.ConfigError` when sessions'
+    config, or the list it names, can't be read: a reader then reads nothing rather than
+    the live roots."""
+    from .cutlist import BadCutList, load
+    from .settings import current
+
+    settings = current()
+    named = settings["cut_list"]
+    if named is None:
+        return None
+    path = Path(named)
+    fix = "point cut_list at a cut list make_cut_list wrote, or set it empty"
+    try:
+        signature = _signature(os.stat(path))
+        with _cut_lock:
+            kept = _cut_kept.get(str(path))
+        if kept is not None and kept[0] == signature:
+            return kept[1]
+        made = ConfiguredCut(path, load(path))
+    except OSError as exc:
+        raise ConfigError(settings.file, "cut_list",
+                          f"{path} can't be read: {exc.strerror or exc}", fix) from None
+    except BadCutList as exc:
+        raise ConfigError(settings.file, "cut_list", f"not a cut list: {exc}", fix) from None
+    with _cut_lock:
+        _cut_kept.clear()
+        _cut_kept[str(path)] = (signature, made)
+    return made
+
+
+@dataclass(frozen=True)
+class CutCheck:
+    """How one cut-list entry checks out: the `path` to read it from (its live file or
+    its archive copy) and that file's `stat`, or `reason`, why it is refused, and its
+    `kind`: `cutlist.CHANGED` (a file is there and differs, or can't be read),
+    `cutlist.GONE` (no file is there) or `OFFLINE` (its archive folder doesn't answer)."""
+
+    path: str | None = None
+    stat: os.stat_result | None = None
+    reason: str | None = None
+    kind: str | None = None
+
+
+def _check_file(entry: Any, path: str) -> tuple[os.stat_result | None, str | None]:
+    """`path`'s stat when it holds `entry` up to its byte as the list saw it, else why
+    not. A file whose stat is the one it last checked out at is not read again."""
+    from .cutlist import tail_sha256
+
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None, _GONE_FILE
+    except OSError as exc:
+        return None, f"the file can't be read ({exc.strerror or exc})"
+    signature = _signature(st)
+    with _cut_lock:
+        if _checked.get((entry, path)) == signature:
+            return st, None
+    if st.st_size < entry.byte:
+        return None, "the file is shorter than its cut"
+    try:
+        said = tail_sha256(path, entry.byte)
+    except ValueError:
+        return None, "the file is shorter than its cut"
+    except OSError as exc:
+        return None, f"the file can't be read ({exc.strerror or exc})"
+    if said != entry.tail_sha256:
+        return None, "the file's bytes before its cut differ"
+    with _cut_lock:
+        _checked[(entry, path)] = signature
+    return st, None
+
+
+def _archive_dir_of(entry: Any, path: str) -> str:
+    """The archive folder an entry's file in one lies in: its root for an entry listed
+    under an archive folder, else its archive copy's path less `rel_path`."""
+    if path == entry.path:
+        return entry.root
+    return str(Path(path).parents[len(entry.rel_path.split("/")) - 1])
+
+
+def check_cut(entries: Iterable[Any]) -> dict[Any, CutCheck]:
+    """How each entry checks out: its live file when that holds it up to its byte as the
+    list saw it (the SHA-256 of the bytes before the byte), else its archive copy. An
+    entry listed under an archive folder is read there. Before any file in an archive
+    folder is opened, every archive folder the entries need is tested together, one wait
+    of at most `archives.answer_wait_s`: one that doesn't answer, or answers empty, is
+    not opened, and its entries are refused as offline. An entry whose file is gone or
+    differs from both is refused as changed since the snapshot. Never raises for what a
+    file holds; raises `moxi.config.ConfigError` when sessions' config can't be read."""
+    from .archives import archive_answers
+    from .cutlist import CHANGED, GONE
+
+    out: dict[Any, CutCheck] = {}
+    why: dict[Any, str] = {}
+    waiting: list[tuple[Any, str, str]] = []
+    for entry in dict.fromkeys(entries):
+        if entry.held_in == ARCHIVE:
+            waiting.append((entry, entry.path, _archive_dir_of(entry, entry.path)))
+            continue
+        st, why[entry] = _check_file(entry, entry.path)
+        if st is not None:
+            out[entry] = CutCheck(entry.path, st)
+        elif entry.archive is not None:
+            waiting.append((entry, entry.archive, _archive_dir_of(entry, entry.archive)))
+        else:
+            out[entry] = CutCheck(reason=f"{CHANGED_SINCE}: {why[entry]}",
+                                  kind=GONE if why[entry] == _GONE_FILE else CHANGED)
+    if waiting:
+        said = archive_answers([archive_dir for _, _, archive_dir in waiting])
+        for entry, path, archive_dir in waiting:
+            answer = said[archive_dir]
+            first = f"{why[entry]}, and " if entry in why else ""
+            if not answer.ok or answer.empty:
+                how = answer.reason if not answer.ok else "it answered empty (unmounted?)"
+                out[entry] = CutCheck(reason=(
+                    f"{first}the archive folder {archive_dir} it is read from is offline: {how}"),
+                    kind=OFFLINE)
+                continue
+            st, last = _check_file(entry, path)
+            if st is not None:
+                out[entry] = CutCheck(path, st)
+            else:
+                copy = "its archive copy" if entry in why else "the file"
+                gone = last == _GONE_FILE and why.get(entry, _GONE_FILE) == _GONE_FILE
+                out[entry] = CutCheck(reason=(
+                    f"{CHANGED_SINCE}: {first}{last.replace('the file', copy, 1)}"),
+                    kind=GONE if gone else CHANGED)
+    return out
+
+
+__all__ = [
+    "ARCHIVE",
+    "CHANGED_SINCE",
+    "CLOUD",
+    "COWORK",
+    "CUT",
+    "ConfiguredCut",
+    "CutCheck",
+    "FILE_HEADERS",
+    "HEAD_BYTES",
+    "HEAD_LINES",
+    "HELD_IN",
+    "HarnessRoot",
+    "Header",
+    "LIVE",
+    "OFFLINE",
+    "ROOT_KEYS",
+    "RootOrigin",
+    "Source",
+    "UPLOADED",
+    "UPLOADS_DIR",
+    "antigravity_root",
+    "check_cut",
+    "claude_head_name",
+    "claude_header",
+    "claude_named_head",
+    "codex_head",
+    "codex_header",
+    "codex_root",
+    "configured_cut",
+    "file_header",
+    "grok_header",
+    "grok_root",
+    "muse_header",
+    "muse_root",
+    "opencode_header",
+    "opencode_root",
+    "pi_header",
+    "pi_root",
+    "pi_session_dir",
+    "plain_unpack",
+    "root",
+    "root_kind",
+    "root_origin",
+    "roots",
+    "sidecar_labels",
+    "simple_header",
+    "unpack",
+    "upload_root",
+    "uploads_dir",
+]

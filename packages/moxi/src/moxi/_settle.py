@@ -320,7 +320,7 @@ def run_child(argv: list[str], *, env: dict[str, str] | None = None) -> Outcome:
     from . import files, paths
 
     fd = files._descriptor(paths.core_lock())
-    child_env = dict(os.environ if env is None else env)
+    child_env = _child_env(argv, os.environ if env is None else env)
     seen: list[int] = []
     box: list[subprocess.Popen] = []
 
@@ -357,6 +357,22 @@ def run_child(argv: list[str], *, env: dict[str, str] | None = None) -> Outcome:
         for signum, handler in replaced.items():
             signal.signal(signum, handler if handler is not None else signal.SIG_DFL)
     return Outcome(code, tuple(seen))
+
+
+def _child_env(argv: list[str], env) -> dict[str, str]:
+    """The settle child's environment, including the install command's store answer."""
+    child_env = dict(env)
+    from . import CHECKOUT_STORE_UPGRADE_ENV, _checkout_store_upgrade
+    from .units import UNITS_ONLY
+
+    # A settle child that runs SETUP is part of the install command that received the
+    # answer. Teardown and units-only children start no setup and inherit no answer.
+    if (_checkout_store_upgrade and "--teardown" not in argv
+            and UNITS_ONLY not in argv):
+        child_env[CHECKOUT_STORE_UPGRADE_ENV] = "1"
+    else:
+        child_env.pop(CHECKOUT_STORE_UPGRADE_ENV, None)
+    return child_env
 
 
 def _start(argv: list[str], env: dict[str, str], fd: int) -> subprocess.Popen:
@@ -694,6 +710,8 @@ def _switches(step: Settle, changes) -> bool:
             # Asked only of the person: an agent's tool can hold a terminal of its own.
             on = keyboard() and _ask(f"{change.unit}: {_describe(change)}. Turn it on? "
                                      f"[y/N] ")
+            if on:
+                _mark_person(change, change.digest)
             line = None if on else f"{change.unit} is off; turn it on with: {turn_on}"
         else:
             line = (f"{change.unit} changed (its schedule or command), so it is off "
@@ -798,6 +816,7 @@ def _decide(step: Settle, changes) -> bool:
                 hold(change, waits)
             elif _ask(f"{change.unit}: {_describe(change)}. It runs when {module} reads "
                       f"it on; write it? [Y/n] ", suggest_yes=True):
+                _mark_person(change, units.digest(change.entry))
                 step.cleared.add(change.unit)
             continue
         if digest is None:
@@ -837,6 +856,8 @@ def _decide(step: Settle, changes) -> bool:
                 question = (f"{change.unit}: {_describe(change)}. Its switch "
                             f"{module}.{switch} is on; write it and let it run? [Y/n] ")
             yes = _ask(question, suggest_yes=True)
+            if yes:
+                _mark_person(change, digest)
         try:
             with held():
                 if not yes:
@@ -852,6 +873,18 @@ def _decide(step: Settle, changes) -> bool:
             say(f"{change.unit} is off; turn it on with: moxi config set {module} "
                 f"{switch} true")
     return ok
+
+
+def _mark_person(change, digest: str) -> None:
+    """Mark a yes to one of the unit questions when the terminal person test holds."""
+    from . import terminal
+    from .units import _written
+
+    if terminal.person():
+        try:
+            _written.mark_person(change.module, change.name, digest)
+        except _written.WriteRecordError as exc:
+            say(f"{change.unit}: your yes is not recorded: {exc}", err=True)
 
 
 def _ask(question: str, *, suggest_yes: bool = False) -> bool:

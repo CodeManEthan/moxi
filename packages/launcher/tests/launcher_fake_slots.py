@@ -218,7 +218,7 @@ class Items:
 class Screen:
     name: str
     phrases: tuple[str, ...]
-    option: str
+    option: str | None
     move: bool
     then: str
     marker: str = "❯"
@@ -226,6 +226,7 @@ class Screen:
     ruled: bool = True
     answerable: bool = True
     card: bool = False
+    foot: bool = False
 
 
 @dataclass(frozen=True)
@@ -295,6 +296,11 @@ AGY_FILE_ACCESS = Screen(
     phrases=("Allow access to this file?", "No, deny access"),
     option="Yes, allow access", move=True, then="gone", marker=">", ruled=True,
     answerable=False)
+AGY_QUOTA = Screen(
+    name="AGY_QUOTA",
+    phrases=("⚠", "Resets", "Error ID:"),
+    option=None, move=False, then="gone", marker=">", ruled=False,
+    answerable=False, foot=True)
 AGY_CARD = Screen(
     name="AGY_CARD",
     phrases=("↑/↓ Navigate", "esc to cancel"),
@@ -308,6 +314,7 @@ AGY_TRUST_DIR = Screen(
     answerable=False)
 SCREENS = {"AGY_CARD": AGY_CARD,
            "AGY_FILE_ACCESS": AGY_FILE_ACCESS,
+           "AGY_QUOTA": AGY_QUOTA,
            "AGY_TRUST_DIR": AGY_TRUST_DIR,
            "CLAUDE_TRUST_DIR": CLAUDE_TRUST_DIR,
            "CLAUDE_DEV_CHANNELS": CLAUDE_DEV_CHANNELS,

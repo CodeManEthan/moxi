@@ -5,8 +5,8 @@ so every file and database read here runs off the loop. All are reads: they call
 `find`, `window`, `subagents` and the list's functions (`moxi_sessions.lists`); only
 `shells` writes, keeping an ended Claude Code shell's tail on its first read.
 
-**The list.** `listing`, `more`, `session`, `work_dirs` and `projects` read through the
-process's one catalog (`moxi_sessions.catalog.shared()`), which keeps what it read for
+**The list.** `listing`, `more`, `session`, `work_dirs`, `projects` and `names` read
+through the process's one catalog (`moxi_sessions.catalog.shared()`), which keeps what it read for
 the server's life and lets several threads ask at once. Each but `work_dirs` reads the
 setting `list.recent_s` when it is called, so a change shows in the next answer. A reply
 is cut here, at `TEXT_MAX` bytes with `truncated` set, and a subagent's last message at
@@ -151,6 +151,11 @@ def _before(harness: str, before: str | None) -> Any:
 
 
 # -- the reads ------------------------------------------------------------------------------
+
+def phone(call: Any) -> dict[str, Any]:
+    """`GET /api/phone`: nothing private; its gateway flag mounts the page for a phone."""
+    return {"shape": SHAPE}
+
 
 def window(call: Any) -> dict[str, Any]:
     """`GET /api/window?harness=&session=[&agent=][&turns=][&before=]`: the session's last
@@ -483,6 +488,13 @@ def projects(call: Any) -> dict[str, Any]:
     return {**out, **folded}
 
 
+def names(call: Any) -> dict[str, Any]:
+    """`GET /api/names`: the names typed for the newest Claude Code sessions, by claim
+    (`lists.named_sessions`), which Home shows over a running session's own name. A
+    session that cannot be read has no name; nothing is refused."""
+    return {"shape": SHAPE, "now": time.time(), "names": lists.named_sessions()}
+
+
 def _first(key: Any) -> bool:
     with _logged_lock:
         first = key not in _logged
@@ -520,5 +532,5 @@ def _log_unread_once(unread: list[dict[str, Any]]) -> None:
 
 
 __all__ = ["PROJECTS_INTERFACE", "PROJECTS_OFF", "PROJECTS_UNREADABLE",
-           "SESSIONS_UNREADABLE", "work_dirs", "listing", "more", "projects", "session",
+           "SESSIONS_UNREADABLE", "phone", "work_dirs", "listing", "more", "projects", "session",
            "subagents", "view_row", "window"]

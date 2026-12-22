@@ -3,6 +3,7 @@ the modes rule, the generated parser, pass-through refusals and the `--help` dif
 
 from __future__ import annotations
 
+import json
 import os
 import tomllib
 from pathlib import Path
@@ -12,7 +13,7 @@ import pytest
 from moxi.config import Key
 from moxi.paths import Layout
 
-from moxi_launcher import catalog
+from moxi_launcher import catalog, queue
 from moxi_launcher.catalog import (BadValue, CatalogError, NeedsModule, NotTaken, Owned,
                                    Spelling)
 
@@ -31,9 +32,9 @@ CLAUDE_ROWS = {"model", "effort", "agent", "tools", "allowed_tools", "disallowed
                "permission_mode", "add_dir", "remote_control", "native_name",
                "mcp_config", "session_id", "append_system_prompt_file", "plugin_dir",
                "resume", "max_budget_usd", "settings", "strict_mcp_config"}
-CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "config",
-              "cwd", "model_auto_compact_token_limit", "model_context_window",
-              "update_check", "skip_git_check", "trust_cwd"}
+CODEX_ROWS = {"model", "sandbox", "approval", "access_mode", "profile", "search",
+              "add_dir", "config", "cwd", "model_auto_compact_token_limit",
+              "model_context_window", "update_check", "skip_git_check", "trust_cwd"}
 PI_ROWS = {"model", "thinking", "tools", "exclude_tools", "context_files", "skill_discovery",
            "prompt_templates", "mcp", "session_dir", "session_id", "trust_cwd"}
 LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "profile_dir",
@@ -44,8 +45,9 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "pr
                  "posture", "target", "slot", "extra_flags", "name", "notes_dir", "warn_at",
                  "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at",
                  "stop_at", "headless_exit", "subconscious", "subconscious_route",
-                 "lead_fleet", "tool_limit", "tool_limit_list", "run_limit_s",
-                 "run_limit_calls", "skills"}
+                 "lead_fleet", "tool_limit", "tool_limit_list", "usage_cli",
+                 "run_limit_s", "run_limit_calls", "skills", "hand_in_root",
+                 "stop_at_commit"}
 
 
 def test_each_shipped_catalog_holds_exactly_its_rows():
@@ -53,6 +55,14 @@ def test_each_shipped_catalog_holds_exactly_its_rows():
     assert set(catalog.load("codex").rows) == CODEX_ROWS
     assert set(catalog.load("pi").rows) == PI_ROWS
     assert set(catalog.launcher().rows) == LAUNCHER_ROWS
+
+
+def test_grok_lists_add_dir_in_help_but_does_not_offer_the_row():
+    assert catalog.row("grok", "add_dir") is None
+    assert "--add-dir" in {flag for help_ in catalog.load("grok").helps
+                           for flag in help_.others}
+    assert queue.harness_can("grok", {"add_dir": ["/work"]}, "headless") == (
+        "add_dir", "grok takes no add_dir")
 
 
 #: What a fork does with each shipped row: the rows that shape the request are copied,
@@ -63,7 +73,8 @@ FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "post
                 "handoff_to",
                 "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at", "warn_at",
                 "headless_exit", "name", "native_name", "remote_control", "notes_dir",
-                "subconscious", "stop_at", "subconscious_route", "lead_fleet", "title"}
+                "subconscious", "stop_at", "subconscious_route", "lead_fleet", "title",
+                "hand_in_root", "stop_at_commit"}
 FORK_OWN = {("launcher", "target"), ("launcher", "slot"), ("claude", "session_id"),
             ("claude", "resume"), ("claude", "plugin_dir"),
             ("claude", "append_system_prompt_file"), ("pi", "session_id")}
@@ -99,8 +110,11 @@ def test_launcher_rows_have_no_flag_and_no_modes():
     ("claude", "permission_mode", "default"),
     ("claude", "allowed_tools", []),
     ("claude", "disallowed_tools", []),
+    ("claude", "settings", ""),
     ("codex", "sandbox", "workspace-write"),
     ("codex", "approval", "on-request"),
+    ("codex", "access_mode", "agent"),
+    ("codex", "profile", ""),
     ("grok", "permission_mode", "default"),
     ("grok", "sandbox_profile", ""),
     ("muse", "approval_mode", "on-request"),
@@ -124,9 +138,13 @@ def test_only_the_posture_rows_are_posture():
     posture = {(r.harness, r.name) for h in catalog.HARNESSES for r in catalog.load(h)
                if r.posture}
     assert posture == {("claude", "permission_mode"), ("claude", "allowed_tools"),
-                       ("claude", "disallowed_tools"), ("codex", "sandbox"),
-                       ("codex", "approval"), ("grok", "permission_mode"),
-                       ("grok", "sandbox_profile"), ("muse", "approval_mode"),
+                       ("claude", "disallowed_tools"), ("claude", "settings"),
+                       ("codex", "sandbox"), ("codex", "profile"),
+                       ("codex", "approval"), ("codex", "access_mode"),
+                       ("copilot", "session_mode"),
+                       ("grok", "permission_mode"),
+                       ("grok", "sandbox_profile"), ("muse", "session_mode"),
+                       ("muse", "approval_mode"), ("muse", "approval_judge"),
                        ("muse", "permission_profile"), ("muse", "disable_approval"),
                        ("muse", "disable_sandbox"), ("muse", "sandbox_network"),
                        ("antigravity", "mode"), ("antigravity", "settings"),
@@ -225,7 +243,7 @@ CODEX_SPELLINGS = {
     "sandbox": ("-s", "-s", "--sandbox"),
     "approval": ("-a", None, None),
     "profile": ("-p", "-p", None),
-    "search": ("--search", None, None),
+    "search": ("--search", None, "--option"),
     "add_dir": ("--add-dir", "--add-dir", "--option"),
     "config": ("-c", "-c", "--option"),
     "model_auto_compact_token_limit": ("-c", "-c", "--option"),
@@ -265,6 +283,8 @@ TOKENS = [
     ("codex", "skip_git_check", "exec", True, ["--skip-git-repo-check"]),
     ("codex", "skip_git_check", "exec", False, []),
     ("codex", "search", "interactive", True, ["--search"]),
+    ("codex", "search", "host", True, ["--option", 'web_search="live"']),
+    ("codex", "search", "host", False, []),
     ("claude", "tools", "print", ["Bash", "Edit"], ["--tools", "Bash,Edit"]),
     ("claude", "allowed_tools", "interactive", ["Bash(git *)", "Edit"],
      ["--allowedTools", "Bash(git *)", "--allowedTools", "Edit"]),
@@ -522,6 +542,108 @@ def test_typed_harness_reads_only_before_the_tail():
 
 # -- pass-through refusals ----------------------------------------------------------------
 
+def test_each_pass_through_catalog_has_an_evidence_table():
+    assert set(catalog.PASSTHROUGH_FLAG_CLASSES) == {
+        harness for harness in catalog.HARNESSES if catalog.passes_on(harness)
+    }
+    assert catalog.PASSTHROUGH_FLAG_CLASSES["copilot"] == {}
+    assert catalog.PASSTHROUGH_FLAG_CLASSES["pi"] == {}
+    for table in catalog.PASSTHROUGH_FLAG_CLASSES.values():
+        assert list(table) == sorted(table)
+        assert set(table.values()) <= catalog.PASSTHROUGH_CLASSES
+
+
+@pytest.mark.parametrize(("harness", "tokens", "mode", "issues"), [
+    ("claude", ["--verbose"], None, ()),
+    ("claude", ["--verbose=yes"], None,
+     (catalog.PassthroughIssue(0, 1, "unclear", "--verbose=yes", "--verbose"),)),
+    ("claude", ["--model", "opus"], None, ()),
+    ("claude", ["--model=opus"], None, ()),
+    ("claude", ["--model", "--verbose"], None, ()),
+    ("claude", ["--tools=Bash,Edit"], None, ()),
+    ("claude", ["--tools", "Bash", "Edit"], None,
+     (catalog.PassthroughIssue(0, 3, "unclear", "Bash", "--tools"),)),
+    ("claude", ["--debug=hooks"], None, ()),
+    ("claude", ["--debug", "hooks"], None,
+     (catalog.PassthroughIssue(0, 2, "unclear", "hooks", "--debug"),)),
+    ("grok", ["--single"], None,
+     (catalog.PassthroughIssue(0, 1, "prompt", "--single", "--single"),)),
+    ("grok", ["--single", "hello"], None,
+     (catalog.PassthroughIssue(0, 2, "prompt", "--single", "--single"),)),
+    ("grok", ["--single=hello"], None,
+     (catalog.PassthroughIssue(0, 1, "prompt", "--single=hello", "--single"),)),
+    ("muse", ["--prompt-file", "task.md"], None,
+     (catalog.PassthroughIssue(0, 2, "prompt", "--prompt-file", "--prompt-file"),)),
+    ("opencode", ["--prompt=hello"], "interactive",
+     (catalog.PassthroughIssue(0, 1, "prompt", "--prompt=hello", "--prompt"),)),
+])
+def test_the_walk_uses_each_value_class(harness, tokens, mode, issues):
+    assert catalog.passthrough_issues(harness, tokens, mode) == issues
+
+
+@pytest.mark.parametrize(("tokens", "issues"), [
+    (["--new"], ()),
+    (["--new=x"],
+     (catalog.PassthroughIssue(0, 1, "unclear", "--new=x", "--new"),)),
+    (["--new", "x", "y", "--verbose"],
+     (catalog.PassthroughIssue(0, 3, "unclear", "x", "--new"),)),
+    (["--new", "-x"], ()),
+    (["hello", "", " white", "@file", "/path"], (
+        catalog.PassthroughIssue(0, 1, "prompt", "hello"),
+        catalog.PassthroughIssue(1, 2, "prompt", ""),
+        catalog.PassthroughIssue(2, 3, "prompt", " white"),
+        catalog.PassthroughIssue(3, 4, "prompt", "@file"),
+        catalog.PassthroughIssue(4, 5, "prompt", "/path"),
+    )),
+    (["--", "hello", "--verbose"],
+     (catalog.PassthroughIssue(0, 3, "separator", "--"),)),
+])
+def test_the_walk_keeps_unknown_boundaries(tokens, issues):
+    assert catalog.passthrough_issues("claude", tokens) == issues
+
+
+@pytest.mark.parametrize(("tokens", "issues"), [
+    (["-hv"], ()),
+    (["-pm"], (catalog.PassthroughIssue(0, 1, "unclear", "-pm", "-pm"),)),
+    (["-xz"], ()),
+    (["--no-pure"], ()),
+    (["--no-print-logs"], ()),
+    (["-p", "secret"], ()),
+])
+def test_the_walk_reads_groups_aliases_and_negation(tokens, issues):
+    assert catalog.passthrough_issues("opencode", tokens, "run") == issues
+
+
+def test_the_window_keeps_its_first_command_slot():
+    assert catalog.passthrough_issues("opencode", ["run"], "interactive") == ()
+    assert catalog.passthrough_issues("opencode", ["serve"], "interactive") == ()
+    assert catalog.passthrough_issues("opencode", ["/work"], "interactive") == ()
+    assert catalog.passthrough_issues("opencode", ["hello"], "run") == (
+        catalog.PassthroughIssue(0, 1, "prompt", "hello"),
+    )
+
+
+def test_the_refusal_names_a_clean_bounded_word_and_its_source():
+    word = "start\n" + "x" * 100
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        catalog.refuse_passthrough("claude", [word], source="the page")
+    assert caught.value.code == "passed-prompt"
+    assert caught.value.row == catalog.EXTRA
+    assert caught.value.source == "the page"
+    assert "\n" not in caught.value.problem
+    assert "x" * 75 in caught.value.problem
+    assert "x" * 76 not in caught.value.problem
+    assert caught.value.hint == "move the text from Extra flags to Brief"
+
+
+def test_an_unclear_word_names_the_flag_and_attached_form():
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        catalog.refuse_passthrough("claude", ["--new", "value"],
+                                   source="preset seat.worker")
+    assert caught.value.issue.reason == "unclear"
+    assert "--new" in caught.value.problem and "preset seat.worker" in caught.value.problem
+    assert "--new=VALUE" in caught.value.hint
+
 @pytest.mark.parametrize(("harness", "tail", "row"), [
     ("claude", ["--session-id", "x"], "session_id"),
     ("claude", ["--resume", "x"], "resume"),
@@ -591,7 +713,8 @@ def test_a_flag_without_a_row_that_sets_a_posture_rows_value_is_refused(argv):
         catalog.parse(argv, "codex", available=everything)
     assert raised.value.row == "sandbox" and raised.value.exit_code == 3
     assert raised.value.token == "--permissions" and raised.value.code == "owned"
-    assert "set sandbox with --sandbox" in raised.value.hint
+    assert "where sandbox is taken" in raised.value.hint
+    assert "set it with --sandbox" in raised.value.hint
     # Every flag, key and setting it names stands in for a posture row of its harness.
     for harness, flags in catalog.POSTURE_FLAGS.items():
         assert all(catalog.row(harness, row).posture for row in flags.values())
@@ -629,8 +752,9 @@ def test_with_the_mode_not_known_the_hint_names_where_the_row_is_taken():
                                  "check sees it")
     with pytest.raises(catalog.PostureKey) as raised:
         catalog.parse(["--", "-c", "sandbox_mode=read-only"], "codex", available=everything)
-    assert raised.value.hint == ("leave sandbox_mode out, and set sandbox with --sandbox "
-                                 "instead, so the posture check sees it")
+    assert raised.value.hint == ("leave sandbox_mode out; where sandbox is taken "
+                                 "(codex or codex exec or turns' Codex host), set it with "
+                                 "--sandbox instead, so the posture check sees it")
 
 
 @pytest.mark.parametrize("argv, key, row", [
@@ -656,18 +780,36 @@ def test_a_codex_config_override_passed_on_that_sets_a_posture_row_is_refused(ar
     ('{"permissions": {"deny": ["Bash"]}}', "deny", "disallowed_tools"),
 ])
 def test_claude_settings_json_that_sets_a_posture_row_is_refused(settings, entry, row):
-    for argv in (["--", "--settings", settings], [f"--settings={settings}"]):
-        with pytest.raises(catalog.PostureKey) as raised:
-            catalog.parse(argv, "claude", available=everything)
-        assert (raised.value.row, raised.value.token) == (row, f"permissions.{entry}")
+    with pytest.raises(catalog.PostureKey) as raised:
+        catalog.parse([f"--settings={settings}"], "claude", available=everything)
+    assert (raised.value.row, raised.value.token) == (row, f"permissions.{entry}")
+    with pytest.raises(catalog.PostureKey) as raised:
+        catalog.parse(["--", "--settings", settings], "claude", available=everything)
+    assert (raised.value.row, raised.value.token) == (row, f"permissions.{entry}")
 
 
 @pytest.mark.parametrize("settings", [
     '{"env": {"A": "1"}}', '{"permissions": {"additionalDirectories": ["/a"]}}',
-    "/home/someone/settings.json", "[1]", '{"permissions": "x"}'])
+    '{"permissions": "x"}'])
 def test_claude_settings_without_a_posture_entry_pass(settings):
-    parsed = catalog.parse(["--", "--settings", settings], "claude", available=everything)
-    assert parsed.extra == ("--settings", settings)
+    parsed = catalog.parse([f"--settings={settings}"], "claude", available=everything)
+    assert parsed.values["settings"] == settings
+    passed = catalog.parse(["--", "--settings", settings], "claude",
+                           available=everything)
+    assert passed.extra == ("--settings", settings)
+
+
+def test_the_parser_leaves_a_settings_file_to_the_launch(tmp_path):
+    given = tmp_path / "given.json"
+    given.write_text('{"hooks": {}}', encoding="utf-8")
+    passed = catalog.parse(["--", "--settings", str(given)], "claude",
+                           available=everything)
+    assert passed.extra == ("--settings", str(given))
+    found = catalog.read_settings("claude", {"extra_flags": passed.extra},
+                                  cwd=str(tmp_path))
+    with pytest.raises(catalog.UnjudgedFlag):
+        catalog.refuse_passthrough("claude", passed.extra, settings=found)
+    catalog.refuse_passthrough("claude", passed.extra, settings=found, off_posture=True)
 
 
 PI_HELD = {"--agent-dir", "--approve", "--continue", "--export", "--fork", "--mode",
@@ -719,6 +861,9 @@ modes = ["interactive"]
 [catalog.help.exec]
 command = ["codex", "exec", "--help"]
 modes = ["exec"]
+[catalog.help.acp]
+command = ["moxi-turns-acp-host", "--help"]
+modes = ["acp"]
 """
 
 GOOD = """
@@ -740,7 +885,7 @@ def test_a_well_formed_catalog_parses():
     parsed = parse_codex(GOOD)
     assert parsed.checked == "1.0.0"
     assert parsed["model"].modes["exec"] == Spelling("-m")
-    assert [h.name for h in parsed.helps] == ["codex", "exec"]
+    assert [h.name for h in parsed.helps] == ["codex", "exec", "acp"]
 
 
 BAD_ROWS = [
@@ -1018,8 +1163,18 @@ def expected_flags(harness: str, help_name: str) -> set:
     return flags
 
 
-def help_text(flags) -> str:
-    return "Options:\n" + "".join(f"  {flag}  something\n" for flag in sorted(flags))
+def help_text(flags, harness: str = "") -> str:
+    def shown(flag: str) -> str:
+        classes = ({catalog._passthrough_flag_class(harness, flag)} if harness else
+                   {catalog._passthrough_flag_class(one, flag)
+                    for one in catalog.PASSTHROUGH_FLAG_CLASSES})
+        if classes & {"one", "prompt", "several"}:
+            return f"  {flag} <value>  something\n"
+        if classes & {"optional"}:
+            return f"  {flag} [<value>]  something\n"
+        return f"  {flag}  something\n"
+
+    return "Options:\n" + "".join(shown(flag) for flag in sorted(flags))
 
 
 class FakeHarness:
@@ -1042,7 +1197,7 @@ class FakeHarness:
 
 
 def matching(harness: str) -> dict:
-    return {tuple(h.command): help_text(expected_flags(harness, h.name))
+    return {tuple(h.command): help_text(expected_flags(harness, h.name), harness)
             for h in catalog.load(harness).helps}
 
 
@@ -1084,18 +1239,20 @@ def test_hidden_rows_are_not_expected_and_the_host_is_not_diffed():
     (result,) = catalog.diff("claude", read=FakeHarness(matching("claude"))).helps
     assert "--append-system-prompt-file" not in result.removed
     commands = [h.command for h in catalog.load("codex").helps]
-    assert commands == [("codex", "--help"), ("codex", "exec", "--help")]
+    assert commands == [("codex", "--help"), ("codex", "exec", "--help"),
+                        ("moxi-turns-acp-host", "--help")]
 
 
 def test_a_row_newer_than_the_installed_harness_is_not_expected(monkeypatch):
     cat = parse_codex(GOOD.replace('flag = "-m"', 'flag = "-m"\nsince = "2.0.0"'))
     monkeypatch.setattr(catalog, "load", lambda harness: cat)
     helps = {("codex", "--help"): help_text({"-h"}),
-             ("codex", "exec", "--help"): help_text({"-h"})}
+             ("codex", "exec", "--help"): help_text({"-h"}),
+             ("moxi-turns-acp-host", "--help"): help_text({"-h"})}
     old_harness = catalog.diff("codex", read=FakeHarness(helps, version="1.5.0"))
     new_harness = catalog.diff("codex", read=FakeHarness(helps, version="2.1.0"))
     assert all(h.removed == () for h in old_harness.helps)
-    assert all(h.removed == ("-m",) for h in new_harness.helps)
+    assert [h.removed for h in new_harness.helps] == [("-m",), ("-m",), ()]
 
 
 def test_a_harness_not_on_path_is_missing_and_one_that_fails_says_why():
@@ -1223,3 +1380,132 @@ def test_wrapper_flags_pass_where_the_trait_binds_no_wrapper():
     catalog.refuse_wrapper_flags("claude", "ann", ["--verbose"])
     catalog.refuse_wrapper_flags("codex", None, ["--mini"])
     catalog.refuse_wrapper_flags("opencode", "ann", [])
+
+
+@pytest.mark.parametrize(("harness", "tokens"), [
+    ("claude", ["--system-prompt", "--model", "WORD"]),
+    ("claude", ["--append-system-prompt", "--verbose", "WORD"]),
+    ("codex", ["--color", "--json", "WORD"]),
+    ("grok", ["--system-prompt", "--debug", "WORD"]),
+    ("muse", ["--base-url", "--help", "WORD"]),
+    ("opencode", ["--hostname", "--help", "WORD"]),
+])
+def test_the_walk_reads_a_dash_word_both_ways(harness, tokens):
+    issues = catalog.passthrough_issues(harness, tokens)
+    assert any(issue.reason == "prompt" and issue.word == "WORD" for issue in issues)
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "grok", "muse", "opencode"])
+def test_a_lone_dash_is_a_prompt_word(harness):
+    assert catalog.passthrough_issues(harness, ["-"]) == (
+        catalog.PassthroughIssue(0, 1, "prompt", "-"),)
+
+
+def test_a_second_separator_names_the_harness():
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        catalog.refuse_passthrough("claude", ["--verbose", "--", "x"],
+                                   source="the command line")
+    assert "{harness}" not in caught.value.problem
+    assert "claude" in caught.value.problem
+
+
+def test_every_word_the_launcher_cannot_judge_needs_the_launchs_word():
+    for harness, flags in catalog.UNJUDGED_FLAGS.items():
+        for flag in sorted(flags):
+            with pytest.raises(catalog.UnjudgedFlag):
+                catalog.refuse_passthrough(harness, [flag])
+            collected: list = []
+            catalog.refuse_passthrough(harness, [flag], off_posture=True,
+                                       unjudged=collected)
+            assert collected == [(flag, "unknown to Moxi")]
+
+
+@pytest.mark.parametrize("harness", ["claude", "copilot", "pi"])
+def test_a_word_the_table_does_not_hold_needs_the_launchs_word(harness):
+    with pytest.raises(catalog.UnjudgedFlag) as caught:
+        catalog.refuse_passthrough(harness, ["--brand-new"])
+    assert "does not know" in caught.value.problem
+    collected: list = []
+    catalog.refuse_passthrough(harness, ["--brand-new"], off_posture=True,
+                               unjudged=collected)
+    assert collected == [("--brand-new", "unknown to Moxi")]
+    assert catalog.unjudged_passed_words(harness, ["--brand-new"]) == (
+        ("--brand-new", "unknown to Moxi"),)
+
+
+def test_a_harness_without_a_table_still_treats_a_new_word_as_unknown(monkeypatch):
+    monkeypatch.delitem(catalog.PASSTHROUGH_FLAG_CLASSES, "pi")
+    with pytest.raises(catalog.UnjudgedFlag):
+        catalog.refuse_passthrough("pi", ["--brand-new"])
+
+
+def test_the_walk_visits_each_start_once(monkeypatch):
+    real = catalog._short_group_class
+    calls = 0
+
+    def counted(harness, flag):
+        nonlocal calls
+        calls += 1
+        assert calls <= 100
+        return real(harness, flag)
+
+    monkeypatch.setattr(catalog, "_short_group_class", counted)
+    tokens = ["--system-prompt"] * 40 + ["--model", "x"]
+    assert catalog.passthrough_issues("claude", tokens)
+    assert calls <= len(tokens) * 2
+
+
+@pytest.mark.parametrize("source", ["the command line", "the page"])
+def test_an_unknown_word_names_the_place_that_supplied_it(source):
+    with pytest.raises(catalog.UnjudgedFlag) as caught:
+        catalog.parse(["--", "--brand-new"], "claude", available=everything,
+                      source=source)
+    assert source in caught.value.problem
+
+
+def test_settings_are_judged_key_by_key_in_text_and_file(tmp_path):
+    def judged(value):
+        return catalog.read_settings("claude", {"settings": value}, cwd=str(tmp_path))
+
+    given = tmp_path / "given.json"
+    for text, posture, unjudged in (
+            ('{"apiKeyHelper": "helper"}', (), ()),
+            ('{"hooks": {}}', (), ("hooks",)),
+            ('{"permissions": {"defaultMode": "plan", "new": 1}}',
+             (("permissions.defaultMode", "permission_mode"),), ("permissions.new",))):
+        given.write_text(text, encoding="utf-8")
+        for value in (text, str(given), "given.json"):
+            found = judged(value)
+            assert (found.posture, found.unjudged) == (posture, unjudged)
+            assert found.content == json.loads(text)
+    missing = judged("missing.json")
+    assert missing.pairs == (("--settings", catalog.COULDNT_BE_READ),)
+    assert missing.content is None and "missing.json" in missing.problem
+
+
+def test_the_window_does_not_pass_its_run_word_on():
+    with pytest.raises(catalog.HeldPositional):
+        catalog.refuse_passthrough("opencode", ["run"], "interactive")
+
+
+def test_a_help_shape_that_differs_from_the_table_is_named():
+    helps = matching("claude")
+    helps[("claude", "--help")] = "Options:\n  --verbose <value>  something\n"
+    (result,) = catalog.diff("claude", read=FakeHarness(helps)).helps
+    assert "--verbose" in result.mismatched
+
+
+def test_a_hand_in_root_must_exist(tmp_path):
+    catalog.refuse_values("claude", {"hand_in_root": str(tmp_path)})
+    catalog.refuse_values("claude", {"hand_in_root": ""})
+    plain_file = tmp_path / "file"
+    plain_file.write_text("x")
+    for bad in (tmp_path / "gone", plain_file):
+        with pytest.raises(catalog.HandInRoot) as refused:
+            catalog.refuse_values("claude", {"hand_in_root": str(bad)})
+        assert (refused.value.code, refused.value.row) == ("no-hand-in-root",
+                                                           "hand_in_root")
+    with pytest.raises(catalog.BadValue):
+        catalog.launcher()["hand_in_root"].check("rounds/r")
+    with pytest.raises(catalog.BadValue):
+        catalog.launcher()["stop_at_commit"].check("yes")

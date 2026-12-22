@@ -80,3 +80,12 @@ def test_a_stopped_note_names_its_outcome_once():
         "Relaunch note from launcher: run r1 did not run (stopped: the job was sent stop). "
         "Nothing was exited. Carry on, and arm it again at your next pause point if you "
         "still need it.")
+
+
+def test_a_run_a_later_turn_called_off_asks_for_the_handoff_to_be_brought_up_to_date():
+    assert notices.note_text(run("changed", notices.LATER_TURN, "turn 5 came after the turn "
+                                 "that asked for the relaunch", mode="self")) == (
+        "Relaunch note from launcher: run r1 did not run (turn 5 came after the turn that "
+        "asked for the relaunch). Nothing was exited. Something came after your handoff: "
+        "bring the handoff up to date, then run `moxi launcher relaunch --self --handoff "
+        "FILE` again if you still need it.")

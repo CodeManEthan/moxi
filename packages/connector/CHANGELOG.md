@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- Provider interface 11 hands a chat's session id to a provider that declares `identity`
+  by the calling grant. A grant that names an identity goes to
+  `on_chat_session_as(session, identity)` when the provider declares one, and otherwise to
+  `on_identified_session` or else `on_chat_session`. A grant that names none goes to
+  `on_identified_session(identifier, session)` when declared, and otherwise to
+  `on_chat_session_as(session, None)` or else `on_chat_session`. A provider that does not
+  declare `identity`, and one that declares it but not `on_chat_session_as`, is handed the
+  id as before. `on_chat_session_as` may answer False, which counts as not taken.
+- `startup` says what Moxi knows of the session id it was given: that the chat can be woken,
+  that the id was refused before, that the `claude` command that would wake it can't be
+  found or started, or that the id is saved and not tested yet. It sends nothing to the
+  chat to find out. When a module takes ids but didn't say in time that it has this
+  one, `startup` says it can't tell whether the id was saved and asks for one more call;
+  before, it said that no module took it. The call log's `session` gains `no-answer` for
+  that, and the row gains `session_word`.
+- Provider interface 10 adds `SESSION_WORDS`: a provider that takes the chat's session id
+  may answer `works`, `refused-before`, `no-command` or `not-tested`. Older providers work
+  unchanged.
+- Provider interface 9 lets a module declare one bounded reply line under a fixed key.
+  Every tool answer can carry the line without waiting more than 0.2 seconds for all
+  providers together; a late, failed or invalid provider never replaces the answer.
+  Answers given at the same time under one identity share one call, and a call past its
+  wait is not started again until it ends. Listed output schemas admit exactly the
+  declared keys.
+- The call log records the bounded, cleaned names of request headers and top-level
+  `_meta` fields of signed-in requests once per new set, never their values, so an
+  operator can see whether an app names the chat making a call. Names that hold a session
+  id or a token are counted and left out.
+
+## 0.1.2 (2026-12-18)
+
 - The test environment installs every module connector's tests reach (the cache, the
   secrets engines, and the notes, projects, rounds, launcher and usage providers), so a
   scoped run matches CI.
@@ -85,6 +116,8 @@
   junction, and checks the walk's deadline at every entry. The security doc names the
   three new tools, what they reach and what they don't.
 
+- The security doc says Cowork sessions and sessions uploaded with `moxi sessions upload`
+  are served like every session.
 - Interface 4 adds the shared Moxi identifier contract and keyed startup sections.
   Identifiers are strict lowercase selectors; a keyed `last-handoff` read receives only
   the validated identifier from the current call.

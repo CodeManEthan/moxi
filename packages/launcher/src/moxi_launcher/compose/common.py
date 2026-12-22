@@ -170,6 +170,8 @@ ENV_CLASS = MappingProxyType({
     "OPENAI_API_KEY": CREDENTIAL, "OPENAI_FEDERATION_RULE_ID": RECORDED,
     "OPENAI_IDENTITY_TOKEN_FILE": RECORDED, "OPENAI_WORKLOAD_IDENTITY_CONTEXT": CREDENTIAL,
     "CODEX_CA_CERTIFICATE": RECORDED,
+    # Muse: the person's own key, in a child only while `muse.use_api_key` is on.
+    "META_API_KEY": CREDENTIAL,
     # The providers the switches above pick: their region, profile, project and resource
     # names, and their keys, tokens and endpoints.
     "AWS_REGION": RECORDED, "AWS_DEFAULT_REGION": RECORDED, "AWS_PROFILE": RECORDED,
@@ -265,9 +267,9 @@ class Context:
     texts the launch read: the brief (inline or from its file), the handoff file's text and
     the seat's instructions (inline or from their file). `handoff_dir` is the folder the
     identity block names, None without a handoff key; `role_found` is False when the
-    `agent` role was asked for and did not resolve. `user_settings` are the settings the
-    launch's own `--settings` gives, read when the launcher needs to merge its own
-    per-run settings into that layer. `plain_trust` records how a plain harness slot
+    `agent` role was asked for and did not resolve. `settings` are the settings the
+    launch's own `--settings` gives, as they were read and judged (`catalog.Settings`),
+    and `user_settings` their content, which the run file is built from. `plain_trust` records how a plain harness slot
     launch settled its folder trust, `trusted_workspaces` are the directory forms its
     inline settings object carries, and `saved_settings` is the saved object read without
     writing it. `git_dirs` holds a linked worktree's mutually tied paths, and
@@ -275,7 +277,9 @@ class Context:
     round job's scratch folders and `queue_dirs_line` why none was passed, for a plain
     composer's `reach` row. `compaction_enabled` is the
     launcher's setting;
-    false makes a composer apply its harness's per-run control. `codex_context_window`
+    false makes a composer apply its harness's per-run control. `own_key` names the API key
+    variable the run keeps and bills (`own_key.kept`), None when it keeps none.
+    `codex_context_window`
     is the launch model's full window read from Codex's models cache, or None when it
     could not be read. `codex_trust` is how a Codex launch settles its
     folder's trust (`codex_trust.Trust`), None to pass only what the `trust_cwd` row
@@ -325,6 +329,7 @@ class Context:
     handoff_dir: str | None = None
     role_found: bool | None = None
     additions: Additions | None = None
+    settings: catalog.Settings | None = None
     user_settings: Mapping[str, object] | None = None
     plain_trust: Trust | None = None
     trusted_workspaces: tuple[str, ...] = ()
@@ -335,6 +340,7 @@ class Context:
     queue_dirs: tuple[str, ...] = ()
     queue_dirs_line: str | None = None
     compaction_enabled: bool = True
+    own_key: str | None = None
     codex_context_window: int | None = None
     codex_trust: Trust | None = None
     pi_trust: Trust | None = None
@@ -344,6 +350,15 @@ class Context:
     skills_dir: str = ""
     moxi: str = "moxi"
     host: str | None = None
+    #: turns' shared ACP host, for a launch on the `acp` target; None elsewhere.
+    acp_host: str | None = None
+    #: Whether that host is told the launch allows a permission posture off the default.
+    acp_off_posture: bool = False
+    #: Whether that host is told the launch needs guards at the pre-tool point: one the
+    #: prompts-off grant let run in a mode where nothing asks, or a replay of one.
+    acp_needs_guards: bool = False
+    #: What the launch says of the guards that miss some of the harness's calls over ACP.
+    acp_warnings: tuple[str, ...] = ()
     comms_wrapper: bool = False
     comms_codex: bool = False
     comms_codex_resume: bool = False
@@ -411,7 +426,8 @@ class Composition:
     it in a file, also written before the start. `options_file` is an OpenCode host
     launch's config object file and `instructions_file` its seat text file, each
     written before the start and named on the host's argv. `unset_env` names the variables taken out of
-    the child's environment after the scrub (the catalog's `env_remove`). `warnings` are
+    the child's environment after the scrub (the catalog's `env_remove`, less a key the
+    run keeps, `Context.own_key`). `warnings` are
     one line each. `compaction_controlled` is true when the composer applied its
     harness's per-run control for a launch with automatic compaction off. `skills_hash`
     is the SHA-256 of what switches off the skills a launch's `skills` row leaves out
@@ -594,17 +610,6 @@ def skip_key_owed(harness: str, values: Mapping[str, object]) -> bool:
             and values.get("permission_mode") == BYPASS)
 
 
-def settings_value(extra: Iterable[object]) -> str | None:
-    """The value of the `--settings` the launch's extra flags pass, or None."""
-    tokens = [str(token) for token in extra]
-    for i, token in enumerate(tokens):
-        if token.startswith(catalog.SETTINGS_FLAG + "="):
-            return token.split("=", 1)[1]
-        if token == catalog.SETTINGS_FLAG and i + 1 < len(tokens):
-            return tokens[i + 1]
-    return None
-
-
 def without_settings(extra: Sequence[str]) -> list[str]:
     """`extra` with its `--settings` and that flag's value taken out."""
     kept: list[str] = []
@@ -619,21 +624,6 @@ def without_settings(extra: Sequence[str]) -> list[str]:
     return kept
 
 
-def given_settings(values: Mapping[str, object]) -> str | None:
-    """The `--settings` value a launch gives: its `settings` row, or the `--settings` its
-    passed-on flags carry; None when it gives neither. `Refused` when it gives both, since
-    Claude reads only one of them."""
-    row = str(values.get("settings") or "") or None
-    passed = settings_value(values.get(catalog.EXTRA) or ())
-    if row is not None and passed is not None:
-        raise catalog.Refused("settings", f"the settings row {row} and the passed-on "
-                              f"--settings {passed} both give this launch's settings, "
-                              "and Claude reads only one",
-                              "give the settings once: in the settings row, or as a "
-                              "passed-on --settings")
-    return row if row is not None else passed
-
-
 def settings_arg(value: str) -> str:
     """A `--settings` value as Claude is given it: a JSON object (a value starting with
     `{`) as it is, a settings file's name with `~` expanded, which Claude does not do."""
@@ -642,29 +632,12 @@ def settings_arg(value: str) -> str:
     return str(Path(value).expanduser())
 
 
-def read_settings(value: str, cwd: str) -> dict[str, object]:
-    """The settings a `--settings` value gives: the JSON object it spells (a value starting
-    with `{`), or the one in the file it names (relative to `cwd`), which is read and never
-    changed. `Unreadable` when the string or the file is not a JSON object."""
-    if value.lstrip().startswith("{"):
-        try:
-            given = json.loads(value)
-        except ValueError as exc:
-            raise Unreadable(catalog.EXTRA, f"--settings {value} is not JSON: {exc}",
-                             "pass a JSON object or a settings file") from exc
-        return given
-    path = Path(settings_arg(value))
-    if not path.is_absolute():
-        path = Path(cwd) / path
-    try:
-        given = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        raise Unreadable(catalog.EXTRA, f"the --settings file {path} can't be read as "
-                         f"JSON: {exc}", "fix the file, or leave --settings out") from exc
-    if not isinstance(given, dict):
-        raise Unreadable(catalog.EXTRA, f"the --settings file {path} is not a JSON object",
-                         "fix the file, or leave --settings out")
-    return given
+def settings_content(given: catalog.Settings) -> dict[str, object]:
+    """The settings object `given` holds. `Unreadable` when it could not be read."""
+    if given.content is None:
+        raise Unreadable(catalog.EXTRA, given.problem or f"--settings {given.value} was "
+                         "not read", catalog.unread_hint(given.value))
+    return dict(given.content)
 
 
 def settings_file(runs_dir: str, request_id: str,
@@ -902,6 +875,53 @@ def commands(values: Mapping[str, object]) -> tuple[str, ...]:
     return tuple(granted)
 
 
+@dataclass(frozen=True)
+class CacheWords:
+    """How one harness's composer names what the cache-timer rows need
+    (`cache_row_problem`): the launch (`an OpenCode launch`), the host that gives the
+    launcher its session, the install that brings that host, and why the harness's
+    window can't take the rows."""
+
+    launch: str
+    host: str
+    install: str
+    window: str
+
+
+def cache_rows_set(values: Mapping[str, object]) -> tuple[str, ...]:
+    """The cache-timer rows `values` turns on: `keep_warm` on, `recycle_on_expiry` other
+    than off."""
+    rows = []
+    if values.get("keep_warm") == "on":
+        rows.append("keep_warm")
+    if values.get("recycle_on_expiry") not in (None, "", "off"):
+        rows.append("recycle_on_expiry")
+    return tuple(rows)
+
+
+def cache_row_problem(row: str, *, mode: str, target: str, words: CacheWords,
+                      sockets: bool = True) -> tuple[str, str] | None:
+    """Why a launch can't take the cache-timer row `row` set (its problem and hint), or
+    None when it can. Neither row can act where turns' host can't reach the session:
+    where Python has no Unix sockets (`sockets` False, for a host that needs them), or
+    outside host mode, where no turns session exists to ask about. Nor in a window (a
+    terminal or slot target), whose half-typed prompt Moxi can't see. Each composer that
+    takes the rows refuses by this rule, and the resolver leaves a `[defaults]` value
+    out by it."""
+    if not sockets:
+        return (f"{words.launch} can't take {row} on this system: {words.host} reaches "
+                "its session over Unix sockets, which Python has none of here",
+                f"leave {row} out")
+    if mode != "host":
+        return (f"{words.launch} in {mode} mode can't take {row}: only {words.host} "
+                "gives the launcher a session to keep warm or recycle",
+                f"{words.install}, or leave {row} out")
+    if target != "headless":
+        return (f"{words.launch} with a window can't take {row}: {words.window}",
+                f"launch it headless, or leave {row} out")
+    return None
+
+
 def option_stamps(values: Mapping[str, object], *,
                   queue_stop: str | None = None) -> dict[str, str]:
     """The stamps a launch's option rows set: keep-warm on, recycle on expiry's value,
@@ -910,8 +930,11 @@ def option_stamps(values: Mapping[str, object], *,
     it warns at a mark. A queued run's stop (`queue_stop_holds`, `queue_stop` its exact
     hand-off file) stamps its mark, the queue way out and that file under usage's
     variables; otherwise a stop (`stop_holds`) stamps its mark and the launch's handoff
-    folder. The lead_fleet row, on, stamps 1 under fleet's variable, which makes the
-    session the fleet lead."""
+    folder. `hand_in_root` and `stop_at_commit`, set, stamp the folder and 1 under usage's
+    variables, where usage offers them. The lead_fleet row, on, stamps 1 under fleet's
+    variable, which makes the session the fleet lead. The usage_cli row's level, `off`
+    included, is stamped under usage's `CLI_ENV` on every launch where the installed usage
+    offers it."""
     env: dict[str, str] = {}
     from .. import parent_refuse
 
@@ -937,8 +960,16 @@ def option_stamps(values: Mapping[str, object], *,
             handoffs.handoff_dir(str(values.get("cwd") or "."),
                                  notes_dir=str(values.get("notes_dir") or "") or None,
                                  create=False, create_own=False)))
+    if catalog.is_set(values.get(catalog.HAND_IN_ROOT)):
+        _stamp(env, "usage", catalog.STOP_ROOT_USAGE_INTERFACE, "STOP_ROOT_ENV",
+               str(values[catalog.HAND_IN_ROOT]))
+    if values.get(catalog.STOP_AT_COMMIT) is True:
+        _stamp(env, "usage", catalog.STOP_AT_COMMIT_USAGE_INTERFACE,
+               "STOP_AT_COMMIT_ENV", "1")
     if values.get("lead_fleet") is True:
         _stamp(env, "fleet", 1, "LEAD_ENV", "1")
+    _stamp(env, "usage", catalog.CLI_USAGE_INTERFACE, "CLI_ENV",
+           str(values.get(catalog.USAGE_CLI) or "off"))
     return env
 
 
@@ -1205,19 +1236,23 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "RELAUNCH_ENV", "RELAUNCHED", "REQUEST_ENV", "SCRUB_NAMES", "SCRUB_PREFIXES",
            "TERMINAL_NAMES",
            "WINDOWS_BASE_NAMES", "WINDOWS_LINE", "WORD", "Additions", "Composition",
-           "BYPASS", "Context", "NoBrief", "NotYet", "PromptFile", "SETTINGS_SUFFIX",
+           "BYPASS",
+           "CacheWords",
+           "Context", "NoBrief", "NotYet", "PromptFile", "SETTINGS_SUFFIX",
            "SKIP_BYPASS_WARNING", "SettingsFile", "TooLong", "TurnsAdditions",
-           "Unreadable", "agent_role", "base_env", "check_sizes", "commands",
+           "Unreadable", "agent_role", "base_env",
+           "cache_row_problem",
+           "cache_rows_set",
+           "check_sizes", "commands",
            "director_words", "encode",
            "env_class", "child_env", "first_turn", "forked_from",
-           "given_settings",
            "headless_words", "identity_block",
            "LAUNCH_HEADER", "launch_lines",
            "instructions_path", "limit_mark", "locator", "no_credentials", "option_stamps",
-           "options_path", "prompt_path", "read_settings", "relaunch_holds", "stop_holds",
+           "options_path", "prompt_path", "relaunch_holds", "stop_holds",
            "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
            "scratch_root_problem", "scrub", "seat_text",
            "settings_arg",
-           "settings_file", "settings_path",
-           "settings_value", "short_env",
+           "settings_content", "settings_file", "settings_path",
+           "short_env",
            "skip_key_owed", "stamps", "without_settings", "write_prompt", "write_settings"]

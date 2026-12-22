@@ -19,8 +19,8 @@ from moxi import modules, proc
 from moxi.paths import Layout
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
-from moxi_launcher import (handoffs, listen_codex, listen_handoff, listen_ready, listeners,
-                           store)
+from moxi_launcher import (handoffs, listen_acp, listen_codex, listen_handoff, listen_ready,
+                           listeners, queue_store, round_step, store, tick)
 from moxi_launcher.compose import common
 
 CLAUDE_ID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -48,6 +48,8 @@ class Event:
     source: str | None = None
     reason: str | None = None
     record_path: str | None = None
+    acp_initialize: dict | None = None
+    interaction: dict | None = None
 
 
 @pytest.fixture(autouse=True)
@@ -212,6 +214,7 @@ def test_the_registration_names_its_rows_in_answer_order():
         (("ready", "gone", "load"), "moxi_launcher.listen_ready:observe"),
         (("start",), "moxi_launcher.listen_codex:answer"),
         (("start",), "moxi_launcher.listen_handoff:answer"),
+        (("stop",), "moxi_launcher.listen_handoff:hold"),
         (("start",), "moxi_launcher.listen_children:start"),
         (("prompt",), "moxi_launcher.listen_children:prompt",
          {"wait_ms": "moxi_launcher.listen_children:wait_ms",
@@ -226,6 +229,7 @@ def test_the_registration_names_its_rows_in_answer_order():
         (("after-tool",), "moxi_launcher.listen_status:after_tool",
          {"floor": "moxi_launcher.listen_status:floor"}),
         (("gone",), "moxi_launcher.listen_children:gone"),
+        (("ready", "interaction"), "moxi_launcher.listen_acp:observe"),
     )
     for _, target, *options in listeners.LISTENERS:
         for named in (target, *(options[0].values() if options else ())):
@@ -838,6 +842,120 @@ def test_a_claude_session_gets_no_codex_instructions(conn, endpoint):
     assert listen_codex.answer(start("claude", CLAUDE_ID, "r1")) is None
 
 
+
+ACP_ID = "acp-session-0001"
+
+
+def launch_acp(conn, harness="claude", request_id="a1", values=None, **overrides):
+    args = {"request_id": request_id, "by": "someone", "harness": harness,
+            "target": "acp", "cwd": "/work", "values": {"mode": "acp", **(values or {})},
+            "argv": ["moxi-turns-acp-host", "--harness", harness], "env": stamp(request_id),
+            "posture": "go", "preset_kind": "seat", "preset_name": "builder"}
+    args.update(overrides)
+    return store.insert(conn, **args).row
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_an_acp_startup_ready_learns_its_id_with_source_acp(conn, endpoint, harness):
+    launch_acp(conn, harness)
+    listen_ready.observe(ready(harness, ACP_ID, "a1"))
+    row = store.get(conn, "a1")
+    assert (row.endpoint, row.state, row.session_id) == (PARENT, "ready", ACP_ID)
+    assert store.session_ids(conn, "a1") == [(ACP_ID, "acp")]
+
+
+def test_an_acp_clear_keeps_its_own_source(conn, endpoint):
+    launch_acp(conn)
+    listen_ready.observe(ready("claude", ACP_ID, "a1"))
+    listen_ready.observe(ready("claude", CLEARED_ID, "a1", source="clear"))
+    assert store.session_ids(conn, "a1") == [(ACP_ID, "acp"), (CLEARED_ID, "clear")]
+
+
+def test_an_acp_startup_ready_without_an_id_only_moves_the_state(conn, endpoint):
+    launch_acp(conn)
+    listen_ready.observe(ready("claude", None, "a1"))
+    row = store.get(conn, "a1")
+    assert (row.endpoint, row.state, row.session_id) == (PARENT, "ready", None)
+    assert store.session_ids(conn, "a1") == []
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_an_acp_seat_gets_only_its_session_id_at_start(conn, endpoint, harness):
+    launch_acp(conn, harness, values={"instructions": "Build what the brief says."},
+               project_key="moxi")
+    text = listen_codex.answer(start(harness, ACP_ID, "a1"))
+    # The identity block, the instructions and the posture are in the host's
+    # instructions file already.
+    assert text == "\n".join(["--- THIS LAUNCH (new at each launch) ---",
+                              f"session id:    {ACP_ID}"])
+
+
+def test_an_acp_seat_before_its_id_gets_no_start_text(conn, endpoint):
+    launch_acp(conn)
+    assert listen_codex.answer(start("claude", None, "a1")) is None
+    assert store.get(conn, "a1").endpoint == PARENT
+
+
+def test_a_nested_session_under_an_acp_launch_gets_no_start_text(conn, endpoint):
+    launch_acp(conn)
+    listen_ready.observe(ready("claude", ACP_ID, "a1"))
+    endpoint(NESTED)
+    assert listen_codex.answer(start("claude", NESTED_ID, "a1")) is None
+
+def test_an_acp_ready_records_one_redacted_initialize_event(conn, endpoint):
+    launch_acp(conn)
+    raw = {"protocolVersion": 1,
+           "agentInfo": {"name": "agent", "title": "Agent", "version": "2.0",
+                         "token": "secret-token"},
+           "capabilities": ["loadSession", "sessionCapabilities"],
+           "authMethods": ["oauth"], "signIn": None, "extra": "secret-extra"}
+    event = ready("claude", ACP_ID, "a1")
+    event.acp_initialize = raw
+    listen_acp.observe(event)
+    listen_acp.observe(event)
+    found = [seen for seen in store.events(conn, "a1") if seen.kind == listen_acp.INITIALIZE]
+    assert len(found) == 1
+    assert found[0].detail == {"protocolVersion": 1,
+                                "agentInfo": {"name": "agent", "title": "Agent",
+                                              "version": "2.0"},
+                                "capabilities": ["loadSession", "sessionCapabilities"],
+                                "authMethods": ["oauth"], "signIn": None, "posture": "go"}
+    assert "secret" not in str(found[0].detail)
+
+
+def test_an_acp_answered_interaction_records_a_redacted_event(conn, endpoint):
+    launch_acp(conn)
+    record = {"interaction": "i1", "kind": "permission", "title": "Run a command",
+              "detail": {"rawInput": {"command": "rm -rf /secret"}},
+              "options": [{"option": "once", "name": "Allow once", "kind": "allow_once"}],
+              "chosen_kind": "allow_once", "closed_at": 1.0, "how": "answered",
+              "by": "socket"}
+    event = Event("interaction", "claude", ACP_ID, stamp("a1"), interaction=record)
+    listen_acp.observe(event)
+    found = [seen for seen in store.events(conn, "a1") if seen.kind == listen_acp.INTERACTION]
+    assert len(found) == 1
+    assert found[0].detail == {"kind": "permission", "optionKind": "allow_once",
+                                "by": "socket", "how": "answered"}
+    assert "secret" not in str(found[0].detail) and "Run a command" not in str(found[0].detail)
+
+
+def test_an_open_interaction_and_a_non_acp_launch_record_nothing(conn, endpoint):
+    launch_acp(conn)
+    opened = Event("interaction", "claude", ACP_ID, stamp("a1"),
+                   interaction={"kind": "permission", "closed_at": None})
+    listen_acp.observe(opened)
+    assert store.events(conn, "a1") == []
+
+
+def test_the_initialize_detail_is_trimmed_to_the_cap():
+    raw = {"protocolVersion": 1, "agentInfo": {"name": "a"},
+           "capabilities": [f"capability-{index:04d}" for index in range(1000)],
+           "authMethods": [], "signIn": None}
+    detail = listen_acp.initialize_detail(raw, posture="go")
+    import json as _json
+    assert len(_json.dumps(detail).encode()) <= store.DETAIL_CAP
+    assert detail["capabilities"] == sorted(detail["capabilities"])
+
 # -- the handoff pointer -------------------------------------------------------------------
 
 
@@ -1100,3 +1218,444 @@ def test_a_codex_seat_gets_both_answers(conn, endpoint):
 
 def test_the_own_dir_is_the_handoffs_store():
     assert handoffs.own_handoffs_dir() == Layout("launcher").data_dir() / "handoffs"
+
+
+# -- the hold at a build job's Stop --------------------------------------------------------
+
+
+#: The marks a marked queue run records.
+RUN_MARKS = {"warn_at": "1x", "stop_at": "1.5x"}
+
+
+def build_brief(tmp_path, role: str) -> str:
+    """A rounds brief whose fixed line names `role`."""
+    round_name = "proj/r"
+    return (f"Brief for round {round_name}, stage B1, role {role}; lead planner; "
+            f"round folder {tmp_path / 'round'}.\n\nDo the work.\n")
+
+
+def queued(conn, tmp_path, *, role: str = "build", hand_in_root: bool = True,
+           runs=None, request_id: str = "r1", job_id: str = "j", **settings):
+    """A running agent job whose brief names `role`, with its own `hand_in_root` when
+    asked, and `runs` (one marked run launched as `request_id` by default)."""
+    if hand_in_root:
+        settings["hand_in_root"] = str(tmp_path)
+    job = queue_store.add(conn, job_id=job_id, by="someone", work="build",
+                          harness="claude", chain=job_id, notify=None, cwd=str(tmp_path),
+                          brief=build_brief(tmp_path, role), settings=settings)
+    if runs is None:
+        runs = [{"n": 1, "request_id": request_id, "entry": "a1", "marks": RUN_MARKS}]
+    return queue_store.update(conn, job.seq, state="running", request_id=request_id,
+                              runs=runs)
+
+
+def run_env(job, n: int = 1, request_id: str = "r1", **more) -> dict[str, str]:
+    """A marked queue run's session environment: this process's, with the launch's stamp,
+    the notice mark, the queue's way out and run `n`'s own hand-off file."""
+    return {**os.environ, "MOXI_LAUNCHER_REQUEST": request_id,
+            "MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_STOP_AT": "1.5x",
+            "MOXI_USAGE_STOP_WAY_OUT": "queue",
+            "MOXI_USAGE_STOP_HANDOFF": str(tick.handoff_path(job, {"n": n})), **more}
+
+
+def launched_run(conn, job, *, n: int = 1, request_id: str = "r1",
+                 session_id: str = CLAUDE_ID, target: str = "headless"):
+    """The launch row of run `n` of `job` and its Stop event."""
+    env = run_env(job, n, request_id)
+    launch_claude(conn, request_id, env=env, target=target, session_id=session_id)
+    return Event("stop", "claude", session_id, env)
+
+
+def held_text(job, n: int = 1) -> str:
+    return listen_handoff.HOLD_TEXT.format(path=tick.handoff_path(job, {"n": n}))
+
+
+def write_handoff(job, text: str, n: int = 1, *, newline: str | None = None) -> None:
+    path = tick.handoff_path(job, {"n": n})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline=newline) as handoff_fh:
+        handoff_fh.write(text)
+
+
+class FakeUsage:
+    """usage's API as the hold reads it: the stamps' names, and `fired_purposes` and
+    `stop_state` answering what the test set, each call recorded."""
+
+    STOP_HANDOFF_ENV = "MOXI_USAGE_STOP_HANDOFF"
+    STOP_WAY_OUT_ENV = "MOXI_USAGE_STOP_WAY_OUT"
+    QUEUE_STOP_WAY_OUT = "queue"
+
+    def __init__(self):
+        self.notice_at = None
+        self.past_mark = True
+        self.calls = []
+
+    def fired_purposes(self, session_id, *, harness=None, env=None):
+        self.calls.append(("fired_purposes", session_id))
+        times = {"notice": self.notice_at, "queue-stop": None}
+        return SimpleNamespace(purpose=lambda name: SimpleNamespace(fired_at=times[name]))
+
+    def stop_state(self, session_id, *, harness, stamps=None, record_path=None, env=None,
+                   session_roots=None):
+        self.calls.append(("stop_state", session_id, record_path))
+        return SimpleNamespace(past_mark=self.past_mark)
+
+
+@pytest.fixture
+def usage_stand_in(monkeypatch):
+    """usage loaded as `FakeUsage`; `.loads` counts each load of usage."""
+    fake = FakeUsage()
+    fake.loads = 0
+    real = modules.load
+
+    def load(name, *, interface=None):
+        if name == "usage":
+            fake.loads += 1
+            return SimpleNamespace(ok=True, api=fake, state="ok")
+        return real(name, interface=interface)
+
+    monkeypatch.setattr(modules, "load", load)
+    return fake
+
+
+@pytest.fixture
+def real_usage(monkeypatch):
+    """usage's own stop and mark readers, the stop's latch forgotten around the test, and
+    usage's growth weight held still so the mark stays where a record's first requests put
+    it."""
+    stop = pytest.importorskip("moxi_usage.stop")
+    thresholds = pytest.importorskip("moxi_usage.thresholds")
+    monkeypatch.setattr(thresholds, "STARTING_WEIGHT_CALLS", 10 ** 15)
+    stop.reset()
+    yield stop
+    stop.reset()
+
+
+@pytest.mark.parametrize("role", ["build", "fix"])
+def test_a_build_jobs_marked_run_past_its_mark_with_no_hand_off_is_held(
+        role, conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path, role=role)
+    event = launched_run(conn, job)
+    assert listen_handoff.hold(event) == held_text(job)
+    assert str(tick.handoff_path(job, {"n": 1})) in listen_handoff.hold(event)
+
+
+@pytest.mark.parametrize("text", ["", "Done the work.\nstate: done\n", "state:\n",
+                                  "state: finished\n", "status: done\n"])
+def test_a_hand_off_whose_first_line_names_no_state_is_held(
+        text, conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    write_handoff(job, text)
+    assert listen_handoff.hold(launched_run(conn, job)) == held_text(job)
+
+
+@pytest.mark.parametrize("text,newline", [
+    ("state: left\ndone: a\n", None), ("state: done\n", None),
+    ("state: blocked: why\n", None), ("state: blocked\n", None),
+    ("\ufeffstate: left\n", None), ("state: done\nleft: none\n", "\r\n"),
+])
+def test_a_hand_off_whose_first_line_names_a_state_is_not_held(
+        text, newline, conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    write_handoff(job, text, newline=newline)
+    assert listen_handoff.hold(launched_run(conn, job)) is None
+    assert usage_stand_in.calls == []
+
+
+def test_a_notice_that_fired_is_the_mark_and_the_record_is_not_read(
+        conn, endpoint, usage_stand_in, tmp_path):
+    usage_stand_in.past_mark = False
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    usage_stand_in.notice_at = time.time()
+    assert listen_handoff.hold(event) == held_text(job)
+    assert [call[0] for call in usage_stand_in.calls] == ["fired_purposes"]
+
+
+def test_a_run_under_its_mark_is_not_held(conn, endpoint, usage_stand_in, tmp_path):
+    usage_stand_in.past_mark = False
+    job = queued(conn, tmp_path)
+    assert listen_handoff.hold(launched_run(conn, job)) is None
+    assert [call[0] for call in usage_stand_in.calls] == ["fired_purposes", "stop_state"]
+
+
+def test_the_record_a_ready_kept_is_the_one_read(conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    store.add_event(conn, listen_ready.RECORD_EVENT, {"path": "/records/one.jsonl"},
+                    request_id="r1", session_id=CLAUDE_ID)
+    assert listen_handoff.hold(event) == held_text(job)
+    assert usage_stand_in.calls[-1] == ("stop_state", CLAUDE_ID, "/records/one.jsonl")
+
+
+def test_a_session_without_the_launchers_stamp_loads_nothing(
+        conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    launched_run(conn, job)
+    env = run_env(job)
+    del env["MOXI_LAUNCHER_REQUEST"]
+    assert listen_handoff.hold(Event("stop", "claude", CLAUDE_ID, env)) is None
+    assert usage_stand_in.loads == 0
+
+
+@pytest.mark.parametrize("unset", ["MOXI_USAGE_STOP_WAY_OUT", "MOXI_USAGE_STOP_HANDOFF"])
+def test_a_run_without_the_queues_way_out_or_its_file_is_not_held(
+        unset, conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    launched_run(conn, job)
+    env = run_env(job)
+    del env[unset]
+    assert listen_handoff.hold(Event("stop", "claude", CLAUDE_ID, env)) is None
+    assert usage_stand_in.calls == []
+
+
+def test_a_stamped_file_that_is_not_the_runs_own_is_not_held(
+        conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    launched_run(conn, job)
+    env = run_env(job, MOXI_USAGE_STOP_HANDOFF=str(tick.handoff_path(job, {"n": 2})))
+    assert listen_handoff.hold(Event("stop", "claude", CLAUDE_ID, env)) is None
+    assert usage_stand_in.calls == []
+
+
+def test_the_runs_own_file_in_another_spelling_is_held(
+        conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    launched_run(conn, job)
+    own = tick.handoff_path(job, {"n": 1})
+    stamped = os.path.join(own.parent, "x", os.pardir, own.name)
+    env = run_env(job, MOXI_USAGE_STOP_HANDOFF=stamped)
+    assert listen_handoff.hold(Event("stop", "claude", CLAUDE_ID, env)) \
+        == listen_handoff.HOLD_TEXT.format(path=stamped)
+
+
+def test_a_launch_that_is_no_queue_jobs_is_not_held(conn, endpoint, usage_stand_in,
+                                                     tmp_path):
+    job = queued(conn, tmp_path, request_id="other")
+    assert listen_handoff.hold(launched_run(conn, job)) is None
+    assert usage_stand_in.calls == []
+
+
+@pytest.mark.parametrize("role", ["check", "merge", "plan", "review"])
+def test_a_job_of_another_role_is_not_held(role, conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path, role=role)
+    assert listen_handoff.hold(launched_run(conn, job)) is None
+    assert usage_stand_in.calls == []
+
+
+def test_a_build_job_without_a_hand_in_root_of_its_own_is_not_held(
+        conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path, hand_in_root=False)
+    assert listen_handoff.hold(launched_run(conn, job)) is None
+    assert usage_stand_in.calls == []
+
+
+def test_a_round_job_with_the_tick_stamped_round_dir_and_no_hand_in_root_row_is_not_held(
+        conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path, hand_in_root=False)
+    env = run_env(job, MOXI_USAGE_STOP_ROOT=str(tmp_path / "round"))
+    launch_claude(conn, "r1", env=env, target="headless")
+    assert listen_handoff.hold(Event("stop", "claude", CLAUDE_ID, env)) is None
+    assert usage_stand_in.calls == []
+
+
+def test_a_run_whose_marks_were_missing_is_not_held(conn, endpoint, usage_stand_in,
+                                                     tmp_path):
+    job = queued(conn, tmp_path, runs=[{"n": 1, "request_id": "r1", "entry": "a1",
+                                        "marks_missing": "usage"}])
+    assert listen_handoff.hold(launched_run(conn, job)) is None
+    assert usage_stand_in.calls == []
+
+
+def test_a_kept_open_slot_run_is_not_held_and_a_slot_run_is(conn, endpoint, usage_stand_in,
+                                                             tmp_path):
+    kept = queued(conn, tmp_path, keep_open=True)
+    assert listen_handoff.hold(launched_run(conn, kept, target="slot")) is None
+    assert usage_stand_in.calls == []
+    other = queued(conn, tmp_path, request_id="r2", job_id="k")
+    event = launched_run(conn, other, request_id="r2", session_id=NESTED_ID, target="slot")
+    assert listen_handoff.hold(event) == held_text(other)
+
+
+def test_a_session_started_from_inside_the_run_gets_nothing(
+        conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    assert listen_handoff.hold(event) == held_text(job)
+    endpoint(NESTED)
+    nested = Event("stop", "claude", NESTED_ID, event.env)
+    assert listen_handoff.hold(nested) is None
+    assert listen_handoff.hold(Event("stop", "claude", CLAUDE_ID, event.env)) is None
+
+
+def test_a_later_run_reads_its_own_file_and_its_own_marks(conn, endpoint, usage_stand_in,
+                                                          tmp_path):
+    runs = [{"n": 1, "request_id": "r1", "entry": "a1", "marks": RUN_MARKS,
+             "end": {"outcome": "context"}},
+            {"n": 2, "request_id": "r2", "entry": "a1", "marks": RUN_MARKS}]
+    job = queued(conn, tmp_path, runs=runs, request_id="r2")
+    write_handoff(job, "state: left\n", n=1)
+    event = launched_run(conn, job, n=2, request_id="r2")
+    assert listen_handoff.hold(event) == held_text(job, 2)
+    write_handoff(job, "state: done\n", n=2)
+    assert listen_handoff.hold(event) is None
+
+
+def test_a_later_run_without_marks_is_not_held_for_the_first_runs(
+        conn, endpoint, usage_stand_in, tmp_path):
+    runs = [{"n": 1, "request_id": "r1", "entry": "a1", "marks": RUN_MARKS},
+            {"n": 2, "request_id": "r2", "entry": "a1", "marks_missing": "usage"}]
+    job = queued(conn, tmp_path, runs=runs, request_id="r2")
+    assert listen_handoff.hold(launched_run(conn, job, n=2, request_id="r2")) is None
+
+
+@pytest.mark.parametrize("state", ["missing", "too-old"])
+def test_without_usage_or_its_stop_hand_in_nothing_is_held(state, conn, endpoint, tmp_path,
+                                                            monkeypatch):
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    real = modules.load
+
+    def load(name, *, interface=None):
+        if name == "usage":
+            return SimpleNamespace(ok=False, api=None, state=state)
+        return real(name, interface=interface)
+
+    monkeypatch.setattr(modules, "load", load)
+    assert listen_handoff.hold(event) is None
+
+
+def test_with_no_launch_log_nothing_is_held(endpoint, usage_stand_in, tmp_path):
+    assert listen_handoff.hold(Event("stop", "claude", CLAUDE_ID,
+                                     {**os.environ, "MOXI_LAUNCHER_REQUEST": "r1",
+                                      "MOXI_USAGE_STOP_WAY_OUT": "queue",
+                                      "MOXI_USAGE_STOP_HANDOFF": str(tmp_path / "1.md")})
+                               ) is None
+    assert usage_stand_in.calls == []
+
+
+def test_another_event_is_not_held(conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    event.event = "turn"
+    assert listen_handoff.hold(event) is None
+
+
+# -- the hold, with usage's own readers ----------------------------------------------------
+
+
+def fire_notice(at: float) -> None:
+    """usage's record of this session's notice, fired at `at`."""
+    mark = pytest.importorskip("moxi_usage.mark")
+    path = mark.state_file("claude", CLAUDE_ID)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(__import__("json").dumps({
+        "schema": mark.SCHEMA,
+        "readers": {mark.MAIN_READER: {mark.NOTICE: {"mark": "1x", "fired_at": at}}}}),
+        encoding="utf-8")
+
+
+def transcript(tmp_path, contexts):
+    """A Claude record of this session, one request at each of `contexts`, in tokens."""
+    sessions = pytest.importorskip("moxi_sessions.api")
+    usage = sessions.testing.usage
+    t = sessions.testing.ClaudeTranscript(tmp_path / "projects", session_id=CLAUDE_ID)
+    for context in contexts:
+        t.user("go")
+        t.assistant("ok", usage=usage(input_tokens=context - 1000, cache_read=1000,
+                                      cache_write=0), model="claude-opus-5-5")
+    return str(t.write())
+
+
+def recorded(conn, path: str) -> None:
+    store.add_event(conn, listen_ready.RECORD_EVENT, {"path": path},
+                    request_id="r1", session_id=CLAUDE_ID)
+
+
+def mark_tokens(job, path: str) -> int:
+    """The 1x mark in tokens for the record at `path`, as usage reads it."""
+    stop = pytest.importorskip("moxi_usage.stop")
+    found = stop.stop_state(CLAUDE_ID, harness="claude", stamps=run_env(job),
+                            record_path=path, env=run_env(job))
+    assert found.threshold is not None, found.reason
+    return found.threshold
+
+
+def test_a_fired_notice_alone_is_past_the_mark(conn, endpoint, real_usage, tmp_path):
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    assert listen_handoff.hold(event) is None
+    fire_notice(time.time())
+    assert listen_handoff.hold(event) == held_text(job)
+
+
+def test_a_notice_that_fired_before_the_launch_is_not_counted(conn, endpoint, real_usage,
+                                                              tmp_path):
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    fire_notice(time.time() - 3600)
+    assert listen_handoff.hold(event) is None
+
+
+def test_a_queue_stops_latch_alone_is_past_the_mark(conn, endpoint, real_usage, tmp_path):
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    assert real_usage.latch("claude", CLAUDE_ID, mark="1.5x", tokens=300_000,
+                            threshold=290_000, model="claude-opus-5-5",
+                            at=time.time(), purpose=real_usage.QUEUE)
+    assert listen_handoff.hold(event) == held_text(job)
+
+
+def test_a_request_at_the_mark_in_the_record_alone_is_past_it(conn, endpoint, real_usage,
+                                                              tmp_path):
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    under = (40_000,) * 4
+    path = transcript(tmp_path, under)
+    recorded(conn, path)
+    assert listen_handoff.hold(event) is None
+    limit = mark_tokens(job, path)
+    assert limit > 40_000
+    transcript(tmp_path, (*under, limit))
+    assert listen_handoff.hold(event) == held_text(job)
+
+
+def test_a_record_that_cannot_be_found_holds_nothing(conn, endpoint, real_usage, tmp_path):
+    job = queued(conn, tmp_path)
+    assert listen_handoff.hold(launched_run(conn, job)) is None
+
+
+def test_turns_asks_the_row_and_gets_the_text_at_a_stop(conn, endpoint, usage_stand_in,
+                                                        tmp_path):
+    turns_listeners = pytest.importorskip("moxi_turns.listeners")
+    results = pytest.importorskip("moxi_turns.results")
+    job = queued(conn, tmp_path)
+    event = launched_run(conn, job)
+    [row] = [one for one in listeners.LISTENERS if one[0] == ("stop",)]
+    registry = turns_listeners.Registry(listeners=(
+        turns_listeners.Listener("launcher", frozenset(row[0]), row[1]),))
+    asked = results.SessionEvent("stop", "claude", CLAUDE_ID, env=event.env, turn_id="t1")
+    assert turns_listeners.ask(registry, asked, 10.0) == held_text(job)
+
+
+# -- what a build job is -------------------------------------------------------------------
+
+
+def a_job(tmp_path, role: str | None = "build", *, hand_in_root: bool = True,
+          command: bool = False):
+    brief = build_brief(tmp_path, role) if role else "Do the work.\n"
+    settings = {"hand_in_root": str(tmp_path)} if hand_in_root else {}
+    return SimpleNamespace(is_command=command, settings=settings, brief=brief)
+
+
+@pytest.mark.parametrize("role", ["build", "fix"])
+def test_a_build_or_fix_job_with_its_own_hand_in_root_is_a_build_job(role, tmp_path):
+    assert round_step.is_build_job(a_job(tmp_path, role)) is True
+
+
+@pytest.mark.parametrize("found", [
+    {"role": "check"}, {"role": "merge"}, {"role": "plan"}, {"role": "review"},
+    {"role": None}, {"hand_in_root": False}, {"command": True},
+])
+def test_any_other_job_is_no_build_job(found, tmp_path):
+    assert round_step.is_build_job(a_job(tmp_path, **found)) is False

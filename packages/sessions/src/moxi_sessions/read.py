@@ -1,11 +1,14 @@
 """Reading one source's records: `records`, `records_back`, `last_request`,
 `records_since` and `window`.
 
-Every read takes a `Source` (or a listing entry, which also bounds the read at the size the
-listing saw) and returns its records with the session's `Header` from the same snapshot: a
-file read takes the size from the open handle once and reads no byte past it, and an
-OpenCode read runs in one read transaction. A read that cannot open or read its source
-raises `Unreadable`; it never stands for an empty read.
+Every read takes a `Source` (or a listing entry, a hit or a `locate` result, which also
+bounds the read at the size it carries) and returns its records with the session's `Header`
+from the same snapshot: a file read takes the size from the open handle once and reads no
+byte past it, and an OpenCode read runs in one read transaction. A read that cannot open or
+read its source raises `Unreadable`; it never stands for an empty read. While sessions'
+config names a cut list, every read stops at its entry's byte, from the file the entry
+checks out at, and one the list doesn't hold or whose entry no longer checks out raises
+`Unreadable` with why (`source.unpack`).
 
 * `records` streams every record forward, one line or one message at a time.
 * `records_back` maps the newest lines first, for a question about the end of a session.
@@ -265,9 +268,10 @@ class Batch:
     * `cursor`: the opaque cursor to hand back next time.
     * `reset`: true when the caller must drop what it holds for the source: the cursor
       could not be trusted, or the file was rewritten, and the read started over.
-    * `complete`: false when `max_bytes` stopped the batch with complete lines left. An
-      unterminated last line is left for a later call and does not make a batch
-      incomplete.
+    * `complete`: whether the call read every complete line the source holds: false when
+      `max_bytes` stopped it with complete lines left. An unterminated last line is left
+      for a later call and does not make a batch incomplete, and neither does a Grok or
+      Muse prompt held at the file's end because no line has named its turn yet.
     * `closed`: the keys of requests an earlier batch handed on with `final` false that
       this batch saw end. A key this batch yields is never also in `closed`.
     * `gone`: OpenCode only, at least how many message rows read earlier are gone; None
@@ -1201,6 +1205,13 @@ def records_since(source: Any, cursor: str | None = None, *,
     `max_bytes` bounds one call, but a call always reads at least one complete line. With
     nothing new, the call is one stat and one 4 KiB read.
 
+    A Grok or Muse prompt comes with the turn a later line names. A file that ends before
+    that line gives a `complete` batch without the prompt and the lines after it, and a
+    cursor that points at the prompt, so they come from the call that meets the turn.
+    `max_bytes` doesn't end a call while a prompt is held: the call reads on until the
+    prompt is released or the file ends. So every call either is `complete` or hands back
+    a cursor further on, and a caller that reads until `complete` ends.
+
     A Claude request no later line has ended comes with `final` false; if a later batch
     reads more lines of it, that batch hands it on again, and if a later batch sees it
     end, `closed` names it. A Codex request is one line and always `final`.
@@ -1295,18 +1306,24 @@ def _file_since(src: Source, onward: files.Onward, fields: dict | None, *, reset
     # The reader yields complete lines only, leaving one still being written for later.
     feed = mapper.feed
     skip = _skipper(src, mapper, wanted)
-    for start, data in onward.lines(max_bytes=max_bytes):
-        number += 1
-        if skip is not None and skip(data):
-            continue
-        got = feed(data, line=number, offset=start)
-        if got:
-            out.extend(got if wanted is None else [r for r in got if r.kind in wanted])
+    holds = src.harness in (GROK, MUSE)
+    lines = onward.lines(max_bytes=max_bytes)
+    while True:
+        for start, data in lines:
+            number += 1
+            if skip is not None and skip(data):
+                continue
+            got = feed(data, line=number, offset=start)
+            if got:
+                out.extend(got if wanted is None else [r for r in got if r.kind in wanted])
+        if onward.complete or not (holds and mapper.held):
+            break
+        # The bound was met with a prompt held: go on a line at a time until it is released.
+        lines = onward.lines(max_bytes=1)
     offset, complete = onward.position, onward.complete
-    if src.harness in (GROK, MUSE) and mapper.held:
+    if holds and mapper.held:
         offset = mapper.held_offset
         number = mapper.held_line - 1
-        complete = False
     else:
         out.extend(_filtered(mapper.finish(), wanted))
 

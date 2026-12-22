@@ -1,6 +1,7 @@
 # The Codex flag catalog. One table per row, keyed by the launcher's name for it;
 # moxi_launcher.catalog documents the fields. Modes: interactive (codex), exec (codex
-# exec) and host (turns' Codex host, whose flags comms' Codex wrapper also takes). The
+# exec), host (turns' Codex host, whose flags comms' Codex wrapper also takes), and acp
+# (codex-acp under turns' shared ACP host). The
 # host spellings are turns' host grammar, which is not diffed; `moxi doctor` checks the
 # others against the installed codex --help and codex exec --help. The host reads an
 # --option key as a TOML dotted key, so a quoted part (the launch's directory in
@@ -46,10 +47,25 @@ flag = "-a"
 aliases = ["--ask-for-approval"]
 modes = ["interactive"]
 
+[access_mode]
+type = "enum"
+default = "agent"
+values = ["read-only", "workspace-write", "agent", "agent-full-access"]
+posture = true
+doc = "Over ACP, what Codex may do by itself: read-only, workspace-write, agent (Codex reviews unsafe calls) or agent-full-access."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "Access mode"
+flag = "--mode"
+hidden = true
+modes = ["acp"]
+
 [profile]
 type = "string"
 default = ""
-doc = "A Codex config profile layered on the user's config."
+posture = true
+doc = "A Codex config profile layered on the user's config. Moxi can't see which keys a profile sets, so it is a posture row."
 fork = "copy"
 group = "config"
 sub = "Layers"
@@ -61,13 +77,13 @@ modes = ["interactive", "exec"]
 [search]
 type = "bool"
 default = false
-doc = "Turn on live web search."
+doc = "Turn on live web search; Codex searches the web without asking."
 fork = "copy"
 group = "tools"
 sub = "Web & browser"
 label = "Web search"
 flag = "--search"
-modes = ["interactive"]
+modes = { interactive = "--search", host = { flag = "--option", value = "web_search=\"live\"" } }
 
 [add_dir]
 type = "list"
@@ -103,7 +119,7 @@ doc = "The directory Codex works in: the launch's own."
 fork = "copy"
 flag = "-C"
 aliases = ["--cd"]
-modes = { interactive = "-C", exec = "-C", host = "--cwd" }
+modes = { interactive = "-C", exec = "-C", host = "--cwd", acp = "--cwd" }
 
 [update_check]
 type = "bool"
@@ -199,6 +215,9 @@ words = "codex exec"
 [catalog.modes.host]
 words = "turns' Codex host"
 
+[catalog.modes.acp]
+words = "codex-acp"
+
 [catalog.help.codex]
 command = ["codex", "--help"]
 modes = ["interactive"]
@@ -217,5 +236,13 @@ others = [
   "--dangerously-bypass-hook-trust", "--disable", "--enable", "--ephemeral", "--help",
   "--ignore-rules", "--ignore-user-config", "--image", "--json", "--local-provider",
   "--oss", "--output-last-message", "--output-schema", "--strict-config",
-  "--thread-source", "--version", "-V", "-h", "-i", "-o",
+  "--thread-source", "--trust", "--version", "-V", "-h", "-i", "-o",
+]
+
+[catalog.help.acp]
+command = ["moxi-turns-acp-host", "--help"]
+modes = ["acp"]
+others = [
+  "--agent-arg", "--harness", "--help", "--instructions-file", "--keep-stricter",
+  "--mode", "--needs-guards", "--resume", "-h",
 ]

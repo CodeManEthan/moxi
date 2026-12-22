@@ -154,7 +154,7 @@ def full_record():
 def best_of(read, **query) -> tuple[float, list[float], float, dict]:
     """The best of `TRIES` reads' seconds, every try's, the one-minute load before the
     first, and the last answer."""
-    load = os.getloadavg()[0]
+    load = os.getloadavg()[0] if hasattr(os, "getloadavg") else float("nan")
     times = []
     for _ in range(TRIES):
         began = time.perf_counter()

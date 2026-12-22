@@ -11,13 +11,8 @@ line = "Not set: the folder Claude Code itself uses."
 common = true
 
 [claude.account_dirs]
-type = "list"
-items = "str"
-default = []
-doc = "The Claude Code account folders on this machine, each containing a projects folder. The reading process's own account is read first, then the other accounts in this order, then archive folders; an account named twice is read once. Empty keeps only the reading process's own account. sessions never writes, moves or deletes anything in them."
-read = "use"
-label = "Claude Code account folders"
-line = "Other signed-in Claude Code accounts whose sessions can be read; none by default."
+retired = "move these folders to the core accounts list"
+left_out = true
 
 [codex.sessions]
 type = "path"
@@ -137,3 +132,29 @@ doc = "Claude Desktop's data folders to look in; empty looks in the system's usu
 read = "use"
 label = "Claude Desktop folders"
 line = "Folders holding Claude Desktop's local-agent-mode-sessions; empty looks in the system's usual ones."
+
+[uploads.max_file_mib]
+type = "int"
+default = 2048
+doc = "The largest file an upload takes, in MiB, a zip counted packed; a larger one is refused before it is read."
+read = "use"
+label = "Largest file an upload takes"
+line = "A larger file is refused before it is read; a zip is counted packed."
+unit = "MiB"
+
+[uploads.max_read_mib]
+type = "int"
+default = 8192
+doc = "The most one upload reads, every file and zip member of its set together, in MiB; the members read whole by then are kept and the rest refused."
+read = "use"
+label = "Most one upload reads"
+line = "Every file and zip member of one upload together; the rest past it is refused."
+unit = "MiB"
+
+[cut_list]
+type = "path"
+default = ""
+doc = "A cut list, the file of transcript files and the byte each is read to that moxi_sessions.api.make_cut_list writes for a moment; empty by default. When set, past sessions are read only from the named list, never from the live roots, each file up to its entry's byte; its folders are roots of kind cut, which the transcript-read guard covers. An entry that no longer checks out is refused as changed since the snapshot, and moxi doctor sessions counts such entries."
+read = "use"
+label = "Cut list"
+line = "A cut list that past sessions are read only from, up to each entry's byte; not set by default."

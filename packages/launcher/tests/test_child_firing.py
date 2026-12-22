@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
@@ -82,6 +83,7 @@ class Event:
     end: str | None = None
     reason: str | None = None
     api: str | None = None
+    report_held: bool | None = None
 
 
 def child(name="sub", **over):
@@ -135,7 +137,8 @@ def started(monkeypatch):
     monkeypatch.setattr(firing, "start",
                         lambda job, env=None: seen["jobs"].append(job))
     monkeypatch.setattr(firing, "start_end",
-                        lambda row, env=None: seen["ends"].append(row.request_id))
+                        lambda row, env=None, report_deadline=None:
+                        seen["ends"].append(row.request_id))
     return seen
 
 
@@ -246,6 +249,52 @@ def test_a_named_ask_registers_the_reporting_childs_life_bound(
         "hold": "none", "lifetime": "until-report", "delivery": "while-running",
         "late_report": "at-once", "launch_s": 100.0, "life_s": 240.0, "keep_open": True,
     })]
+
+
+LOST = "Your recall was lost; ask again for the point you need."
+
+
+def test_the_prompt_rows_fired_carries_the_childs_lost_notice(conn, started):
+    parent(conn, kids=[child("sub", lost_notice=LOST), child("plain")])
+    out = listen_children.prompt(prompt())
+    assert [(f.child, f.lost_notice) for f in out] == [("sub", LOST), ("plain", "")]
+
+
+def test_a_named_ask_registers_the_childs_lost_notice(conn, started, monkeypatch):
+    parent(conn, kids=[child("sub", lost_notice=LOST)])
+    registered = []
+
+    class Session:
+        session_id = PARENT_SID
+
+        def register_invocation(self, invocation, child_name, **facts):
+            registered.append(facts)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(firing, "_turns", lambda _given: SimpleNamespace(
+        find=lambda **_kwargs: Session(), report_flight_s=lambda _env: 10))
+    monkeypatch.setattr(firing, "note_fired", lambda *_args, **_kwargs: None)
+    firing.fire_one("sub", prompt="look deeper",
+                    env={**os.environ, listeners.REQUEST_ENV: "p1"})
+    assert [facts["lost_notice"] for facts in registered] == [LOST]
+
+
+def test_every_registration_of_a_firing_carries_its_lost_notice():
+    registered = []
+
+    class Session:
+        def register_invocation(self, invocation, child_name, **facts):
+            registered.append(facts.get("lost_notice"))
+            return {"state": "open", "end": None}
+
+    for source in ("ask", "prompt", "reply"):
+        firing.register_firing(Session(), job(source=source,
+                                              child=child("sub", lost_notice=LOST)),
+                               life_s=None, keep_open=source == "ask")
+    firing.register_firing(Session(), job(), life_s=None)
+    assert registered == [LOST, LOST, LOST, None]
 
 
 def test_an_own_prompt_fires_a_child_recorded_by_a_real_launch(
@@ -386,6 +435,130 @@ def test_a_caller_child_with_no_parent_ends_with_its_turn_through_end_child(
     assert firing.end("c1") == 0 and ended == ["c1"]
 
 
+@pytest.mark.parametrize("held", [True, False, None])
+def test_a_turn_with_its_report_held_starts_an_end_bounded_by_the_report_grace(
+        conn, monkeypatch, held):
+    parent(conn, kids=[child("sub", report_grace_s=7), child("other", report_grace_s=90)])
+    child_launch(conn, "c1")
+    seen = []
+    monkeypatch.setattr(firing, "start_end",
+                        lambda row, env=None, report_deadline=None:
+                        seen.append((row.request_id, report_deadline)))
+    before = time.time()
+    listen_children.turn(Event("turn", "claude", CHILD_SID, {listeners.REQUEST_ENV: "c1"},
+                               report_held=held))
+    after = time.time()
+    [(rid, deadline)] = seen
+    assert rid == "c1"
+    if held:
+        assert before + 7 <= deadline <= after + 7
+    else:
+        assert deadline is None
+
+
+def test_a_held_reports_grace_is_the_default_when_the_parent_lists_no_such_child(
+        conn, monkeypatch):
+    parent(conn)
+    child_launch(conn, "c1")
+    seen = []
+    monkeypatch.setattr(firing, "start_end",
+                        lambda row, env=None, report_deadline=None: seen.append(
+                            report_deadline))
+    before = time.time()
+    listen_children.turn(Event("turn", "claude", CHILD_SID, {listeners.REQUEST_ENV: "c1"},
+                               report_held=True))
+    grace = children.KEYS["report_grace_s"].default
+    assert before + grace <= seen[0] <= time.time() + grace
+
+
+def test_a_held_reports_end_starts_with_the_default_grace_when_the_parent_read_fails(
+        conn, monkeypatch, caplog):
+    parent(conn, kids=[child("sub", report_grace_s=7)])
+    child_launch(conn, "c1")
+    seen = []
+    monkeypatch.setattr(firing, "start_end",
+                        lambda row, env=None, report_deadline=None: seen.append(
+                            (row.request_id, report_deadline)))
+
+    def broken(conn, request_id):
+        raise RuntimeError("store unreadable")
+
+    monkeypatch.setattr(store, "resolve", broken)
+    before = time.time()
+    listen_children.turn(Event("turn", "claude", CHILD_SID, {listeners.REQUEST_ENV: "c1"},
+                               report_held=True))
+    grace = children.KEYS["report_grace_s"].default
+    [(rid, deadline)] = seen
+    assert rid == "c1"
+    assert before + grace <= deadline <= time.time() + grace
+    assert "child.grace-unread launch=c1" in caplog.text
+
+
+def _end_held(conn, monkeypatch, fake, *, deadline=7.0, request_id="c1"):
+    """Run the detached end of child `request_id` in place, with a report deadline on a
+    clock that starts at 0: the times `end_child` was called at."""
+    clock = Clock()
+    ended = []
+    monkeypatch.setattr(firing, "end_child",
+                        lambda row: ended.append((row.request_id, clock.now)))
+    assert firing.end(request_id, report_deadline=deadline, turns=fake, clock=clock,
+                      sleep=clock.sleep) == 0
+    return ended
+
+
+def test_the_end_of_a_held_report_waits_until_the_parents_invocation_ends(
+        conn, monkeypatch):
+    child_launch(conn, "c1")
+    fake = FakeTurns()
+    fake.states = [{"state": "open", "end": None}, {"state": "open", "end": None},
+                   {"state": "in-flight", "end": None}, {"state": "ended", "end": "passed"}]
+    assert _end_held(conn, monkeypatch, fake) == [("c1", 1.5)]
+    assert fake.calls == [("state", "inv-1")] * 4
+
+
+def test_the_end_of_a_held_report_ends_the_child_once_its_grace_is_over(
+        conn, monkeypatch):
+    child_launch(conn, "c1")
+    fake = FakeTurns()
+    fake.states = [{"state": "open", "end": None}] * 100
+    assert _end_held(conn, monkeypatch, fake) == [("c1", 7.0)]
+    assert len(fake.calls) == 15
+
+
+@pytest.mark.parametrize("how", ["unknown", "gone"])
+def test_the_end_of_a_held_report_ends_at_once_when_the_parent_holds_no_invocation(
+        conn, monkeypatch, how):
+    child_launch(conn, "c1")
+    fake = FakeTurns(gone=how == "gone")
+    fake.states = [{"state": "unknown", "end": None}]
+    assert _end_held(conn, monkeypatch, fake) == [("c1", 0.0)]
+
+
+def test_the_end_of_a_child_with_no_report_deadline_asks_nothing(conn, monkeypatch):
+    child_launch(conn, "c1")
+    fake = FakeTurns()
+    fake.states = [{"state": "open", "end": None}] * 100
+    assert _end_held(conn, monkeypatch, fake, deadline=None) == [("c1", 0.0)]
+    assert fake.calls == []
+
+
+def test_the_report_deadline_reaches_the_detached_end(conn, monkeypatch):
+    row = child_launch(conn, "c1")
+    spawned = []
+    firing.start_end(row, env=dict(os.environ), report_deadline=1234.5,
+                     spawn=lambda argv, **kw: spawned.append(list(argv)))
+    assert spawned[0][-4:] == ["end-child", "c1", "--report-deadline", "1234.5"]
+    firing.start_end(row, env=dict(os.environ),
+                     spawn=lambda argv, **kw: spawned.append(list(argv)))
+    assert spawned[1][-2:] == ["end-child", "c1"]
+    got = []
+    monkeypatch.setattr(firing, "end", lambda rid, *, report_deadline=None:
+                        got.append((rid, report_deadline)) or 0)
+    assert cli.main(["end-child", "c1", "--report-deadline", "1234.5"]) == 0
+    assert cli.main(["end-child", "c1"]) == 0
+    assert got == [("c1", 1234.5), ("c1", None)]
+
+
 def test_an_invocation_end_ends_its_until_report_child(conn, started, alive):
     parent(conn)
     child_launch(conn, "c1", invocation="inv-1")
@@ -420,8 +593,8 @@ def _run_ends_in_place(monkeypatch):
 
     monkeypatch.setattr(
         firing, "start_end",
-        lambda row, env=None: firing.end_child(row, turns=FakeTurns(), comms=Comms(),
-                                                exit_session=exit_session))
+        lambda row, env=None, report_deadline=None: firing.end_child(
+            row, turns=FakeTurns(), comms=Comms(), exit_session=exit_session))
     return ended
 
 
@@ -843,9 +1016,10 @@ def test_a_with_parent_child_that_reports_to_no_one_takes_each_later_brief_as_a_
         run(turns, later_job(invocation=invocation, hold="none", report={"to": "none"}),
             launch=lambda j, b: pytest.fail("launched beside it"),
             ending=lambda row: pytest.fail("ended it"))
-    assert turns.calls == [("deliver", LOOK, None, "launcher"),
+    headed = f"Brief from launcher, launched by launcher\n\n{LOOK}"
+    assert turns.calls == [("deliver", headed, None, "launcher"),
                            ("launched", "inv-8", "c1", CHILD_SID),
-                           ("deliver", LOOK, None, "launcher"),
+                           ("deliver", headed, None, "launcher"),
                            ("launched", "inv-9", "c1", CHILD_SID)]
 
 
@@ -950,7 +1124,7 @@ def _ends_in_place(monkeypatch, asked, *, grace_s=15.0):
     clock, outcomes = Clock(), []
     monkeypatch.setattr(
         firing, "start_end",
-        lambda row, env=None: outcomes.append(firing.end_child(
+        lambda row, env=None, report_deadline=None: outcomes.append(firing.end_child(
             row, turns=FakeTurns(), comms=FakeComms(), exit_session=asked,
             grace_s=grace_s, clock=clock, sleep=clock.sleep)))
     return clock, outcomes
@@ -1977,8 +2151,9 @@ class AskSession:
     def launched(self, invocation, launch, *, session_id=None):
         return {"taken": True, **self.turns.registry.state(invocation)}
 
-    def steer(self, text, *, by):
+    def steer(self, text, *, by, **options):
         self.turns.steered.append((text, by))
+        self.turns.steer_options.append(options)
         return SimpleNamespace(wait_started=lambda _wait_s: SimpleNamespace(KIND="started"))
 
     def close(self):
@@ -1995,6 +2170,7 @@ class AskTurns:
         self.registry = registry
         self.registered: list = []
         self.steered: list = []
+        self.steer_options: list = []
 
     def find(self, **_where):
         return AskSession(self)
@@ -2105,6 +2281,29 @@ def test_the_feeder_steers_a_queued_prompt_into_an_open_fork_and_supersedes_noth
     assert by == feed.BY[feed.PROMPT] and "the next prompt" in steered
 
 
+@pytest.mark.parametrize(("said", "restarts"), [
+    ({"own": True}, True),
+    ({"own": False, "delivery_by": "comms", "delivery_senders": ("someone@acme",)}, False),
+])
+def test_only_a_prompt_the_person_typed_restarts_the_limit_under_own_and_deliveries(
+        conn, started, ask_env, ask_turns, monkeypatch, said, restarts):
+    load = feed.modules.load
+    monkeypatch.setattr(feed.modules, "load", lambda name, *, interface=None:
+                        SimpleNamespace(ok=True)
+                        if (name, interface) == ("turns", feed.RESTART_LIMIT_INTERFACE)
+                        else load(name, interface=interface))
+    parent(conn, kids=[child("sub", refire="feed", trigger_prompts="own-and-deliveries")])
+    [fired] = listen_children.prompt(prompt())
+    assert ask_turns.registry.register(fired.invocation, "sub", launch_s=30)
+    child_launch(conn, "c1", invocation=fired.invocation)
+    assert listen_children.prompt(prompt(text="look at this too", **said)) is None
+    feed.run(PARENT_SID, "sub", turns=ask_turns, env=ask_env.env, sleep=lambda _s: None)
+    [(steered, by)] = ask_turns.steered
+    assert by == feed.BY[feed.PROMPT] and "look at this too" in steered
+    assert ask_turns.steer_options == [{"restart_limit": True} if restarts else {}]
+    assert steered.endswith(feed.NEW_QUESTION) is restarts
+
+
 def test_an_ask_handed_back_with_no_current_is_steered_into_the_owed_fork(
         conn, started, ask_env, ask_turns):
     parent(conn, kids=[child("sub")])
@@ -2174,8 +2373,9 @@ def test_a_turns_without_keep_open_registers_as_before():
             registered.append((invocation, child_name, launch_s, life_s, lifetime))
             return {"state": "open", "end": None}
 
-    answer = firing.register_firing(OldSession(), job(source="ask"), life_s=60.0,
-                                    keep_open=True)
+    answer = firing.register_firing(
+        OldSession(), job(source="ask", child=child("sub", lost_notice="lost")),
+        life_s=60.0, keep_open=True)
     assert answer == {"state": "open", "end": None}
     assert firing.owed_invocation(answer) is None
     assert registered == [("inv-9", "sub", 30.0, 60.0, "until-report")]

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from moxi import config
 
-from moxi_launcher import catalog, compose, presets, startup, store, targets
+from moxi_launcher import (api, catalog, compose, doctor, own_key, presets, startup, store,
+                           targets)
 from moxi_launcher.compose import Context, common, plain
 from moxi_launcher.presets import Request
 
@@ -48,13 +51,44 @@ def test_muse_is_in_the_three_harness_lists():
     assert cat.command == "muse"
     assert cat.links == ("slots", "projects") and cat.passthrough
     assert cat.env_remove == ("META_API_KEY",)
-    assert list(cat.modes) == ["interactive", "exec"]
+    assert list(cat.modes) == ["interactive", "exec", "acp"]
     assert cat.modes["interactive"].targets == ("terminal", "slot")
     assert dict(cat.modes["interactive"].target_values["slot"]) == {"trust_cwd": True}
-    assert [help_.name for help_ in cat.helps] == ["muse", "exec"]
-    assert catalog.MODES["muse"] == ("interactive", "exec")
+    assert [help_.name for help_ in cat.helps] == ["muse", "exec", "acp"]
+    assert catalog.MODES["muse"] == ("interactive", "exec", "acp")
     assert catalog.COMMANDS["muse", "interactive"] == "muse"
     assert catalog.COMMANDS["muse", "exec"] == "muse exec"
+
+
+def over_acp(work, *, chosen=(), compaction_enabled=True, **typed):
+    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs", brief="hi",
+                  chosen=frozenset(chosen), acp_host="/bin/moxi-turns-acp-host",
+                  modules=frozenset({"turns"}), compaction_enabled=compaction_enabled)
+    return compose.compose({"harness": "muse", "cwd": str(work), "target": "acp", **typed},
+                           ctx)
+
+
+def test_an_acp_launch_passes_trust_to_muse_and_the_mode_to_the_host(work):
+    plain = over_acp(work)
+    assert plain.mode == "acp" and plain.unset_env == ("META_API_KEY",)
+    assert list(plain.argv)[-3:] == ["--mode", "on-request", "--keep-stricter"]
+    assert not any(w.startswith("--agent-arg") for w in plain.argv)
+    got = list(over_acp(work, chosen=("session_mode",), trust_cwd=True,
+                        session_mode="deny-unmatched").argv)
+    assert "--keep-stricter" not in got
+    assert "--agent-arg=--trust-workspace" in got
+    assert got[got.index("--mode") + 1] == "deny-unmatched"
+
+
+def test_an_acp_launch_refuses_a_chosen_row_it_does_not_take(work):
+    with pytest.raises(catalog.NotTaken):
+        over_acp(work, chosen=("disable_sandbox",), disable_sandbox=True)
+    assert "disable_sandbox" in over_acp(work, disable_sandbox=True).values["not_applied"]
+
+
+def test_compaction_off_reaches_muse_over_acp(work):
+    got = over_acp(work, compaction_enabled=False)
+    assert "--agent-arg=context_compaction.hard_threshold=1.0" in got.argv
 
 
 def test_a_headless_launch_runs_muse_exec_with_its_first_turn_in_the_brief_run_file(work):
@@ -123,7 +157,8 @@ def test_a_headless_only_row_is_not_taken_in_a_terminal(work, row, value):
 
 @pytest.mark.parametrize("target", ["terminal", "headless"])
 @pytest.mark.parametrize(("row", "value"), [
-    ("approval_mode", "never"), ("permission_profile", "p"),
+    ("approval_mode", "never"), ("approval_judge", "off"),
+    ("permission_profile", "p"),
     ("disable_approval", True), ("disable_sandbox", True),
     ("sandbox_network", "enabled"),
 ])
@@ -348,11 +383,31 @@ MUSE_EXEC_HELP = help_text(
 )
 
 
+MUSE_ACP_HELP = """\
+Options:
+  -h, --help
+      --no-session-log
+  -c, --config <KEY=VALUE>
+      --preset <PRESET>
+      --provider <PROVIDER>
+      --model <MODEL>
+      --contributor-mode <on|off>
+      --disable-request-user-input
+      --disable-sandbox
+      --sandbox-network <MODE>
+      --disable-write
+      --disable-shell
+      --trust-workspace
+"""
+
+
 def fake_help(seen):
     def fake(argv, *, remove=()):
         seen.append((list(argv), tuple(remove)))
         if argv[-1] == "--version":
             return "Muse Code 1.4.25 (1.4.25-R9361.1)"
+        if argv[1:2] == ["acp"]:
+            return MUSE_ACP_HELP
         if argv[1:2] == ["exec"]:
             return MUSE_EXEC_HELP
         return MUSE_HELP
@@ -367,6 +422,7 @@ def test_the_doctor_runs_both_helps_and_the_version_without_meta_api_key(monkeyp
         (["muse", "--help"], ("META_API_KEY",)),
         (["muse", "--version"], ("META_API_KEY",)),
         (["muse", "exec", "--help"], ("META_API_KEY",)),
+        (["muse", "acp", "--help"], ("META_API_KEY",)),
     ]
 
 
@@ -375,7 +431,100 @@ def test_the_doctor_reads_the_safety_flags_of_both_helps(monkeypatch):
     monkeypatch.setattr(catalog, "_run_help", fake_help(seen))
     diff = catalog.diff("muse")
     assert diff.clean
-    assert [help_.help.name for help_ in diff.helps] == ["muse", "exec"]
+    assert [help_.help.name for help_ in diff.helps] == ["muse", "exec", "acp"]
     for help_ in diff.helps:
         assert help_.version == "1.4.25"
         assert help_.removed == help_.added == help_.gone == ()
+
+
+# -- the person's own Meta API key -------------------------------------------------------
+
+KEYED = {"META_API_KEY": "k-value", "PATH": "/bin"}
+
+
+def use_key(*, is_on: bool = True) -> None:
+    config.set_value("launcher", own_key.SETTING, value=is_on, by="test")
+
+
+def built(work, target: str, env: dict[str, str]):
+    """One Muse launch composed from `env` through the launch's own context."""
+    values = {"harness": "muse", "cwd": str(work), "target": target, "brief": "hi"}
+    return compose.compose(values, compose.context(
+        values, request_id="r1", env=env, by="ann", modules=frozenset()))
+
+
+@pytest.fixture
+def acp_muse(monkeypatch):
+    monkeypatch.setattr(presets, "acp_command", lambda harness, env: ("/bin/muse",))
+    monkeypatch.setattr(presets, "acp_host", lambda: "/bin/moxi-turns-acp-host")
+
+
+EVERY_TARGET = pytest.mark.parametrize("target", ["terminal", "slot", "headless", "acp"])
+
+
+@EVERY_TARGET
+def test_with_the_setting_off_the_key_is_taken_out(work, acp_muse, target):
+    got = built(work, target, KEYED)
+    assert got.unset_env == ("META_API_KEY",)
+    assert own_key.LINE not in got.warnings and own_key.RECORD not in got.values
+    assert "META_API_KEY" not in common.child_env(KEYED, got, is_windows=False)
+
+
+@EVERY_TARGET
+def test_with_the_setting_on_the_run_keeps_the_key_and_says_it_bills_it(
+        work, acp_muse, target):
+    use_key()
+    got = built(work, target, KEYED)
+    assert got.unset_env == ()
+    assert common.child_env(KEYED, got, is_windows=False)["META_API_KEY"] == "k-value"
+    assert got.warnings.count(own_key.LINE) == 1
+    assert own_key.LINE.startswith("this run bills your Meta API key")
+    assert got.values["own_key"] == {"name": "META_API_KEY", "line": own_key.LINE}
+    assert "k-value" not in repr(got)
+
+
+@EVERY_TARGET
+@pytest.mark.parametrize("env", [{"PATH": "/bin"}, {"PATH": "/bin", "META_API_KEY": " "}],
+                         ids=["unset", "blank"])
+def test_with_the_setting_on_and_no_key_the_run_uses_the_account(
+        work, acp_muse, target, env):
+    use_key()
+    got = built(work, target, env)
+    assert got.unset_env == ("META_API_KEY",)
+    assert own_key.LINE not in got.warnings and own_key.RECORD not in got.values
+
+
+def test_the_key_is_for_muse_alone_and_found_case_blind_on_windows():
+    use_key()
+    assert own_key.kept("codex", KEYED) is None
+    assert own_key.kept("muse", {"meta_api_key": "k"}, is_windows=True) == "META_API_KEY"
+    assert own_key.kept("muse", {"meta_api_key": "k"}, is_windows=False) is None
+
+
+@pytest.mark.parametrize("passed", [[], ["META_API_KEY"]], ids=["not-listed", "listed"])
+def test_a_replay_gets_the_key_only_by_its_listed_name(passed):
+    use_key()
+    config.set_value("launcher", "relaunch.pass_env", value=passed, by="test")
+    request = SimpleNamespace(replay=True, fork_of=None, resume_of=None, director=False,
+                              row=SimpleNamespace(base_env=common.base_env(KEYED),
+                                                  target="acp"))
+    child, base = api._child_base(request, KEYED)
+    assert own_key.kept("muse", child) == ("META_API_KEY" if passed else None)
+    # The key was there at launch: a resume that nothing passed it to says so.
+    assert base == ("row" if passed else "no-credentials")
+    # The old run's record is worked out again, never copied.
+    assert own_key.RECORD in api._NOT_REPLAYED
+
+
+def test_the_doctor_says_who_pays_while_the_setting_is_on_or_a_key_is_set():
+    assert doctor.own_key_row({}) is None
+    off = doctor.own_key_row(KEYED)
+    assert (off.name, off.state) == ("muse.api-key", "warn")
+    assert "signed in to an account" in off.detail and own_key.SETTING in off.fix
+    use_key()
+    with_key, without = doctor.own_key_row(KEYED), doctor.own_key_row({})
+    assert with_key.state == without.state == "ok"
+    assert "bills your Meta API key" in with_key.detail
+    assert with_key.detail.endswith("is set here")
+    assert without.detail.endswith("is not set here")
+    assert "k-value" not in repr((off, with_key, without))

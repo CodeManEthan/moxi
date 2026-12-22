@@ -8,8 +8,9 @@ A link is in one of three states:
 - `NONE`: the module is not installed, or is installed without that interface. memory
   runs as it does without it: no identities without comms, no launch kinds without the
   launcher, no fork's own turns in an export without a launcher that says where each
-  fork began, a recall that reads past sessions only without notes, and an export that
-  writes its files and leaves the commit and push to the user without repo.
+  fork began, a recall that reads past sessions only without notes, and, without repo,
+  an export that writes its files and leaves the commit and push to the user, and a
+  snapshot that freezes no repo.
 - `FAILING`: the module is installed and offers the interface, but loading it failed.
   A caller treats it as a link it can't ask this time, not as a missing one.
 
@@ -105,7 +106,7 @@ def launcher_forks() -> Link:
 
 
 def repo() -> Link:
-    """The link to repo, for the commit and push of an export."""
+    """The link to repo, for the commit and push of an export and a snapshot's repo clones."""
     return load(REPO, REPO_INTERFACE)
 
 

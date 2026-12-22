@@ -197,7 +197,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -303,6 +303,7 @@ class ClaudeHarness(Harness):
                      "environ", "fork", "keep", "stale-agents"})
     live_wait_s = LIVE_WAIT_S
     stop_ceiling_s = STOP_CEILING_S
+    guards_read_restarts = True
 
     @staticmethod
     def tool_points() -> dict[str, bool]:
@@ -403,6 +404,7 @@ class ClaudeHarness(Harness):
             **health})
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        self.endpoint.refresh_code()
         carry = self._carry                     # a runner report or ask moves its turn
         if carry is not None and path not in (
                 leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
@@ -1045,7 +1047,8 @@ class ClaudeHarness(Harness):
         tc, ids, step = guard_ask(body, session_id=ep.ledger.session_id,
                                   record_path=self.record_path, env=ep.env,
                                   launch_cwd=self.cwd,
-                                  turn_started_at=ep.turn_started_at())
+                                  turn_started_at=ep.turn_started_at(),
+                                  limit_start=ep.limit_started_at)
         return self.guards.ask(tc, ids, step).to_leg()
 
     def _after_tool(self, body: dict[str, Any]) -> str | None:
@@ -1225,11 +1228,13 @@ def after_tool_ask(endpoint, body: dict[str, Any]) -> str | None:
 def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str | None,
               env: dict[str, str], launch_cwd: str,
               turn_started_at: float | None = None,
+              limit_start: Callable[[], float | None] | None = None,
               harness: str = "claude") -> tuple[ToolCall, list[str], str]:
     """An `/ask/guard` body as `harness`'s call to judge, the guard ids named, and the
     step. The call's `transcript_path` is its record path, else `record_path`. The call
     runs in its `cwd` when that is an absolute path, else in `launch_cwd`: a shell `cd`
-    moves the first and never the second. Raises `leg.BadRequest` for a body that is not
+    moves the first and never the second. `limit_start` reads when the run limit's seconds
+    last started again (`ToolCall.limit_start`). Raises `leg.BadRequest` for a body that is not
     an ask."""
     call, ids = body.get("call"), body.get("guards")
     if not isinstance(call, dict) or not isinstance(call.get("tool"), str) \
@@ -1250,7 +1255,9 @@ def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str 
                   _opt_str(call, "tool_use_id"), dict(given or {}),
                   cwd if cwd is not None and os.path.isabs(cwd) else launch_cwd,
                   record_path, env, prompts_of(call.get("prompts")), mode,
-                  turn_started_at)
+                  turn_started_at,
+                  limit_started_at=limit_start() if limit_start is not None else None,
+                  limit_start=limit_start)
     return tc, ids, step
 
 
@@ -1619,7 +1626,8 @@ def main(argv: list[str] | None = None) -> int:
     """`moxi-turns-endpoint`: spawned by the runner, never typed by a person. With
     `--headless` its guards run nobody watching, and in a host's run (`hosted`) it runs
     as `GuardsOnly`. With `--harness pi` it is Pi's endpoint (`pi_endpoint.run`), spawned
-    by Pi's extension."""
+    by Pi's extension. `--plugin-file` names the runner or extension file the harness
+    loaded, which the held-code reading compares."""
     import argparse
 
     parser = argparse.ArgumentParser(prog="moxi-turns-endpoint", allow_abbrev=False)
@@ -1629,11 +1637,12 @@ def main(argv: list[str] | None = None) -> int:
                         help=argparse.SUPPRESS)
     parser.add_argument("--harness", choices=("claude", "pi"), default="claude",
                         help="the harness whose runner spawned the endpoint")
+    parser.add_argument("--plugin-file", help=argparse.SUPPRESS)
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     if args.harness == "pi":
         from . import pi_endpoint
 
-        return pi_endpoint.run(headless=args.headless)
+        return pi_endpoint.run(headless=args.headless, plugin_file=args.plugin_file)
     # The leg owns the real stdout. Anything else that prints (a listener, a library)
     # goes to stderr, so it can never break a line the runner reads.
     leg_out = os.fdopen(os.dup(1), "wb", buffering=0)
@@ -1661,7 +1670,7 @@ def main(argv: list[str] | None = None) -> int:
     from .endpoint import Endpoint
 
     try:
-        ep = Endpoint(harness)
+        ep = Endpoint(harness, plugin_file=args.plugin_file)
     except ConfigError as exc:
         log.error("turns' config cannot be read; no endpoint: %s", exc)
         leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,

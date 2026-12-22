@@ -109,7 +109,8 @@ def settled(usage, status: int | None = 0) -> tuple[queue_store.Job, list[str]]:
 
 def test_off_branch_comes_first(usage, brief, tmp_path, turns, monkeypatch):
     limited(usage, brief, tmp_path)
-    monkeypatch.setattr(tick, "off_branch", lambda run: "its folder moved from a to b")
+    monkeypatch.setattr(tick, "off_branch",
+                        lambda run, began=None: "its folder moved from a to b")
     job, told = settled(usage)
     assert (job.state, job.reason) == ("failed", "off-branch")
 

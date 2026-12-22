@@ -37,10 +37,12 @@ gets neither, and a seat with instructions says so in one warning line; the post
 then goes on the opening prompt's second line.
 
 In `host` mode `add_dir` and `trust_cwd` are `--option` items whose key is a TOML dotted
-key: `projects."<cwd>".trust_level` and `sandbox_workspace_write.writable_roots`. The
-host reads the key as TOML does, so the quoted directory stays one part, dots and all,
-and its quotes come off. Plain `codex -c` splits a key at every dot and keeps the quotes,
-which is why the other modes trust the directory with an inline table instead.
+key: `projects."<cwd>".trust_level` and `sandbox_workspace_write.writable_roots`; and
+`search`, which the host has no flag for, is the item `web_search="live"`, after the
+`config` items so the row wins over a `web_search` among them. The host reads the key as
+TOML does, so the quoted directory stays one part, dots and all, and its quotes come off.
+Plain `codex -c` splits a key at every dot and keeps the quotes, which is why the other
+modes trust the directory with an inline table instead.
 
 **The folder's trust** is settled on the argv in every mode (`codex_trust`, read into
 `Context.codex_trust`): `trusted` for the launch folder with `trust_cwd` on, and with it
@@ -63,6 +65,13 @@ passed on (`-c`, `--config`, `--option`) or as a `config` item (`catalog.POSTURE
 `catalog.POSTURE_KEYS`). The host's own `--resume`, `--fork`, `--no-window`,
 `--options-file` and `--instructions-file` are refused too (`catalog.HELD_FLAGS`).
 
+**Live web search.** A launch whose command turns live web search on gets one warning,
+`LIVE_SEARCH`, read off its flags and passed-on words once they are put together
+(`live_search`), never off its prompt: the window's `--search`, or a `web_search`
+override of `live` or `indexed` in what the started program reads (`-c` and `--config`
+in the window and `codex exec`, `--option` under the host). What a `--profile`, the
+user's own Codex config or a feature switch sets is not read.
+
 **Skills kept** (`skills`, `moxi_launcher.skills`). A launch with a `skills` row adds one
 `skills.config` override after its `config` items (`-c`, or the host's `--option`) that
 switches off, by its `SKILL.md`'s path, every skill the session would see that the row
@@ -78,12 +87,29 @@ refused. A relaunch, a repair and a recycle are not resumes, and start a new thr
 A fork (`Context.fork_of`, the parent's thread id) is the host's own `--fork THREAD_ID`,
 after the rows: the host forks that thread into a new one and hosts the new one. Only
 the host forks a thread: a fork in another mode is refused.
+
+Where turns gives a reason its Codex host can't start on this system
+(`presets.codex_host_refusal`), a launch with a comms name is refused before anything
+starts, and so is one in a window while turns' codex extra is installed, each with that
+reason (`refused`). A headless launch without a name is `exec`, with the reason in its
+warning (`refused_warning`), and its resume or fork is refused with it. Without the extra
+a window opens plain Codex, as above.
+
+**Keep-warm and recycle on expiry.** `keep_warm` on and `recycle_on_expiry` set need
+turns' host, Unix sockets for it, and no window (`refuse_cache_rows`, OpenCode's rule
+with Codex's words): outside host mode nothing asks about the session, where Python has
+no Unix sockets (Windows) the host can't reach it, and Codex's window doesn't show Moxi a
+half-typed prompt, so Moxi starts no nudge, clear or compact there. Each is refused
+(`NotCarried`); one set in `[defaults]` is left out by the resolver, with a warning,
+before it gets here. A host launch grants turns `clear` or `compact` as
+`recycle_on_expiry` names (`common.commands`).
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+import tomllib
+from collections.abc import Mapping, Sequence
 
 from moxi import harnesses as harness_table
 
@@ -96,12 +122,12 @@ HARNESS = "codex"
 ORDER = ("update_check",
          "model_auto_compact_token_limit",
          "model_context_window",
-         "cwd", "model", "sandbox", "approval", "skip_git_check", "profile", "search",
-         "add_dir", "config", "trust_cwd")
+         "cwd", "model", "sandbox", "approval", "access_mode", "skip_git_check", "profile",
+         "search", "add_dir", "config", "trust_cwd")
 HOST_ORDER = ("cwd", "model", "sandbox", "update_check",
               "model_auto_compact_token_limit",
               "model_context_window",
-              "add_dir", "config", "trust_cwd")
+              "add_dir", "config", "search", "trust_cwd")
 #: The row whose spelling passes the folder's trust level.
 TRUST_ROW = "trust_cwd"
 #: The value a Codex launch records its folder's trust under: the case and the level.
@@ -111,8 +137,81 @@ HOST_MISSING = ("turns' Codex host can't start here (it is not installed, turns 
                 "its codex extra, or this system has no Unix sockets for it), so this "
                 "headless Codex launch runs as codex exec: turns can't reach it, and no "
                 "steer goes into its turn")
+#: What a window or named Codex launch can do where turns' Codex host can't start on
+#: this system; a launch without a name gives no identity to leave out.
+REFUSED_HINT = ("run codex yourself in that folder (codex resume for an earlier "
+                "session), or launch headless without an identity, which runs codex exec")
+REFUSED_HINT_UNNAMED = ("run codex yourself in that folder (codex resume for an earlier "
+                        "session), or launch headless, which runs codex exec")
 MODELS_CACHE = "models_cache.json"
+#: The warning of a launch whose command turns live web search on (`live_search`).
+LIVE_SEARCH = ("live web search is on: Codex searches the web without asking, and "
+               "Moxi's guards don't check its searches")
+#: The values of Codex's `web_search` that reach the live web.
+LIVE_SEARCH_VALUES = frozenset({"indexed", "live"})
+#: The flags whose `key=value` override the program started in each mode reads.
+OVERRIDE_FLAGS = {"exec": ("-c", "--config"), "host": ("--option",),
+                  "interactive": ("-c", "--config")}
+_UNSET = object()
+
+
+def refused(reason: str, *, named: bool) -> NotYet:
+    """The refusal of a Codex launch with a comms name (`named`) or in a window, where
+    turns gives `reason` why its Codex host can't start on this system."""
+    if named:
+        return NotYet("identity", "a Codex launch with an identity runs under turns' Codex "
+                      f"host, which can't start here: {reason}", REFUSED_HINT)
+    return NotYet("target", "a Codex launch in a window runs under turns' Codex host, "
+                  f"which can't start here: {reason}", REFUSED_HINT_UNNAMED)
+
+
+def refused_warning(reason: str) -> str:
+    """The warning of a headless Codex launch without a name that runs as `codex exec`
+    because turns gives `reason` why its Codex host can't start on this system."""
+    return (f"turns' Codex host can't start here: {reason}. Launching codex exec "
+            "without turns, so no steer reaches its turn")
+
+
+def _host_refusal(ctx: Context) -> str | None:
+    """turns' reason its Codex host can't start on this system, asked only with turns."""
+    if "turns" not in ctx.modules:
+        return None
+    from ..presets import codex_host_refusal
+
+    return codex_host_refusal()
 COMPACTION_LIMIT = 10_000_000
+#: How the cache-timer rows' refusal names a Codex launch (`refuse_cache_rows`).
+CACHE_WORDS = common.CacheWords(
+    launch="a Codex launch", host="turns' Codex host",
+    install="install moxi-turns with its codex extra",
+    window=("Codex's window doesn't show Moxi a half-typed prompt, so Moxi starts no "
+            "nudge, clear or compact there"))
+
+
+class NotCarried(catalog.Refused):
+    """A row set for a Codex launch that its mode, target or system can't carry."""
+
+    code = "not-carried"
+
+
+def cache_row_problem(row: str, mode: str, target: str) -> tuple[str, str] | None:
+    """Why a Codex launch in `mode` on `target` can't take the cache-timer row `row` set,
+    or None (`common.cache_row_problem`). turns' Codex host reaches Codex over Unix
+    sockets, so where Python has none (Windows) no launch can take it."""
+    from ..presets import unix_sockets
+
+    return common.cache_row_problem(row, mode=mode, target=target, words=CACHE_WORDS,
+                                    sockets=unix_sockets())
+
+
+def refuse_cache_rows(values: Mapping[str, object], mode: str, target: str) -> None:
+    """Refuse (`NotCarried`) `keep_warm` on or `recycle_on_expiry` set where neither can
+    act (`cache_row_problem`): where Python has no Unix sockets, outside turns' host, and
+    in a window (a terminal or slot target)."""
+    for row in common.cache_rows_set(values):
+        found = cache_row_problem(row, mode, target)
+        if found is not None:
+            raise NotCarried(row, *found)
 
 
 def context_window(model: object, env: Mapping[str, str]) -> int | None:
@@ -140,6 +239,87 @@ def context_window(model: object, env: Mapping[str, str]) -> int | None:
     return None
 
 
+def live_search(words: Sequence[str], mode: str) -> bool:
+    """Whether `words`, the flags and passed-on words of a Codex launch in `mode` (never
+    its prompt), turn live web search on: the window's `--search`, which wins whatever
+    override stands beside it, or else the last `web_search` override the started
+    program reads (`OVERRIDE_FLAGS`) with a value in `LIVE_SEARCH_VALUES`. An override
+    is `-c key=value`, `-ckey=value`, `-c=key=value`, or a long flag with its value as
+    the next word or after `=`. Under `-c` and `--config` the key is the text before the
+    first `=`, trimmed; under the host's `--option` it is a TOML dotted key. The value
+    is read as TOML, else as the bare text with the quotes around it taken off, as Codex
+    and turns' host read it. Reading stops at a `--`."""
+    flags = OVERRIDE_FLAGS.get(mode, ())
+    found: object = None
+    words = [str(word) for word in words]
+    i = 0
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if word == "--":
+            break
+        if word == "--search" and mode == "interactive":
+            return True
+        flag, item = _override(word, flags)
+        if flag is None:
+            continue
+        if item is None:
+            if i >= len(words):
+                break
+            item, i = words[i], i + 1
+        value = _web_search(item, dotted=flag == "--option")
+        if value is not _UNSET:
+            found = value
+    return isinstance(found, str) and found in LIVE_SEARCH_VALUES
+
+
+def _override(word: str, flags: Sequence[str]) -> tuple[str | None, str | None]:
+    """The override flag of `flags` that `word` is, and its attached item, if any."""
+    for flag in flags:
+        if word == flag:
+            return flag, None
+        if flag.startswith("--"):
+            if word.startswith(f"{flag}="):
+                return flag, word[len(flag) + 1:]
+        elif word.startswith(flag):
+            return flag, word[len(flag):].removeprefix("=")
+    return None, None
+
+
+def _web_search(item: str, *, dotted: bool) -> object:
+    """The value `item` gives `web_search`, or `_UNSET` when it overrides another key."""
+    if dotted:
+        at = item.find("=")
+        while at != -1 and _dotted_key(item[:at]) is None:
+            at = item.find("=", at + 1)
+        if at == -1 or _dotted_key(item[:at]) != ["web_search"]:
+            return _UNSET
+    else:
+        at = item.find("=")
+        if at == -1 or item[:at].strip() != "web_search":
+            return _UNSET
+    text = item[at + 1:]
+    try:
+        return tomllib.loads(f"value = {text}")["value"]
+    except tomllib.TOMLDecodeError:
+        return text.strip().strip("\"'")
+
+
+def _dotted_key(key: str) -> list[str] | None:
+    """`key`'s parts read as a TOML dotted key, or None when it is not one."""
+    if "\n" in key or "\r" in key:
+        return None
+    try:
+        node: object = tomllib.loads(f"{key} = 0")
+    except tomllib.TOMLDecodeError:
+        return None
+    parts: list[str] = []
+    while isinstance(node, dict) and len(node) == 1:
+        (part, node), = node.items()
+        parts.append(part)
+    return parts if node == 0 and not isinstance(node, bool) and parts else None
+
+
 def comms_identity(values: Mapping[str, object], ctx: Context) -> str | None:
     """The launch's comms name, when it has one and comms is installed."""
     identity = values.get("identity")
@@ -165,6 +345,9 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
         if not identity:
             from ..presets import unix_sockets
 
+            reason = _host_refusal(ctx)
+            if reason is not None:
+                return "exec", (refused_warning(reason),)
             if "turns" in ctx.modules and ctx.host and unix_sockets():
                 return "host", ()
             if "turns" in ctx.modules:
@@ -177,6 +360,9 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
             raise NotYet("identity", "a Codex launch with an identity needs comms' Codex "
                          "wrapper (moxi comms codex), which this comms does not offer",
                          f"install {needed('comms')}, or leave the identity out")
+        reason = _host_refusal(ctx)
+        if reason is not None:
+            raise refused(reason, named=True)
         if "turns" not in ctx.modules or not ctx.host:
             raise NotYet("identity", "a Codex launch with an identity runs under turns' "
                          "Codex host, which can't start here",
@@ -186,6 +372,9 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
     if "turns" in ctx.modules:
         if ctx.host:
             return "host", ()
+        reason = _host_refusal(ctx)
+        if reason is not None and _extra_installed():
+            raise refused(reason, named=False)
         return "interactive", ("turns' Codex host can't start here (it is not "
                                "installed, or turns lacks its codex extra), so this Codex "
                                "launch runs without turns: its brief is the opening "
@@ -211,8 +400,14 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if ctx.resume:
         _resumable(mode_, identity, ctx)
     if ctx.fork_of and mode_ != "host":
+        reason = _host_refusal(ctx)
+        if reason is not None:
+            raise NotYet("fork", "only turns' Codex host forks a Codex thread, and it "
+                         f"can't start here: {reason}", "use codex fork")
         raise NotYet("fork", "only turns' Codex host forks a Codex thread, and this launch "
                      f"runs in {mode_} mode", "install moxi-turns with its codex extra")
+    # After the refusals of a launch that can't start at all: their reason comes first.
+    refuse_cache_rows(values, mode_, str(values.get("target") or "terminal"))
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
                              handoff_text=ctx.handoff_text,
@@ -245,7 +440,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
              "skip_git_check": bool(values.get("scratch")) and mode_ == "exec"}
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_wrapper_flags(HARNESS, identity, extra)
-    catalog.refuse_passthrough(HARNESS, extra, mode_)
+    catalog.refuse_passthrough(HARNESS, extra, mode_,
+                               off_posture=bool(values.get("off_posture")))
     fit = catalog.fit(HARNESS, mode_, {**values, **owned}, ctx.chosen)
     not_applied = fit.not_applied
     catalog.refuse_posture_keys(HARNESS, fit.applied.get("config") or (), mode_)
@@ -288,6 +484,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     else:
         argv = [HARNESS] + (["exec"] if mode_ == "exec" else []) + (
             [prompt] if prompt is not None else []) + flags + extra
+    if live_search(flags + extra, mode_):
+        warnings.append(LIVE_SEARCH)
 
     env = common.stamps(ctx.request_id, turns="turns" in ctx.modules,
                         fork_of=ctx.fork_of,
@@ -311,6 +509,12 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        skills_hash=skills_hash)
 
 
+def _extra_installed() -> bool:
+    from ..presets import _codex_extra_installed
+
+    return _codex_extra_installed()
+
+
 def _resumable(mode_: str, identity: str | None, ctx: Context) -> None:
     """Refuse a Codex resume that turns' host can't make: one with no thread id, one in a
     mode other than `host`, or one with an identity whose comms' Codex wrapper can't
@@ -322,22 +526,38 @@ def _resumable(mode_: str, identity: str | None, ctx: Context) -> None:
                      "Codex launch with an identity can't be resumed",
                      "upgrade moxi-comms")
     if mode_ != "host":
+        reason = _host_refusal(ctx)
+        if reason is not None:
+            raise NotYet("resume", "only turns' Codex host resumes a Codex thread, and it "
+                         f"can't start here: {reason}", "use codex resume")
         raise NotYet("resume", "only turns' Codex host resumes a Codex thread, and this "
                      f"launch runs in {mode_} mode",
                      "install moxi-turns with its codex extra, or use codex resume")
 
 
 __all__ = [
+    "CACHE_WORDS",
     "COMPACTION_LIMIT",
     "HARNESS",
     "HOST_MISSING",
     "HOST_ORDER",
+    "LIVE_SEARCH",
+    "LIVE_SEARCH_VALUES",
     "MODELS_CACHE",
     "ORDER",
+    "OVERRIDE_FLAGS",
+    "REFUSED_HINT",
+    "REFUSED_HINT_UNNAMED",
     "TRUST",
     "TRUST_ROW",
+    "NotCarried",
+    "cache_row_problem",
     "comms_identity",
     "compose",
     "context_window",
+    "live_search",
     "mode",
+    "refuse_cache_rows",
+    "refused",
+    "refused_warning",
 ]

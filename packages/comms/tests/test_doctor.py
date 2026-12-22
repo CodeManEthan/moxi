@@ -285,6 +285,23 @@ def test_queue_owner_doctor_rows_cover_empty_invalid_and_not_standing(tmp_path):
     assert missing.state == "warn" and "not a standing identity" in missing.detail
 
 
+def test_the_ring_account_row_names_an_account_the_core_does_not_list(tmp_path):
+    from conftest import write_config
+    from moxi.config import set_value
+
+    assert checks.ring_account_rows() == []
+    set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(tmp_path / "m")}],
+        by="test")
+    write_config(None, '[connector]\naccount = "gone"\n')
+    (row,) = checks.ring_account_rows()
+    assert row.state == "fail" and "names no listed Claude account" in row.detail
+    write_config(None, '[connector]\naccount = "main"\n')
+    (row,) = checks.ring_account_rows()
+    assert (row.state, row.detail) == ("ok", "main, a listed Claude account")
+    assert [found.name for found in checks.doctor_rows()].count("ring account") == 1
+
+
 def test_queue_owner_doctor_accepts_a_standing_identity(tmp_path):
     from conftest import write_config
     from moxi_comms.mock_record import MockRecord
@@ -302,3 +319,33 @@ def test_queue_owner_doctor_accepts_a_standing_identity(tmp_path):
 def test_on_windows_the_codex_row_says_its_sandbox_reaching_the_pipe_is_unproved(tmp_path):
     _, out = doctor(env={"PATH": str(tmp_path)})
     assert (cli.CODEX_SANDBOX_UNPROVED in out) is (sys.platform == "win32")
+
+
+def test_the_codex_row_repeats_turns_host_refusal(tmp_path, monkeypatch):
+    import moxi_turns
+
+    seen = {}
+
+    def host_refusal(env=None):
+        seen["env"] = env
+        return "it doesn't run on Windows yet"
+
+    monkeypatch.setattr(moxi_turns, "codex_host_refusal", host_refusal, raising=False)
+    _, out = doctor(env={"PATH": str(tmp_path), "STAMPED_FOR_TEST": "yes"})
+    lines = out.splitlines()
+    codex_row = next(i for i, line in enumerate(lines) if line.startswith("codex"))
+    assert lines[codex_row + 1].strip() == (
+        "moxi comms codex is refused here, as turns' Codex host can't start: it doesn't "
+        "run on Windows yet")
+    assert seen["env"]["STAMPED_FOR_TEST"] == "yes"
+
+
+def test_the_codex_row_beside_an_older_turns_keeps_its_current_lines(
+        tmp_path, monkeypatch):
+    import moxi_turns
+
+    monkeypatch.delitem(moxi_turns._WHERE, "codex_host_refusal", raising=False)  # noqa: SLF001 -- turns loads its names from this table
+    monkeypatch.delattr(moxi_turns, "codex_host_refusal", raising=False)
+    assert not hasattr(moxi_turns, "codex_host_refusal")
+    _, out = doctor(env={"PATH": str(tmp_path)})
+    assert "moxi comms codex is refused here" not in out

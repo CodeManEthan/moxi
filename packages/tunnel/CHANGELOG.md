@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Tunnel's lock no longer gives up a few milliseconds before its timeout on Windows
+  under Python 3.13 and later.
+
+## 0.2.1 (2026-12-18)
+
 - The hung-tailscale doctor rows record what the doctor asks in the test
   itself, so a stand-in killed before it can record its call no longer
   fails them; a new row holds the fake's state lock to pin that case.

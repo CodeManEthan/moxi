@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `moxi slots create` returns only once each new slot's own shell runs, so a slot just made
+  is never refused as "not idle" while it is still starting.
+## 0.1.2 (2026-12-18)
+
+- `AGY_QUOTA` recognizes Antigravity CLI's quota card at the transcript's foot, in
+  both its 1.5.x form (`Individual quota reached`, `Resets in`) and agy 1.6.0's form
+  (`You've reached your ... quota limit`, a `Resets` clock time), each whole.
+  `read_screen` can report it, while `answer_screen` refuses it because the card is read
+  only.
 - The exit dialog's background-work table is read when Claude Code pads it and wraps it
   in a narrow pane.
 - `AGY_CARD` recognizes any Antigravity CLI card by its question, numbered options,

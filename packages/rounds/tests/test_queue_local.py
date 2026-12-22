@@ -24,7 +24,8 @@ from test_check_run_ends import POSIX, command, ident, leftover, signalled
 from test_check_slots import hold
 from test_lane_check import free_when
 
-from moxi_rounds import batching, check_line, checking, ci, queue_ci
+from moxi_rounds import batching, check_line, check_temp, checking, ci, queue_ci
+from moxi_rounds.errors import RoundsError
 
 PY = sys.executable
 VALUES = {"round": "queue/proj-a", "stage": "b7", "repo": "proj-a"}
@@ -277,6 +278,48 @@ def test_the_local_run_fills_base(fenced, tmp_path):
     assert done.argv == (PY, str(script), "base-abc123")
 
 
+def test_the_local_run_has_a_temp_dir_of_its_own_gone_once_it_passes(
+        fenced, tmp_path, own_check_temp):
+    code = """import os, pathlib, sys
+root = pathlib.Path(os.environ["PYTEST_DEBUG_TEMPROOT"])
+(root / "left").write_text("x")
+print(root)
+"""
+    done = local_ci(tmp_path, code).local(tmp_path, VALUES)
+
+    assert done.exit_code == 0
+    root = Path((tmp_path / "local.log").read_text(encoding="utf-8").strip())
+    assert root.parent == Path(os.path.realpath(own_check_temp))
+    assert root.name.startswith(check_temp.DIR_PREFIX)
+    assert list(own_check_temp.glob(f"{check_temp.DIR_PREFIX}*")) == []
+
+
+def test_a_local_run_that_fails_keeps_its_temp_dir(fenced, tmp_path, own_check_temp):
+    code = """import os, pathlib
+pathlib.Path(os.environ["PYTEST_DEBUG_TEMPROOT"], "left").write_text("x")
+raise SystemExit(4)
+"""
+    done = local_ci(tmp_path, code).local(tmp_path, VALUES)
+
+    assert (done.exit_code, done.ended) == (4, "exit")
+    [kept] = own_check_temp.glob(f"{check_temp.DIR_PREFIX}*.kept")
+    record = json.loads(kept.read_text(encoding="utf-8"))
+    assert record["output"] == str(tmp_path / "local.log")
+    assert (kept.with_suffix("") / "left").exists()
+
+
+def test_a_local_run_with_no_place_for_a_temp_dir_could_not_start(
+        fenced, tmp_path, monkeypatch):
+    def refuse(env):
+        raise RoundsError("no place", "set TMPDIR")
+
+    monkeypatch.setattr(check_temp, "place", refuse)
+    done = local_ci(tmp_path, "raise SystemExit('ran')").local(tmp_path, VALUES)
+
+    assert (done.exit_code, done.ended) == (127, "could not start")
+    assert "no place; set TMPDIR" in Path(done.output).read_text(encoding="utf-8")
+
+
 def test_the_local_run_passes_its_memory_cap_and_records_the_figure(
         fenced, tmp_path, monkeypatch):
     plan = SimpleNamespace(cap=proc.Cap(150), backend="stand-in")
@@ -346,14 +389,14 @@ def test_a_local_of_none_takes_no_place(fenced, tmp_path):
         checking.lock_file()) == []
 
 
-def retest_ci(tmp_path: Path, command: tuple[str, ...], *, memory_mib: int | None = None
-              ) -> queue_ci.QueueCi:
+def retest_ci(tmp_path: Path, command: tuple[str, ...], *, memory_mib: int | None = None,
+              workers: int | None = None, limits=None) -> queue_ci.QueueCi:
     found = ci.Declared(
         workflows=(), local=None, local_timeout_s=None, remote=None, status=(), ids=(),
         status_timeout_s=1,
         retest=ci.Retest(command, timeout_s=30, memory_mib=memory_mib,
-                         jobs=("scoped",)))
-    return queue_ci.QueueCi(found, local_log=tmp_path / "local.log")
+                         jobs=("scoped",), workers=workers))
+    return queue_ci.QueueCi(found, local_log=tmp_path / "local.log", limits=limits)
 
 
 def test_a_retest_expands_ids_runs_from_the_named_dir_and_holds_the_check_line(
@@ -464,3 +507,33 @@ def test_a_retest_records_time_signal_and_start_ends_even_when_a_report_was_left
     monkeypatch.setattr(queue_ci.proc, "run", could_not_start)
     missing = queue.retest(tmp_path, values, report)
     assert missing.ended == "could not start" and missing.exit_code == 127
+
+
+@pytest.mark.parametrize("workers", [1, None], ids=["one-worker", "left-out"])
+def test_a_retest_starts_beside_a_check_by_the_workers_it_declares(
+        fenced, holder, tmp_path, monkeypatch, workers):
+    """Beside a check that uses 8 of 16 test workers. One that declares none counts as
+    every CPU and waits."""
+    lock = checking.lock_file()
+    held = hold(holder, 1, memory_mib=100)
+    record = check_line.holder_file(lock)
+    fields = json.loads(record.read_text(encoding="utf-8"))
+    check_line.write_holder(lock, {**fields, "workers": 8})
+    monkeypatch.setattr(check_line, "cpu_count", lambda: 16)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 100_000)
+    queue = retest_ci(
+        tmp_path, (PY, "-c", "pass", "{report}", "{tests}"), memory_mib=100,
+        workers=workers,
+        limits=lambda: check_line.Limits(at_once=2, need_mib=200, workers_max=16))
+    values = {**VALUES, "tests": ["tests/test_a.py::test_one"], "job": "scoped",
+              "dir": ".", "root": str(tmp_path)}
+
+    if workers is None:
+        with pytest.raises(check_line.NotFree) as caught:
+            queue.retest(tmp_path, values, tmp_path / "report.xml", wait_s=0.5)
+        assert caught.value.timed_out and "test workers" in caught.value.words
+    else:
+        done = queue.retest(tmp_path, values, tmp_path / "report.xml", wait_s=0.0)
+        assert done.ended == "exit"
+        assert (done.held["check_lock"], done.held["workers"]) == (2, 1)
+    assert held.poll() is None

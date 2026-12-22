@@ -21,8 +21,9 @@ reads the endpoint's own copy of the session's environment and answers at once.
 `usage.codex_limits` and `mcp.reload` (a Codex host's) run on a thread of their own: the
 first waits on one app-server request, the second on the host's MCP settle, which its
 deadline bounds. `usage.codex_limits` with `cached` answers from the host's record at once.
-`shells` reads the Codex host's memory at once. `report`, `report.accepted`, `report.ended`
-and `launched` read and write the endpoint's record of its invocations and answer at once,
+`shells` reads the Codex host's memory at once. `report`, `report.accepted`, `report.ended`,
+`launched` and `invocation.renew_life` read and write the endpoint's record of its
+invocations and answer at once,
 and `invocation` reads one invocation's state. `facts`, `agents` and `watch` await the
 endpoint's bounded live read, which runs on its reader threads, so they answer within the
 harness's live bound. A `wait` with
@@ -84,31 +85,37 @@ class Rpc:
         #: stop lets them answer before it closes the server.
         self.answering = 0
         self._methods: dict[str, Callable[[ipc.Connection, dict], Any]] = {
-            "session": self._session,
-            "facts": self._facts,
+            "ack": self._ack,
             "agents": self._agents,
-            "shells": self._shells,
+            "cancel": self._cancel,
+            "chat": self._chat,
+            "command": self._command,
             "deliver": self._deliver,
-            "steer": self._steer,
+            "environ": self._env,
+            "facts": self._facts,
             "fork": self._fork,
             "fork.continue": self._fork_continue,
-            "wait": self._wait,
-            "ack": self._ack,
-            "command": self._command,
-            "watch": self._watch,
-            "stops.handle": self._stops_handle,
-            "stops.answer": self._stops_answer,
-            "environ": self._env,
-            "usage.codex_limits": self._codex_limits,
-            "mcp.reload": self._mcp_reload,
-            "report.accepted": self._report_accepted,
-            "report.ended": self._report_ended,
-            "launched": self._launched,
             "invocation": self._invocation_state,
             "invocation.register": self._invocation_register,
-            "report": self._report,
+            "invocation.renew_life": self._invocation_renew_life,
             "interaction.answer": self._interaction_answer,
             "interactions": self._interactions,
+            "launched": self._launched,
+            "mcp.reload": self._mcp_reload,
+            "options": self._options,
+            "options.set": self._options_set,
+            "report": self._report,
+            "report.accepted": self._report_accepted,
+            "report.ended": self._report_ended,
+            "session": self._session,
+            "shells": self._shells,
+            "steer": self._steer,
+            "stops.answer": self._stops_answer,
+            "stops.handle": self._stops_handle,
+            "turn.end": self._turn_end,
+            "usage.codex_limits": self._codex_limits,
+            "wait": self._wait,
+            "watch": self._watch,
         }
 
     async def __call__(self, conn: ipc.Connection, method: str, params: object) -> Any:
@@ -146,6 +153,38 @@ class Rpc:
             if key in params:
                 answer[key] = params[key]
         return {"taken": self.ep.answer_interaction(interaction, answer)}
+
+    async def _chat(self, conn, params: dict) -> dict:
+        self._needs("chat")
+        since = params.get("since", 0)
+        if isinstance(since, bool) or not isinstance(since, int) or since < 0:
+            raise invalid("since is a non-negative integer")
+        return await self._in_thread(self.ep.chat, since)
+
+    async def _options(self, conn, params: dict) -> dict:
+        self._needs("options")
+        return {"options": self.ep.options()}
+
+    async def _options_set(self, conn, params: dict) -> dict:
+        self._needs("options")
+        config_id = params.get("config_id")
+        if not isinstance(config_id, str) or not config_id:
+            raise invalid("config_id is a non-empty string")
+        if "value" not in params:
+            raise invalid("value is required")
+        taken = await self._in_thread(self.ep.option_set, config_id, params["value"])
+        return {"taken": taken}
+
+    async def _cancel(self, conn, params: dict) -> dict:
+        self._needs("cancel")
+        return {"result": await self._in_thread(self.ep.cancel)}
+
+    async def _turn_end(self, conn, params: dict) -> dict:
+        self._needs("turn-end")
+        turn_id = params.get("turn_id")
+        if not isinstance(turn_id, str) or not turn_id:
+            raise invalid("turn_id is a non-empty string")
+        return {"taken": self.ep.turn_end(turn_id)}
 
     async def _facts(self, conn, params: dict) -> dict:
         facts = await self.ep.facts_async()
@@ -205,11 +244,13 @@ class Rpc:
         text = _text(params)
         ref = _ref(params)
         by, senders = _by(params), _senders(params)
+        restart_limit = _bool(params, "restart_limit")
         self._needs("steer")
         placed = self._place(params, text, "steer", ref)
         if placed is not None:
             return self._handed(placed)
-        d = self.ep.steer(text, ref=ref, by=by, senders=senders)
+        d = self.ep.steer(text, ref=ref, by=by, senders=senders,
+                          restart_limit=restart_limit)
         await self._hook("steer", d)
         return self._handed(d)
 
@@ -420,6 +461,10 @@ class Rpc:
         return self.ep.invocations.launched(invocation, _opt_str(params, "launch"),
                                             session_id=_opt_str(params, "session_id"))
 
+    async def _invocation_renew_life(self, conn, params: dict) -> dict:
+        return self.ep.invocations.renew_life(_invocation(params),
+                                              check_only=_bool(params, "check_only"))
+
     async def _report(self, conn, params: dict) -> dict:
         """A report, a finding (with its `topic`), the named `topics`, or a topic's
         done line (`topic` with `done`); the last two take no `text`."""
@@ -450,7 +495,7 @@ class Rpc:
             elif finding:
                 answer = reporter.finding(text, topic=topic)
             else:
-                answer = reporter.hold(text)
+                answer = self.ep.hold_report(text)
         except report.NoReportOwed:
             return {"held": False, "reason": report.NO_REPORT_OWED,
                     "invocation": reporter.duty.invocation}
@@ -509,13 +554,16 @@ class Rpc:
 
     def _handed(self, d) -> dict:
         """A `deliver` or `steer` answer: the delivery's id, the caller's ref echoed, and
-        the refusal the endpoint decided from its own record, when it did."""
+        the refusal the endpoint decided from its own record, when it did. A steer asked
+        with `restart_limit` adds `limit_restarted`."""
         early = d.early
         if isinstance(early, Refused) and early.reason == REFUSED_GONE:
             raise gone(self.ep.gone_reason)
         answer: dict[str, Any] = {"delivery": d.id, "ref": d.ref}
         if early is not None:
             answer["result"] = d.stamp(early).to_wire()
+        if d.limit_restarted is not None:
+            answer["limit_restarted"] = d.limit_restarted
         return answer
 
 

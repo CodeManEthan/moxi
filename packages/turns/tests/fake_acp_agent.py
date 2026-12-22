@@ -7,6 +7,7 @@ import os
 import sys
 import time
 import uuid
+from pathlib import Path
 
 
 def send(frame: dict) -> None:
@@ -21,7 +22,36 @@ pending_prompt = None
 pending_client = None
 pending_interaction = None
 pending_session = None
+loads = 0
+news = 0
 
+CONFIG_OPTIONS = [{"id": "model", "name": "Model", "category": "model", "type": "select",
+                   "currentValue": "fast",
+                   "options": [{"value": "fast", "name": "Fast"},
+                               {"value": "deep", "name": "Deep"}]}]
+LEGACY_MODES = {"currentModeId": "ask",
+                "availableModes": [{"id": "ask", "name": "Ask"},
+                                   {"id": "code", "name": "Code"}]}
+
+
+if modes := os.environ.get("FAKE_ACP_AGENT_MODE"):
+    CONFIG_OPTIONS = [{"id": "mode", "name": "Mode", "category": "mode", "type": "select",
+                       "currentValue": modes, "options": []}]
+
+
+def opened(value: dict, kind: str | None = None) -> dict:
+    """A session/new or session/load result, with the options its kind names."""
+    if kind is None:
+        kind = os.environ.get("FAKE_ACP_OPTIONS")
+    if kind in ("config", "both"):
+        value["configOptions"] = CONFIG_OPTIONS
+    if kind in ("legacy", "both"):
+        value["modes"] = LEGACY_MODES
+    return value
+
+
+# ACP is UTF-8 on every system; Windows would read it in its own code page.
+sys.stdin.reconfigure(encoding="utf-8")
 for line in sys.stdin:
     frame = json.loads(line)
     if log_path := os.environ.get("FAKE_ACP_LOG"):
@@ -35,7 +65,10 @@ for line in sys.stdin:
             result(pending_client, {"client_answer": frame.get("result")})
             pending_client = None
         continue
-    if method is None and request_id in ("perm-1", "elic-1"):
+    if method is None and str(request_id).startswith("emitted-"):
+        # The answer to a request a test had sent with `test/emit`: the log holds it.
+        continue
+    if method is None and request_id in ("perm-1", "elic-1", "grok-q"):
         if pending_prompt is not None:
             send({"jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": pending_session,
@@ -46,7 +79,30 @@ for line in sys.stdin:
             pending_prompt = None
             pending_interaction = None
         continue
+    if method == os.environ.get("FAKE_ACP_SILENT"):
+        continue
+    if method == "session/new" and os.environ.get("FAKE_ACP_SIGNED_OUT"):
+        send({"jsonrpc": "2.0", "id": request_id,
+              "error": {"code": -32000, "message": "Authentication required"}})
+        continue
+    if method == "initialize" and (auth := os.environ.get("FAKE_ACP_AUTH_METHODS")):
+        # An agent that sends no agentInfo and names its own extensions, as Grok does.
+        marks = {} if os.environ.get("FAKE_ACP_NO_MARKS") else {
+            "_meta": {"x.ai/hooks": {}, "x.ai/fs_notify": True}}
+        result(request_id, {
+            "protocolVersion": 1, "authMethods": [{"id": one} for one in auth.split(",")],
+            "agentCapabilities": {"loadSession": True, "sessionCapabilities": {
+                "close": {}, "resume": {}}, **marks}})
+        continue
     if method == "initialize":
+        if delay := os.environ.get("FAKE_ACP_INITIALIZE_DELAY"):
+            time.sleep(float(delay))
+        if contact := os.environ.get("MOXI_TURNS_OPENCODE_PLUGIN_CONTACT"):
+            mark = json.loads(contact)
+            how = os.environ.get("FAKE_ACP_PLUGIN_CONTACT", "right")
+            if how != "missing":
+                Path(mark["path"]).write_text(
+                    mark["value"] if how == "right" else "wrong", encoding="utf-8")
         bad = os.environ.get("FAKE_ACP_BAD")
         result(request_id, {
             "protocolVersion": 2 if bad == "version" else 1,
@@ -60,23 +116,63 @@ for line in sys.stdin:
             },
         })
     elif method == "session/new":
+        if delay := os.environ.get("FAKE_ACP_SESSION_NEW_DELAY"):
+            time.sleep(float(delay))
+        news += 1
         session_id = str(uuid.uuid4())
-        result(request_id, {"sessionId": session_id})
+        clear_kind = os.environ.get("FAKE_ACP_CLEAR_OPTIONS") if news > 1 else None
+        result(request_id, opened({"sessionId": session_id}, clear_kind))
         if os.environ.get("FAKE_ACP_UPDATE_ON_NEW"):
             send({"jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": session_id,
                 "update": {"sessionUpdate": "available_commands_update", "availableCommands": []},
             }})
     elif method in ("session/load", "session/resume"):
-        if os.environ.get("FAKE_ACP_REPLAY"):
+        if method == "session/load":
+            loads += 1
+            if str(loads) == os.environ.get("FAKE_ACP_FAIL_LOAD"):
+                send({"jsonrpc": "2.0", "id": request_id,
+                      "error": {"code": -32603, "message": "the load failed"}})
+                continue
+        for update in json.loads(os.environ.get("FAKE_ACP_REPLAY_UPDATES", "[]")):
             send({"jsonrpc": "2.0", "method": "session/update", "params": {
-                "sessionId": params.get("sessionId"),
-                "update": {"sessionUpdate": "agent_message_chunk", "content": {
-                    "type": "text", "text": "replayed"}},
-            }})
+                "sessionId": params.get("sessionId"), "update": update}})
+        if os.environ.get("FAKE_ACP_REPLAY"):
+            for kind, text in (("user_message_chunk", "asked"),
+                               ("agent_message_chunk", "replayed")):
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": params.get("sessionId"),
+                    "update": {"sessionUpdate": kind, "content": {
+                        "type": "text", "text": text}},
+                }})
+        result(request_id, opened({}))
+    elif method in ("session/set_config_option", "session/set_mode"):
         result(request_id, {})
     elif method == "session/prompt":
         text = "".join(part.get("text", "") for part in params.get("prompt", []))
+        if silent := os.environ.get("FAKE_ACP_SILENT"):
+            if silent == "usage":
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": params["sessionId"],
+                    "update": {"sessionUpdate": "usage_update", "used": 1},
+                }})
+            elif silent == "metadata":
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": params["sessionId"],
+                    "update": {"sessionUpdate": "available_commands_update",
+                               "availableCommands": []},
+                }})
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": params["sessionId"],
+                    "update": {"sessionUpdate": "usage_update", "used": 0,
+                               "size": 1000},
+                }})
+            elif silent == "response-usage":
+                result(request_id, {"stopReason": "end_turn",
+                                    "usage": {"totalTokens": 0}})
+                continue
+            result(request_id, {"stopReason": "end_turn"})
+            continue
         if "hold-me" in text:
             pending_prompt = request_id
             continue
@@ -86,21 +182,27 @@ for line in sys.stdin:
             pending_session = params["sessionId"]
             pending_interaction = "perm-1"
             options = [
-                {"option": "once", "name": "Allow once", "kind": "allow_once"},
-                {"option": "always", "name": "Always allow", "kind": "allow_always"},
-                {"option": "no", "name": "Reject", "kind": "reject_once"},
+                {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+                {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"},
             ]
             if text == "ask-permission-fallback":
                 options = [
-                    {"option": "once", "name": "Allow once", "kind": "allow_once"},
-                    {"option": "cancel", "name": "Cancel", "kind": "reject_always"},
+                    {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "cancel", "name": "Cancel", "kind": "reject_always"},
                 ]
+            if tool := os.environ.get("FAKE_ACP_CALL_TITLE"):
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": params["sessionId"],
+                    "update": {"sessionUpdate": "tool_call", "toolCallId": "call-1",
+                               "title": tool, "kind": "execute", "status": "pending"}}})
             send({"jsonrpc": "2.0", "id": "perm-1",
                   "method": "session/request_permission", "params": {
                       "sessionId": "child-9" if text == "ask-permission-child"
                       else params["sessionId"],
                       "toolCall": {"toolCallId": "call-1", "title": "Run a command",
-                                   "kind": "execute", "rawInput": {"command": "ls"}},
+                                   "kind": os.environ.get("FAKE_ACP_KIND", "execute"),
+                                   "rawInput": {"command": "ls"}},
                       "options": options}})
             if text == "ask-permission-cancel":
                 send({"jsonrpc": "2.0", "method": "$/cancel_request",
@@ -119,6 +221,21 @@ for line in sys.stdin:
                       "requestedSchema": {"type": "object", "properties": {
                           "colour": {"type": "string"}}}}})
             continue
+        if text in ("ask-grok-question", "ask-grok-child-question"):
+            pending_prompt = request_id
+            pending_session = params["sessionId"]
+            pending_interaction = "grok-q"
+            question_meta = {"_meta": {"x.ai/requestingSessionId": "child-9"}} \
+                if text == "ask-grok-child-question" else {}
+            send({"jsonrpc": "2.0", "id": "grok-q",
+                  "method": "_x.ai/ask_user_question", "params": {
+                      "sessionId": params["sessionId"], "toolCallId": "call-q",
+                      "questions": [{"question": "Pick?", "options": [
+                          {"label": "A", "description": "a"},
+                          {"label": "B", "description": "b"}]}], **question_meta}})
+            continue
+        if text.startswith("show-env "):
+            text = os.environ.get(text.partition(" ")[2], "unset")
         if text == "exit-agent":
             sys.stdout.flush()
             os._exit(3)
@@ -139,10 +256,31 @@ for line in sys.stdin:
     elif method == "session/close":
         if request_id is not None:
             result(request_id, {})
+    elif method == "_x.ai/interject":
+        result(request_id, {"result": {"status": "queued"}})
+    elif method == "_x.ai/subagent/list_running":
+        result(request_id, {"result": {"subagents": json.loads(
+            os.environ.get("FAKE_ACP_SUBAGENTS", "[]"))}})
+    elif method == "_x.ai/task/list":
+        result(request_id, {"result": {
+            "tasks": json.loads(os.environ.get("FAKE_ACP_TASKS", "[]"))}})
     elif method == "test/request-client":
         pending_client = request_id
-        send({"jsonrpc": "2.0", "id": "from-agent", "method": "test/echo",
-              "params": params})
+        send({"jsonrpc": "2.0", "id": "from-agent",
+              "method": params.get("method", "test/echo"),
+              "params": params.get("params", params)})
+    elif method == "test/emit":
+        send({"jsonrpc": "2.0", **params})
+        result(request_id, {})
+    elif method == "test/finish":
+        # Answer the held prompt as the test says: with a stop reason, or an error.
+        if pending_prompt is not None:
+            if "error" in params:
+                send({"jsonrpc": "2.0", "id": pending_prompt, "error": params["error"]})
+            else:
+                result(pending_prompt, {"stopReason": params.get("stopReason", "end_turn")})
+            pending_prompt = None
+        result(request_id, {})
     elif method == "test/emit-child":
         send({"jsonrpc": "2.0", "method": "session/update", "params": {
             "sessionId": "child-1",
