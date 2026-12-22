@@ -4025,6 +4025,21 @@ starts within its level, -99 to 99, higher first, default 0) and the guards it r
 `needs_target_red`, `needs_ruling` and `names_unblocked` (true or false), and
 `unblocks_level` (a level's name, only with `names_unblocked`).
 
+Each guard attaches to what a kind declares, never to its name, and refuses with what is
+wrong and the fix:
+
+| Declares | Refuses |
+|---|---|
+| `needs_target_red` | a repo that lands by finish; a target the lander has read no full run of yet, or whose newest read is green |
+| `names_unblocked` | no `B<n>`, `Q<n>`, `<round>:B<n>` or `<round>:Q<n>` named; a round, stage or question that isn't there; a build that landed or was dropped; a question ruled, withdrawn or moved away |
+| `unblocks_level` | a named build below that level (a build with no level stands at the plain one); a named stage with no build; a question that holds no build at that level or higher |
+| `needs_ruling` | a round whose log holds no standing ruling `kind:<name>` |
+
+Any kind not configured is refused with the list of kinds; a change of a build's kind,
+level or rank needs a reason and is refused to the build's own builder; a rank is a
+whole number from -99 to 99. The guards are in `kind_guards.py`; no command runs them
+yet.
+
 `moxi config rounds check` refuses a table that breaks a rule, naming it: the order
 must read the levels that run alone, then the batched ones, then the one that never
 runs; exactly one level runs never; exactly one is plain; a never level neither asks nor

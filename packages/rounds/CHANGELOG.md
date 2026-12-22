@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The guards each build kind declares (`needs_target_red`, `names_unblocked`,
+  `unblocks_level`, `needs_ruling`), with the checks of an unknown kind, a change's
+  reason and actor, and a rank's range, are in a new module, `kind_guards`. No command
+  runs them yet, so nothing changes.
 - A check in a queued command job of the launcher tells the run queue when it waits
   for the check lock and when it runs (launcher interface 8), so with the launcher's
   `queue.run_waits_max` above 0 it waits outside `queue.commands_max`. It first tries
