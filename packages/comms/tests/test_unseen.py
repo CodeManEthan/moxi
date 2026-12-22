@@ -1038,6 +1038,35 @@ def test_a_withdrawn_message_that_is_seen_reads_as_seen(rig, terminal):
     assert info["delivery"]["hand"]["state"] == "seen" and info["case"] != "withdrawn"
 
 
+@pytest.mark.parametrize("ending", ["seen", "let-go"])
+def test_remove_withdraws_nothing_from_a_terminal_whose_hand_has_ended(
+        rig, terminal, ending):
+    """Also with routing's mark below the message, and an older one still waiting, which
+    keeps the name's cursor below it too."""
+    write_config(None, "block = true\n")
+    skips = rig.daemon._skips
+    post(rig, "kept back", to="someone-else")
+    assert wait_until(lambda: rig.daemon._skips > skips), "routing met the block"
+    write_config(None, "block = false\n")
+    rig.shim(name="planner")
+    t = terminal()
+    older = post(rig, "still waiting")
+    code, out = rig.send(RECIPIENT, "seen by now", sender=dict(name="planner"))
+    assert code == 0, out
+    mid = rig.record.history(rig.names_channel)[-1].id
+    hand = t.go(mid)["hand"]
+    if ending == "seen":
+        t.report(hand, unseen.SHOWN)
+    else:
+        rig.cli(["unseen", "--let-go", mid, RECIPIENT, "--as", SENDER])
+    assert rig.daemon.books.routed_through() < int(mid) and place(older) == "queue"
+    code, out = rig.cli(["remove", mid], name="planner")
+    assert code == moxi_exit.REFUSED and "nothing was withdrawn" in out, out
+    assert books.read_dropped(RECIPIENT, mid) is None
+    assert rig.record.get_message(mid).withdrawn_at is None
+    assert hands_of(mid)[0].state == ending
+
+
 @pytest.mark.parametrize("backend", ["local"], indirect=True)
 def test_the_history_and_the_page_read_an_open_hand_as_waiting_and_handed(rig, terminal):
     t = terminal()

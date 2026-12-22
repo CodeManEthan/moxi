@@ -532,11 +532,11 @@ class Books:
         """The author's delete, in one transaction ordered against `open_digest` by
         `BEGIN IMMEDIATE`: every row of the message that was never in a digest is
         deleted with a `withdrawn` row in `dropped`, each name in `unrouted` (routing
-        hasn't reached it yet) gets its `withdrawn` row, and the message is marked
-        withdrawn. Names whose row has been in a digest had it delivered. A name with an
-        open hand of the message keeps the withdrawal on its hand (`handed`), and
-        nothing else of it changes: it counts if the message is put back, and not if it
-        is seen. When nothing can be withdrawn (no undelivered row and no unrouted name,
+        hasn't reached it yet) that never had a hand of the message gets its `withdrawn`
+        row, and the message is marked withdrawn. Names whose row has been in a digest
+        had it delivered. A name with an open hand of the message keeps the withdrawal on
+        its hand (`handed`), and nothing else of it changes: it counts if the message is
+        put back, and not if it is seen. When nothing can be withdrawn (no undelivered row and no unrouted name,
         and the message was not withdrawn before), nothing else is written."""
         mid = int(message_id)
         at = at or self._now()
@@ -553,7 +553,7 @@ class Books:
             withdrawn = [n for n, once in rows if not once]
             delivered = [n for n, once in rows if once]
             fresh = [n for n in unrouted if n not in before and n not in withdrawn
-                     and n not in delivered and n not in handed]
+                     and n not in delivered and not _has_hand(conn, n, mid)]
             again = sorted(n for n, why in before.items() if why == WITHDRAWN)
             if not withdrawn and not fresh and not again:
                 return Withdrawn(withdrawn=[], delivered=delivered,

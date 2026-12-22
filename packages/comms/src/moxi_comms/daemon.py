@@ -2128,7 +2128,8 @@ class Daemon:
         # Under the lock, so routing (which checks `withdrawn` under it before it
         # queues or hands a row) and this delete see one order. A name with no row
         # that routing hasn't reached yet is withdrawn from too; one routing passed
-        # (acked, or at or below its cursor) had it.
+        # (acked, or at or below its cursor) had it, and so did one whose terminal it
+        # was sent into (`books.withdraw` reads its hands).
         with self._lock:
             through = self.books.routed_through()
             routed = (through is not None and int(mid) <= through
