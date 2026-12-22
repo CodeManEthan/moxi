@@ -5,6 +5,22 @@
 - A project with no shot runner of its own can set `render.command` to `moxi ui shots`
   (moxi-ui), whose index `moxi rounds render` takes as any command's. The README's "The
   render index" points to the line to copy.
+- A check in a cloud session whose result says it didn't run to its end is recorded as a
+  new `check.unfinished`, never as red: an exit other than 0 and 1 with no failed test
+  named, or an exit of 0 or 1 with nothing named that failed. It ends its request, meets
+  no gate and takes no green away; the check step stays owed, and `next`, `show` (a build's
+  new `check_unfinished`) and the check itself say why and name the ways on. Every other
+  result that isn't green stays red.
+- `cloud_check` takes `packages_max` (0, no limit) and `not_packages` (none): a build whose
+  `check.pick` holds more packages, or one of those named, is checked on this machine, as
+  `check --local` checks it, whether or not `--wait`, `--again` or `--if-due` is given. So is a
+  build whose pick holds no package, whatever the two say, since a cloud result that names
+  no package is never green. A project checked in the cloud that declares a pick now runs
+  it at each check there; one that fails says so, and the check goes to the cloud.
+- `moxi rounds check --if-due` on a build checked in a cloud session waits for the result as
+  `--wait` does, and first yields to a run on record at the tip. It only asked before, and
+  exited 1. After a check that didn't finish it says so and asks for nothing. With `--again`
+  it does what it did.
 - `moxi rounds check --if-due` runs every part a build's pre-check still owes, then the
   check, so one job takes a build through both. With `wait_for_verdict` in a project's
   check table it runs only the parts `precheck_before_verdict` names until the build's
