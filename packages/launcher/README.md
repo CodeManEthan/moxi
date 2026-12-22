@@ -68,8 +68,8 @@ judge passes only with `--off-posture` and is printed and recorded as such. A pa
 `--settings` is judged the same way; it is not a separate way to give settings. The
 `settings` row follows that key-by-key judgment: known harmless content needs no extra
 consent, while unknown or unreadable content needs `--off-posture`, from `[defaults]` as
-from anywhere else. Codex's `profile` and `search`
-rows are posture rows, so setting one off its default needs `--off-posture` unless
+from anywhere else. Codex's `profile`
+row is a posture row, so setting it off its default needs `--off-posture` unless
 it is your own `[defaults]` value. A launch reads its settings file once, a relative name
 from the launch's own folder, and what it read is what is judged and what Claude is
 given, in the launcher's own run file. Claude never gets the file you
@@ -80,6 +80,18 @@ that is there to read. Any other file is judged at the launch, and the check say
 A relaunch, resume or fork reads the file again from the launch's folder: settings with a
 key Moxi cannot judge are kept, and named, and settings that now set what a permission row
 sets are left out, with a warning.
+
+Codex's `search` row (`--search`) turns on live web search, and Codex then searches the
+web without asking; it needs no `--off-posture`, typed, set in a preset or passed on.
+Under turns' Codex host the row is the host's `--option web_search="live"`, so use the
+launcher's own `--search` there: the host refuses a `--search` passed on after `--`.
+Whenever the composed command turns live search on (the row, or a `web_search` override
+of `live` or `indexed` in `-c`, `--config` or the host's `--option`), the launch prints
+and records one warning: `live web search is on: Codex searches the web without asking,
+and Moxi's guards don't check its searches`. With `danger-full-access` Codex turns live
+search on by its own default, and no warning is printed. The warning doesn't see what a
+`--profile`, your own Codex config, a feature switch (`--enable`, or a key under
+`features.`) or a key under `profiles.` sets.
 
 Each flag Moxi passes on without `--off-posture` has its reason on record: it was tried
 with a scripted model and calls were still asked about, its help says that it only denies,
