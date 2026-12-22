@@ -1,6 +1,6 @@
 ---
 name: moxi-handoff
-description: Write a handoff, the short file the next session of your seat reads first. Use when you are asked to write a handoff or hand off, when you stop with work left for the next session of the same seat, when the context warning says this launch lets you recycle yourself and you are mid-work, and when your posture reads relaunched.
+description: Write a handoff, the short file the next session of your seat reads first. Use when you are asked to write a handoff or hand off, when you stop with work left for the next session of the same seat, when the context warning says this launch lets you recycle yourself and you are mid-work, when Moxi says it was updated while your session ran and asks you to restart, and when your posture reads relaunched.
 ---
 
 # Handoff
@@ -59,9 +59,16 @@ so a new handoff never overwrites an old one.
 
 ## Recycling yourself
 
-Recycle only when the context warning has said this launch lets you recycle yourself,
-and only when you are mid-work with more to do. If the work is nearly done, finish it and
-stop as usual; don't recycle at the end of a task.
+Recycle for one of two reasons, and only when you are mid-work with more to do:
+
+- the context warning has said this launch lets you recycle yourself;
+- Moxi was updated while your session ran, and a line says part of it still runs the old
+  version. Finish what you're doing first, and if the person is talking with you, finish
+  that with them. If you've just been given a long piece of work, and not by the person,
+  put it in the handoff and recycle before you start it.
+
+If the work is nearly done, finish it and stop as usual; don't recycle at the end of a
+task.
 
 1. Reach a pause point, let your subagents finish, and start nothing new.
 2. Write the handoff, as above.
