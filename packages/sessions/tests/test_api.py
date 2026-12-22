@@ -243,6 +243,9 @@ def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent
                                  "cowork.enabled", "cowork.desktop_dirs",
                                  "uploads.max_file_mib", "uploads.max_read_mib",
                                  "cut_list"]
+    account_dirs = schema.keys["claude.account_dirs"]
+    assert account_dirs.retired == "move these folders to the core accounts list"
+    assert account_dirs.left_out is True
     key = schema.keys["cut_list"]
     assert (key.type, key.default, key.read, key.env) == ("path", "", "use", None)
     for name in ("claude.archives", "codex.archives"):

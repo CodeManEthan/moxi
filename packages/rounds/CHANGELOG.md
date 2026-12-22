@@ -24,6 +24,29 @@
 - The watched-paths guard covers Copilot's `Write` and `Edit` and Muse's `write_file`
   and `edit_file`. It reads the file from `path`, with `file_text`, `new_str`, `content`
   or `replace`.
+- The lander orders and takes queue members by level, from a join's `level`, `as_set`
+  and `rank` or a new queue `level` event: a member at a level that runs alone by
+  itself, only while no batch runs (its batch recorded `alone`); then members marked
+  urgent with no level, as before; then the batched levels in level order, rank and join
+  order; never a member at the level that never runs, which keeps no lander running and
+  no doctor row. While paused, only urgent members and levels that land while paused are
+  taken. Stacks and batches beside a hunt never take a member that runs alone, and a
+  source group of others leaves it, and one that never runs, to wait at its own join
+  line. No command writes a level yet, so every queue lands as before.
+- Read API interface 12: `check_due` answers `check-waits-verdict`, read last, where the
+  project's check table sets `wait_for_verdict` and the stage's verification does not
+  count at the tip, and every answer carries `early`, true with that reason where
+  `precheck_before_verdict` names any part. With `wait_for_verdict` off or left out,
+  every answer reads as before with `early` false. Interface 4 is still offered.
+- The machine's check line reads each check's own figure: with `check_lock.by_package`,
+  a run with no recorded estimate needs its declared `memory_mib` plus the two headroom
+  figures, and a held run with no `expect_mib` is expected to reach its `memory_mib`
+  (interface 3's `check_runs` reads the same), `need_mib` only standing in for a run that
+  declares none. With more than one place, a whole check that fits starts ahead of runs
+  that wait only on their own memory, workers, disk or pressure, and of pre-check parts,
+  plain pre-checks and held commands waiting their turn behind them (`check_lock.pass`, on
+  as shipped, and `check_lock.pass_max_s`); each waiting ticket writes why
+  (`waiting_on`, `waiting_since`).
 - `moxi rounds check --if-due` runs every part a build's pre-check still owes, then the
   check, so one job takes a build through both. With `wait_for_verdict` in a project's
   check table it runs only the parts `precheck_before_verdict` names until the build's
@@ -95,9 +118,9 @@
 - `moxi rounds mark ROUND B<n> --hold|--release --record PTR` records that one
   stage waits on purpose, and the project form covers every stage in the project,
   including ones added later. A stage's own mark wins over the project's, and a
-  commission releases the stage. `next`, the list and `show` show `on hold`, the
-  ruling pointer and whose mark it is, and `show` lists each mark in the round's
-  history.
+  commission releases the stage. `next`, the list, `show` and the page show `on
+  hold`, the ruling pointer and whose mark it is, and `show` lists each mark in the
+  round's history.
   The new `hold.marked` log event is ignored by older rounds versions, which keep
   reading the rest of the log and show no hold.
 - Open install steps belong to the project's director, or the round lead when no

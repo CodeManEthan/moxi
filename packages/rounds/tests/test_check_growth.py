@@ -301,6 +301,29 @@ def test_hold_writes_expect_mib_when_known(fenced):
         assert "expect_mib" not in check_line.holder(path)
 
 
+@pytest.mark.parametrize("measure", ["pss", "rss"])
+@pytest.mark.parametrize("record, need_mib, expect", [
+    ({"expect_mib": 3000, "memory_mib": 5000}, 9000, "expect"),
+    ({"memory_mib": 5000}, 9000, 5000),
+    ({}, 9000, 9000),
+    ({}, 0, None),
+])
+def test_a_held_run_is_expected_to_reach_its_expect_mib_else_its_declared_figure(
+        monkeypatch, measure, record, need_mib, expect):
+    """`expect_mib` is read in this system's measure alone; a declared `memory_mib` is no
+    measurement and is read in any; `need_mib` stands last, when above 0."""
+    monkeypatch.setattr(check_line, "system_measure", lambda: "pss")
+    held = check_line.Held(1, {write.ROUND: "r1", "stage": "B1", "measure": measure,
+                               **record}, orphan=False)
+    if expect == "expect":
+        expect = 3000 if measure == "pss" else 5000
+    assert check_line.held_expect_mib(held, need_mib) == expect
+    assert check_line.growth_mib(held, need_mib) == (expect or 0)
+    used = check_line.Held(1, {**held.record, "use_mib": 1000})
+    assert check_line.growth_mib(used, need_mib) == max(
+        0, (expect or 0) - (1000 if measure == "pss" else 0))
+
+
 def test_the_peaks_keep_and_read_peak_runs_and_peak_min_runs_set_in_the_file(
         fenced, write_config, tmp_path, monkeypatch):
     write_config("[check_lock]\npeak_runs = 3\npeak_min_runs = 2\n")
