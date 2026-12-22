@@ -62,7 +62,8 @@
     moxi rounds drop ROUND B<n> --by lead|operator --record PTR [--as NAME]
     moxi rounds drop --leftovers [--refs] [--remove] [--json]
     moxi rounds next [ROUND] [--json]
-    moxi rounds queue [--repo KEY] [--resume | --drop-undelivered] [--as NAME]
+    moxi rounds queue [--repo KEY] [--resume | --drop-undelivered] [--since WHEN] [--json]
+                      [--as NAME]
     moxi rounds line --first ROUND STAGE [--as NAME]
     moxi rounds line --hold REPO --name NAME [--workers N] [--wait-s S] -- COMMAND...
     moxi rounds land --repo KEY
@@ -3180,7 +3181,11 @@ def _declare_queue(verbs) -> None:
             "reason, its running batches, stack cap and CI readings, the members in the "
             "queue in the order they are taken, and the target's last full run. Where a "
             "member waits and no lander runs, start one and say so. With --resume, lift "
-            "a pause.")
+            "a pause. Under each queue, how many of the repo's builds are started and "
+            "not landed, by step (building, being fixed, in checks, waiting to land, "
+            "quiet), and how many were added, landed and dropped since a time, with who "
+            "added them; it exits 1 when those don't add up. They are read from every "
+            "round's log, never from git or GitHub.")
     parser = verbs.add_parser("queue", help=said, description=said)
     parser.add_argument("--repo", metavar="KEY",
                         help="the queue project; left out, every project whose land is "
@@ -3190,13 +3195,20 @@ def _declare_queue(verbs) -> None:
     parser.add_argument("--drop-undelivered", action="store_true",
                         help="resolve every listed undelivered notice as dropped, without "
                              "deleting the queue log")
+    parser.add_argument("--since", metavar="WHEN",
+                        help="count the builds added, landed and dropped after WHEN: an "
+                             "ISO time, UTC when it names no zone, or a length back from "
+                             "now, as 90m, 6h or 2d (default 6h)")
+    parser.add_argument("--json", dest="as_json", action="store_true",
+                        help="print only the figures, as data, and start no lander")
     _writes(parser)
 
 
 def _queue(args, out) -> int:
+    import json
     import time
 
-    from . import joining, lander, queue_file, queue_view, telling
+    from . import build_count, joining, lander, queue_file, queue_view, telling
     from . import settings as own
 
     settings = own.load()
@@ -3204,6 +3216,26 @@ def _queue(args, out) -> int:
     if args.resume and args.drop_undelivered:
         raise BadArgument("--resume and --drop-undelivered each change the queue",
                           "give one of them")
+    if args.as_json and (args.resume or args.drop_undelivered):
+        raise BadArgument("--json prints only the figures, and --resume and "
+                          "--drop-undelivered change the queue",
+                          "run the change without --json, then --json alone")
+    now = build_count.utc_now()
+    since = build_count.since_of(args.since, now)
+    if args.as_json:
+        logs = build_count.read(settings) if repos else build_count.Logs((), ())
+        found = [build_count.count(logs, repo, members=[
+            one.key for one in queue_file.read(repo).queued()], since=since, now=now)
+            for repo in repos]
+        out.write(json.dumps(build_count.as_json(found, now), indent=2) + "\n")
+        return codes.OK if all(one.adds_up for one in found) else codes.ERROR
+    # Read once for every repo shown; a failure is said after the queues' own lines.
+    logs, failed = None, None
+    if repos:
+        try:
+            logs = build_count.read(settings)
+        except RoundsError as exc:
+            failed = exc
     if args.resume:
         if len(repos) != 1:
             raise BadArgument("--resume lifts one repo's pause, and none is named",
@@ -3218,6 +3250,7 @@ def _queue(args, out) -> int:
     if not repos:
         print("no project lands through a queue: set land = \"queue\" in its table",
               file=out)
+    adds_up = True
     for repo in repos:
         if args.drop_undelivered:
             actor = _actor(args)
@@ -3242,7 +3275,16 @@ def _queue(args, out) -> int:
                                      still_urgent=lambda name, stage: joining.still_urgent(
                                          name, stage, settings=settings)):
             print(line, file=out)
-    return codes.OK
+        if logs is None:
+            continue
+        found = build_count.count(logs, repo, members=[one.key for one in queue.queued()],
+                                  since=since, now=now)
+        for line in queue_view.count_lines(found):
+            print(line, file=out)
+        adds_up = adds_up and found.adds_up
+    if failed is not None:
+        raise failed
+    return codes.OK if adds_up else codes.ERROR
 
 
 def _declare_line(verbs) -> None:

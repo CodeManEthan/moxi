@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi rounds queue` says under each queue how many of the repo's builds are started
+  and not landed, by step (building, being fixed, in checks, waiting to land, quiet), and
+  how many were added, landed and dropped since a time, with who added them and the sum
+  that bridges the two; `--since` sets the time (6 hours back by default), and `--json`
+  prints the figures alone, as data.
 - A project with no shot runner of its own can set `render.command` to `moxi ui shots`
   (moxi-ui), whose index `moxi rounds render` takes as any command's. The README's "The
   render index" points to the line to copy.
