@@ -16,6 +16,8 @@
   `check.ran` names its `place`, a run here also the words it was declared with
   (`declared`), and a build's `check` in `show --json` its `place`; records without them
   are read as before. A check by CI is read as before.
+- The lander reruns alone, at most twice, a job still red after a red run's one rerun
+  that ended cancelled in its attempt before, before it lists failures or halves.
 - The lander holds a critical hold while a member at a level that runs alone is in the
   queue: no other batch is built, each running batch is let finish when its CI left is
   under the new `let_finish_minutes` (10 by default; 0 to 240) or else ended with its

@@ -2699,9 +2699,15 @@ workflows = [
 ```
 
 **A red candidate.** A red run's failed jobs are rerun once (`gh run rerun --failed`),
-and a failed `ci.local` is run again; green then lands. Still red, the lander lists its
-failures: each test a failed job's log names in pytest's `FAILED` lines, or the job
-alone. A job with no test id, such as a setup failure or timeout, names no member.
+and a failed `ci.local` is run again; green then lands. A job that ended cancelled has
+given no verdict, so while every red gating job ended cancelled in its attempt before,
+each is rerun alone (`gh run rerun --job`), one at a time and at most twice per job, and
+the run read again; a job that failed in one attempt and fails or is cancelled in the
+next has had its tries. One gating job that is red after the rerun and wasn't cancelled in
+its attempt before, such as a summary job that failed because a job it needs was
+cancelled, stops these reruns, and the candidate counts as red. Still red, the lander
+lists its failures: each test a failed job's log names in pytest's `FAILED` lines, or the
+job alone. A job with no test id, such as a setup failure or timeout, names no member.
 
 When the project's `ci` table has a `retest` table, the lander judges those named tests
 locally before it ranks the batch or waits for main's full run. It resolves each pytest
@@ -2819,7 +2825,8 @@ Each pass the lander also reads the full run at the target's head with no push, 
 workflows not marked `reads_candidates` alone, so a candidate's scoped run at the same
 commit never counts for it; a head whose candidate's run was a full run (no workflow
 marked) has that run, and `queue` names it as the candidate's. A red run's failed jobs are
-rerun once before main counts as red, and the lander records `red` or `green` at the
+rerun once, and a job cancelled in its attempt before rerun alone as for a red candidate,
+before main counts as red, and the lander records `red` or `green` at the
 head, with the landings since the run read before (`covers`), which a red candidate's
 comparison reads too. With runs read only when needed a run can cover several landings.
 A red run after green (or after none) starts a red spell: main's owner is the lead of the
