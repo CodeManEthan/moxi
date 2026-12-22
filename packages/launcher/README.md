@@ -287,6 +287,13 @@ the first turn goes, the Moxi modules its launches use, whether unknown flags pa
 any environment names taken out of the child's). A catalog may also name `reach`, one
 path-list row that takes folders the launcher itself tells a plain harness it may write.
 One general composer launches it.
+A mode table may name its own `links`, which replace the file's for the targets that mode
+takes; no shipped catalog names any yet. A launcher row that only some targets take is read
+by the flags' parser on any of them, and refused, in the words of a row the harness doesn't
+take, once the launch's target is settled: typed, else the preset's, else `[defaults]`',
+else `terminal`. `presets check` and a save read it on the target the preset sets, or on
+any when it sets none, and `moxi launcher catalog <harness>` shows it with its option and
+the targets that take it (`targets` in `--json`).
 `moxi launcher run --harness grok --target slot --model grok-4.7` starts it in a slot; in
 a terminal or a slot the first turn is the first word after `grok`, and headless it is
 written to a run file, `<id>.brief.md` (readable by you only, swept with the run log),

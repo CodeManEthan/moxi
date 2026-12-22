@@ -1899,3 +1899,55 @@ def test_the_settings_a_launch_was_judged_on_are_the_ones_it_gets(work, tmp_path
         argv = list(composition.argv)
         assert str(given) not in argv
         assert composition.settings_file.path in argv
+
+
+# -- the rows a launch takes on its target ------------------------------------------------
+
+@pytest.fixture
+def toy_acp(monkeypatch):
+    """The toy plain harness with an `acp` mode whose `links` add comms, turns and cache,
+    with comms, slots and projects installed."""
+    from test_catalog_fields import ACP_MODE, no_acp_reads
+
+    import launcher_plain_kit as kit
+
+    meta = ACP_MODE.replace('"projects", "comms"]', '"projects", "comms", "turns", "cache"]')
+    kit.install(monkeypatch, meta=meta)
+    no_acp_reads(monkeypatch)
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
+    monkeypatch.setattr(slots, "links", lambda name: name in {"comms", "projects", "slots"})
+    monkeypatch.setattr(api, "_identity_taken", lambda name, scope, replacing=None: None)
+
+
+def toy_request(work: Path, *argv: str) -> LaunchRequest:
+    parsed = catalog.parse(["--harness", "toy", *argv], "toy")
+    return LaunchRequest(typed=dict(parsed.values), cwd=str(work), request_id="r1",
+                         actor="ann")
+
+
+def test_a_preview_refuses_a_slot_launch_the_rows_its_target_doesnt_take(toy_acp, work):
+    from moxi_launcher.compose import plain
+
+    with pytest.raises(catalog.NeedsModule) as caught:
+        api.preview(toy_request(work, "--target", "slot", "--slot", "1", "--director", "d"))
+    assert (caught.value.problem, caught.value.hint) == (
+        "director is not taken by toy launches",
+        "leave director out: a toy launch uses slots, projects")
+    with pytest.raises(plain.NotCarried) as caught:
+        api.preview(toy_request(work, "--target", "slot", "--slot", "1", "--identity", "x"))
+    assert caught.value.problem == ("toy launches take no comms name: comms reaches Claude "
+                                    "and Codex sessions only")
+    assert nothing_written()
+
+
+def test_a_replayed_option_row_is_judged_on_the_replayed_launchs_target(monkeypatch,
+                                                                        toy_acp):
+    monkeypatch.setattr(slots, "links", lambda name: True)
+    monkeypatch.setattr(catalog, "CONDITIONS",
+                        {**catalog.CONDITIONS, "cache-timer": lambda harness: None})
+    values = {"keep_warm": "on"}
+    assert api._unoffered_option("toy", "acp", values, "keep_warm") is None
+    assert values == {"keep_warm": "on"}
+    said = api._unoffered_option("toy", "slot", values, "keep_warm")
+    assert said == "keep_warm on is not applied: keep_warm is not taken by toy launches"
+    assert values == {"keep_warm": "off"}
