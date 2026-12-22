@@ -292,9 +292,10 @@ neither. One says that an update or a permission request comes from a subagent, 
 session: the host then lists the subagent in `agents` with its title, puts its chat items and
 requests under its `agent_id`, keeps its text out of the turn's answer, and judges its
 request as a subagent's call by the tool's own name, so the forced ask's "allow once" is
-never given for it and it reaches the guards, then you. A question goes under the subagent
-whose open call it names. A subagent reads `running` while a prompt runs, except one working
-on in a later prompt, which reads `unknown`; once the prompt's
+never given for it and it reaches the guards, then you. A later request that names one of
+that subagent's calls without the mark is the subagent's too, until the call ends, and a
+question goes under the subagent whose call it names. A subagent reads `running` while a
+prompt runs, except one working on in a later prompt, which reads `unknown`; once the prompt's
 response comes it reads `unknown`, since OpenCode says nothing of a subagent's end and it may
 still run, and `unknown` doesn't keep the session busy. The other mark says OpenCode is
 retrying a failed model request: the chat shows one line that changes while it retries, and

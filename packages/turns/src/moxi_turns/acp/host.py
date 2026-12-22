@@ -77,6 +77,8 @@ IDLE_WAIT_S = 0.3
 CALL_FIELDS = ("name", "title", "kind", "rawInput", "locations")
 #: The most of a retried request's failure message a retry line shows.
 RETRY_MESSAGE_CHARS = 200
+#: How many settled subagents' calls the host keeps each one's subagent for.
+SETTLED_CALLS_KEPT = 1_000
 
 
 class _GuardHooksLost(RuntimeError):
@@ -271,9 +273,11 @@ class AcpHost(Harness):
         self._seen_tool_calls: set[str] = set()
         self._children: dict[str, Agent] = {}
         #: The subagents a profile's child mark showed, and the calls it gave each, by call
-        #: id, until they end.
+        #: id, until they end; a call settled while open moves to the settled ones, the
+        #: longest settled first, until it is told of again.
         self._marked_children: set[str] = set()
         self._child_calls: dict[str, str] = {}
+        self._settled_calls: dict[str, str] = {}
         #: The open prompt's retry lines, by chat item id.
         self._retry_lines: dict[str, dict] = {}
         self._own_session_ids: set[str] = set()
@@ -1996,13 +2000,24 @@ class AcpHost(Harness):
             self._close_interaction(found, how="withdrawn", by="policy")
 
     def _agent_of(self, given: Mapping[str, object]) -> str | None:
-        """The subagent an update or call belongs to, where the profile can tell."""
+        """The subagent an update or call belongs to, where the profile can tell: by its
+        own mark, else by the one its call was given before."""
         if self.profile.agent_of is not None and (agent := self.profile.agent_of(given)) \
                 and not self._own_child(agent):
             return agent
         with self._lock:
             seen = self._hook_calls.get(str(given.get("toolCallId")))
-        return None if seen is None else seen[1]
+            if seen is not None and seen[1] is not None:
+                return seen[1]
+            return self._linked_child(given.get("toolCallId"))
+
+    def _linked_child(self, call_id: object) -> str | None:
+        """The listed subagent a child mark gave the call `call_id`, open or settled, or
+        None. Holds the lock."""
+        if not isinstance(call_id, str):
+            return None
+        child = self._child_calls.get(call_id) or self._settled_calls.get(call_id)
+        return child if child in self._children else None
 
     def _register_child(self, child_id: str, update: dict) -> None:
         existing = self._children.get(child_id)
@@ -2177,6 +2192,7 @@ class AcpHost(Harness):
             call_id = given.get("toolCallId")
             if isinstance(call_id, str) and call_id \
                     and given.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+                self._settled_calls.pop(call_id, None)
                 if given.get("status") in ("completed", "failed"):
                     self._child_calls.pop(call_id, None)
                 else:
@@ -2190,7 +2206,7 @@ class AcpHost(Harness):
             return None
         call_id = str(call.get("toolCallId"))
         with self._lock:
-            child = self._agent_of(call) or self._child_calls.get(call_id)
+            child = self._agent_of(call)
             if child is None:
                 return None
             named = (call.get("name"), self._calls.get(call_id, {}).get("name"))
@@ -2204,12 +2220,10 @@ class AcpHost(Harness):
             and len(title) > len(prefix) else title
 
     def _question_child(self, params: Mapping[str, object]) -> str | None:
-        """The subagent a question comes from: the one a child mark gave the open call its
-        `toolCallId` names, or None."""
-        call_id = params.get("toolCallId")
+        """The subagent a question comes from: the one a child mark gave the open or
+        settled call its `toolCallId` names, or None."""
         with self._lock:
-            child = self._child_calls.get(call_id) if isinstance(call_id, str) else None
-            return child if child in self._children else None
+            return self._linked_child(params.get("toolCallId"))
 
     def _note_started_child(self, update: Mapping[str, object]) -> None:
         """List the subagent a main agent's call starts, where the profile reads one from
@@ -2329,11 +2343,16 @@ class AcpHost(Harness):
         """Where the profile says a subagent is told of only during its prompt, each call
         of a subagent still open is settled with it: its chat item reads `unknown`, which
         says neither that it finished nor that it runs. A later update for the call changes
-        the item again. A call of the main agent's own is left as it is."""
+        the item again. The call stays the subagent's for a later request that names it
+        with no mark of its own, for the last `SETTLED_CALLS_KEPT` settled. A call of the
+        main agent's own is left as it is."""
         if not self.profile.children_told_in_prompt:
             return
         with self._lock:
             calls, self._child_calls = self._child_calls, {}
+            self._settled_calls.update(calls)
+            for call_id in list(self._settled_calls)[:-SETTLED_CALLS_KEPT]:
+                del self._settled_calls[call_id]
             sid = self.session_id
         for call_id in calls:
             self._chat.change(f"tool:{sid}:{call_id}", status="unknown")

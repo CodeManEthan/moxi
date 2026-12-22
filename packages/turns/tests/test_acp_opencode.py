@@ -1408,6 +1408,68 @@ def test_v2_a_subagents_open_call_is_settled_with_it(hosted, how):
     assert endpoint.ledger.open is None
 
 
+def settled(hosted, **given):
+    """A 2.x host with a subagent's `bash` call the prompt's response settled."""
+    host, endpoint, delivery = held(hosted, agent_env=V2, **given)
+    emit(host, child_call(host, tool="bash", kind="execute"))
+    finish(host, endpoint, delivery)
+    assert tool_items(host)[f"tool:{host.session_id}:ses_child:call_1"]["status"] == "unknown"
+    return host, endpoint
+
+
+def ask_unmarked(host, number, call="ses_child:call_1"):
+    """A permission request for a subagent's `bash` call that carries no child mark."""
+    emit_request(host, number, "session/request_permission", {
+        "toolCall": {"toolCallId": call, "title": "ls", "kind": "execute", "name": "bash",
+                     "rawInput": {"command": "ls"}}, "options": OPTIONS})
+
+
+def test_v2_a_settled_calls_unmarked_requests_are_still_the_subagents(hosted):
+    host, endpoint = settled(hosted)
+    ask_unmarked(host, 1)
+    [record] = opened(endpoint)
+    # The main agent's `bash` is allowed once by policy; this one waits for the person.
+    assert (record["agent_id"], record["by"]) == ("ses_child", None)
+    host.answer_interaction(record["interaction"], {"option": "no"})
+    question(host, 2, "Which colour?", toolCallId="ses_child:call_1")
+    [record] = opened(endpoint)
+    assert record["agent_id"] == "ses_child"
+    host.answer_interaction(record["interaction"], {"action": "decline"})
+    assert endpoint.ledger.open is None
+
+
+@pytest.mark.parametrize(("who", "refused"), [("agents", True), ("main", False)])
+def test_v2_a_settled_calls_unmarked_request_is_judged_as_the_subagents(
+        hosted, who, refused):
+    host, endpoint = settled(hosted, deny=[found({"opencode": ("bash",)}, who=who)])
+    ask_unmarked(host, 1)
+    [record] = until(lambda: list(host._interactions.values()))  # noqa: SLF001
+    if refused:
+        until(lambda: host._interactions[record["interaction"]]["closed_at"])  # noqa: SLF001
+    else:
+        time.sleep(0.05)
+    record = dict(host._interactions[record["interaction"]])  # noqa: SLF001
+    assert record["agent_id"] == "ses_child"
+    assert (record["by"], record["how"]) == (
+        ("policy", "answered") if refused else (None, None))
+
+
+def test_v2_the_settled_calls_kept_are_bounded_and_go_when_a_call_ends(hosted, monkeypatch):
+    monkeypatch.setattr("moxi_turns.acp.host.SETTLED_CALLS_KEPT", 3)
+    host, endpoint, _ = hosted(agent_env=V2)
+    for n in range(5):
+        delivery = endpoint.deliver("hold-me", by="test")
+        until(lambda: host._pending is not None)  # noqa: SLF001
+        emit(host, child_call(host, call=f"call_{n}"))
+        finish(host, endpoint, delivery)
+    assert list(host._settled_calls) == [  # noqa: SLF001
+        f"ses_child:call_{n}" for n in (2, 3, 4)]
+    assert host._child_calls == {}  # noqa: SLF001
+    emit(host, {"sessionUpdate": "tool_call_update", "toolCallId": "ses_child:call_3",
+                "status": "completed", "_meta": child_mark(host.session_id)})
+    assert list(host._settled_calls) == ["ses_child:call_2", "ses_child:call_4"]  # noqa: SLF001
+
+
 def test_v2_release_ends_an_open_retry_line(hosted):
     host, endpoint, _ = hosted(agent_env=V2)
     emit(host, chunk("on its own"))
