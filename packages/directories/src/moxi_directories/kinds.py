@@ -27,8 +27,12 @@ A set checks the value by its setting's rule and these:
 - a kind has a backup command or is backed up elsewhere, never both;
 - a kind's root is not the home folder, doesn't contain it, and is not, doesn't contain
   and doesn't lie inside another kind's root or notes' root (read through notes' API
-  when notes is installed). This is checked whenever the change moves the kind's root:
-  a set or unset of `root`, or the first set that makes a kind.
+  when notes is installed). The same check covers `archives`: each one is absolute, named
+  once, not the home folder and not holding it, and not nested with a root, an `exclude`
+  entry, another archive or notes' root. A backup argument that is a local absolute path
+  must not overlap an archive. This is checked when the change moves the root, the
+  exclude list, the archives or the backup command, and on the first set that makes a
+  kind.
 
 Setting a kind's `backed_up_elsewhere` to true clears its `backup.<kind>` doctor record.
 Unsetting a kind's last row removes a user's kind; a shipped kind goes back to its
@@ -41,9 +45,10 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from moxi.archives import absolute, archive_below, archive_related
 from moxi.config import ConfigError
 
 MODULE = "directories"
@@ -101,6 +106,9 @@ SETTINGS: Mapping[str, Setting] = {s.name: s for s in (
             "path, or one starting with ~, your home on every OS.", "Root"),
     Setting("exclude", "list", "Folders whose sessions get no folder of this kind. Each "
             "an absolute path, or one starting with ~.", "Folders with none"),
+    Setting("archives", "list", "Folders read after the root, in order, for items moved "
+            "off it. Each an absolute path, or one starting with ~. Read only: new items "
+            "go to the root, and nothing is moved between them.", "Archive folders"),
     Setting("versioning", "enum", "How the kind's folders are versioned: none. git "
             "arrives when notes moves onto directories.", "Versioning",
             values=VERSIONING),
@@ -128,7 +136,8 @@ SETTINGS: Mapping[str, Setting] = {s.name: s for s in (
 def defaults(name: str) -> dict[str, object]:
     """Every setting of kind `name` as it stands when the file holds none of them."""
     out: dict[str, object] = {
-        "enabled": True, "root": f"~/{name}", "exclude": [], "versioning": "none",
+        "enabled": True, "root": f"~/{name}", "exclude": [], "archives": [],
+        "versioning": "none",
         "cap_mib": 0, "backup": [], "backed_up_elsewhere": False,
         "backup_retry_minutes": 30, "backup_timeout_minutes": 240,
         "start_line": f"{name[:1].upper()}{name[1:]} directory: {DIR_FIELD}",
@@ -148,6 +157,7 @@ class KindSettings:
     enabled: bool
     root: Path
     exclude: tuple[Path, ...]
+    archives: tuple[Path, ...]
     versioning: str
     cap_mib: int
     backup: tuple[str, ...]
@@ -159,6 +169,15 @@ class KindSettings:
     shipped: bool = False
     held: Mapping[str, object] = field(default_factory=dict)
     sources: Mapping[str, str] = field(default_factory=dict)
+    #: Why this kind is not used, one sentence each. A hand edit or a later move of
+    #: another root can leave a clash the set would have refused.
+    hold: tuple[str, ...] = ()
+
+    @property
+    def is_held(self) -> bool:
+        """Whether the kind is not used: an invalid path, a nesting clash or a backup
+        argument that overlaps an archive."""
+        return bool(self.hold)
 
     @property
     def runs_command(self) -> bool:
@@ -187,6 +206,7 @@ class KindSettings:
         out.update({name: self.value(name) for name in SETTINGS})
         out["root"] = str(self.root)
         out["exclude"] = [str(p) for p in self.exclude]
+        out["archives"] = [str(p) for p in self.archives]
         out["sources"] = dict(self.sources)
         return out
 
@@ -253,7 +273,7 @@ def read(env: Mapping[str, str] | None = None) -> tuple[KindSettings, ...]:
         if refused is not None:
             raise ConfigError(file, f"kinds.{name}", *refused)
         out.append(build(name, held.get(name, {}), env=env, file=file))
-    return tuple(out)
+    return _annotate(tuple(out), env)
 
 
 def build(name: str, held: Mapping[str, object], *, env: Mapping[str, str] | None = None,
@@ -261,22 +281,36 @@ def build(name: str, held: Mapping[str, object], *, env: Mapping[str, str] | Non
     """Kind `name` from what the file holds for it, each value checked. Raises
     `ConfigError` for an unknown setting or a value its rule refuses."""
     values = defaults(name)
+    path_holds: list[str] = []
     for setting, value in held.items():
         if setting not in SETTINGS:
             raise ConfigError(file, f"kinds.{name}.{setting}", "is not a setting of a "
                               "directory kind", f"the settings are {', '.join(SETTINGS)}")
-        values[setting] = checked(name, setting, value, file=file, env=env)
+        try:
+            values[setting] = checked(name, setting, value, file=file, env=env)
+        except ConfigError as exc:
+            if setting not in ("root", "exclude", "archives"):
+                raise
+            path_holds.append(f"kind {name}: kinds.{name}.{setting} {exc.problem}; "
+                              f"{exc.fix}")
+            if isinstance(value, str) and setting == "root" and value and "\0" not in value:
+                values["root"] = value
+            elif isinstance(value, list) and setting in ("exclude", "archives"):
+                values[setting] = [item for item in value if isinstance(item, str)
+                                   and "\0" not in item]
     return KindSettings(
         name=name, enabled=values["enabled"],
-        root=Path(os.path.normpath(expand(values["root"], env))),
-        exclude=tuple(Path(os.path.normpath(expand(p, env))) for p in values["exclude"]),
+        root=_as_path(values["root"], env),
+        exclude=tuple(_as_path(p, env) for p in values["exclude"]),
+        archives=tuple(_as_path(p, env) for p in values["archives"]),
         versioning=values["versioning"], cap_mib=values["cap_mib"],
         backup=tuple(values["backup"]), backed_up_elsewhere=values["backed_up_elsewhere"],
         backup_retry_minutes=values["backup_retry_minutes"],
         backup_timeout_minutes=values["backup_timeout_minutes"],
         start_line=values["start_line"], export=values["export"],
         shipped=name in SHIPPED, held=dict(held),
-        sources={s: "file" if s in held else "default" for s in SETTINGS})
+        sources={s: "file" if s in held else "default" for s in SETTINGS},
+        hold=tuple(path_holds))
 
 
 def get(name: str, env: Mapping[str, str] | None = None) -> KindSettings | None:
@@ -342,6 +376,18 @@ def checked(name: str, setting: str, value: object, *, file: Path | None = None,
         if setting == "exclude":
             for entry in value:
                 _absolute(entry, env, refuse)
+        if setting == "archives":
+            seen: list[str] = []
+            for entry in value:
+                expanded = _absolute(entry, env, refuse)
+                for prior in seen:
+                    if archive_below(expanded, prior) == ():
+                        refuse(f"{entry!r} names an archive twice",
+                               "name each archive once")
+                    if archive_related(expanded, prior):
+                        refuse(f"the archive {expanded} overlaps the archive {prior}",
+                               "give archives that do not contain one another")
+                seen.append(expanded)
         return list(value)
     # string: the start line
     if not isinstance(value, str):
@@ -357,7 +403,8 @@ def checked(name: str, setting: str, value: object, *, file: Path | None = None,
     return value
 
 
-def _absolute(text: str, env, refuse) -> None:
+def _absolute(text: str, env, refuse) -> str:
+    """The expanded path, or a refusal when it is not absolute by the core's rule."""
     if "\0" in text:
         refuse("holds a NUL character", "give a path")
     try:
@@ -365,16 +412,33 @@ def _absolute(text: str, env, refuse) -> None:
     except LookupError:
         refuse(f"{text!r} starts with ~, and nothing places the home folder",
                "give an absolute path")
-    if not os.path.isabs(expanded):
+    if not absolute(expanded):
         refuse(f"{text!r} is not an absolute path once ~ is expanded",
                "give an absolute path, or one starting with ~")
+    return expanded
+
+
+def _as_path(text: object, env: Mapping[str, str] | None) -> Path:
+    """`text` expanded and normalized, or the text itself when home can't be placed."""
+    raw = str(text)
+    try:
+        return Path(os.path.normpath(expand(raw, env)))
+    except LookupError:
+        return Path(raw)
 
 
 def root_clash(name: str, root: Path, others: Mapping[str, Path],
-               env: Mapping[str, str] | None = None) -> str | None:
+               env: Mapping[str, str] | None = None, *,
+               archives: tuple | list = ()) -> str | None:
     """Why `root` can't be kind `name`'s root, or None: it is the home folder or holds
     it, or it is, holds or lies inside another kind's root (`others`, by name) or notes'
-    root."""
+    root, or it overlaps an archive.
+
+    An archive is compared by text, before any real path is read."""
+    root_text = os.fspath(root)
+    for archive in archives:
+        if archive_related(root_text, os.fspath(archive)):
+            return f"the root {root} overlaps the archive {archive}"
     from .lookup import nested, under
 
     try:
@@ -409,20 +473,112 @@ def notes_root() -> Path | None:
         return None
 
 
+def _annotate(found: tuple[KindSettings, ...], env: Mapping[str, str] | None
+              ) -> tuple[KindSettings, ...]:
+    """Each kind with the reasons it is held, by text alone: an archive at or above home,
+    an archive nested with notes' root, a root, an `exclude` entry or another archive,
+    and a backup argument that overlaps an archive. A root clash that involves no
+    archive is not a hold; doctor's `kinds` row names it."""
+    from .guard import argv_problem
+
+    pairs = [(kind, archive) for kind in found for archive in kind.archives]
+    if not pairs:
+        return found
+    archive_paths = [os.fspath(archive) for _kind, archive in pairs]
+    extra: dict[str, list[str]] = {kind.name: [] for kind in found}
+
+    def add(name: str, line: str) -> None:
+        if line not in extra[name]:
+            extra[name].append(line)
+
+    try:
+        import moxi.paths
+
+        home = moxi.paths.home(env)
+    except LookupError:
+        home = None
+    notes = notes_root()
+    for kind, archive in pairs:
+        text = os.fspath(archive)
+        if home is not None and archive_below(os.fspath(home), text) is not None:
+            add(kind.name, f"kind {kind.name}: the archive {archive} is the home folder "
+                f"or holds it")
+        if notes is not None and archive_related(text, os.fspath(notes)):
+            add(kind.name, f"kind {kind.name}: the archive {archive} overlaps notes' "
+                f"root {notes}")
+        for other in found:
+            if archive_related(text, os.fspath(other.root)):
+                if other.name == kind.name:
+                    add(kind.name, f"kind {kind.name}: the archive {archive} overlaps "
+                        f"the root {other.root}")
+                else:
+                    line = (f"kind {kind.name}: the archive {archive} overlaps kind "
+                            f"{other.name}'s root {other.root}")
+                    add(kind.name, line)
+                    add(other.name, line)
+            for excluded in other.exclude:
+                if not archive_related(text, os.fspath(excluded)):
+                    continue
+                if other.name == kind.name:
+                    line = (f"kind {kind.name}: the archive {archive} overlaps the "
+                            f"exclude {excluded}")
+                else:
+                    line = (f"kind {kind.name}: the archive {archive} overlaps kind "
+                            f"{other.name}'s exclude {excluded}")
+                add(kind.name, line)
+                if other.name != kind.name:
+                    add(other.name, line)
+        for other, other_archive in pairs:
+            other_text = os.fspath(other_archive)
+            if (other.name, other_text) <= (kind.name, text):
+                continue
+            if archive_related(text, other_text):
+                line = (f"kind {kind.name}: the archive {archive} overlaps kind "
+                        f"{other.name}'s archive {other_archive}")
+                add(kind.name, line)
+                add(other.name, line)
+    for kind in found:
+        problem = argv_problem(kind, archive_paths)
+        if problem is not None:
+            add(kind.name, f"kind {kind.name}: {problem}")
+    out = []
+    for kind in found:
+        lines = tuple(dict.fromkeys([*kind.hold, *extra[kind.name]]))
+        out.append(kind if lines == kind.hold else replace(kind, hold=lines))
+    return tuple(out)
+
+
 def clashes(kinds: tuple[KindSettings, ...], env: Mapping[str, str] | None = None
             ) -> list[str]:
-    """Each root clash and each command held beside `backed_up_elsewhere` in `kinds`, one
-    line each: what doctor's `kinds` row names. A pair of nesting roots is named once."""
+    """Each root clash, each held kind's reason and each command held beside
+    `backed_up_elsewhere` in `kinds`, one line each: what doctor's `kinds` row names. A
+    pair of nesting roots is named once."""
+    from .guard import overlaps, spelling
+
     out = []
+    seen: set[str] = set()
+    archives = [os.fspath(archive) for kind in kinds for archive in kind.archives]
+
+    def add(line: str) -> None:
+        if line not in seen:
+            seen.add(line)
+            out.append(line)
+
     for i, kind in enumerate(kinds):
-        earlier = {other.name: other.root for other in kinds[:i]}
-        why = root_clash(kind.name, kind.root, earlier, env)
+        why = None
+        root_text = os.fspath(kind.root)
+        if spelling(root_text) == "absolute" and not overlaps(kind.root, archives):
+            earlier = {other.name: other.root for other in kinds[:i]}
+            why = root_clash(kind.name, kind.root, earlier, env)
         if why is not None:
-            out.append(f"kind {kind.name}: {why}")
+            add(f"kind {kind.name}: {why}")
         if kind.both:
-            out.append(f"kind {kind.name} holds both kinds.{kind.name}.backup and "
-                       f"kinds.{kind.name}.backed_up_elsewhere = true, so its command is "
-                       "not run")
+            add(f"kind {kind.name} holds both kinds.{kind.name}.backup and "
+                f"kinds.{kind.name}.backed_up_elsewhere = true, so its command is "
+                "not run")
+    for kind in kinds:
+        for line in kind.hold:
+            add(line)
     return out
 
 
@@ -514,9 +670,10 @@ class Table:
                         raise _Unchanged
                     after = {k: v for k, v in own.items() if k != setting}
                 _pair(name, setting, op, after, file, row)
-                if (setting == "root" or name not in held) and (after or
-                                                                name in SHIPPED):
-                    _no_clash(name, after, held, file, row, env)
+                if ((setting in ("root", "exclude", "archives", "backup")
+                     or name not in held) and (after or name in SHIPPED)):
+                    _no_clash(name, after, held, file, row, env,
+                              moves_root=setting == "root" or name not in held)
                 _write(doc, name, setting, op, new)
         except _Unchanged:
             return False, []
@@ -543,10 +700,81 @@ def _pair(name: str, setting: str, op: str, after: Mapping[str, object], file, r
                           f"set kinds.{name}.backed_up_elsewhere false first")
 
 
+def _kind_for_clash(name: str, table: Mapping[str, object], env, file) -> KindSettings:
+    """Kind `name` for a clash check. A value the rules refuse is left out, so one bad
+    setting doesn't hide the rest."""
+    try:
+        return build(name, table, env=env, file=file)
+    except ConfigError:
+        kept = {}
+        for key, value in table.items():
+            if key not in SETTINGS:
+                continue
+            try:
+                checked(name, key, value, file=file, env=env)
+            except ConfigError:
+                continue
+            kept[key] = value
+        return build(name, kept, env=env, file=file)
+
+
+def _preview(tables: Mapping[str, Mapping[str, object]], env, file
+             ) -> tuple[KindSettings, ...]:
+    out = []
+    for other in [*SHIPPED, *(n for n in tables if n not in SHIPPED)]:
+        if name_problem(other) is not None:
+            continue
+        table = tables.get(other, {})
+        if not isinstance(table, dict):
+            table = {}
+        out.append(_kind_for_clash(other, table, env, file))
+    return _annotate(tuple(out), env)
+
+
+def _listed_archives(tables: Mapping[str, Mapping[str, object]], env) -> list[str]:
+    found = []
+    for other in [*SHIPPED, *tables]:
+        table = tables.get(other, {})
+        if not isinstance(table, dict):
+            table = {}
+        raw_list = table.get("archives", defaults(other)["archives"])
+        if not isinstance(raw_list, list):
+            continue
+        for entry in raw_list:
+            if not isinstance(entry, str) or not entry:
+                continue
+            try:
+                found.append(os.path.normpath(expand(entry, env)))
+            except LookupError:
+                continue
+    return found
+
+
 def _no_clash(name: str, after: Mapping[str, object], held: Mapping[str, dict], file,
-              row, env) -> None:
-    """Refuse a change that leaves kind `name`'s root clashing with home, another kind's
-    root or notes' root."""
+              row, env, *, moves_root: bool) -> None:
+    """Refuse a change that leaves kind `name` overlapping home, another kind, notes or
+    an archive, or a backup argument that names an archive. `moves_root` adds the root
+    check `root_clash` makes; the archive checks are text and run on every change."""
+    after_tables = {key: dict(value) for key, value in held.items()
+                    if isinstance(value, dict)}
+    after_tables[name] = dict(after)
+    if moves_root:
+        _no_root_clash(name, after, held, after_tables, file, row, env)
+    before = {kind.name: kind for kind in _preview(held, env, file)}
+    changed = {kind.name: kind for kind in _preview(after_tables, env, file)}.get(name)
+    if changed is None:
+        return
+    old = before.get(name)
+    old_lines = set(old.hold) if old is not None else set()
+    fresh = [line for line in changed.hold if line not in old_lines]
+    if fresh:
+        raise ConfigError(file, row, fresh[0], "give a path of its own, apart from your "
+                          "home folder, every root, notes' root and every archive")
+
+
+def _no_root_clash(name: str, after: Mapping[str, object], held: Mapping[str, dict],
+                   after_tables: Mapping[str, Mapping[str, object]], file, row,
+                   env) -> None:
     root = Path(os.path.normpath(expand(str(after.get("root", defaults(name)["root"])),
                                         env)))
     others = {}
@@ -559,7 +787,8 @@ def _no_clash(name: str, after: Mapping[str, object], held: Mapping[str, dict], 
                 others[other] = Path(os.path.normpath(expand(text, env)))
             except LookupError:
                 continue
-    why = root_clash(name, root, others, env)
+    why = root_clash(name, root, others, env,
+                     archives=_listed_archives(after_tables, env))
     if why is not None:
         raise ConfigError(file, row, why, "give a root of its own, apart from your home "
                           "folder, every other kind's root and notes' root")

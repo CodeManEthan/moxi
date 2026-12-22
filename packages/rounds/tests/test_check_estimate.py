@@ -362,3 +362,68 @@ def test_the_lines_name_the_estimate_and_both_headroom_figures(fenced, holder):
                        "4.5G for the rest of the machine); read every 0.5 s")
     assert said[1].endswith(" s, beside proj-a/other B1 (10.8G available, 10.8G needed)")
     other.stdin.close()
+
+
+# -- a pre-check part's and a held command's own figure -----------------------------------
+
+@pytest.mark.parametrize("named, key", [
+    ({"step": "check"}, "check"), ({"step": "check", "part": "x", "name": "y"}, "check"),
+    ({"step": "precheck", "part": "tests:a"}, "precheck:tests:a"),
+    ({"step": "precheck"}, "precheck"),
+    ({"step": "hold", "name": "static"}, "hold:static"), ({}, None)])
+def test_a_runs_peaks_are_kept_under_its_step_and_its_part_or_name(named, key):
+    assert check_line.peaks_key(named) == key
+
+
+PART = {"step": "precheck", "part": "tests:a"}
+COMMAND = {"step": "hold", "name": "static"}
+
+
+@pytest.mark.parametrize("named", [PART, COMMAND])
+def test_a_parts_peak_is_recorded_and_read_under_its_own_key(fenced, tmp_path, monkeypatch,
+                                                             named):
+    monkeypatch.setattr(check_line, "SAMPLE_S", 0.05)
+    key = check_line.peaks_key(named)
+    record = {**fields(), **named}
+    root, _ = tree(tmp_path)
+    assert run(tmp_path, record, [{"kids": [kid("a", root)], "grow_mib": 30}]) == 0
+    assert list(peaks()["proj-a"]) == [key]
+    for mib in (3000, 3100, 3200, 3300):
+        check_line.remember_peak(lock(), "proj-a", key, mib,
+                                 measure=check_line.system_measure())
+    on = limits(by_package=True, need_mib=9728)
+    assert check_line.own_need(lock(), record, on).estimate_mib == 3300
+
+
+def test_a_block_may_say_its_runs_peak_is_not_one_to_keep(fenced):
+    with check_line.slot(lock(), {**fields(), **PART}) as taken, \
+            check_line.sampling(taken.path) as found:
+        found.peak_mib = 900
+        found.unrecorded = "it runs on"
+    assert not check_line.peaks_file(lock(), check_line.system_measure()).exists()
+
+
+@pytest.mark.parametrize("named", [PART, COMMAND])
+@pytest.mark.parametrize("by_package", [False, True])
+def test_a_part_with_too_few_peaks_is_admitted_on_need_mib_and_keeps_that_room(
+        fenced, named, by_package):
+    """Other parts' peaks, and with `by_package` off its own, say nothing of it."""
+    for key, runs in (("precheck:tests:b", 9), ("check", 9),
+                      (check_line.peaks_key(named), 4 if by_package else 9)):
+        for _ in range(runs):
+            check_line.remember_peak(lock(), "proj-a", key, 700,
+                                     measure=check_line.system_measure())
+    on = limits(by_package=by_package, need_mib=9728)
+    record = {**fields(), **named}
+    assert check_line.own_need(lock(), record, on) is None
+    with check_line.slot(lock(), record, limits=lambda: on) as taken:
+        assert check_line.holder(taken.path)["expect_mib"] == 9728
+
+
+def test_a_part_with_enough_peaks_keeps_room_for_its_own_highest(fenced):
+    for mib in (500, 600, 700, 600, 500):
+        check_line.remember_peak(lock(), "proj-a", "precheck:tests:a", mib,
+                                 measure=check_line.system_measure())
+    on = limits(by_package=True, need_mib=9728)
+    with check_line.slot(lock(), {**fields(), **PART}, limits=lambda: on) as taken:
+        assert check_line.holder(taken.path)["expect_mib"] == 700

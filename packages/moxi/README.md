@@ -213,7 +213,9 @@ background comparison of the hashes and never wait for it: until it ends a look 
 old, or one is missing for under a minute, the answer stays `unknown`, and the next
 comparison starts when a stamp moves again or that minute is over. Once `old`, a process
 stays `old`. On the first read, a RECORD newer than the process means the process started
-during that update and is `old`. A command that installs and then runs Python in the same
+during that update and is `old`. On Linux the process's start comes from `/proc`, floored to
+at most about 20 ms early, not from psutil, which can read it up to a second early; elsewhere,
+or when `/proc` can't be read, psutil's start is used. A command that installs and then runs Python in the same
 process counts as one process, so it can be asked once to restart; a session started from
 an installed environment does not span its own install. An editable install is `unknown`,
 because its RECORD does not move with its source.
@@ -391,6 +393,11 @@ behalf, and `moxi uninstall` removes what it wrote:
   without one, and replaces it without asking with `--accept-diff`. A place that fails
   after the move puts the file back. `moxi.place.move_aside` moves a path no placement
   holds into the same `displaced/` folder the same way, for a module that clears one.
+  The core records every module daemon and timer write in `unit-writes.json`. Python code
+  can read that record with `moxi.units.written`, read the program a unit would start now
+  with `moxi.units.program`, and copy the current files before restoring the recorded
+  program with `moxi.units.put_back`. A record file it can't read, or one a newer Moxi
+  wrote, is left as it is and named: `written` raises `moxi.units.WriteRecordError`.
 - Whatever the module's own setup does, which its README describes.
 
 A module that runs a command with `moxi.proc.run(..., end_leftovers=True)` has every

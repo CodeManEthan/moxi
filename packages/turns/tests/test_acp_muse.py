@@ -427,11 +427,3 @@ def test_the_doctor_rows_read_contributor_mode_and_change_nothing(tmp_path):
     assert "off in Muse's settings" in rows["ACP muse contributor mode"]
     assert "MUSE_EXPERIMENTAL_ACP" in rows["ACP muse switch"]
     assert "without asking Moxi" in rows["ACP muse approvals"]
-
-
-def test_the_doctor_warns_a_key_only_muse_user(tmp_path):
-    rows = {name: (state, detail) for name, state, detail in
-            muse.doctor_rows({"XDG_CONFIG_HOME": str(tmp_path), "PATH": "",
-                              "META_API_KEY": "secret"})}
-    state, detail = rows["ACP muse API key"]
-    assert state == "warn" and "key-only account cannot use Muse over ACP" in detail

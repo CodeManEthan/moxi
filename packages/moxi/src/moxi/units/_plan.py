@@ -267,7 +267,8 @@ class _Planner:
                           _paths(refs))]
         stamp = digest(entry) if kind == "timer" and switch is not None else None
         written = {ref.kind: ref for ref in refs}
-        out = [self._compare(name, group, entry, stamp, written.get(group.kind))
+        out = [self._compare(name, group, entry, stamp, spec.command,
+                             written.get(group.kind))
                for group in rendered]
         if socket is not None and not any(c.cause == "foreign" for c in out):
             # After `foreign`: an unmarked file at this home's name is that file's daemon,
@@ -407,6 +408,7 @@ class _Planner:
         return "login" if on else "connection"
 
     def _compare(self, name: str, group, entry: Mapping, stamp: str | None,
+                 program: tuple[str, ...],
                  written: UnitRef | None = None) -> UnitChange:
         """The change for one rendered group. `written` is the marked unit of the same
         kind already there; for a `socket` group its files the render no longer names
@@ -440,6 +442,7 @@ class _Planner:
             if old == text.encode(impl.encoding):
                 same += 1
         common = dict(paths=paths, text="".join(texts), texts=texts, entry=entry,
+                      program=program,
                       enabled_before=enabled_before, digest=stamp, dropped=dropped)
         if foreign is not None:
             path, mark = foreign

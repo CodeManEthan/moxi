@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `moxi doctor` has a row `session.clock`, with cache installed: it fails when a live launch
+  with keep-warm on or a clear or compact at expiry set has a session cache's watcher
+  doesn't cover, naming the launch, the setting and the folder. It warns when the launch log
+  can't be read, when the watcher isn't reading, and beside a moxi-cache without cache's
+  interface 2.
+- `keep_warm` and `recycle_on_expiry` are offered on each harness cache names in its
+  `TIMED_HEADLESS_HARNESSES` too. On Codex they need turns' Codex host, Unix sockets and no
+  window: a Codex launch without the host, with a window, or on Windows refuses them
+  (`not-carried`), by the same rule OpenCode's composer now shares.
+- A `keep_warm` or `recycle_on_expiry` from `[defaults]` that a Codex or OpenCode launch
+  would refuse is left out of that launch with a warning, so `[defaults] keep_warm = "on"`
+  no longer stops a windowed OpenCode launch.
+- A queued run whose only reply is a synthetic API error, with no model turn (a credit
+  balance or a usage limit), ends `synthetic-error`, never done. It leaves a hand-off
+  line naming the error and its reset, and runs once more after its lane's backoff or the
+  stated reset; a second such run in a row fails the job.
 - On Codex, the expiry and keep-warm asks, the watch's unread keep-warm cache check,
   `moxi launcher show` and Home's Sessions row read a session's cache with a read-only drift
   store, so `gpt-5.6-sol` and other models on a measured row read warm or cold instead of
@@ -13,6 +29,18 @@
 - The `keep-warm.timer` doctor row says, while it times a launched Codex session, that on
   `gpt-5.6-sol` and `gpt-5.6-terra` a session that has started a subagent is no longer
   nudged for it or recycled on expiry.
+- A queued job skips a harness that cannot take one of its settings and runs on the next
+  of its list; the add is refused only when none can. Grok's catalog no longer offers
+  `add_dir`, which Grok refuses.
+- `muse.use_api_key` (off by default) lets Muse runs use your own Meta API key. While it is
+  on, a Muse launch on any target keeps `META_API_KEY` where you set it, warns that the run
+  bills the key and records it, and a queue lane whose runs bill the key isn't held to
+  Muse's plan limits. Off, the key is still taken out of every Muse launch. `moxi doctor
+  launcher` has a `muse.api-key` row while the setting is on or a key is set.
+- A check the tick queues after a build no longer holds jobs bound `--after` it when it
+  fails or is removed: those jobs go on (each told once), the failure notice says none is
+  held and that a landing released this way is refused at the finish gate, and an `--again`
+  copy still holds its waiters.
 - `queue.commands_max` takes up to 64.
 - A queued command job's run carries its request id in `MOXI_LAUNCHER_QUEUE_RUN`, and
   interface 8 (`leave_count`, `rejoin_count`, `end_count_wait`) lets a process of that run
@@ -155,6 +183,11 @@
   rest of a brief and the deliveries `own-and-deliveries` admits do neither, and a prompt
   that starts a new child has no such line. With a turns older than interface
   8 prompts are steered as before, and the feeder's log says so once a run.
+- Two launch rows for a session with a stop mark, also `queue add` flags. `stop_at_commit`
+  holds it to wrapping up from its first commit past its context notice; `hand_in_root`
+  names an existing folder it may still write its `.md` notes in, over the one a queued
+  round job gets by itself. `queue add` takes either only for a rounds brief with role
+  build or fix, and a run on a harness that doesn't offer one goes without it.
 - `declare.names`, a new setting, holds the name patterns `moxi launcher declare`
   admits, with the placeholders `<lane>`, `<lane:new>` and `<n>`. While it holds any, a
   name none matches is refused (`no-name-pattern`), naming the patterns tried, and a name

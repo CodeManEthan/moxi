@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Comms API interface 8 adds `api.chat_link(identity=None)`, a read of whether the
+  connector holds the identity, an address is recorded and a ring to that chat has
+  worked. Its result contains no session id, rings nothing and writes nothing.
 - Home's Comms row sends the count of messages waiting as its figure `waiting`, in the
   shape ui's `docs/home.md` sets out, and no items.
 - `moxi comms acp` (also `moxi-comms-acp`) starts an ACP session with a comms name,
@@ -29,6 +32,16 @@
   keeps as a device name (`con`, `nul`, `com1` and the rest) is refused. The
   connector keeps the names it read at start until it starts again. With
   `identities` empty nothing changes.
+- comms' four tools in the Claude apps take an optional `identifier`, the Moxi
+  identifier the chat gave `startup`: a call whose identifier is a name of
+  `[connector] identities` reads, sends and is rung as that name, each bound on its own
+  link; none, or one that names no listed name, acts for `identity` as before, and a
+  malformed one is refused `bad-input`. On a connector older than provider interface
+  6 the listed names are provisioned and wait unbound, and a call naming one is
+  refused `needs-interface-6`. While names are listed, `startup`'s mail line names no
+  name and `startup` records no chat's session, and each name's sends count as the
+  chat's for the asks gate. With `identities` empty nothing changes but the refusal of
+  a malformed identifier.
 
 - A message is booked as handed only when the current binding also retains its complete
   payload. A failed author or room read, or a delivery-book write that cannot complete,
