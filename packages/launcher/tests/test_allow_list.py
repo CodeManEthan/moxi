@@ -639,6 +639,46 @@ def test_the_first_word_decides(listed_on, comms, text, state):
     assert allow.answer_of(row).state == state
 
 
+#: Replies that start with a yes and also say no or wait.
+BOTH = ["Yeah, no, don't launch it", "Okay, no.", "ok wait"]
+MORE_BOTH = ["Yeah, no, don\u2019t launch it", "yeah don`t", "yes, no problem", "OK, HOLD on",
+             "yes... actually never mind", "ok, that won't do", "okay, one second", "ok (not yet)",
+             "yep, later"]
+
+
+@pytest.mark.parametrize("text", BOTH + MORE_BOTH)
+def test_a_yes_that_also_says_no_or_wait_is_no_answer(reader, comms, text):
+    row = asked_row(comms)
+    reply(comms, row, text)
+    code, said = reader(row)
+    now = row_of(row.declaration_id)
+    assert (now.allow, now.allow_reply, now.request_id) == (allow.ASKED, None, None)
+    if reader.way == "run":
+        assert code == exits.TEMPFAIL and "[declaration-held]" in said
+        assert allow.NOT_PLAIN in said and launches() == []
+
+
+def test_a_yes_that_also_says_no_is_told_once_and_a_plain_answer_then_counts(listed_on,
+                                                                            comms):
+    row = asked_row(comms)
+    both = reply(comms, row, "yes, no problem")
+    allow.answer_of(row)
+    allow.answer_of(row)
+    [told] = [s for s in comms.sent if s.reply_to == both["message_id"]]
+    assert told.text == f"{allow.NOT_PLAIN}. Reply to message {row.allow_ask}, not to this one."
+    reply(comms, row, "yes")
+    assert allow.answer_of(row).state == allow.ALLOWED
+
+
+@pytest.mark.parametrize("text", [
+    "yes, now", "Yes, I know who it is", "ok, note the owner", "yes, nothing else",
+    "Yeah, I want it", "yes, launch it at noon", "okay, go on"])
+def test_a_yes_with_words_that_only_look_like_a_no_counts(listed_on, comms, text):
+    row = asked_row(comms)
+    reply(comms, row, text)
+    assert allow.answer_of(row).state == allow.ALLOWED
+
+
 def test_a_reply_that_is_neither_is_told_once_by_two_readers(listed_on, comms, work):
     row = asked_row(comms)
     maybe = reply(comms, row, "hmm, who is it for?")
@@ -761,6 +801,8 @@ def test_two_readers_at_once_write_one_answer(listed_on, comms):
 
 
 @pytest.mark.parametrize("text", [
+    *(f'yes: "{words}"' for words in BOTH + MORE_BOTH), *BOTH, 'yes: "Wait."',
+    'yes, but they said no: "Yeah"', 'yes: "Yeah", and then they said to wait',
     "yes", "Yes, launch it.", "no", "Yes, the user said to go ahead", "yes: they're fine",
     'yes: "Don\u2019t launch it"', 'yes: "not yet"', 'no: "Yes, launch it"', 'yes: ""',
     'yes: "?!"', '"Yeah, launch it."', 'The user said "yes"', ""])
@@ -779,7 +821,8 @@ def test_a_chat_s_reply_without_the_user_s_words_is_no_answer(reader, comms, tex
     ('Yes:"Go ahead."', allow.ALLOWED, "Go ahead."),
     ("yes: \u201cYeah, that\u2019s fine\u201d", allow.ALLOWED, "Yeah, that\u2019s fine"),
     ('yes, they said "Sure" and then "launch it"', allow.ALLOWED, "Sure / launch it"),
-    ('no: "Not now."', allow.REFUSED, "Not now.")])
+    ('no: "Not now."', allow.REFUSED, "Not now."),
+    ('no: "Okay, no."', allow.REFUSED, "Okay, no.")])
 def test_a_chat_s_reply_that_quotes_the_user_counts_as_relayed(reader, comms, text, state,
                                                                words):
     row = asked_row(comms, door=CONNECTOR)
@@ -802,7 +845,8 @@ def test_a_chat_s_reply_that_quotes_the_user_counts_as_relayed(reader, comms, te
 
 @pytest.mark.parametrize("said, state", [
     (("Yes, B first.",), allow.ALLOWED), (("Not that one.",), allow.REFUSED),
-    (("Yes.", "No."), allow.ASKED), (("Hm.",), allow.ASKED)])
+    (("Yes.", "No."), allow.ASKED), (("Hm.",), allow.ASKED),
+    (("Okay, no.",), allow.ASKED), (("Yes.", "Wait."), allow.ASKED)])
 def test_comms_words_line_counts_by_the_words_on_it(listed_on, comms, said, state):
     row = asked_row(comms, door=CONNECTOR)
     found = reply(comms, row, "The user answered.", author=CONNECTOR)
@@ -1248,6 +1292,20 @@ def test_empty_words_and_a_no_are_refused_with_nothing_recorded(work, capsys, qu
     assert row_of(row.declaration_id).allow == allow.ASKED
 
 
+@pytest.mark.parametrize("harness", ["claude", "pi"])
+@pytest.mark.parametrize("words", BOTH + MORE_BOTH)
+def test_a_quoted_yes_that_also_says_no_or_wait_is_refused(work, capsys, quoting, comms,
+                                                           monkeypatch, words, harness):
+    monkeypatch.setattr(allow, "session_here", lambda env=None: allow.Session(harness, SID))
+    row = asked_row(comms)
+    quoting.records = [message(words, after(row))]
+    got, err = run_cli(capsys, row.declaration_id, "--said", words)
+    assert got == exits.REFUSED and "[said-not-yes]" in err and launches() == []
+    assert "start with a yes but also say no or wait" in err
+    now = row_of(row.declaration_id)
+    assert (now.allow, now.allow_quoted_by) == (allow.ASKED, None)
+
+
 def test_a_queued_command_job_has_no_session_to_quote(work, capsys, quoting, comms, agent):
     agent(None, queued=True)
     row = asked_row(comms)
@@ -1572,6 +1630,59 @@ def test_a_yes_is_used_only_within_wait_hours(capsys, agent, comms, minutes, cod
     write_config("[allow]\nwait_hours = 2\n")
     given = datetime.now(timezone.utc) - timedelta(hours=2, minutes=minutes)
     row = change_row(comms, [["add", "x-lead"]], state=allow.ALLOWED, answered=given)
+    capsys.readouterr()
+    assert cli.main(["allow", "--request", row.declaration_id]) == code
+    if code == exits.REFUSED:
+        assert "[change-expired]" in capsys.readouterr().err
+
+
+def z(moment: datetime) -> str:
+    """`moment` as comms writes a message's time."""
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+CREATED = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+READ = CREATED + timedelta(hours=1)
+
+
+@pytest.mark.parametrize("text", ["yes", "no"])
+@pytest.mark.parametrize("posted, recorded", [
+    ("2026-12-01T10:20:00Z", CREATED + timedelta(minutes=20)),
+    ("2026-12-01T12:20:00+02:00", CREATED + timedelta(minutes=20)),
+    ("2026-12-01T09:00:00Z", CREATED), ("2026-12-01T18:00:00Z", READ),
+    (None, None), ("some day", None)])
+def test_the_answer_s_time_is_the_reply_s_own(listed_on, comms, text, posted, recorded):
+    row = asked_row(comms, created=CREATED)
+    reply(comms, row, text, posted=posted)
+    answer = allow.answer_of(row, at=READ)
+    assert answer.state == (allow.ALLOWED if text == "yes" else allow.REFUSED)
+    assert answer.row.allow_at == (None if recorded is None else store.stamp(recorded))
+
+
+@pytest.mark.parametrize("minutes, code", [(-1, exits.OK), (1, exits.REFUSED)])
+def test_a_door_s_yes_lapses_from_when_it_was_given_not_read(capsys, agent, comms, minutes,
+                                                            code):
+    write_config("[allow]\nwait_hours = 2\n")
+    given = datetime.now(timezone.utc) - timedelta(hours=2, minutes=minutes)
+    row = change_row(comms, [["add", "x-lead"]], created=given - timedelta(minutes=30))
+    reply(comms, row, "yes", posted=z(given))
+    read = allow.answer_of(row, at=given + timedelta(minutes=80))
+    assert read.state == allow.ALLOWED
+    capsys.readouterr()
+    assert cli.main(["allow", "--request", row.declaration_id]) == code
+    if code == exits.REFUSED:
+        assert "[change-expired]" in capsys.readouterr().err
+        assert "x-lead" not in config_path().read_text()
+
+
+@pytest.mark.parametrize("minutes, code", [(-1, exits.OK), (1, exits.REFUSED)])
+def test_a_yes_with_no_time_of_its_own_lapses_from_the_request(capsys, agent, comms, minutes,
+                                                              code):
+    write_config("[allow]\nwait_hours = 2\n")
+    created = datetime.now(timezone.utc) - timedelta(hours=2, minutes=minutes)
+    row = change_row(comms, [["add", "x-lead"]], created=created)
+    reply(comms, row, "yes", posted=None)
+    assert allow.answer_of(row, at=created + timedelta(minutes=90)).state == allow.ALLOWED
     capsys.readouterr()
     assert cli.main(["allow", "--request", row.declaration_id]) == code
     if code == exits.REFUSED:

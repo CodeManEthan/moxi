@@ -9,7 +9,8 @@
   reply, `moxi launcher answer ID yes|no` at a terminal, or a yes the agent quotes with
   `run --said` (looked for in a Claude Code session). A reply from your chat in the Claude
   apps counts only with your own words in quotes (`yes: "Yeah, launch it."`), and is
-  recorded as relayed by the chat. An agent's run with no declaration
+  recorded as relayed by the chat. A yes that also says no or wait ("Yeah, no, don't
+  launch it", and "yes, no problem" too) is no answer. An agent's run with no declaration
   is refused. `allow.enabled`, `allow.agents` and `allow.door` change in an agent's
   process only through `moxi launcher allow`, which asks you the same way; the queue's
   tick reads answers and tells the agent once. Adds `allow.wait_hours`. The launch log

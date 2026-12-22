@@ -26,19 +26,21 @@ with the reason, and `declare` refuses `no-door`.
 reply counts only when comms attributes it `verified`, its author is the door recorded
 on the row or of tier `operator` and never the agent that asked, it answers the request's
 message, was sent to the name the request was sent as, and was posted after the request
-and before its wait ran out. Its first word, case and punctuation folded, says yes or no;
-any other is no answer, and the door is told so once per reply. The first counting reply
-decides, in one guarded write. Expiry is decided after the replies were read. comms
-absent, down, too old or raising is "not read now".
+and before its wait ran out. Its first word, case and punctuation folded, says yes or no
+(`verdict`); any other is no answer, and so is a yes with a word that says no or wait
+anywhere after it ("Yeah, no, don't launch it"): the door is told so once per reply, and
+the request goes on waiting. The first counting reply decides, in one guarded write, at
+the reply's own time (`_answered_at`). Expiry is decided after the replies were read.
+comms absent, down, too old or raising is "not read now".
 
 **A reply a chat wrote** (`_relayed`): comms knows that the connector's chat sent a
 message, never whether the person or the chat's model worded it. So a reply by a name
 comms lists as one that carries the operator's words (`operator_words`' `senders`, the
 connector's names among them) counts only with the person's words: on comms' words line,
-or in quotation marks after the yes or no. Words that say the opposite don't count. A
-bare yes or no is no answer, and the chat is told once per request how to answer. The
-record and every line printed say `relayed`, never that the user said it. A chat that
-makes up a quote is not caught.
+or in quotation marks after the yes or no. Words that say the opposite don't count, nor
+does a yes in a reply that says no or wait anywhere. A bare yes or no is no answer, and
+the chat is told once per request how to answer. The record and every line printed say
+`relayed`, never that the user said it. A chat that makes up a quote is not caught.
 
 **A yes the user gave the agent in its session** (`quote`) is recorded from `--said`,
 for words that start with a yes, as a reply does.
@@ -100,6 +102,13 @@ NO_WORDS = frozenset({"no", "n", "nope", "nah", "deny", "refuse"})
 #: The words that make a person's quoted words a no wherever they stand, unless the words
 #: start with a yes.
 NEGATIONS = NO_WORDS | {"not", "don't", "dont", "never"}
+#: The words that say no or wait: with one anywhere, and with any word in "n't", what
+#: starts with a yes is no yes. Some real yeses hold one ("yes, no problem"); they are
+#: asked for again, since a yes nobody gave must not count.
+HOLD_WORDS = NEGATIONS | {
+    "abort", "cancel", "cannot", "cant", "couldnt", "decline", "didnt", "doesnt", "hang",
+    "hold", "isnt", "later", "minute", "moment", "nevermind", "reject", "sec", "second",
+    "shouldnt", "stop", "wait", "waiting", "wont", "wouldnt"}
 #: The teller's record, the send-only name, and the first segment of this module's keys.
 MODULE, SENDER, KEY_SEGMENT = "launcher", "console", "allow"
 #: How long a notice's send is held for its record to read `sent`, in seconds.
@@ -119,9 +128,13 @@ UNREAD = "allow-unread"
 POSTURE_OPEN, POSTURE_NONE = "open", "none"
 #: The words a reply that is neither yes nor no gets.
 NOT_READ = "not read as yes or no: reply starting with yes or no"
+#: The words a reply that starts with a yes and also says no or wait gets.
+NOT_PLAIN = ("not read as a yes, because it also says no or wait: reply with a plain yes or "
+             "a plain no")
 #: What a chat's reply without the person's words gets, and how a chat answers.
 NOT_QUOTED = ("not counted as an answer: a chat's yes or no counts only with the user's own "
-              "words in quotes, saying the same")
+              "words in quotes, saying the same, and a yes only when nothing in the reply "
+              "says no or wait")
 QUOTE_THEM = ('ask the user, then reply with yes or no and their exact words in quotes, '
               'like yes: "Yeah, launch it."')
 #: How a chat's answer is known, in the record and in what is printed.
@@ -150,6 +163,8 @@ _FOLD = str.maketrans({mark: " " for mark in _QUOTES})
 #: Words in quotation marks; an apostrophe opens none.
 _QUOTED = re.compile("\"([^\"]+)\"|\u201c([^\u201d]+)\u201d|\u201e([^\u201c\u201d]+)"
                      "[\u201c\u201d]|\u00ab([^\u00bb]+)\u00bb")
+#: The marks written for an apostrophe.
+_APOSTROPHES = str.maketrans(dict.fromkeys("`\u00b4\u2018\u2019\u02bc", "'"))
 _WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
 
 
@@ -238,11 +253,18 @@ class SaidNo(catalog.Refused):
 
 
 class SaidNotYes(catalog.Refused):
-    """`--said` words that say neither yes nor no."""
+    """`--said` words that are no yes and no plain no: they don't start with a yes, or
+    they do and also say no or wait."""
 
     code = "said-not-yes"
 
     def __init__(self, words: str):
+        if says_both(words):
+            super().__init__("said", "the words quoted start with a yes but also say no or "
+                                     f"wait: {words}",
+                             "ask the user for a plain yes or a plain no to this request, "
+                             "and quote the whole answer; don't leave a part out")
+            return
         super().__init__("said", f"the words quoted don't start with a yes: {words}",
                          "ask the user for a yes or a no to this request, and quote their "
                          "answer from its yes on")
@@ -520,7 +542,8 @@ def reply_line(row: store.Declaration, by: str, *, to_chat: bool = False) -> str
                 f"words is no answer. Or the user answers at a terminal on {_host()}: moxi "
                 f"launcher answer {row.declaration_id} yes (or no).")
     return (f"Reply to this message (your reply goes to {by}): yes, or no, then anything "
-            f"you want kept. Or, at a terminal on {_host()}: moxi launcher answer "
+            f"you want kept (a yes that also says no or wait isn't counted). Or, at a "
+            f"terminal on {_host()}: moxi launcher answer "
             f"{row.declaration_id} yes (or no).")
 
 
@@ -781,15 +804,33 @@ def _counts(reply: object, row: store.Declaration) -> tuple[bool, str]:
     return True, ""
 
 
+def _posted(reply: Mapping[str, Any]) -> datetime | None:
+    """When comms says `reply` was posted, or None where it gives no readable time."""
+    try:
+        return store.parse_time(str(reply.get("timestamp")))
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
 def _in_time(reply: Mapping[str, Any], until: datetime, at: datetime) -> bool:
     """Whether `reply`, read at `at`, was posted before `until`. Read by then it was;
     read later, comms' own time says so, and one with no readable time was not."""
     if at < until:
         return True
-    try:
-        return store.parse_time(str(reply.get("timestamp"))) < until
-    except (ValueError, TypeError, OverflowError):
-        return False
+    posted = _posted(reply)
+    return posted is not None and posted < until
+
+
+def _answered_at(reply: Mapping[str, Any], row: store.Declaration, at: datetime
+                 ) -> str | None:
+    """The `allow_at` of the answer `reply` gives, read at `at`: the reply's own time, kept
+    between the request and the read where clocks differ. None with no readable time; a
+    change's yes then lapses by the request's time (`make_request`), the earliest it can
+    have been given."""
+    posted = _posted(reply)
+    if posted is None:
+        return None
+    return store.stamp(min(max(posted, store.parse_time(row.created_at)), at))
 
 
 def _replies(api: Any, row: store.Declaration) -> tuple[list[Any], list[str]]:
@@ -805,18 +846,37 @@ def _replies(api: Any, row: store.Declaration) -> tuple[list[Any], list[str]]:
     return got, full
 
 
+def _words_of(text: str) -> set[str]:
+    """The words of `text`, case folded, whatever mark stands for an apostrophe."""
+    return set(_WORD.findall(text.translate(_APOSTROPHES).casefold()))
+
+
+def says_wait(text: object) -> bool:
+    """Whether `text` holds, anywhere, a word that says no or wait (`HOLD_WORDS`)."""
+    return isinstance(text, str) and any(
+        word in HOLD_WORDS or word.endswith("n't") for word in _words_of(text))
+
+
+def says_both(text: object) -> bool:
+    """Whether `text` starts with a yes and also says no or wait."""
+    return first_word(text) in YES_WORDS and says_wait(text)
+
+
 def verdict(words: object) -> str | None:
-    """What `words` say by their first word: `allowed`, `refused`, or None for neither."""
+    """What `words` say by their first word: `allowed`, `refused`, or None for neither, and
+    for a yes that also says no or wait (`says_both`). Every yes read from words, a
+    door's, a chat's or a quoted one, is read here."""
     word = first_word(words)
-    return ALLOWED if word in YES_WORDS else REFUSED if word in NO_WORDS else None
+    if word in YES_WORDS:
+        return None if says_wait(words) else ALLOWED
+    return REFUSED if word in NO_WORDS else None
 
 
 def quoted_verdict(words: str) -> str | None:
     """What a person's quoted `words` say: by their first word, and a no too when they
     don't start with a yes and hold one of `NEGATIONS`."""
     said = verdict(words)
-    if said is None and NEGATIONS & set(_WORD.findall(
-            words.replace("\u2019", "'").casefold())):
+    if said is None and not says_both(words) and NEGATIONS & _words_of(words):
         return REFUSED
     return said
 
@@ -824,7 +884,8 @@ def quoted_verdict(words: str) -> str | None:
 def _relayed(text: str, said: Sequence[str] | None) -> tuple[str, str] | None:
     """The answer a chat's reply `text` relays and the person's words it gives: `said`,
     those on comms' words line, else the ones in quotation marks. None when it gives no
-    words, says neither yes nor no, or gives words that say the opposite."""
+    words, says neither yes nor no, gives words that say the opposite, or says yes and
+    anywhere, quoted or not, also no or wait."""
     head, on_line = text, bool(said)
     if not said:
         found = [match for match in _QUOTED.finditer(text) if _WORD.search(match.group())]
@@ -837,6 +898,8 @@ def _relayed(text: str, said: Sequence[str] | None) -> tuple[str, str] | None:
     if state is None and on_line and len(says) == 1:
         [state] = says
     if state is None or says - {state}:
+        return None
+    if state == ALLOWED and any(says_wait(part) for part in (text, *said)):
         return None
     return state, " / ".join(said)
 
@@ -925,7 +988,8 @@ def answer_of(row: store.Declaration, *, found: Mapping[str, Any] | None = None,
                 conn, row.declaration_id, states=(ASKED, UNTOLD), allow=read.state,
                 allow_reply=str(reply["message_id"]), allow_words=read.words,
                 allow_quote_check=read.known,
-                allow_by=str(reply["author"]["name"]), allow_at=store.stamp(at))
+                allow_by=str(reply["author"]["name"]),
+                allow_at=_answered_at(reply, row, at))
         elif at >= until_of(row, found):
             decided = store.set_allow(conn, row.declaration_id, states=(ASKED, UNTOLD),
                                       allow=EXPIRED, allow_at=store.stamp(at))
@@ -962,8 +1026,10 @@ def _decide(row: store.Declaration, replies: Sequence[Any], lines: list[str], ap
         read = _read_reply(reply, api)
         if read.state is not None:
             return read, reply
-        lines.append(f"{named} was {NOT_QUOTED if read.by_chat else NOT_READ}")
-        _tell_once(row, reply, api, tell, by_chat=read.by_chat)
+        why = (NOT_QUOTED if read.by_chat else NOT_PLAIN if says_both(read.words)
+               else NOT_READ)
+        lines.append(f"{named} was {why}")
+        _tell_once(row, reply, api, tell, why, by_chat=read.by_chat)
     if full:
         lines.append(f"{REPLY_LIMIT} replies by {' and by '.join(full)} came and none is an "
                      "answer, so no later reply of theirs can be read: the user answers at a "
@@ -973,13 +1039,13 @@ def _decide(row: store.Declaration, replies: Sequence[Any], lines: list[str], ap
 
 
 def _tell_once(row: store.Declaration, reply: Mapping[str, Any], api: Any,
-               tell: Callable[[store.Declaration, Mapping[str, Any], str], bool] | None, *,
-               by_chat: bool) -> None:
-    """Tell `reply`'s door it is no answer and how to give one, across every reader once
+               tell: Callable[[store.Declaration, Mapping[str, Any], str], bool] | None,
+               why: str, *, by_chat: bool) -> None:
+    """Tell `reply`'s door it is no answer, by `why`, and how to give one, across every reader once
     per reply, and once per request to a chat, whose model answers what it is sent. The
     words name the request's message: only a reply to it is read."""
     key = f"{row.declaration_id}:{'chat' if by_chat else reply['message_id']}"
-    words = f"{NOT_QUOTED}; {QUOTE_THEM}" if by_chat else f"{NOT_READ}."
+    words = f"{why}; {QUOTE_THEM}" if by_chat else f"{why}."
     words = f"{words} Reply to message {row.allow_ask}, not to this one."
     conn = store.connect()
     try:
@@ -1720,6 +1786,7 @@ __all__ = [
     "DOOR",
     "ENABLED",
     "EXPIRED",
+    "HOLD_WORDS",
     "LISTED",
     "LIST_KEYS",
     "ListChangeRefused",
