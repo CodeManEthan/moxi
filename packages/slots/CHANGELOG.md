@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `CLAUDE_TRUST_DIR` recognizes Claude Code 2.1.353's folder trust screen, headed "Trust
+  this folder?" with an "enter to confirm" foot, beside the older wording. A `Screen`
+  takes `other_phrases`, other wordings that each stand for `phrases` whole; `to_json`
+  gives them under `other_phrases` and keeps `phrases` as before.
 - `moxi slots create` returns only once each new slot's own shell runs, so a slot just made
   is never refused as "not idle" while it is still starting.
 ## 0.1.2 (2026-12-18)

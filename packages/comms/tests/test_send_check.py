@@ -618,6 +618,20 @@ def s_words_line(rig, mp):
                 PLANNER, 3)
 
 
+def s_words_shape(rig, mp):
+    """The command carries no operator words, so the words a message tool would pass
+    are put on the verb's arguments on their way to the send."""
+    pair(rig)
+    real = sending.run
+
+    def with_words(ctx, args, **kwargs):
+        args.words, args.asked = ["one\ntwo"], None
+        return real(ctx, args, **kwargs)
+
+    mp.setattr(cli.sending, "run", with_words)
+    return Case(["send", "reviewer", "x", "--posture", "none"], PLANNER, 3)
+
+
 # ---- before the checks: who is sending (`_send`)
 
 def s_stamp_only(rig, mp):
@@ -699,6 +713,8 @@ ROWS = [
         (("_bodies", "-character cap on one message"),)),
     Row("words-line", s_words_line, 3,
         (("_bodies", "words.parse("),)),
+    Row("words-shape", s_words_shape, 3,
+        (("_bodies", "words.WordsRefused"),)),
     # before the checks: who is sending (`_send`, not guarded)
     Row("stamp-without-a-session", s_stamp_only, 3),
 ]
@@ -756,7 +772,7 @@ def test_the_site_reader_finds_send_checks_refusals():
     assert by_func["_send_checks"] >= 20
     assert by_func["_claim_token"] == 4
     assert by_func["_reply_checks"] >= 7
-    assert by_func["_bodies"] == 2
+    assert by_func["_bodies"] == 3
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[r.id for r in ROWS])
@@ -808,6 +824,7 @@ CODES = {
     "cold-not-held": "cache-unread", "reply-changes-the-audience": "audience-differs",
     "over-the-cap": "too-long", "ask-with-nothing-recording": "asks-off",
     "stamp-without-a-session": "no-claim-socket", "words-line": "words-line",
+    "words-shape": "words-shape",
 }
 
 

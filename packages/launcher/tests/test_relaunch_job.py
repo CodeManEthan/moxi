@@ -334,13 +334,15 @@ def test_a_director_run_recorded_with_no_handoff_keeps_its_posture(conn):
     assert "wait" not in got.events
 
 
-def test_a_self_wait_that_never_quiets_expires_and_is_noted(conn):
+def test_a_self_wait_that_never_quiets_expires_and_its_note_waits_for_no_turn_open(conn):
     session = FakeSession(facts_seq=[facts(turn_open=True)])
     got = go(conn, arm(conn), session=session, settings={"relaunch.wait_s": 0})
     assert got.outcome == "expired" and got.run.word == "turn"
-    assert "wait" in got.events and "note" in got.events
-    assert session.deliveries[0].startswith("Relaunch note from launcher: run ")
-    assert got.slots.calls == []
+    assert "wait" in got.events
+    [note] = [e.detail for e in store.run_events(conn, got.run.run_id) if e.kind == "note"]
+    assert note["verdict"] == "not-sent" and "0 s" in note["why"]
+    assert note["text"].startswith("Relaunch note from launcher: run ")
+    assert session.deliveries == [] and got.slots.calls == []
 
 
 def test_a_self_wait_goes_past_a_subagent_turns_judged_stale_and_records_it(conn):
@@ -387,9 +389,8 @@ def test_a_draft_is_read_again_on_the_clock_while_the_run_waits(conn, monkeypatc
 def test_a_note_not_taken_is_told_to_the_directors(conn):
     comms = FakeComms()
     session = FakeSession(facts_seq=[facts(turn_open=True)], delivered="refused")
-    got = go(conn, arm(conn), session=session, comms=comms,
-             settings={"relaunch.wait_s": 0})
-    assert got.outcome == "expired"
+    got = go(conn, arm(conn), session=session, comms=comms, stop=True)
+    assert got.outcome == "stopped" and session.deliveries
     assert comms.sent and comms.sent[0][2] == ["boss"]
     assert "note-not-taken" in comms.sent[0][3]
 

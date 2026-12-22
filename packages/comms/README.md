@@ -1043,8 +1043,20 @@ they don't count. They count from:
   message.
 - you, from a message sent under the operator's name.
 
-No command, tool or page of comms writes the line in this version, and every send refuses
-a message whose own text ends in one.
+Only structured inputs write the line, never a message's text:
+
+- the connector's `send` tool and a session's comms `send` and `reply` tools take
+  `words` (the quotes) and `asked` (the question); `asked` without `words` is refused.
+  A relay of your words uses one of them; the connector's `send_and_wait` takes neither.
+- the page's send box sends what you type as your words, one quote per line with
+  something in it. A message of more than 8 such lines, or more than 1,800 characters,
+  goes as ordinary text with no words line, and `operator_words` says why it carries
+  none.
+- `moxi_comms.api.send` and `check` take `words` and `asked` as keywords.
+
+`moxi comms send` and `moxi comms reply` never write it: a shell can change quotes and
+characters on the way, without a mark. Every send refuses a message whose own text ends
+in a words line (`words-line`), and words that can't go on one (`words-shape`).
 
 **What it doesn't prove.** The line is text, and comms knows only who sent the message.
 

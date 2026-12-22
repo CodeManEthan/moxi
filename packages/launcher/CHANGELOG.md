@@ -7,6 +7,24 @@
   keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it
   keep waiting on it. It takes `queue add`'s settings flags, checks the job as add does,
   and with `--fresh` starts its next run without an earlier run's hand-off.
+- The note of a self relaunch that gave up waiting (`expired`) now waits until no turn is
+  open, as the note of one a later turn called off does, and isn't sent once the agent has
+  asked again, so it no longer calls off a relaunch asked for in the turn still open. Its
+  words are unchanged.
+- `moxi doctor launcher` has a row `asking.opencode`: it warns when a settings file
+  OpenCode merges sets `permission` to `"allow"`, `{"*": "allow"}` or
+  `{"external_directory": "allow"}`, and says when one can't be read or parsed. It reads
+  the files in OpenCode's config folder, `~/.opencode`, `OPENCODE_CONFIG_DIR` and the
+  administrator's folder, and the one `OPENCODE_CONFIG` names.
+- A queued forked run whose only replies after its launch are synthetic API errors now
+  ends `synthetic-error`: the requests and replies its transcript copied from the session
+  it forked, dated before its harness started, no longer count as its own.
+- Agy's quota card `Resets tomorrow at 1:24 AM.` (and `today at`) is now read: `tomorrow`
+  holds to that time on the next calendar day in the machine's zone, where the card held
+  for 24 hours before.
+- Keep-warm, recycle on expiry and the other cache reads find the transcript of a Claude
+  launch whose recorded environment has no `CLAUDE_CONFIG_DIR` under `~/.claude` of its
+  recorded home, not under this process's own Claude home.
 - The launcher now sweeps owned scratch folders under `<launcher cache dir>/scratch` via
   `moxi.owned`: marker validation, read-only store and owner-end checks, keep and quiet
   windows, process-use checks, a trash log with retry (`scratch-sweep.jsonl`), an

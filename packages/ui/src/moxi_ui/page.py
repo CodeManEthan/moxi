@@ -2,7 +2,8 @@
 
     GET  /m/ui/api/servers   the page servers' rows, sampled now, and the shell's own
     POST /m/ui/api/stop      stop the shell
-    GET  /m/ui/api/modules   the modules view's value (also the topic `ui.modules`)
+    GET  /m/ui/api/modules   the Modules page's value (also the topic `ui.modules`)
+    GET  /m/ui/api/catalogue  the local catalogue's modules, each with its state here
     GET  /m/ui/api/doctor    `moxi doctor [module] --json`'s rows, run in a fresh process
     GET  /m/ui/api/checks    the kept doctor run (also the topic `ui.checks`); it starts
                              one in the background when none is kept or the kept one is old
@@ -42,6 +43,7 @@ from . import settings as _settings
 from .gateway import desk as _desk
 
 __all__ = [
+    "CATALOGUE_SHAPE",
     "CHECKS_SHAPE",
     "DOCTOR_AT_ONCE",
     "DOCTOR_TIMEOUT",
@@ -58,7 +60,7 @@ __all__ = [
     "serving",
 ]
 
-#: Seconds `moxi doctor --json` may run for the modules view's check.
+#: Seconds `moxi doctor --json` may run for the Modules page's `Check <name>`.
 DOCTOR_TIMEOUT = 60.0
 #: `moxi doctor` runs the doctor route runs at once; a Check past them waits its turn.
 DOCTOR_AT_ONCE = 2
@@ -140,11 +142,23 @@ _MODULE = Out("table", items={
     "components": Out("list", items=_COMPONENT),
     "refused": Out("list", items=Out("table", items={"name": Out("string"),
                                                       "reason": Out("string")})),
+    "requires": Out("list", items=Out("string")),
+    "optional": Out("list", items=Out("table", items={
+        "extra": Out("string"), "sentence": Out("string"), "installed": Out("bool")})),
+    "has_settings": Out("bool"),
 })
 
-#: The modules view's value: `/m/ui/api/modules` and the topic `ui.modules`.
+#: The Modules page's value: `/m/ui/api/modules` and the topic `ui.modules`.
 MODULES_SHAPE = {"at": _STRING, "error": Out("string", nullable=True, mark="redact"), "contracts": Out("list", items=Out("int")),
+                 "core": Out("table", nullable=True, items={"version": Out("string")}),
                  "modules": Out("list", items=_MODULE)}
+
+#: The catalogue: `/m/ui/api/catalogue`, the desk's only. `at` is when its rows were read,
+#: None before any run read them; `error` why the last run failed, the rows then the last
+#: good ones. Each row's `state` is `present`, `broken` or `absent` as that run read it.
+CATALOGUE_SHAPE = {"at": _STRING, "error": _STRING, "modules": Out("list", items=Out(
+    "table", items={"name": Out("string"), "summary": Out("string"),
+                    "install": Out("string"), "state": Out("string")}))}
 
 #: A doctor row. `needs` names the part an `off` row is about while it is not installed (a
 #: module, or `<module>[<extra>]`), else null.
@@ -209,7 +223,7 @@ async def stop(call: Any) -> dict[str, Any]:
 
 
 async def modules(call: Any) -> dict[str, Any]:
-    """The modules view's value, after the first snapshot (waited for, briefly)."""
+    """The Modules page's value, after the first snapshot (waited for, briefly)."""
     from .snapshot import modules_value
 
     shell = current()
@@ -221,6 +235,21 @@ async def modules(call: Any) -> dict[str, Any]:
     if snapshot.current is None:
         return modules_value((), {}, {}, error="the module snapshot is not ready yet")
     return snapshot.current.value
+
+
+async def catalogue(call: Any) -> dict[str, Any]:
+    """The catalogue's rows the snapshot keeps, after the first snapshot (waited for,
+    briefly)."""
+    from .snapshot import catalogue_value
+
+    snapshot = current().snapshot
+    if snapshot is None:
+        return catalogue_value(None)
+    snapshot.touch()
+    await snapshot.ready()
+    if snapshot.current is None:
+        return catalogue_value(None, error="the module snapshot is not ready yet")
+    return catalogue_value(snapshot.current)
 
 
 def doctor_argv(module: str | None = None) -> list[str]:
@@ -357,6 +386,7 @@ ROUTES = (
     Route("/api/servers", "read", f"{_HERE}:servers", returns=SERVERS_SHAPE),
     Route("/api/stop", "act", f"{_HERE}:stop", returns={"ok": Out("bool")}),
     Route("/api/modules", "read", f"{_HERE}:modules", returns=MODULES_SHAPE, gateway=True),
+    Route("/api/catalogue", "read", f"{_HERE}:catalogue", returns=CATALOGUE_SHAPE),
     Route("/api/doctor", "read", f"{_HERE}:doctor",
           query={"module": Field("string", required=False, max=64)}, returns=DOCTOR_SHAPE),
     Route("/api/checks", "read", f"{_HERE}:checks", returns=CHECKS_SHAPE, gateway=True),

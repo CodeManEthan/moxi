@@ -38,7 +38,7 @@ from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 from typing import Any
 
-from .. import chat_address, machine_line, sending
+from .. import chat_address, machine_line, sending, words
 from ..config import CONNECTOR_WAIT_CEILING, ConnectorConfig
 from ..adapters.claude_shim import frame_marks, parse_timestamp
 from ..client import DaemonError, DaemonOffline
@@ -90,7 +90,12 @@ DESCRIPTIONS = {
              "name that hasn't started yet. The answer says, per agent, whether it was "
              "delivered now, held for the agent's next turn, or is waiting for the name. "
              "Single-reply asks an agent is still waiting on you to answer don't stop "
-             "the send; the answer lists them. " + UNTRUSTED + " " + IDENTIFIER_LINE),
+             "the send; the answer lists them. To relay the user's words, use send, not "
+             "send_and_wait: put in words only what the user said, each quote exactly as "
+             "heard and none of your reading of it, and in asked the question as it was "
+             "put to the user; leave both out when the user said nothing to relay. asked "
+             "without words is refused. Relay one decision per send where you can. "
+             + UNTRUSTED + " " + IDENTIFIER_LINE),
     "check_messages": ("Read unread messages agents sent you and mark them read after the "
                        "answer is written. Late replies and urgent mail come first; the "
                        "remaining page is newest first unless order is oldest. It returns "
@@ -137,6 +142,12 @@ def _inputs() -> dict[str, dict]:
             "posture": {"type": "string", "enum": list(POSTURES), "default": "optional"},
             "reply_to": {"type": "string", "description": "a message id to answer"},
             "new_name": {"type": "boolean", "default": False},
+            "words": {"type": "array", "items": _STR, "minItems": 1,
+                      "maxItems": words.SAID_MAX,
+                      "description": "only what the user said, each quote exactly as "
+                                     "heard, one line each; none of your reading of it"},
+            "asked": {"type": "string", "description": "the question as it was put to "
+                      "the user; only with words"},
         }, "required": ["to", "text"], "additionalProperties": False},
         "check_messages": {"type": "object", "properties": {
             "limit": {"type": "integer", "minimum": LIMIT[0], "maximum": LIMIT[1],
@@ -476,7 +487,8 @@ class Tools:
         posture = args.get("posture") or "optional"
         result = await self._send_tracked(
             tags, str(args["text"]), ctx, posture=posture,
-            reply_to=args.get("reply_to"), new_name=bool(args.get("new_name")))
+            reply_to=args.get("reply_to"), new_name=bool(args.get("new_name")),
+            said=args.get("words"), asked=args.get("asked"))
         ctx.log(outcome=result.outcome, message_id=result.message_id,
                 recipients=[r.qualified for r in result.recipients])
         if result.outcome != sending.OUTCOME_SENT:
@@ -486,14 +498,16 @@ class Tools:
         return self.result(render_send(value), value)
 
     async def _send_tracked(self, tags, text, ctx, *, posture, reply_to=None,
-                            new_name=False):
+                            new_name=False, said=None, asked=None):
         """Run a send past cancellation and record a restart-safe effect line.
 
         A cut that finishes without a message id replaces the cautious line, except
-        when the outcome is unknown or failed: the message may have gone out.
+        when the outcome is unknown or failed: the message may have gone out. `said`
+        and `asked` are `send`'s `words` and `asked`, the words line's (`sending._bodies`).
         """
         job = asyncio.ensure_future(self._send(tags, text, posture=posture,
-                                               reply_to=reply_to, new_name=new_name))
+                                               reply_to=reply_to, new_name=new_name,
+                                               said=said, asked=asked))
         try:
             result = await asyncio.shield(job)
         except asyncio.CancelledError:
@@ -523,7 +537,8 @@ class Tools:
                     "a reply shows in check_messages.")
         _did(ctx, text, key="send")
 
-    async def _send(self, tags, text, *, posture, reply_to=None, new_name=False):
+    async def _send(self, tags, text, *, posture, reply_to=None, new_name=False,
+                    said=None, asked=None):
         link = self.link
         identity, token = link.identity, link.token
 
@@ -535,7 +550,7 @@ class Tools:
             text=text, posture=posture, cap=None, no_cap=False, audience=None, new=False,
             held=False, standing=False, new_name=new_name, interrupt=False, expires=None,
             check=False, reply_to=None if reply_to is None else str(reply_to),
-            message_id=None)
+            message_id=None, words=said, asked=asked)
         context = sending.Context(record=self.record, socket_path=link.socket_path,
                                   env=dict(self.env if self.env is not None else os.environ),
                                   deadline=DEADLINE, clock=self.clock,
