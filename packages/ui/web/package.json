@@ -1,7 +1,7 @@
 {
   "name": "moxi-ui-web",
   "private": true,
-  "description": "The UI module's web sources: the shell document, client.js, the theme and the modules view.",
+  "description": "The UI module's web sources: the shell document, client.js, the theme and the shell's pages.",
   "license": "MIT",
   "type": "module",
   "scripts": {

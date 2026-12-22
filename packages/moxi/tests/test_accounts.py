@@ -211,8 +211,33 @@ def test_only_claude_and_codex_may_have_accounts_and_only_claude_reads_its_sign_
     assert [name for name, facts in rows.items() if facts.accounts] == ["claude", "codex"]
     assert {name for name, facts in rows.items() if facts.signin_status} == {"claude"}
     status = rows["claude"].signin_status
-    assert (status.args, status.signed_in, status.tier, status.plan_id) == (
-        ("auth", "status"), "loggedIn", "subscriptionType", "planTier")
+    assert (status.args, status.signed_in, status.tier, status.plan_id, status.who) == (
+        ("auth", "status"), "loggedIn", "subscriptionType", "planTier", "email")
+
+
+def test_claudes_sign_in_names_its_account_by_email_and_no_other_row_reads_one():
+    rows = harnesses.built_in()
+    assert rows["claude"].signin_status.who == "email"
+    assert all(facts.signin_status is None for name, facts in rows.items()
+               if name != "claude")
+
+
+def test_a_setting_row_gives_no_sign_in_command_nor_its_who():
+    rows, _ = harnesses.table(settings={"harnesses": [
+        {"name": "mine", "display_name": "Mine", "programs": ["mine"],
+         "signin_status": {"args": ["whoami"], "signed_in": "ok", "tier": "t",
+                           "plan_id": "p", "who": "email"}},
+        {"name": "claude", "display_name": "CC",
+         "signin_status": {"args": ["x"], "signed_in": "y", "tier": "z", "plan_id": "w",
+                           "who": "name"}}]})
+    assert rows["mine"].signin_status is None
+    assert rows["claude"].signin_status.who == "email"
+    assert rows["claude"].signin_status.args == ("auth", "status")
+
+
+def test_a_sign_in_command_built_without_who_names_nobody():
+    status = harnesses.SigninStatus(("status",), "signedIn", "tier", "plan")
+    assert status.who is None
 
 
 def test_a_setting_row_gives_no_harness_accounts():

@@ -35,6 +35,9 @@ _PLAN_FIELDS = frozenset({"tier", "windows", "provider_plan_id", "source",
                           "observed_at"})
 _WINDOW_FIELDS = frozenset({"id", "name", "minutes", "allowance", "period",
                             "reset_anchor", "unit"})
+#: The provider counters a plan window's `allowance` may be counted in, by harness and
+#: unit, each with its period. No harness documents one, so every allowance is refused.
+DOCUMENTED_COUNTERS: Mapping[tuple[str, str], str] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -407,14 +410,15 @@ def _account(row: Any, number: int, where: Any,
     if not isinstance(default, bool):
         raise _refuse(where, number, f"has default {default!r}",
                       "set default to true or false")
-    plan = None if "plan" not in row else _plan(row["plan"], number, where)
+    plan = (None if "plan" not in row
+            else _plan(row["plan"], number, where, harness_name, ident))
     root = _source_root(harness_name, home, env)
     return UsageAccount(id=ident, name=name, harness=harness_name, home=home,
                         source_root=root, default=default, plan=plan, configured=True,
                         number=number)
 
 
-def _plan(value: Any, number: int, where: Any) -> Plan:
+def _plan(value: Any, number: int, where: Any, harness_name: str, ident: str) -> Plan:
     if not isinstance(value, dict):
         raise _refuse(where, number, "has plan that is not a table",
                       "set plan to a table with tier and windows")
@@ -442,7 +446,7 @@ def _plan(value: Any, number: int, where: Any) -> Plan:
     if not isinstance(raw_windows, list):
         raise _refuse(where, number, "has plan windows that is not a list",
                       "set windows to a list of window tables")
-    windows = tuple(_window(item, number, pos, where)
+    windows = tuple(_window(item, number, pos, where, harness_name, ident)
                     for pos, item in enumerate(raw_windows, start=1))
     identities = [(item.id, item.minutes) for item in windows]
     if len(set(identities)) != len(identities):
@@ -453,7 +457,8 @@ def _plan(value: Any, number: int, where: Any) -> Plan:
                 source, _number(observed))
 
 
-def _window(value: Any, number: int, position: int, where: Any) -> PlanWindow:
+def _window(value: Any, number: int, position: int, where: Any, harness_name: str,
+            account_id: str) -> PlanWindow:
     if not isinstance(value, dict):
         raise _refuse(where, number, f"has plan window {position} that is not a table",
                       "write every plan window as a table")
@@ -484,19 +489,22 @@ def _window(value: Any, number: int, position: int, where: Any) -> PlanWindow:
     if unit is not None and (not isinstance(unit, str) or not unit.strip()):
         raise _refuse(where, number, f"has plan window {position} unit {unit!r}",
                       "give unit as non-empty text")
+    if unit is not None and (harness_name, unit.strip()) not in DOCUMENTED_COUNTERS:
+        raise _refuse(where, number,
+                      f"(id {account_id!r}) has plan window {position} ({name!r}) with an "
+                      f"allowance in {unit.strip()!r}, which no documented {harness_name} "
+                      "provider counter counts",
+                      f"remove allowance and unit from plan window {position} of usage "
+                      f"account {account_id!r}, with its period and reset_anchor")
     if period is not None and (not isinstance(period, str) or not period.strip()):
         raise _refuse(where, number, f"has plan window {position} period {period!r}",
                       "give period as non-empty text")
-    if unit is not None and unit.strip() != "usage_point" and period is None:
+    if unit is not None and (period is None or period.strip()
+                             != DOCUMENTED_COUNTERS[(harness_name, unit.strip())]):
         raise _refuse(where, number,
-                      f"has plan window {position} provider unit without a period",
-                      "give the documented provider counter period")
-    if (unit is not None and unit.strip() == "usage_point" and period is not None
-            and _period_minutes(period) != minutes):
-        raise _refuse(where, number,
-                      f"has plan window {position} period {period!r}, which does not "
-                      f"match its {minutes} minutes",
-                      "give the allowance the same period as its plan window")
+                      f"has plan window {position} provider unit without its period",
+                      "give the documented provider counter period, "
+                      f"{DOCUMENTED_COUNTERS[(harness_name, unit.strip())]!r}")
     anchor = _number(reset_anchor)
     if reset_anchor is not None and anchor is None:
         raise _refuse(where, number,
@@ -509,15 +517,6 @@ def _window(value: Any, number: int, position: int, where: Any) -> PlanWindow:
     return PlanWindow(ident, name, minutes, amount,
                       unit.strip() if isinstance(unit, str) else None,
                       period.strip() if isinstance(period, str) else None, anchor)
-
-
-def _period_minutes(value: str) -> int | None:
-    matched = re.fullmatch(r"([1-9][0-9]*)([mhdw])", value.strip().lower())
-    if matched is None:
-        return None
-    amount = int(matched.group(1))
-    factor = {"m": 1, "h": 60, "d": 1_440, "w": 10_080}[matched.group(2)]
-    return amount * factor
 
 
 def _source_root(name: str, home: str,
@@ -588,7 +587,8 @@ def _plan_row(row: Any, number: int, where: Any) -> tuple[str, Plan | None]:
         raise _refuse(where, number, f"has unknown keys: {', '.join(unknown)}",
                       f"use only {', '.join(sorted(_FIELDS))}")
     ident = _text(row.get("id"), "id", number, where)
-    plan = None if "plan" not in row else _plan(row["plan"], number, where)
+    plan = (None if "plan" not in row
+            else _plan(row["plan"], number, where, str(_row_harness(row)), ident))
     return ident, plan
 
 

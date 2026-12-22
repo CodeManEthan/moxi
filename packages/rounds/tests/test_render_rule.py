@@ -252,6 +252,7 @@ def reported(path: Path, head: str, verdict: str = "publishable", *,
         f'\n\n[[finding]]\nid = "{id_}"\nseverity = "{severity}"\nstate = "{state}"\n'
         'text = "the run button is cut at 390 px"'
         + ('\npage = "rounds"' if kind == report_block.STEP else "")
+        + ('\ngoes = "fix"' if state == "open" else "")
         for id_, severity, state in findings)
     report = path.parent / name
     report.write_text("# A report\n\n```toml rounds\n" + "\n".join(keys) + listed

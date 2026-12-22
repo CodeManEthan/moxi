@@ -95,7 +95,8 @@ line. A search for one word is a single search.
 - `--forks`: search sessions launched as forks or as child presets too (below).
 - `--limit N`: how many hits, 10 by default.
 
-Each hit is two lines: its number, harness, session id, time (to the minute, in the
+Each hit is two lines: its number, harness (with `cowork`, `uploaded` or `cloud` after it
+for a hit from a Cowork session, an uploaded one or a pulled cloud copy), session id, time (to the minute, in the
 zone and clock of Moxi's time settings, `time.zone` and `time.clock`), project label and what the row is (`user`, `assistant`, `tool`, or `result` for the end
 of a tool result, with `failed` when the tool failed and `subagent <id>` on a subagent's
 row; a delivered message shows who delivered it in place of `user`: `hook` for a plugin's,
@@ -135,7 +136,9 @@ answered with an empty list. When the index reads but memory's state store (`sta
 which holds the session table) doesn't, search exits 1 the same way and names that file;
 a rebuild doesn't repair it.
 
-`--json` prints one object: `tokens`, `rows`, `hits` (each with `harness`, `session_id`,
+`--json` prints one object: `tokens`, `rows`, `hits` (each with `harness`, `held_in` (the
+kind of folder its session was read from: `live`, `cowork`, `cloud`, `uploaded` or
+`archive`), `is_cloud` (true for a hit from a pulled cloud copy), `session_id`,
 `agent_id`, `time` in epoch seconds, `at` in UTC ISO 8601, `project`, `kind`, `writer`
 (the row's writer, `person`, `model`, `hook` and so on, or null for a result's end),
 `tier` (`1`, `2` or `"subagent"`), `failed`, `snippet`, `score`, `every_word` (whether the
@@ -348,8 +351,7 @@ the doctor work on the imported index as on any. `moxi config unset memory impor
 turns ingest back on; `moxi memory reindex` then builds the index from the machine's own
 transcripts.
 
-Export and import run on Linux and macOS only; ingest, search and the doctor run on
-Windows too.
+Export, import, ingest, search and the doctor run on Linux, macOS and Windows.
 
 ### Memory snapshots
 
@@ -451,8 +453,11 @@ The notes globs, notes folders, repos and marker files config names today are no
 the recut takes the ones NAME recorded. A cut records its prompt file and marker files as
 absolute paths, so a recut reads the same files from any folder. A recut prints a
 `warning:` line for each of those files whose SHA-256 differs from the one NAME recorded,
-since it reads the file as it is now. It gives the same snapshot while the sources still
-exist. `--replace` lets the cut take
+since it reads the file as it is now, and one for each repo and each notes folder read
+from git whose commit for the moment is not the one NAME recorded, as when its history
+was rewritten beneath the moment, or that is in no git work tree now. Commits made after
+the moment change nothing in the cut and warn of nothing. It gives the same snapshot while
+the sources still exist. `--replace` lets the cut take
 the name of a snapshot that exists: the new one is cut whole first, and the old one goes
 at the end, while no run of it holds its lock.
 
@@ -467,6 +472,10 @@ held, unless `--force`; a lock it can't read counts as held. A run's lock is hel
 process that made the run, from the launch that made it until that process releases it or
 exits, so a free lock means no such process is left. A snapshot folder that is a link is
 refused and left, and a link inside a snapshot is taken away without following it.
+Windows renames no folder that has a file open in it, so there `--force` is refused too,
+exit 3, until the runs it names end. A folder the system won't let go for another reason,
+such as a virus scanner or an open window, is refused the same way on every system, and so
+is the end of a cut or a `--replace`; the snapshot that was there stays whole and listed.
 
 #### A seat on a snapshot
 
@@ -498,9 +507,10 @@ and this run's `work/`; each live repo the snapshot cloned (`repo`), and, where 
 outside it, each linked worktree and the common git folder (`worktree`, `git`); each
 harness's transcript roots, account roots and archive folders, and the folders the cut
 list reads (`transcripts`); and Claude Code's `history.jsonl` and `file-history/` and
-Codex's `history.jsonl` (`history`). Each is kept as written and as its real path. A seat
-is refused while the core `accounts` setting is refused, since the listed accounts'
-folders can't be named then.
+Codex's `history.jsonl`, in the harness's own folder and in the folder of every account
+the core `accounts` setting lists for it (`history`). Each is kept as written and as its
+real path. A seat is refused while the core `accounts` setting is refused, since the
+listed accounts' folders can't be named then.
 
 **The snapshot-read guard** (`memory.snapshot-read`, through turns) runs in every seat
 session while `guard.snapshot_read` is on, which it is by default and in every
@@ -711,16 +721,26 @@ runs that work doesn't run it again; a killed rebuild shows in the doctor's `ind
 - A turn of the main loop ended: that session's new lines, at most once a minute per
   session.
 - A session's endpoint is ending: that session to its end, then a catch-up walk.
-- A catch-up walk lists each folder of each harness (its live roots, then its archive folders)
-  and reads every transcript changed since that folder's last walk. It is what reads a
+- A catch-up walk lists each folder of each harness (its live roots, any Cowork root,
+  sessions' store of pulled cloud copies, then its archive folders) and reads every
+  transcript changed since that folder's last walk. It is what reads a
   Codex session started outside turns, and a session killed before it ended. A turn's or
   an endpoint's read asks the root only, and waits on no archive folder.
 - The `ingest` timer, off by default, runs a catch-up walk every hour, for a machine where
   sessions rarely end.
-- sessions stored uploaded sessions (`moxi sessions upload`): memory's entry point in
-  sessions' `moxi.sessions.stored` group starts a catch-up walk, which reads the upload
-  store as it reads every root and marks its rows `uploaded`.
+- sessions stored uploaded sessions (`moxi sessions upload`) or new lines of a pulled
+  cloud session: memory's entry point in sessions' `moxi.sessions.stored` group starts a
+  catch-up walk, which reads sessions' own stores as it reads every root and marks their
+  rows `uploaded` or `cloud`.
 - `moxi memory ingest`, `moxi memory reindex`, and setup's offer of the first full read.
+
+Cloud sessions whose transcripts sessions pulls (`moxi sessions cloud`) are indexed with
+the rest, redacted the same way, from sessions' store of copies. A copy has no working
+folder, so it has no project label: a search without `--project` finds it, and no start
+list or export takes it. Its hits carry `cloud` beside the harness, and `is_cloud` true
+in `--json` and `search_memory`; `moxi sessions read <id> --around <time>` opens one as
+it opens any session. When a copy is removed, its rows stay searchable until `moxi
+memory reindex`.
 
 ### Archive folders
 

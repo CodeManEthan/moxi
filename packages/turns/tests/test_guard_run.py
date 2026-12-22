@@ -1387,3 +1387,207 @@ def test_hosted_reads_the_hosts_pid_as_the_runs_parent(tmp_path):
     finally:
         child.kill()
         child.wait()
+
+
+# -- the plain-shell check on Codex's table ------------------------------------------------
+
+from moxi_turns.guards import WHO, plain_shell  # noqa: E402 - beside the check's tests
+
+#: A guard of another module on every harness's shell tool.
+OTHER_SHELL = Found("other.shell", Guard(
+    name="shell", calls={"claude": ("Bash",), "codex": ("Bash",), "copilot": ("Bash",),
+                         "opencode": ("bash",), "pi": ("bash",)},
+    match={"command": "^git push"}, deny="no pushes"), "module", module="other")
+STAR = Found("file:t.every", Guard(name="every", calls={"codex": ("*",)},
+                                   match={"command": "^git push"}, deny="no pushes"),
+             "toml", path="/g/t.toml")
+SPAWNS = Found("other.spawns", Guard(name="spawns", calls={"codex": ("spawn_agent",)},
+                                     deny="no spawns"), "module", module="other")
+
+
+def plain_runner(tmp_path, *on: Found, stamp: str | None = "req-1", harness="codex",
+                 problems=(), settings=None, load=None, max_wait=3000, **kwargs):
+    env = {k: v for k, v in os.environ.items() if k != plain_shell.LAUNCHER_REQUEST_ENV}
+    if stamp is not None:
+        env[plain_shell.LAUNCHER_REQUEST_ENV] = stamp
+    held = Loaded(on=tuple(On(f, ("list",)) for f in on), problems=tuple(problems))
+    runner = GuardRunner(harness, env=env, settings=settings or (lambda: ([], max_wait)),
+                         load=load or (lambda _on: held), seen_path=tmp_path / "seen.json",
+                         **{"record": lambda *a: None, "clear": lambda k: None, **kwargs})
+    runner.reload()
+    return runner
+
+
+def has_plain_check(runner) -> bool:
+    return any(e.id == plain_shell.GUARD_ID for e in runner.entries)
+
+
+def plain_call(command: str) -> ToolCall:
+    return ToolCall("codex", "s-1", None, "Bash", input={"command": command})
+
+
+def plain_judged(runner, command: str) -> Answer | None:
+    got = decide(runner.entries, "Bash", None, {"command": command})
+    if got.deny is not None:
+        return Answer(deny=got.deny)
+    return runner.ask(plain_call(command), got.ask) if got.ask else None
+
+
+@pytest.mark.parametrize("on", [SHIPPED["removal"], OTHER_SHELL, STAR],
+                         ids=["turns", "another module", "a pattern"])
+def test_with_the_stamp_and_a_shell_guard_the_check_ends_the_table(tmp_path, on):
+    runner = plain_runner(tmp_path, on)
+    try:
+        last = runner.entries[-1]
+        assert last.id == plain_shell.GUARD_ID and last.calls == ("Bash",)
+        assert last.who == WHO[0]          # a subagent's call too
+        assert (last.judge, last.on_error, last.step) == (True, "allow", "call")
+        assert last.deadline_ms == plain_shell.DEADLINE_MS and last.by == ("launcher",)
+        assert plain_judged(runner, "bash").deny == plain_shell.REFUSAL
+        assert plain_judged(runner, "ls") is None
+        assert plain_judged(runner, "bash -c 'echo one'").deny is None
+    finally:
+        runner.close()
+
+
+def test_the_checks_deadline_is_held_under_max_wait(tmp_path):
+    runner = plain_runner(tmp_path, OTHER_SHELL, max_wait=300)
+    try:
+        assert runner.entries[-1].deadline_ms == 300
+    finally:
+        runner.close()
+
+
+@pytest.mark.parametrize("on", [(), (SPAWNS,), (SHIPPED["no-nested-agents"],)])
+def test_with_every_guard_read_and_none_on_shell_commands_there_is_no_check(tmp_path, on):
+    runner = plain_runner(tmp_path, *on)
+    try:
+        assert not has_plain_check(runner)
+        assert plain_judged(runner, "bash") is None
+    finally:
+        runner.close()
+
+
+def _unreadable():
+    raise ValueError("turns.toml does not parse")
+
+
+def _raises(_on):
+    raise RuntimeError("boom")
+
+
+BAD_MATCH = Found("other.bad", Guard(name="bad", calls={"codex": ("spawn_agent",)},
+                                     match={"message": "("}, deny="no"),
+                  "module", module="other")
+UNREAD = {
+    "a config that doesn't read": {"settings": _unreadable},
+    "a loader that raises": {"load": _raises},
+    "a module whose guards fail to load": {"problems": (
+        Problem("other", "load", "its guards do not load: ImportError: x"),)},
+    "a custom file that doesn't load": {"problems": (
+        Problem("/g/t.py", "load", "the file does not load: x", on=True),)},
+    "a guard that is on with a wrong shape": {"problems": (
+        Problem("other.x", "shape", "calls is wrong", on=True),)},
+    "a guard that is on and missing": {"problems": (
+        Problem("gone.guard", "missing", "guards.run names gone.guard, but ..."),)},
+    "a switch problem": {"problems": (
+        Problem("other.x", "switch", "switch other x reads off: bad"),)},
+    "a sessions problem": {"problems": (
+        Problem("other.x", "sessions", "sessions a.b:c reads off: bad"),)},
+    "a match that doesn't compile": {"on": (BAD_MATCH,)},
+}
+
+
+@pytest.mark.parametrize("way", list(UNREAD))
+def test_where_the_guards_were_not_all_read_the_check_is_there(tmp_path, way):
+    given = dict(UNREAD[way])
+    on = given.pop("on", ())
+    plain = tmp_path / "plain"
+    stamped = tmp_path / "stamped"
+    plain.mkdir()
+    stamped.mkdir()
+    # No fact of the record stands in for a shell guard: the check is there by the rule.
+    seen.write_record(ALL_OFF, path=plain / "seen.json", now=5.0)
+    seen.write_record(ALL_OFF, path=stamped / "seen.json", now=5.0)
+    without = plain_runner(plain, *on, stamp=None, **given)
+    runner = plain_runner(stamped, *on, **given)
+    try:
+        assert not has_plain_check(without)
+        assert runner.entries[-1].id == plain_shell.GUARD_ID
+        assert [e.id for e in runner.entries[:-1]] == [e.id for e in without.entries]
+        assert not any(e.names("Bash") for e in without.entries)
+        assert runner.facts == without.facts and runner.stand_in == without.stand_in
+        assert runner.record_facts() is without.record_facts()
+        mine, theirs = seen.read_record(stamped / "seen.json"), seen.read_record(
+            plain / "seen.json")
+        assert {k: mine[k] for k in seen.FACTS} == {k: theirs[k] for k in seen.FACTS}
+        assert plain_judged(runner, "bash").deny == plain_shell.REFUSAL
+    finally:
+        runner.close()
+        without.close()
+
+
+@pytest.mark.parametrize("stamp", [None, "", "  "])
+@pytest.mark.parametrize("way", [*UNREAD, "a shell guard"])
+def test_without_the_stamp_or_with_a_blank_one_there_is_no_check(tmp_path, stamp, way):
+    given = dict(UNREAD.get(way, {}))
+    on = given.pop("on", (SHIPPED["removal"],))
+    runner = plain_runner(tmp_path, *on, stamp=stamp, **given)
+    try:
+        assert not has_plain_check(runner)
+        assert plain_judged(runner, "bash") is None
+    finally:
+        runner.close()
+
+
+def test_without_the_stamp_the_removal_guard_still_refuses_what_it_covers(tmp_path):
+    runner = plain_runner(tmp_path, SHIPPED["removal"], stamp=None)
+    try:
+        assert plain_judged(runner, "cd build && rm -rf *").deny
+    finally:
+        runner.close()
+
+
+@pytest.mark.parametrize("harness, kw", [("claude", {}), ("opencode", {}), ("pi", {}),
+                                         ("copilot", {"acp_match": True,
+                                                      "reads_name": True})])
+def test_no_other_harness_has_the_check(tmp_path, harness, kw):
+    for given in ({}, {"settings": _unreadable}):
+        runner = plain_runner(tmp_path, OTHER_SHELL, harness=harness, **given, **kw)
+        try:
+            assert not has_plain_check(runner), given
+        finally:
+            runner.close()
+
+
+def _judge_raises(call):
+    raise RuntimeError("boom")
+
+
+def _judge_hangs(call):
+    time.sleep(0.5)
+
+
+@pytest.mark.parametrize("watched", [True, False])
+@pytest.mark.parametrize("target, why", [
+    ("test_guard_run:_judge_raises", "it raised RuntimeError: boom"),
+    ("test_guard_run:_judge_hangs", "it took longer than 50 ms"),
+    ("no_such_module_for_the_plain_shell_check:judge", "its module did not load")])
+def test_a_broken_check_lets_the_call_run_with_one_line_and_names_no_fix(
+        tmp_path, monkeypatch, watched, target, why):
+    monkeypatch.setattr(plain_shell, "JUDGE", target)
+    records = []
+    runner = plain_runner(tmp_path, OTHER_SHELL, watched=watched, max_wait=50,
+                          record=lambda text, key, fix: records.append((text, key, fix)))
+    try:
+        assert runner.entries[-1].on_error == "allow"
+        answer = runner.ask(plain_call("bash"), [plain_shell.GUARD_ID])
+        assert answer.deny is None
+        [line] = answer.broken
+        assert line.startswith(f"[turns] guard {plain_shell.GUARD_ID} could not check "
+                               f"this call ({why}")
+        assert runner.flush()
+        [(text, key, fix)] = records
+        assert key == "guard:" + plain_shell.GUARD_ID and fix is None
+    finally:
+        runner.close()

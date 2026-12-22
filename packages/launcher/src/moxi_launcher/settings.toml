@@ -346,6 +346,44 @@ line = "Refuses an agent's launch that has no --declaration, and names the step 
 group = "Declare"
 hurts = { when = "on", says = "turns this check on", confirm = "From now, an agent's moxi launcher run without --declaration is refused, naming moxi launcher declare." }
 
+[allow.enabled]
+type = "bool"
+default = false
+doc = "The launcher's allow list of standing agents. On, an agent's moxi launcher declare of a name on allow.agents goes as before, and of any other name records a request that waits for your answer; the agent's moxi launcher run with that declaration is held until you said yes to that exact request: a verified reply to it through allow.door (your chat's has to quote your words), moxi launcher answer ID yes at your own terminal, or a yes you gave the agent in its session that it quotes with --said. An agent's run with no --declaration is refused. What you run yourself is not held. Off, nothing of this is asked or read. allow.enabled, allow.agents and allow.door change only with your approval, on or off: an agent asks with moxi launcher allow. These checks guide agents that follow their rules; they are not a security boundary."
+read = "use"
+label = "Allow list"
+line = "Holds an agent's launch of a name not on the list until you said yes to it."
+group = "Declare"
+hurts = { when = "on", says = "turns the allow list on", confirm = "From now, an agent's launch of a name not on allow.agents waits until you answer its request, and an agent's moxi launcher run without --declaration is refused. Set allow.agents and allow.door first." }
+
+[allow.agents]  # noqa: MX4 -- the allow list's names; comms' codex.agents and opencode.agents are tables of a harness's agent files
+type = "list"
+default = []
+items = "str"
+doc = "The standing agents an agent may launch without asking you while allow.enabled is on: names as moxi launcher declare takes them, name or name@scope, compared as comms qualifies a name (a bare name, or name@global, is global). Changes only with your approval."
+read = "use"
+label = "Standing agents"
+line = "Names an agent may launch without asking, while the allow list is on."
+group = "Declare"
+
+[allow.door]
+type = "string"
+default = "connector"
+doc = "Where a request to you goes: connector, comms' connector identity, your chat in the Claude apps, whose verified reply answers it when it quotes your words; terminal, a notice to the connector identity that you answer at a terminal with moxi launcher answer; any other value, a comms identity whose verified reply answers it. Changes only with your approval."
+read = "use"
+label = "Where requests go"
+line = "connector, terminal, or a comms identity whose reply answers."
+group = "Declare"
+
+[allow.wait_hours]
+type = "int"
+default = 24
+doc = "How long a request waits for your answer, in hours, 1 to 24, and how long a yes to a change of the allow list can be used after it was given; a value outside is read as the nearer end. The top is the day of mail comms keeps in the index a reply is read from."
+read = "use"
+label = "A request waits for"
+group = "Declare"
+unit = "hours"
+
 [scope_guard.enabled]
 type = "bool"
 default = false
@@ -448,9 +486,17 @@ group = "Queue"
 [queue.context_handoffs]
 type = "int"
 default = 3
-doc = "How many usage-verified context hand-offs across one queued job end it: 1 to 20, a value outside is read as the nearer end. A fix or build job, read from the rounds fixed line in its brief, spends one only for a run with no known commit. A fix job also runs at most 10 sessions in total, which this setting does not change; a build job has no such cap."
+doc = "How many context ends across one queued job end it: usage-verified context hand-offs, and a build job's run its waiter ended past its stop. 1 to 20, a value outside is read as the nearer end. A build job (a brief whose rounds fixed line names the role build or fix, with a hand_in_root of its own) spends one only for a run that left no tree the job didn't have before: an empty commit, an amend that keeps the tree, a revert, uncommitted work or a tree git can't read spend one. Another fix or build job, read from the same line, spends one only for a run with no known commit. A fix job also runs at most 10 sessions in total, which this setting does not change; queue.marked_runs bounds a build job's runs."
 read = "use"
 label = "End a job after verified context hand-offs"
+group = "Queue"
+
+[queue.marked_runs]
+type = "int"
+default = 0
+doc = "How many runs a build job (a queued job whose brief's rounds fixed line names the role build or fix, with a hand_in_root of its own) has in total: a run that would continue it, or leave it waiting, once it has had this many fails it marked-run-bound, told. Every run counts, whatever it did; a run that ends the job ends it as any run does. 0 is no bound; a value below 0 is read as 0 and one above 100 as 100. Other jobs have no such bound."
+read = "use"
+label = "End a build job after runs"
 group = "Queue"
 
 [queue.stop_grace_minutes]

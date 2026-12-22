@@ -31,7 +31,7 @@ export interface ComponentInfo {
     home: boolean;
     /** Where Home places a `home` block: its one main spot, a row under it, or a hidden
      * place for a component that reports facts about things another row draws. Null for a
-     * block of the modules view and for a component that is no home block. */
+     * block placed on the Modules page and for a component that is no home block. */
     home_as: "main" | "row" | "facts" | null;
     /** On a `facts` component, what its facts are about; on a `row` component, the kind of
      * thing it draws and takes facts about: a session (by launch id) or a harness (by
@@ -260,8 +260,9 @@ export interface FormElement extends HTMLElement {
  * `<moxi-ui-row>`, the two-line row of a list, defined by this script. It draws what its
  * attributes carry and nothing for one that is unset:
  *
- * - line one: `name`; `where`, dim, after it; `fact` at the right end, dim, or in the text
- *   colour at weight 600 with `fact-heavy`. When the line is too narrow the name and
+ * - line one: `name`; `where`, dim, after it; `fact` at the right end, dim, in the text
+ *   colour with `fact-strong`, or in the text colour at weight 600 with `fact-heavy`
+ *   (which wins over `fact-strong`). When the line is too narrow the name and
  *   where are cut before the fact is.
  * - line two, a middle dot between each two phrases: `lead` (dim, or weight 600 with
  *   `lead-heavy`); `lead-more`; `time` and `rest` as one phrase, with `You:` before the

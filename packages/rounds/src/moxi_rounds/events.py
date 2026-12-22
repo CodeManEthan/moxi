@@ -44,9 +44,14 @@ TYPES = _types(
     # flow has no design step the checklist marks it was opened with (`marked`), and
     # `ruling_search`, true where its design's trace check asks for the ruling search;
     # a round opened without it is never held for one.
+    # `small_fixes` lists the projects whose setting was "grouped" at the opening,
+    # `fix_group` the names of the small fixes of a group's round, and `broken` (use,
+    # data or landings) with `proof`, a pointer, what an opening past the small fixes'
+    # list says is broken now; each written only then.
     EventType("round.opened",
               ("description", "flow", "steps", "parent", "inherits", "record", "lead",
-               "marked", "ruling_search"),
+               "marked", "ruling_search",
+               "small_fixes", "fix_group", "broken", "proof"),
               required=("description", "flow", "steps")),
     # The round's own lead was set or changed: the new name (`lead`) and the round's
     # own lead before, None when it had none (`was`). A lead is a record the leads
@@ -77,11 +82,14 @@ TYPES = _types(
     # off it and `blocks` the hold that leaves), and `not_applied` the ones it leaves,
     # each with `why`. `flags` are what is noted of
     # the report and refuses nothing. A build report's `switches` are its `[[switch]]`
-    # rows, each `{id, key, what, how, needs}`.
+    # rows, each `{id, key, what, how, needs}`. A build or retro report's `done_when` is
+    # its answer to the stage's or the round's done-when line, `{answer, ran, saw}` with
+    # `until` and the waiting item's `wait` id for an answer that waits.
     EventType("verdict.recorded",
               ("kind", "pass", "verdict", "design", "stage", "stages", "head",
                "merge_base", "step", "model", "by", "report", "sha256", "findings",
-               "waits", "decisions", "switches", "applied", "not_applied", "flags")),
+               "waits", "decisions", "switches", "applied", "not_applied", "flags",
+               "done_when")),
     # A question was put: its id, sentence, origin and what it holds up, its state, and
     # who asked it and when, which outlive a move to another log. `record` is the
     # operator's pointer when the question is the operator's own; it is then the origin too.
@@ -131,10 +139,12 @@ TYPES = _types(
     # round it stands for, the stages it comes after, the builds of other rounds it
     # needs, its slices, the pages its build's shots always take in (`render_pages`,
     # each `<module>[:<route>]`) and the systems its fix targets (`systems`, each
-    # `macos` or `windows`), each of those two written only when it names some.
+    # `macos` or `windows`), each of those two written only when it names some; and its
+    # done-when line (`done_when`), what outside the package it touches (`touches`) and
+    # the command that answers the line (`done_run`), each written only when declared.
     EventType("stage.declared",
               ("id", "repo", "branch", "round", "after", "slices", "why", "render_pages",
-               "systems", "needs")),
+               "systems", "needs", "done_when", "touches", "done_run")),
     # A stage changed: it waits for more stages (`after`, the ones added) or needs more
     # builds of other rounds (`needs`, the ones added), which a mark writes. A stage
     # waits for fewer, or leaves the plan, by the operator's ruling or by a verdict that
@@ -154,6 +164,17 @@ TYPES = _types(
     # log it names the `stage` it marks; in a project's it names none, and is of every
     # stage of the project. The newest of a stage, or of a project, is what stands.
     EventType("hold.marked", ("stage", "state", "record"), required=("state", "record")),
+    # The small fixes' list, in a project's log: a fix put on it with its `name`,
+    # `packages`, `files`, `text`, the pointer `see` and the build it comes `after`;
+    # a group's claim of fixes, with the group's round, its `packages`, `branch` and the
+    # `names` in it; a fix of a group sent `back` to wait, with the group's round and the
+    # `reason`; and a waiting fix taken `off`, with the `reason`.
+    EventType("fix.added", ("name", "packages", "files", "text", "see", "after"),
+              required=("name", "packages", "files", "text")),
+    EventType("fix.back", ("name", "round", "reason"), required=("name", "reason")),
+    EventType("fix.grouped", ("round", "packages", "branch", "names"),
+              required=("round", "packages", "branch", "names")),
+    EventType("fix.off", ("name", "reason"), required=("name", "reason")),
     # A ruling: its id and sentence, the pointer to where the operator said it, a reason,
     # the repos and paths or the stages it applies to, its kind (of substance, or an act
     # on the process) and the item it rules, the key of the option an answer chose, and

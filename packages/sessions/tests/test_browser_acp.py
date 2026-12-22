@@ -585,3 +585,313 @@ def test_the_phone_reaches_sessions_page_and_its_one_read_but_no_desk_read(
     finally:
         bridge.stop()
         shell.stop()
+
+
+SUBAGENT = "agent-7"
+TITLE = "Check the links"
+
+#: Adds each value given to `window.sendTurnsSessions` to the shell's push stream as an
+#: event of turns' topic `sessions`, and the newest one again at the start of each stream
+#: that asks for the topic, so the page gets the list of agents the test names, when it
+#: names it. It wraps the fetch `_DROP_TURNS` already wraps, so the real topic stays out.
+_SEND_SESSIONS = r"""(value) => {
+  const fetched = window.fetch.bind(window);
+  const encoder = new TextEncoder();
+  const streams = new Set();
+  let newest = value;
+  const block = (one) => encoder.encode(`event: turns.sessions\ndata: ${JSON.stringify(one)}\n\n`);
+  window.sendTurnsSessions = (one) => {
+    newest = one;
+    for (const out of [...streams]) {
+      try { out.enqueue(block(one)); } catch { streams.delete(out); }
+    }
+  };
+  window.fetch = async (input, init) => {
+    const answer = await fetched(input, init);
+    const url = decodeURIComponent(typeof input === "string" ? input : input.url);
+    if (!url.includes("/m/ui/api/push") || !url.includes("turns.sessions") || answer.body === null) return answer;
+    let own = null;
+    const body = answer.body.pipeThrough(new TransformStream({
+      start(out) {
+        own = out;
+        streams.add(out);
+        if (newest !== null) out.enqueue(block(newest));
+      },
+      flush() { streams.delete(own); },
+    }));
+    return new Response(body, { status: answer.status, statusText: answer.statusText, headers: answer.headers });
+  };
+}"""
+
+
+def agent_entry(agent_id: str, description: str | None) -> dict:
+    """One entry of a session's list of agents, in turns' declared shape."""
+    return {"id": agent_id, "kind": "subagent", "state": "running", "final": None,
+            "description": description, "parent_id": None}
+
+
+def sessions_value(entries: list[dict]) -> dict:
+    """The value of turns' `/api/sessions` and of its topic, with the one live row holding
+    `entries` as its list of agents."""
+    return {"now": time.time(), "listed": True, "harness_names": {"claude": "Claude Code"},
+            "detail": None, "home": "/home/you", "reach": None,
+            "sessions": [{**live_row(), "agents": {"entries": entries, "complete": True}}]}
+
+
+def from_agent(row: dict, agent_id: str = SUBAGENT) -> dict:
+    """A chat item or interaction as a subagent's; an interaction item carries the id only
+    on its interaction, as turns' host gives it."""
+    if isinstance(row.get("interaction"), dict):
+        return {**row, "interaction": {**row["interaction"], "agent_id": agent_id}}
+    return {**row, "agent_id": agent_id}
+
+
+def sub_permission(key: str = "permission-sub", title: str = "Fetch") -> dict:
+    ask = from_agent(interaction("permission", key))
+    return {**ask, "detail": {**ask["detail"], "title": title}}
+
+
+class AgentRoutes(TurnsRoutes):
+    """turns' routes with a list of agents on the live row and the open requests given."""
+
+    def __init__(self, page: Any, *, entries: list[dict], asks: list[dict] | None = None,
+                 items: list[dict] | None = None) -> None:
+        super().__init__(page, items=items)
+        self.entries = entries
+        self.asks = asks
+
+    def _interactions(self, route: Any) -> None:
+        route.fulfill(json={"interactions": self.asks if self.asks is not None else [self.permission]})
+
+    def _sessions(self, route: Any) -> None:
+        route.fulfill(json=sessions_value(self.entries))
+
+
+def subagent_items() -> list[dict]:
+    """A subagent's message, thought, plan, tool call and retry line."""
+    return [from_agent(row) for row in (
+        chat_item("sub-message", 10, role="agent", text="Two links are broken."),
+        chat_item("sub-thought", 11, kind="thought", text="weighing it", collapsed=True),
+        chat_item("sub-plan", 12, kind="plan", title="Plan",
+                  plan=json.dumps([{"content": "Open each link", "status": "pending"}])),
+        chat_item("sub-tool", 13, kind="tool", title="Shell", status="completed", content="ok"),
+        {**chat_item("sub-retry", 14, kind="moxi", text="Retrying (attempt 2)", state="retrying"),
+         "event": "retry"},
+    )]
+
+
+def expect_labels(chat: Any, name: str) -> None:
+    expect(chat.locator('[data-kind="message"] p.dim')).to_have_text(f"agent · {name}")
+    expect(chat.locator('[data-kind="thought"] summary')).to_have_text(f"thought · {name}")
+    expect(chat.locator('[data-kind="plan"] > p.dim')).to_have_text(f"Plan · {name}")
+    expect(chat.locator('[data-kind="tool"] > p.dim')).to_have_text(f"Shell · {name}")
+    expect(chat.locator('[data-kind="moxi"] > p.dim')).to_have_text(f"moxi · {name}")
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+@pytest.mark.parametrize(("entries", "name"), [
+    ([agent_entry(SUBAGENT, TITLE)], TITLE),
+    ([agent_entry(SUBAGENT, None), agent_entry("agent-8", "Another")], SUBAGENT),
+    ([agent_entry("agent-8", "Another")], SUBAGENT),
+], ids=["title", "no-title", "not-listed"])
+def test_a_subagent_s_items_show_its_title_or_its_id(full_shell, ui_contexts, entries, name):
+    page = ui_contexts(full_shell).pages[0]
+    AgentRoutes(page, entries=entries, items=subagent_items())
+    expect_labels(open_session(page).locator("moxi-sessions-chat"), name)
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+@pytest.mark.parametrize(("description", "name"), [(TITLE, TITLE), (None, SUBAGENT)],
+                         ids=["title", "no-title"])
+def test_a_subagent_s_request_shows_its_name_in_the_chat_and_beside_the_link(
+        full_shell, ui_contexts, description, name):
+    page = ui_contexts(full_shell).pages[0]
+    ask = from_agent(interaction("permission", "permission-1"))
+    turns = AgentRoutes(page, entries=[agent_entry(SUBAGENT, description)], asks=[ask],
+                        items=[chat_item("permission", 20, kind="interaction", ask=ask)])
+    panel = open_session(page)
+
+    chat = panel.locator("moxi-sessions-chat")
+    inline = chat.get_by_role("article", name=f"Shell · {name}", exact=True)
+    expect(inline.get_by_role("heading", level=3)).to_have_text(f"Shell · {name}")
+    expect(inline.get_by_role("button", name="Allow once")).to_be_visible()
+
+    waiting = panel.locator("moxi-sessions-waiting")
+    expect(waiting.locator("p.who")).to_have_text(f"{SESSION} · {name}")
+    expect(waiting.locator("p.who").get_by_role("link", name=SESSION, exact=True)).to_be_visible()
+    expect(waiting.locator("article")).to_have_attribute("aria-label", "Shell")
+    expect(waiting.get_by_role("heading", level=3)).to_have_text("Shell")
+
+    with page.expect_request("**/m/turns/api/answer"):
+        waiting.get_by_role("button", name="Allow once").click()
+    assert turns.posts == [("answer", {"session": SESSION, "interaction": "permission-1",
+                                       "option": "once"})]
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_a_request_from_a_subagent_s_own_session_is_named_from_the_row_that_holds_it(
+        full_shell, ui_contexts):
+    page = ui_contexts(full_shell).pages[0]
+    ask = {**from_agent(interaction("permission", "permission-1"), "child-1"), "session_id": "child-1"}
+    AgentRoutes(page, entries=[agent_entry("child-1", TITLE)], asks=[ask], items=[])
+    waiting = open_session(page).locator("moxi-sessions-waiting")
+    expect(waiting.locator("p.who")).to_have_text(f"child-1 · {TITLE}")
+    expect(waiting.locator("p.who").get_by_role("link")).to_have_count(0)
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_a_list_of_agents_that_arrives_later_turns_the_id_into_the_title(full_shell, ui_contexts):
+    page = ui_contexts(full_shell).pages[0]
+    AgentRoutes(page, entries=[], items=[from_agent(chat_item("sub-message", 10, role="agent", text="Two links are broken."))])
+    page.add_init_script(f"({_SEND_SESSIONS})(null)")
+    chat = open_session(page).locator("moxi-sessions-chat")
+    label = chat.locator('[data-kind="message"] p.dim')
+    expect(label).to_have_text(f"agent · {SUBAGENT}")
+    page.evaluate("(value) => window.sendTurnsSessions(value)", sessions_value([agent_entry(SUBAGENT, TITLE)]))
+    expect(label).to_have_text(f"agent · {TITLE}")
+    page.evaluate("(value) => window.sendTurnsSessions(value)", sessions_value([agent_entry(SUBAGENT, "Fix the links")]))
+    expect(label).to_have_text("agent · Fix the links")
+    page.evaluate("(value) => window.sendTurnsSessions(value)", sessions_value([]))
+    expect(label).to_have_text(f"agent · {SUBAGENT}")
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_the_phone_shows_a_subagent_by_its_id(full_shell, ui_contexts):
+    page = ui_contexts(full_shell, service_workers="block", viewport={"width": 390, "height": 844}).pages[0]
+    page.add_init_script("if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.resolve();")
+    through_gateway_without_acts(page)
+    ask = from_agent(interaction("permission", "permission-1"))
+    AgentRoutes(page, entries=[agent_entry(SUBAGENT, TITLE)], asks=[ask], items=[
+        from_agent(chat_item("sub-message", 10, role="agent", text="Two links are broken.")),
+        chat_item("permission", 20, kind="interaction", ask=ask),
+    ])
+    # The phone reads no `/api/sessions`: the list comes through the topic, its titles
+    # redacted.
+    page.add_init_script(f"({_SEND_SESSIONS})({json.dumps(sessions_value([agent_entry(SUBAGENT, None)]))})")
+    panel = open_phone_session(page)
+    chat = panel.locator("moxi-sessions-chat")
+    expect(chat.locator('[data-kind="message"] p.dim')).to_have_text(f"agent · {SUBAGENT}")
+    expect(chat.get_by_role("article", name=f"Shell · {SUBAGENT}", exact=True)).to_be_visible()
+    waiting = panel.locator("moxi-sessions-waiting")
+    expect(waiting.locator("p.who")).to_have_text(f"{SESSION} · {SUBAGENT}")
+    expect(waiting.locator("p.who").get_by_role("link", name=SESSION, exact=True)).to_be_visible()
+    expect(panel.get_by_text(TITLE)).to_have_count(0)
+
+
+#: Finds the shadow root of the first element `name` in the document, through every
+#: shadow root on the way.
+_ROOT_OF = r"""(name) => {
+  const walk = (node) => {
+    const found = node.querySelector(name);
+    if (found !== null) return found.shadowRoot;
+    for (const one of node.querySelectorAll("*")) {
+      const inner = one.shadowRoot === null ? null : walk(one.shadowRoot);
+      if (inner !== null) return inner;
+    }
+    return null;
+  };
+  return walk(document);
+}"""
+
+#: Each element the chat and the waiting list draw for an item or request, as markup with
+#: lit's comment markers left out, and as text.
+_DRAWN = r"""() => {
+  const root = """ + _ROOT_OF + r""";
+  const plain = (one) => ({ html: one.outerHTML.replace(/<!--[\s\S]*?-->/g, ""), text: one.innerText });
+  return {
+    chat: [...root("moxi-sessions-chat").querySelectorAll("ol.chat > *")].map(plain),
+    waiting: [...root("moxi-sessions-waiting").querySelectorAll("ol > li")].map(plain),
+  };
+}"""
+
+
+def main_items(ask: dict) -> list[dict]:
+    """The main agent's message, thought, plan, tool call, delivery and request."""
+    return [
+        chat_item("reply", 10, role="agent", text="I need two answers."),
+        chat_item("thought", 20, kind="thought", text="weighing it", collapsed=True),
+        chat_item("plan", 30, kind="plan", title="Plan",
+                  plan=json.dumps([{"content": "Write the fix", "status": "pending"}])),
+        chat_item("tool", 40, kind="tool", title="Edit", status="completed", content="done"),
+        chat_item("delivery", 50, kind="delivery", text="Check the release", state="queued"),
+        chat_item("permission", 60, kind="interaction", ask=ask),
+    ]
+
+
+def drawn(page: Any) -> dict:
+    """What `_DRAWN` gives on `page`."""
+    return page.evaluate(f"({_DRAWN})()")
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_the_main_agent_s_items_are_drawn_the_same_beside_a_subagent(full_shell, ui_contexts):
+    page = ui_contexts(full_shell).pages[0]
+    main_ask = interaction("permission", "permission-1")
+    turns = AgentRoutes(page, entries=[agent_entry(SUBAGENT, TITLE)], asks=[main_ask],
+                        items=main_items(main_ask))
+    panel = open_session(page)
+    chat = panel.locator("moxi-sessions-chat")
+    expect(chat.locator("ol.chat > li")).to_have_count(5)
+    expect(chat.get_by_role("article", name="Shell", exact=True)).to_be_visible()
+    expect(panel.locator("moxi-sessions-waiting").locator("p.who")).to_have_text(SESSION)
+    alone = drawn(page)
+
+    ask = sub_permission()
+    turns.asks = [main_ask, ask]
+    turns.items = sorted(main_items(main_ask) + [
+        from_agent(chat_item("sub-message", 15, role="agent", text="Two links are broken.")),
+        from_agent(chat_item("sub-tool", 45, kind="tool", title="Edit", status="completed", content="done")),
+        chat_item("permission-sub", 65, kind="interaction", ask=ask),
+    ], key=lambda row: row["at"])
+    panel = open_session(page)
+    chat = panel.locator("moxi-sessions-chat")
+    expect(chat.locator('[data-kind="message"] p.dim').nth(1)).to_have_text(f"agent · {TITLE}")
+    expect(chat.get_by_role("article", name=f"Fetch · {TITLE}", exact=True)).to_be_visible()
+    expect(panel.locator("moxi-sessions-waiting").locator("p.who").nth(1)).to_have_text(f"{SESSION} · {TITLE}")
+    beside = drawn(page)
+
+    def main_only(rows: list[dict]) -> list[dict]:
+        return [row for row in rows if TITLE not in row["text"]]
+
+    assert len(main_only(beside["chat"])) == len(alone["chat"]) == 6
+    assert main_only(beside["chat"]) == alone["chat"]
+    assert main_only(beside["waiting"]) == alone["waiting"]
+    assert all('class="agent"' not in row["html"] for row in alone["chat"] + alone["waiting"])
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_a_title_is_shown_as_text_and_a_long_one_wraps_at_390_px(full_shell, ui_contexts):
+    page = ui_contexts(full_shell, viewport={"width": 390, "height": 844}).pages[0]
+    ask = from_agent(interaction("permission", "permission-1"), "agent-long")
+    long_title = "L" * 200
+    AgentRoutes(page, entries=[agent_entry(SUBAGENT, "<b>bold</b> links"), agent_entry("agent-long", long_title)],
+                asks=[ask], items=[
+                    from_agent(chat_item("sub-message", 10, role="agent", text="Two links are broken.")),
+                    from_agent(chat_item("long-message", 15, role="agent", text="A long one."), "agent-long"),
+                    chat_item("permission", 20, kind="interaction", ask=ask),
+                ])
+    panel = open_session(page)
+    chat = panel.locator("moxi-sessions-chat")
+    labels = chat.locator('[data-kind="message"] p.dim')
+    expect(labels.first).to_have_text("agent · <b>bold</b> links")
+    expect(chat.locator("b")).to_have_count(0)
+    expect(labels.nth(1)).to_have_text(f"agent · {long_title}")
+    expect(chat.get_by_role("article", name=f"Shell · {long_title}", exact=True)).to_be_visible()
+    expect(panel.locator("moxi-sessions-waiting").locator("p.who")).to_have_text(f"{SESSION} · {long_title}")
+    widths = page.evaluate(r"""() => {
+      const root = """ + _ROOT_OF + r""";
+      const wide = (one) => one.scrollWidth > one.clientWidth;
+      const chat = root("moxi-sessions-chat");
+      const waiting = root("moxi-sessions-waiting");
+      return { document: wide(document.scrollingElement), chat: wide(chat.querySelector("ol.chat")),
+               items: [...chat.querySelectorAll("ol.chat > *")].some(wide),
+               waiting: [...waiting.querySelectorAll("li, p.who")].some(wide) };
+    }""")
+    assert widths == {"document": False, "chat": False, "items": False, "waiting": False}

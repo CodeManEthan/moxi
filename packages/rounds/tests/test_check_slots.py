@@ -14,6 +14,7 @@ import textwrap
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -961,6 +962,56 @@ def test_an_env_that_cant_be_read_counts_as_no_tag(started, monkeypatch):
     monkeypatch.setattr(proc, "process_env", lambda pid: None)
     assert check_line.run_alive(record(one, tag=tag))  # pid and start time decide alone
     assert not check_line.run_alive({"run_tag": tag})
+
+
+@POSIX
+def test_an_empty_env_of_the_live_first_process_says_nothing_of_its_tag(started,
+                                                                         monkeypatch):
+    """In the instant of its exec a process's environment can read as empty: its pid
+    and start time decide alone then, as for one that can't be read."""
+    tag = a_tag()
+    one = started([PY, "-c", SLEEP], tag=tag)
+    monkeypatch.setattr(proc, "process_env", lambda pid: {})
+    assert check_line.run_alive(record(one, tag=tag))
+
+
+@POSIX
+def test_a_live_first_process_shown_with_another_tag_is_not_the_run(started, monkeypatch):
+    one = started([PY, "-c", SLEEP], tag=a_tag())
+    other = a_tag()
+    monkeypatch.setattr(proc, "process_env", lambda pid: {proc.RUN_TAG_ENV: other})
+    assert not check_line.run_alive(record(one, tag=a_tag()))
+
+
+@POSIX
+def test_an_empty_env_of_another_process_keeps_no_run_alive(started, monkeypatch):
+    tag = a_tag()
+    first = started([PY, "-c", "pass"], tag=tag)
+    gone = record(first, tag=tag)
+    first.wait(timeout=PROC_WAIT_S)
+    started([PY, "-c", SLEEP])
+    monkeypatch.setattr(proc, "process_env", lambda pid: {})
+    assert not check_line.run_alive(gone)
+    assert not check_line.run_alive({"run_tag": tag})
+
+
+@POSIX
+def test_a_tagged_process_read_empty_once_is_read_again(started, monkeypatch):
+    """A run seen only by its tag, its one process caught in its exec at the first read,
+    is read once more."""
+    tag = a_tag()
+    one = started([PY, "-c", SLEEP], tag=tag)
+    read, caught = proc.process_env, []
+
+    def env(pid: int):
+        if pid == one.pid and not caught:
+            caught.append(pid)
+            return {}
+        return read(pid)
+
+    monkeypatch.setattr(proc, "process_env", env)
+    assert check_line.run_alive({"run_tag": tag})
+    assert caught == [one.pid]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows only; owed to Windows")
@@ -2626,3 +2677,115 @@ def test_a_refused_waiting_write_does_not_end_the_wait(fenced, monkeypatch):
     with check_line.changing(lock()):
         check_line._note_waiting(ticket, "memory")
     assert check_line.WAITING_ON not in check_line.ticket_at(ticket).fields
+
+
+# -- a signal while the line's lock is taken or let go -------------------------------------
+
+@contextmanager
+def handled(signum: int, handler):
+    """`handler` as the handler of `signum` while the block runs."""
+    before = signal.signal(signum, handler)
+    try:
+        yield
+    finally:
+        signal.signal(signum, signal.SIG_DFL if before is None else before)
+
+
+class Asked(BaseException):
+    """What a handler of the test's own raises."""
+
+
+def raises_asked(_signum, _frame):
+    raise Asked
+
+
+@pytest.mark.parametrize("signum, handler, ends", [
+    (signal.SIGINT, signal.default_int_handler, KeyboardInterrupt),
+    (signal.SIGTERM, raises_asked, Asked)], ids=["a plain Ctrl-C", "a handler of its own"])
+def test_a_signal_at_any_line_of_a_change_leaves_the_lines_lock_free(signum, handler, ends):
+    """The signal is sent at the n-th line run in `changing` (its context manager's entry
+    and exit and the core lock it takes included), for every n: it is raised, once, and
+    the line's lock is left free, so a second change in the same thread works, puts the
+    handler back, and `leave` removes a ticket. Another signal's handler still gets its
+    signal at once, and is itself again after the second change."""
+    import contextlib
+
+    from moxi import files
+
+    path = lock()
+    ticket = check_line.take(path, fields())
+    watched = {os.path.normcase(os.path.abspath(one))
+               for one in (check_line.__file__, contextlib.__file__, files.__file__)}
+    other = signal.SIGTERM if signum == signal.SIGINT else signal.SIGINT
+    heard: list = []
+
+    def hears(got, _frame):
+        heard.append(got)
+
+    n = 0
+    while True:
+        n += 1
+        fired: list = []
+        raised = 0
+
+        def local(frame, event, _arg, fired=fired, n=n):
+            if event == "line" and not fired:
+                local.seen += 1
+                if local.seen == n:
+                    fired.append((frame.f_code.co_name, frame.f_lineno))
+                    signal.raise_signal(signum)
+            return local
+
+        local.seen = 0
+
+        def tracer(frame, _event, _arg, local=local):
+            name = os.path.normcase(os.path.abspath(frame.f_code.co_filename))
+            return local if name in watched else None
+
+        with handled(signum, handler), handled(other, hears):
+            sys.settrace(tracer)
+            try:
+                with check_line.changing(path):
+                    pass
+            except ends:
+                raised += 1
+            finally:
+                sys.settrace(None)
+            assert raised == len(fired), (n, fired)
+            assert check_line._line_thread is None and \
+                not check_line._LINE_GATE.locked(), (n, fired)
+            signal.raise_signal(other)
+            assert heard == [other], (n, fired)
+            heard.clear()
+            with check_line.changing(path):
+                pass
+            assert signal.getsignal(signum) is handler, (n, fired)
+            assert signal.getsignal(other) is hears, (n, fired)
+        if not fired:
+            break
+    assert n > 10
+    check_line.leave(path, ticket)
+    assert not ticket.exists()
+
+
+def test_a_signal_ends_a_wait_for_the_lines_lock_and_a_second_one_is_dropped(monkeypatch):
+    """Two that come while the gate is tried: the first ends the wait, and the change that
+    cleans up after it isn't cut short by the other."""
+    path = lock()
+    ticket = check_line.take(path, fields())
+    gate = check_line._LINE_GATE
+
+    class Taken:
+        def acquire(self, timeout):
+            signal.raise_signal(signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)
+            return False
+
+    with handled(signal.SIGINT, signal.default_int_handler):
+        monkeypatch.setattr(check_line, "_LINE_GATE", Taken())
+        with pytest.raises(KeyboardInterrupt):
+            check_line.leave(path, ticket)
+        assert ticket.exists()
+        monkeypatch.setattr(check_line, "_LINE_GATE", gate)
+        check_line.leave(path, ticket)
+    assert not ticket.exists()

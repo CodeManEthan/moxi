@@ -60,3 +60,17 @@ def test_interface_15_exports_read_only_signin_state():
     assert found.api.signin_states is signin.stored_all
     assert found.api.SigninResult is signin.Result
     assert {"SigninResult", "signin_state", "signin_states"} <= set(found.api.__all__)
+
+
+def test_interface_18_exports_the_models_a_session_was_told_of():
+    from moxi import modules
+    from moxi_usage import estimates, module
+
+    assert 18 in module.INTERFACES
+    found = modules.load("usage", interface=18)
+    assert found.ok, found.state
+    assert found.api.session_estimates is estimates.session_estimates
+    assert found.api.SessionEstimate is estimates.SessionEstimate
+    assert {"SessionEstimate", "session_estimates"} <= set(found.api.__all__)
+    for missing in (16, 17):
+        assert not modules.load("usage", interface=missing).ok

@@ -69,6 +69,14 @@ tell it made; the user looks at it, removes it, and runs `commission` again. A s
 declared here is declared in the same append as its build, so a rerun of the same
 command declares the same id and adopts its own stopped run's worktree.
 
+**Small fixes.** The rule goes by the project the build is in, whichever project's
+round commissions it. In a round opened while that project's `small_fixes` setting was
+`grouped`, the build is refused while the setting is still `grouped`, the flow the round
+follows has no design step and its opening carried no `broken`, unless the round is a
+group's and this is its one stage in its own project, also again after its build was
+dropped (`small_fixes.commission_unmet`). The refusal gives the `fix add` command to use
+instead.
+
 **A stage on hold** (`on_hold`) is commissioned like any other, and the commission
 releases it: a hold of its own by the log's order, and its project's by `project_hold`,
 the pointer of that hold, which the event then carries. A commission the self-start asks
@@ -94,8 +102,8 @@ from moxi import proc
 
 from . import (acts, builds, by_branch, claiming, commission_block, design_block, ending,
                folders, freezing, gitreads, index, on_hold, open_builds, paths, places, pointers,
-               private_files, sizing, skips, stages, stepping, steps, tracing, versions,
-               write)
+               private_files, sizing, skips, small_fixes, stages, stepping, steps, tracing,
+               versions, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet, Unreadable
@@ -314,6 +322,13 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         return pointers.unmet(record, f"{again} --record PTR",
                               names="where the operator gave the go")
 
+    def not_a_small_fix(view):
+        stage = stages.find(view.state, stage_id) if declaring is None else declaring
+        return small_fixes.commission_unmet(
+            view.state, name=name, project=home.project, settings=settings,
+            stage_id=stage_id,
+            repo=look(view).repo or (None if stage is None else stage.repo))
+
     def make(view) -> tuple[str, Path, bool]:
         found = look(view)
         build_id = found.adopt or places.new_build_id()
@@ -374,7 +389,7 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         written = write.record(
             where, by=by,
             gates=[ending.takes_new_work(name, "a new build"), ready, has_a_pointer,
-                   self_start_clear],
+                   self_start_clear, not_a_small_fix],
             act=make, event=event, with_project=self_start, wait_s=wait_s, at=at)
     except Refused as exc:
         if blocked is not None:

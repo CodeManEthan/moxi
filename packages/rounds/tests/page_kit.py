@@ -36,6 +36,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import design_kit
 from moxi_dev.testing import assert_no_raw_times
 
 from moxi_rounds import asking, freezing, log, opening, paths, pointers, ruling, verdicts
@@ -71,9 +72,9 @@ def append(round_dir: Path, event_type: str, **fields: Any) -> None:
 
 
 def design(round_dir: Path, name: str, entries: str) -> None:
-    (round_dir / "design.md").write_text(
+    (round_dir / "design.md").write_text(design_kit.with_round_line(
         f"# A design\n\nQ1 is asked here: which name does the export keep?\n\n"
-        f"```toml rounds\n{entries}\n```\n", encoding="utf-8")
+        f"```toml rounds\n{entries}\n```\n"), encoding="utf-8")
     freezing.freeze(name, by="lead")
     report = round_dir / "report-1.md"
     report.write_text('# Report\n\n```toml rounds\nverdict = "publishable"\npass = "full"\n'
@@ -84,7 +85,7 @@ def design(round_dir: Path, name: str, entries: str) -> None:
 
 def stage(id_: str, repo: str = "kestrel") -> str:
     return (f'[[stage]]\nid = "{id_}"\nrepo = "{repo}"\nbranch = "branch-{id_.lower()}"\n'
-            "after = []\n")
+            'done_when = "tests"\nafter = []\n')
 
 
 def add_project(key: str, notes_root: Path) -> Path:
@@ -183,9 +184,9 @@ def seed_small(notes_root: Path) -> str:
     opening.open_round(SMALL, description="a nest on the small flow", by="planner",
                        flow="small")
     nest = notes_root / "rounds" / "nest"
-    (nest / "design.md").write_text(
+    (nest / "design.md").write_text(design_kit.with_round_line(
         "# A design\n\n```toml rounds\n"
-        + stage("B1", "osprey") + "```\n",
+        + stage("B1", "osprey") + "```\n"),
         encoding="utf-8")
     freezing.freeze(SMALL, by="lead")
     append(nest, "build.commissioned", stage="B1", repo="osprey", branch="branch-b1",

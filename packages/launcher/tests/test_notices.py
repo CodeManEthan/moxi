@@ -82,6 +82,31 @@ def test_a_stopped_note_names_its_outcome_once():
         "still need it.")
 
 
+def test_the_note_of_a_run_that_gave_up_waiting_waits_and_keeps_its_words():
+    expired = run("expired", "turn", "a turn is open", mode="self")
+    assert notices.waits_for_idle(expired) and not notices.is_later_turn(expired)
+    assert notices.note_text(expired) == (
+        "Relaunch note from launcher: run r1 did not run (turn: a turn is open). Nothing "
+        "was exited. Carry on, and arm it again at your next pause point if you still "
+        "need it.")
+
+
+@pytest.mark.parametrize(("outcome", "word", "mode", "waits", "later"), [
+    ("changed", notices.LATER_TURN, "self", True, True),
+    ("expired", "turn", "self", True, False),
+    ("expired", "turn", "director", False, False),
+    ("changed", "cleared", "self", False, False),
+    ("stopped", "stopped", "self", False, False),
+])
+def test_whether_a_note_waits_and_which_words_it_has_are_asked_apart(outcome, word, mode,
+                                                                     waits, later):
+    ended = run(outcome, word, "detail", mode=mode)
+    assert notices.waits_for_idle(ended) is waits
+    assert notices.is_later_turn(ended) is later
+    assert (notices.note_text(ended) == notices.LATER_TURN_NOTE.format(
+        run="r1", detail="detail")) is later
+
+
 def test_a_run_a_later_turn_called_off_asks_for_the_handoff_to_be_brought_up_to_date():
     assert notices.note_text(run("changed", notices.LATER_TURN, "turn 5 came after the turn "
                                  "that asked for the relaunch", mode="self")) == (

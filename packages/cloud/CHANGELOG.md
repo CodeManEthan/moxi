@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The refusal of a `tasks` row names the task and the reason, as a fire's does.
+- On Windows, `moxi cloud start`'s memory export line and the doctor's memory export row
+  say that cloud leaves that step out there.
 - A fire says what kind of answer it got (interface 3): `Started` gains `ready` (false
   when a person must first fix cloud's settings, the task, its URL, its token or the
   machine's proxy setting), `sent` (false when no connection was made or nothing was
