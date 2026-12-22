@@ -227,8 +227,11 @@ shell commands with no request, and `auto` has Grok judge each shell command wit
 of its own and refuse one it finds unsafe, with no question to you. Your hooks and Moxi's
 guard hook are still asked about each call in both.
 
-On Grok Build, a file named with `@` in a message is still attached, including when an agent
-wrote the message. The plain-text command protection below does not stop that yet.
+On Grok Build, a file of the session's folder named with `@` in a text you didn't type on the
+Sessions page (a delivery, a steer, the start context and instructions on a first prompt)
+reaches Grok as plain text, written by the core's `moxi.mentions`, so Grok attaches nothing
+for it. A name that is no file there, a folder and an address such as `me@example.com` go as
+written, and so does what you type on the page.
 
 Text a person didn't type reaches an ACP agent as plain text. On every ACP harness, a
 delivery that isn't from the Sessions page and starts with `/`, after any white space, goes
@@ -1662,7 +1665,7 @@ Limits:
 - After `/resume`, or a switch to a session that is still loaded, Grok tells no one until
   you type there. A message before that runs in the session you left: it counts as seen,
   but you find it only there.
-- A file named with `@` in a message is attached by Grok, as over ACP.
+- A file named with `@` in a message is attached by Grok.
 - It runs only on the systems it was tried on: Linux.
 
 ## Requirements

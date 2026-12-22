@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The ACP host writes plain, through the core's `moxi.mentions` and a lookup on the
+  session's folder, each file Grok Build would attach for an `@` before its name in a
+  delivery, a steer and the context of a first prompt; what you type on the Sessions page
+  goes as typed. A name it can't look up is written plain too. The launch and
+  `moxi doctor turns` no longer say that such a file is attached. It needs a core with
+  `moxi.mentions`; with an older one, each text goes as given.
 - A Grok Build session names itself `moxi` to Grok, so an "always allow" given in Moxi is
   saved apart from Grok's own terminal (those saved before still apply); takes the start
   context and the instructions as its rules on a new session and a clear; opens in the
