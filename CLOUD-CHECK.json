@@ -1,0 +1,19 @@
+{
+  "tip": "fb8b503064d1db3bb66cc6fc052047ac3ef333a2",
+  "base": "9d93acdc606f27279f0780107da40695e95cdb55",
+  "command": "uv run --locked moxi-dev check --base 9d93acdc606f27279f0780107da40695e95cdb55",
+  "exit": 1,
+  "packages": {
+    "sessions": "not run",
+    "connector": "not run",
+    "cloud": "not run"
+  },
+  "failed_ids": [
+    "static: import-linter packages/sessions/src/moxi_sessions/cloud.py:73 moxi_sessions.cloud imports moxi.run (contract 'only the core's public modules are imported' broken)"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 491,
+  "notes": "Lint (import-linter) failed for sessions, so no suites ran (sessions, connector, cloud not run). git 2.43.0 in sandbox (git-core PPA blocked); Chromium 1243 linked as 1248 and launches."
+}
