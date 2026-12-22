@@ -10,7 +10,9 @@ candidate's run (a carried landing names the head it was carried onto), a runnin
 batch whose carry's check runs (`carry check at` the merge, onto its head, for how long,
 and the check's log; started by a lander that has ended when none runs), one whose carry a
 process of an ended check holds (`carry held`), a running batch that has been carried and not yet landed
-(`carrying onto` that head), a full run still running at the newest head read, and the
+(`carrying onto` that head), a running batch whose local check waits for its place or runs
+(`local check waiting or running`, for how long, and `local.log`; started by a lander
+that has ended when none runs), a full run still running at the newest head read, and the
 messages the lander could not send.
 After the target's last full run it names each test on the rolling flake list.
 
@@ -66,8 +68,10 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         carrying = _carrying(queue.repo, running, now_s,
                              lander_runs=lander_runs or started is not None)
         stacked = f", on {running.on}" if running.on is not None else ""
+        local = _local_check(queue.repo, running, now_s,
+                             lander_runs=lander_runs or started is not None)
         said.append(f"batch {running.id} on {running.main[:12]}: {len(running.members)} "
-                    f"member(s), CI {reading}{stacked}{carrying}{url}")
+                    f"member(s), CI {reading}{stacked}{carrying}{local}{url}")
     running = queue.running_batches()
     if (queue.waiting() and len(running) >= batches_at_once
             and not any(one.source for one in running) and not queue.regrouped()):
@@ -299,6 +303,24 @@ def _carrying(repo: str, running: queue_file.Batch, now_s: float, *,
                   if one.get("kind") == "carry" and one.get("carried")), None)
     return (f", carrying onto {str(carry.get('onto') or '')[:12]}"
             if carry is not None else "")
+
+
+def _local_check(repo: str, running: queue_file.Batch, now_s: float, *,
+                 lander_runs: bool) -> str:
+    """What a running batch's line says of its local check while a start (`local check`)
+    is its newest local record: it waits for its place or runs, for how long, with its
+    log, while a lander runs, and with none running was started by a lander that has
+    ended. Nothing once its result, a stalled line or its end is on record."""
+    newest = next((one for one in reversed(running.runs)
+                   if one.get("kind") in ("local", "local wait", "local check",
+                                          "local check ended")), None)
+    if newest is None or newest.get("kind") != "local check":
+        return ""
+    log = queue_file.queue_dir(repo) / "local.log"
+    took = times.duration(start=newest.get("at"), end=now_s)
+    return (", local check " + (f"waiting or running for {took}" if lander_runs else
+                                f"started {took} ago by a lander that has ended")
+            + f" ({log})")
 
 
 def _running(read: dict) -> str | None:
