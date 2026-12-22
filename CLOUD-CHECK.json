@@ -1,0 +1,22 @@
+{
+  "tip": "995feb6941b776ceb0b58b122d1f616c0cd3783a",
+  "base": "da41e6e79dd97f7d8f9d7361d210403b26e9653a",
+  "command": "uv run --locked moxi-dev check --base da41e6e79dd97f7d8f9d7361d210403b26e9653a",
+  "exit": 1,
+  "packages": {
+    "launcher": "failed"
+  },
+  "failed_ids": [
+    "packages/launcher/tests/test_launch.py::test_a_replayed_option_row_is_judged_on_the_replayed_launchs_target"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 1
+  },
+  "duration_s": 1228,
+  "failure_text": {
+    "packages/launcher/tests/test_launch.py::test_a_replayed_option_row_is_judged_on_the_replayed_launchs_target": ">       assert api._unoffered_option(\"toy\", \"acp\", values, \"keep_warm\") is None\nE       assert \"keep_warm on is not applied: toy's ACP launch can't take keep_warm: turns' ACP host doesn't tell cache where the session is kept, so nothing would keep it warm or recycle it\" is None\nE        +  where \"keep_warm on is not applied: toy's ACP launch can't take keep_warm: turns' ACP host doesn't tell cache where the session is kept, so nothing would keep it warm or recycle it\" = <function _unoffered_option at 0x7f89e8bf7f60>('toy', 'acp', {'keep_warm': 'off'}, 'keep_warm')\nE        +    where <function _unoffered_option at 0x7f89e8bf7f60> = api._unoffered_option\n\ntests/test_launch.py:1949: AssertionError"
+  },
+  "notes": "launcher: 1 failed, 11418 passed, 1 skipped; the failure reproduced when rerun alone (deterministic). git 2.43.0 (PPA blocked by proxy); Chromium 1243 symlinked as 1248 and launched fine."
+}
