@@ -3375,8 +3375,9 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     with an identity runs comms' Pi wrapper. Codex: `host` with
     turns, in a terminal, a slot or headless (with no window); without turns
     `interactive`, or `exec` headless. A Codex launch with turns but without turns' host
-    installed, or headless where Python has no Unix sockets (Windows), runs as one without
-    turns, with a warning. Where turns gives a reason its host can't start on this system
+    installed, or headless beside a turns too old to say whether its host can start where
+    Python has no Unix sockets (`headless_without_sockets`), runs as one without turns,
+    with a warning. Where turns gives a reason its host can't start on this system
     (`codex_host_refusal`), a launch in a window is refused (`NotYet`) when turns' codex
     extra is installed, and a headless one is `exec` with the reason as its warning. A
     Codex launch with an identity runs comms' Codex wrapper, which execs
@@ -3473,7 +3474,7 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
             f"turns' Codex host ({CODEX_HOST}) can't start here, as it is not installed "
             "or turns lacks its codex extra: launching codex without turns"
             + (", so no steer reaches its turn" if headless else "")]
-    if headless and not unix_sockets():
+    if headless and headless_without_sockets():
         return "exec", False, [
             f"turns' Codex host ({CODEX_HOST}) can't run a headless launch here, as this "
             "system has no Unix sockets for it: launching codex exec without turns, so no "
@@ -3718,12 +3719,29 @@ def _opencode_host_installed() -> bool:
 
 
 def unix_sockets() -> bool:
-    """Whether this Python has Unix sockets, the way turns' Codex host reaches Codex's
-    app-server. Python has none on Windows, so there the host can't run a headless launch,
-    and a headless Codex launch stays `codex exec`."""
+    """Whether this Python has Unix sockets. Python has none on Windows. Two questions
+    ask it: beside a turns that has no `codex_host_refusal`, whether a headless Codex
+    launch without a comms name stays `codex exec` (`headless_without_sockets`); and,
+    whatever turns says, whether a Codex launch takes `keep_warm` and `recycle_on_expiry`
+    (`compose.codex.cache_row_problem`)."""
     import socket
 
     return hasattr(socket, "AF_UNIX")
+
+
+def headless_without_sockets() -> bool:
+    """Whether a headless Codex launch without a comms name stays `codex exec` for want of
+    Unix sockets: beside a turns that has no `codex_host_refusal`, whose host can't run
+    such a launch where this Python has no Unix sockets (`unix_sockets`). Beside a turns
+    that answers `codex_host_refusal`, that answer alone says whether the host can start,
+    so this is False. `mode_of`, the composer's `mode` and `rotation.steer_unreachable`
+    ask it, so the three agree."""
+    from . import first
+
+    api = first.turns_api(quiet=True)
+    if api is not None and getattr(api, "codex_host_refusal", None) is not None:
+        return False
+    return not unix_sockets()
 
 
 def _named(request, found: Presets) -> Preset | None:
@@ -4170,6 +4188,7 @@ __all__ = [
     "comms_wrapper",
     "defaults_problems",
     "harness_of",
+    "headless_without_sockets",
     "inbox_dir",
     "layered",
     "make_inbox",

@@ -1765,18 +1765,24 @@ Limits:
   Codex program, `codex` on PATH or the one `codex.program` names. The host's entry is
   installed either way; `turns.codex_extra_installed()` says whether the extra is there,
   and `turns.codex_host_available()` whether the host can start: the extra is there and
-  `turns.codex_host_refusal()` gives no reason. The Codex host runs on Linux and macOS. On
-  Windows it doesn't run yet: there `codex_host_available()` answers False and
-  `codex_host_refusal()` says why, `moxi-turns-codex-host` exits 1 with that reason before
-  it opens anything, and `moxi doctor turns` shows a `Codex host` row, `off`, with it. The
-  app-server client link itself runs there, so the doctor and the short rate-limit pull
-  can reach Codex.
+  `turns.codex_host_refusal()` gives no reason. The Codex host runs on Linux, macOS and
+  Windows, on Windows with Codex 0.172.0 or later. On Linux and macOS
+  `codex_host_refusal()` gives no reason. On Windows it gives one, the first that holds,
+  when Windows has no Unix sockets (Windows 10 before version 1803), when the app-server's
+  socket path would pass Codex's limit of 107 bytes (it names the path, its length, and
+  `MOXI_HOME` and `MOXI_TURNS_RUNTIME_DIR`, either of which shortens it), or when the
+  Codex it would run is older than 0.172.0, by what its `codex --version` prints, read
+  within 5 seconds and once for each program file in a process. A version that can't be
+  read refuses nothing. Where there is a reason, `codex_host_available()` answers False,
+  `moxi-turns-codex-host` exits 1 with that reason before it opens anything, and `moxi
+  doctor turns` shows a `Codex host` row, `off`, with it.
 - Claude Code sessions need Claude Code with the two plugins loaded. The plugins are
   TypeScript hook modules (`hooks/register.ts`) that Claude Code loads itself. They have
   been run against Claude Code 2.1.296; `moxi doctor turns` says `ok` for that version
   and warns on any other.
 - Codex sessions need Codex 0.153.0 or later, the first with `thread/inject_items`; an
-  older Codex is refused with one line naming that version.
+  older Codex is refused with one line naming that version. On Windows the host needs
+  0.172.0 or later (above).
 - Pi sessions need Pi (`@earendil-works/pi-coding-agent`), written against 1.9.0's
   extension API.
 - The terminal host's Grok needs Grok 1.0.92 or later, on Linux.

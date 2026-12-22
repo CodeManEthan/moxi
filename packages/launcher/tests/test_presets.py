@@ -28,8 +28,10 @@ from moxi_launcher.compose import common
 from moxi_launcher.presets import Request
 # keep-sorted end
 
-#: The launcher's read of turns' reason, before conftest stands in for it.
+#: The launcher's read of turns' reason, and its question of a headless Codex launch's
+#: sockets, before conftest stands in for them.
 REAL_CODEX_HOST_REFUSAL = presets.codex_host_refusal
+REAL_HEADLESS_WITHOUT_SOCKETS = presets.headless_without_sockets
 
 
 #: Absolute paths as a presets file spells them (TOML strings) and as a launch reads them.
@@ -906,7 +908,6 @@ def test_a_go_posture_from_a_seat_needs_the_brief_too():
 ])
 def test_the_mode(monkeypatch, harness, target, links, mode, turns):
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
-    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
     assert presets.mode_of(harness, target, available=only(*links)) == (mode, turns, [])
 
 
@@ -1010,7 +1011,6 @@ def test_a_headless_codex_launch_without_an_identity_runs_under_the_host_where_i
         monkeypatch):
     monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("codex"))
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
-    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
     assert resolve(typed={"harness": "codex", "target": "headless"},
                    available=only("comms", "turns")).mode == "host"
     monkeypatch.setattr(presets, "_host_installed", lambda: False)
@@ -1019,11 +1019,11 @@ def test_a_headless_codex_launch_without_an_identity_runs_under_the_host_where_i
     assert "no steer reaches its turn" in warned[0]
 
 
-WINDOWS = "it doesn't run on Windows yet"
+TOO_OLD = "it needs Codex 0.172.0 or later on Windows, and this one is 0.150.0"
 
 
 def refusing(monkeypatch, *, extra=True):
-    monkeypatch.setattr(presets, "codex_host_refusal", lambda: WINDOWS)
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: TOO_OLD)
     monkeypatch.setattr(presets, "_codex_extra_installed", lambda: extra)
     monkeypatch.setattr(presets, "_host_installed", lambda: False)
     monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("codex"))
@@ -1038,8 +1038,7 @@ def test_turns_reason_refuses_a_named_codex_launch_before_anything_starts(monkey
                 available=only("comms", "turns"))
     assert caught.value.exit_code == codes.REFUSED
     assert caught.value.problem.endswith(
-        "runs under turns' Codex host, which can't start here: it doesn't run on Windows "
-        "yet")
+        f"runs under turns' Codex host, which can't start here: {TOO_OLD}")
     assert "launch headless without an identity" in caught.value.hint
 
 
@@ -1051,8 +1050,7 @@ def test_turns_reason_refuses_an_unnamed_codex_window_only_with_the_extra(monkey
         presets.mode_of("codex", target, available=only("turns"))
     assert caught.value.exit_code == codes.REFUSED
     assert caught.value.problem == ("a Codex launch in a window runs under turns' Codex "
-                                    "host, which can't start here: it doesn't run on "
-                                    "Windows yet")
+                                    f"host, which can't start here: {TOO_OLD}")
     assert caught.value.hint.endswith("or launch headless, which runs codex exec")
     refusing(monkeypatch, extra=False)
     mode, turns, warned = presets.mode_of("codex", target, available=only("turns"))
@@ -1062,9 +1060,8 @@ def test_turns_reason_refuses_an_unnamed_codex_window_only_with_the_extra(monkey
 def test_turns_reason_leaves_an_unnamed_headless_codex_launch_codex_exec(monkeypatch):
     refusing(monkeypatch)
     assert presets.mode_of("codex", "headless", available=only("turns")) == (
-        "exec", False, ["turns' Codex host can't start here: it doesn't run on Windows "
-                        "yet. Launching codex exec without turns, so no steer reaches "
-                        "its turn"])
+        "exec", False, [f"turns' Codex host can't start here: {TOO_OLD}. Launching codex "
+                        "exec without turns, so no steer reaches its turn"])
     # Without turns the reason isn't asked, and the launch is plain as before.
     assert presets.mode_of("codex", "terminal", available=only()) == (
         "interactive", False, [])
@@ -1074,7 +1071,7 @@ def test_turns_reason_leaves_an_unnamed_headless_codex_launch_codex_exec(monkeyp
     (None, None),
     (SimpleNamespace(), None),
     (SimpleNamespace(codex_host_refusal=lambda: None), None),
-    (SimpleNamespace(codex_host_refusal=lambda: WINDOWS), WINDOWS),
+    (SimpleNamespace(codex_host_refusal=lambda: TOO_OLD), TOO_OLD),
 ], ids=["no-turns", "older-turns", "no-reason", "reason"])
 def test_the_launcher_reads_turns_reason_only_where_turns_gives_one(monkeypatch, api,
                                                                     reason):
@@ -1102,19 +1099,71 @@ def test_the_extra_counts_whether_or_not_the_host_can_start(monkeypatch, tmp_pat
     assert presets._codex_extra_installed() is found
 
 
-def test_a_headless_codex_launch_where_python_has_no_unix_sockets_is_exec(monkeypatch):
-    """On Windows Python has no Unix sockets, which turns' Codex host reaches Codex's
-    app-server by, so a headless launch stays codex exec; a terminal one is left as it
-    was."""
+def no_unix_sockets(monkeypatch, *, older_turns: bool):
+    """Python with no Unix sockets, as on Windows, beside a turns that answers its host's
+    refusal with no reason, or beside one too old to answer it."""
     import socket
 
-    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    from moxi_launcher import first
+
     monkeypatch.delattr(socket, "AF_UNIX", raising=False)
-    mode, turns, warned = presets.mode_of("codex", "headless", available=only("turns"))
-    assert (mode, turns) == ("exec", False)
-    assert "Unix sockets" in warned[0] and "no steer reaches its turn" in warned[0]
+    monkeypatch.setattr(presets, "headless_without_sockets", REAL_HEADLESS_WITHOUT_SOCKETS)
+    api = SimpleNamespace() if older_turns else SimpleNamespace(
+        codex_host_refusal=lambda: None)
+    monkeypatch.setattr(first, "turns_api", lambda quiet=False: api)
+
+
+@pytest.mark.parametrize("api, sockets, held", [
+    (None, True, False), (None, False, True),
+    (SimpleNamespace(), True, False), (SimpleNamespace(), False, True),
+    (SimpleNamespace(codex_host_refusal=lambda: None), True, False),
+    (SimpleNamespace(codex_host_refusal=lambda: None), False, False),
+    (SimpleNamespace(codex_host_refusal=lambda: TOO_OLD), False, False),
+], ids=["no-turns-sockets", "no-turns", "older-turns-sockets", "older-turns",
+        "no-reason-sockets", "no-reason", "reason"])
+def test_only_an_older_turns_holds_a_headless_codex_launch_to_unix_sockets(
+        monkeypatch, api, sockets, held):
+    from moxi_launcher import first
+
+    monkeypatch.setattr(first, "turns_api", lambda quiet=False: api)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: sockets)
+    assert REAL_HEADLESS_WITHOUT_SOCKETS() is held
+
+
+def test_a_headless_codex_launch_beside_an_older_turns_without_unix_sockets_is_exec(
+        monkeypatch):
+    """A turns with no `codex_host_refusal` runs no headless host where Python has no
+    Unix sockets, so such a launch stays codex exec, in the words it always had; a
+    terminal one is left as it was."""
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    no_unix_sockets(monkeypatch, older_turns=True)
+    assert presets.mode_of("codex", "headless", available=only("turns")) == (
+        "exec", False, [
+            f"turns' Codex host ({presets.CODEX_HOST}) can't run a headless launch here, "
+            "as this system has no Unix sockets for it: launching codex exec without "
+            "turns, so no steer reaches its turn"])
     assert presets.mode_of("codex", "terminal", available=only("turns"))[:2] == (
         "host", True)
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot", "headless"])
+@pytest.mark.parametrize("identity", [None, "x"])
+def test_beside_a_turns_with_no_reason_codex_runs_under_the_host_without_unix_sockets(
+        monkeypatch, target, identity):
+    """Python with no Unix sockets, as on Windows: a terminal, a slot and a headless
+    launch, with a comms name and without, each pick the host, by `mode_of` and by the
+    resolver's composer."""
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("codex"))
+    no_unix_sockets(monkeypatch, older_turns=False)
+    assert presets.mode_of("codex", target, identity=identity,
+                           available=only("comms", "turns")) == ("host", True, [])
+    typed = {"harness": "codex", "target": target, "brief": "b"}
+    if identity:
+        typed["identity"] = identity
+    got = resolve(typed=typed, available=only("comms", "turns"))
+    assert got.mode == "host"
+    assert not any("Unix sockets" in w or "codex exec" in w for w in got.warnings)
 
 
 def test_the_defaults_refuse_the_policy_opt_out_by_name_with_comms_installed():

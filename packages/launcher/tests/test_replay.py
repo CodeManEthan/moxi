@@ -860,6 +860,23 @@ def test_a_headless_host_rows_cache_settings_are_kept_on_its_replay(
     assert not any(" is not applied: " in w for w in replayed.warnings)
 
 
+@pytest.mark.parametrize("replay", [{"resume_of": "r1"}, {"relaunch_of": "r1"},
+                                    {"fork_of": SID, "brief": "Fork it."}],
+                         ids=["resume", "relaunch", "fork"])
+def test_a_headless_codex_host_row_replays_under_the_host_without_unix_sockets(
+        work, acp_rig, monkeypatch, replay):
+    """Beside a turns that gives no reason, as on Windows, where Python has none."""
+    from moxi_launcher import presets
+
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
+    old = stored_row(work, "codex", "headless", {"mode": "host"})
+    replayed = api._replayed(ReplayRequest(old, request_id="r2", session_id=SID,
+                                           actor="ann", **replay))
+    assert replayed.mode == "host"
+    assert not any("codex exec" in w for w in replayed.warnings)
+
+
 def test_a_fresh_launch_reports_no_base(work, harness, no_exec):
     assert api.launch(request(work)).base is None
 

@@ -103,20 +103,24 @@ A fork (`Context.fork_of`, the parent's thread id) is the host's own `--fork THR
 after the rows: the host forks that thread into a new one and hosts the new one. Only
 the host forks a thread: a fork in another mode is refused.
 
-Where turns gives a reason its Codex host can't start on this system
-(`presets.codex_host_refusal`), a launch with a comms name is refused before anything
+A headless launch without a name runs under the host wherever turns' host can start, on
+Windows too. Only beside a turns that has no `codex_host_refusal` does it stay `exec`
+where Python has no Unix sockets (`presets.headless_without_sockets`), with
+`HOST_MISSING` as its warning. Where turns gives a reason its Codex host can't start on
+this system (`presets.codex_host_refusal`: on Windows, no Unix sockets, a socket path
+too long, or a Codex too old), a launch with a comms name is refused before anything
 starts, and so is one in a window while turns' codex extra is installed, each with that
 reason (`refused`). A headless launch without a name is `exec`, with the reason in its
 warning (`refused_warning`), and its resume or fork is refused with it. Without the extra
 a window opens plain Codex, as above.
 
 **Keep-warm and recycle on expiry.** `keep_warm` on and `recycle_on_expiry` set need
-turns' host, Unix sockets for it, and no window (`refuse_cache_rows`, OpenCode's rule
+turns' host, Unix sockets in Python, and no window (`refuse_cache_rows`, OpenCode's rule
 with Codex's words): outside host mode nothing asks about the session, where Python has
-no Unix sockets (Windows) the host can't reach it, and Codex's window doesn't show Moxi a
-half-typed prompt, so Moxi starts no nudge, clear or compact there. Each is refused
-(`NotCarried`); one set in `[defaults]` is left out by the resolver, with a warning,
-before it gets here. A host launch grants turns `clear` or `compact` as
+no Unix sockets (Windows) neither row is taken, whatever turns says, and Codex's window
+doesn't show Moxi a half-typed prompt, so Moxi starts no nudge, clear or compact there.
+Each is refused (`NotCarried`); one set in `[defaults]` is left out by the resolver,
+with a warning, before it gets here. A host launch grants turns `clear` or `compact` as
 `recycle_on_expiry` names (`common.commands`).
 """
 
@@ -214,8 +218,8 @@ class NotCarried(catalog.Refused):
 
 def cache_row_problem(row: str, mode: str, target: str) -> tuple[str, str] | None:
     """Why a Codex launch in `mode` on `target` can't take the cache-timer row `row` set,
-    or None (`common.cache_row_problem`). turns' Codex host reaches Codex over Unix
-    sockets, so where Python has none (Windows) no launch can take it."""
+    or None (`common.cache_row_problem`). Where Python has no Unix sockets (Windows, by
+    `presets.unix_sockets`) no launch takes it, whatever turns says of its host."""
     from ..presets import unix_sockets
 
     return common.cache_row_problem(row, mode=mode, target=target, words=CACHE_WORDS,
@@ -361,12 +365,12 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
                          "yet", "leave the identity out, or launch in this terminal or a "
                          "slot")
         if not identity:
-            from ..presets import unix_sockets
+            from ..presets import headless_without_sockets
 
             reason = _host_refusal(ctx)
             if reason is not None:
                 return "exec", (refused_warning(reason),)
-            if "turns" in ctx.modules and ctx.host and unix_sockets():
+            if "turns" in ctx.modules and ctx.host and not headless_without_sockets():
                 return "host", ()
             if "turns" in ctx.modules:
                 return "exec", (HOST_MISSING,)

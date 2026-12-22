@@ -28,7 +28,6 @@ def fake_turns(covers=("claude",)):
 def turns_api(monkeypatch):
     monkeypatch.setattr(run_limit, "_turns", lambda: fake_turns())
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
-    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
 
 
 def every(_name: str) -> bool:
@@ -146,12 +145,15 @@ def test_codex_resolved_to_exec_or_interactive_is_refused(monkeypatch):
     assert "runs as exec" in refused_why("codex", target="headless")
     assert "runs as interactive" in refused_why("codex", target="terminal")
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
-    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
+    # Beside a turns too old to give its host's refusal, where Python has no Unix sockets.
+    monkeypatch.setattr(presets, "headless_without_sockets", lambda: True)
     assert "runs as exec" in refused_why("codex", target="headless")
 
 
 def test_codex_resolved_to_host_passes_once_turns_guard_covers_it(monkeypatch):
+    """Whether or not Python has Unix sockets, beside a turns that gives no reason."""
     monkeypatch.setattr(run_limit, "_turns", lambda: fake_turns(("claude", "codex")))
+    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
     for target in ("terminal", "slot", "headless"):
         run_limit.refuse("codex", {"run_limit_calls": 6, "target": target})
 

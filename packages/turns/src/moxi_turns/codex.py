@@ -2313,7 +2313,8 @@ def launch_args(argv) -> dict:
 def rows() -> list[moxi_doctor.Row]:
     """The Codex rows. The host is optional: a missing extra or binary is `off`; a
     missing extra needs `turns[codex]`; a system that can't run the host
-    (`codex_host_refusal`) adds a `Codex host` row, `off`, with the reason; a
+    (`codex_host_refusal`: on Windows, no Unix sockets, a socket path too long or a Codex
+    too old) adds a `Codex host` row, `off`, with the reason; a
     missing hook command in an installed turns is a fault, and so is a `codex.program`
     that names no program here. With Codex not installed (`codex_user.installed`) the hook
     command row reads `off` in the words of the hook's row. Last, the guards hook in the

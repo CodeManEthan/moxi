@@ -119,9 +119,12 @@ def no_reaper(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_codex_host_refusal(monkeypatch):
-    """turns gives no reason its Codex host can't start, whatever system the test runs on:
-    a test of the refusal puts its own reason in."""
+    """turns answers its Codex host's refusal and gives no reason, whatever system the
+    test runs on, so a headless launch is not held to Unix sockets in Python: a test of
+    the refusal puts its own reason in, and a test of an older turns its own answer to
+    `presets.headless_without_sockets`."""
     monkeypatch.setattr(presets, "codex_host_refusal", lambda: None)
+    monkeypatch.setattr(presets, "headless_without_sockets", lambda: False)
 
 
 @pytest.fixture(autouse=True)
