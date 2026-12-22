@@ -110,7 +110,7 @@ from moxi import exit as exits
 from moxi import files, modules, proc
 from moxi.config import ConfigError
 
-from . import (builds, check_line, checking, cloud_check, folders, gitreads, paths,
+from . import (builds, check_line, checking, cloud_check, folders, gitreads, log, paths,
                queue_count, quiet, write)
 from . import settings as own
 from . import state as states
@@ -1127,27 +1127,39 @@ def starts(settings, repo: str) -> bool:
     return bool(own.cloud_check(settings, repo)["start"])
 
 
-def past_lock[T](read: Callable[[], T], *, settings, say: Callable[[str], None]) -> T:
-    """What `read` gives, called again every `POLL_S` while the round's lock is held, for
-    the longest `wait_s` of the projects whose cloud checks rounds starts, then `NoResult`.
-    With no such project a held lock raises `Locked` at once."""
-    waits = [float(own.cloud_check(settings, key)["wait_s"])
-             for key in settings["projects"]
-             if checking.by_cloud(settings, key) and starts(settings, key)]
+def past_lock(where: write.Where, stage: str, *, settings, wait_s: float,
+              say: Callable[[str], None], env=None) -> write.View:
+    """What `write.look` reads of the round `where`, asked again every `POLL_S` while the
+    round's lock is held, where rounds starts the cloud checks of the project `stage` is
+    built in: for that project's `wait_s`, then `NoResult`. For any other a held lock
+    raises `Locked` at once."""
     began_s = _monotonic()
     said = False
     while True:
         try:
-            return read()
+            return write.look(where, wait_s=wait_s, env=env)
         except Locked as exc:
-            if not waits:
+            repo = _repo_unlocked(where, stage)
+            if not (repo is not None and checking.by_cloud(settings, repo)
+                    and starts(settings, repo)):
                 raise
-            if _monotonic() - began_s >= max(waits):
+            if _monotonic() - began_s >= float(own.cloud_check(settings, repo)["wait_s"]):
                 raise NoResult(exc.reason, "run the check again") from None
             if not said:
                 say(f"{exc.reason}; trying again every {POLL_S:g} s")
                 said = True
         _sleep(POLL_S)
+
+
+def _repo_unlocked(where: write.Where, stage: str) -> str | None:
+    """The repo of the current build of `stage`, read with no lock held, for a choice that
+    comes before the lock is had; the round's own project where the log can't be read so,
+    None where the stage has no build."""
+    try:
+        build = builds.current(states.fold(log.read_round(where.round_log)), stage)
+    except RoundsError:
+        return where.project
+    return None if build is None else build.repo
 
 
 def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.Home, slug: str,

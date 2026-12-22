@@ -1592,21 +1592,19 @@ def _cloud_repo(home: folders.Home, slug: str, stage: str, settings, *,
     """The repo of the current build of `stage` where it is checked in a cloud session
     (`by_cloud`), read under the round's lock; None where it isn't, with nothing read when
     no project is. For a check that waits (`say` given) a round's lock that is held is
-    waited for where a project starts its cloud checks (`cloud_send.past_lock`)."""
+    waited for where rounds starts the cloud checks of the project the stage is built in
+    (`cloud_send.past_lock`)."""
     if not any(table.get("check_by") == own.CHECK_BY_CLOUD
                for table in settings["projects"].values()):
         return None
     where = write.Where(home.project, home.rounds_dir, slug)
-
-    def read():
-        return write.look(where, wait_s=wait_s, env=env)
-
     if say is None:
-        view = read()
+        view = write.look(where, wait_s=wait_s, env=env)
     else:
         from . import cloud_send
 
-        view = cloud_send.past_lock(read, settings=settings, say=say)
+        view = cloud_send.past_lock(where, stage, settings=settings, wait_s=wait_s,
+                                    say=say, env=env)
     build = builds.current(view.state, stage)
     return build.repo if build is not None and by_cloud(settings, build.repo) else None
 

@@ -1270,6 +1270,26 @@ def test_a_round_s_lock_that_is_held_is_waited_for_and_ends_with_75(waits, monke
     assert main(["check", ROUND, "B1", "--wait"]) == 75
 
 
+@pytest.mark.parametrize("table, option", [
+    ("", "if_due"), ('check_by = "cloud"\n', "if_due"),
+    ('check_by = "cloud"\n', "wait_for_result")])
+def test_a_held_lock_refuses_a_check_rounds_doesn_t_send_at_once_whatever_others_set(
+        waits, write_config, monkeypatch, table, option):
+    check = f"check = {{ command = {toml(PASSES)}, scoped = {toml(PASSES)} }}\n"
+    write_config(f'[projects.proj-a]\nland = "queue"\n{table}{check}'
+                 f'[projects.proj-b]\nland = "queue"\ncheck_by = "cloud"\n{check}'
+                 'cloud_check = { start = "check", wait_s = 1000 }\n')
+
+    def held(where, **options):
+        raise Locked(waits.path, 1, 30)
+
+    monkeypatch.setattr(write, "look", held)
+
+    with pytest.raises(Locked):
+        waits.run(**{"wait_for_result": False, option: True})
+    assert waits.sleeps == []
+
+
 def test_a_waiting_check_leaves_the_queue_s_count_once_and_never_comes_back(
         waits, monkeypatch):
     calls = []
