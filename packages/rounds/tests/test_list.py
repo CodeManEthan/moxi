@@ -126,6 +126,7 @@ def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
              "held_jobs": [],
              "ready_stages": [],
              "on_hold": [],
+             "broken": None,
              "ended": None},
         {"name": B, "project": "proj-a", "folder": str(rounds / "b-round"),
          "status": "open", "flow": "fix", "lead": None,
@@ -135,6 +136,7 @@ def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
              "held_jobs": [],
              "ready_stages": [],
              "on_hold": [],
+             "broken": None,
              "ended": None},
         {"name": C, "project": "proj-b",
          "folder": str(rounds.parent.parent / "notes-b" / "rounds" / "c-round"),
@@ -145,6 +147,7 @@ def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
              "held_jobs": [],
              "ready_stages": [],
              "on_hold": [],
+             "broken": None,
              "ended": None}]
 
 

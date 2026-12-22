@@ -40,6 +40,7 @@ moxi-turns-codex-host = "moxi_turns.codex_host:main"
 moxi-turns-claude-host = "moxi_turns.claude_host:main"
 moxi-turns-acp-host = "moxi_turns.acp.host:main"
 moxi-turns-mcp-bridge = "moxi_turns.acp.bridge:main"
+moxi-turns-terminal-host = "moxi_turns.terminal.host:main"
 
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]

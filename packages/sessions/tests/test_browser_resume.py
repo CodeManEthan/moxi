@@ -5,6 +5,8 @@ past-sessions entry for it (`/api/sessions?session=`) is there and resumable. A 
 launcher never launched, a live one, and every session without launcher get no link, and
 nothing stands in its place. A click opens the box on the session; nothing is sent to
 `/api/resume`, which the box's own button does. The harness command line stays either way.
+A stored copy of a cloud session draws `Open in Claude`, its claude.ai/code link, in that
+place, and no command line.
 
 The full install runs the real launcher, whose log holds no launch, so it can resume none
 of the seeded sessions. Where a test needs one it can resume, the page's read of that
@@ -21,6 +23,7 @@ import pytest
 from moxi import modules
 from playwright.sync_api import expect
 
+from moxi_sessions import cloud
 from moxi_sessions.testing import ClaudeTranscript, PiSession
 from test_browser_list import env_of, in_zone, open_list, sid
 from test_browser_opened import open_row
@@ -33,6 +36,8 @@ with_launcher = pytest.mark.skipif(not any(found.name == "launcher" for found in
                                    reason="moxi-launcher is not installed")
 
 SID = sid(1)
+CLOUD_KEY = "session_0123456789abcdefABCD"
+CLOUD_SID = cloud.store_id(CLOUD_KEY)
 PI_SID = "0190d000-0000-7000-8000-000000000001"
 PANEL = "#moxi-panel > moxi-sessions-page"
 RESUME = "/m/launcher/api/resume"
@@ -48,6 +53,21 @@ def seed(env: dict[str, str]) -> None:
     transcript.user("Find out why the deploy failed.", origin="human")
     transcript.assistant("Found it: the warmer starts first.")
     transcript.write()
+
+
+def seed_cloud(env: dict[str, str]) -> None:
+    """One stored copy of a cloud session, named in the cloud list."""
+    copy = ClaudeTranscript(cloud.store_root(env), session_id=CLOUD_SID,
+                            project=cloud.STORE_PROJECT, start=time.time() - 300)
+    copy.user("Fix the flaky test.", origin="human")
+    copy.assistant("Fixed it.")
+    copy.write()
+    entry = cloud.new_entry(CLOUD_KEY, "session", "hand", time.time() - 600)
+
+    def put(doc: dict) -> None:
+        doc["sessions"][cloud.HARNESS][CLOUD_KEY] = entry
+
+    cloud.change(put, env)
 
 
 def seed_pi(env: dict[str, str]) -> None:
@@ -125,6 +145,7 @@ def small_shell(ui_shells, tmp_path_factory):
     shell = ui_shells(leave_out=leave_out, **env_of(tmp_path_factory.mktemp("resume-small")))
     in_zone(shell)
     seed(shell.env)
+    seed_cloud(shell.env)
     return shell
 
 
@@ -231,4 +252,19 @@ def test_without_launcher_neither_place_draws_resume(small_shell, ui_contexts, u
     expect(head.locator('[data-action="box"]')).to_have_count(0)
     expect(page.get_by_role("link", name="Resume", exact=True)).to_have_count(0)
     expect(page.locator("moxi-launcher-prompt")).to_have_count(0)
+    ui_times.check(page)
+
+
+def test_a_stored_cloud_copy_links_open_in_claude_in_place_of_resume(small_shell, ui_contexts,
+                                                                       ui_times):
+    page = ui_times.context(small_shell).pages[0]
+    view = open_list(page)
+    row, detail = open_row(view, "claude", CLOUD_SID)
+    expect(row).to_contain_text("cloud")
+    expect(detail.locator(".foot > *")).to_have_text(["Open in Claude", "Open", "Copy id"])
+    link = detail.get_by_role("link", name="Open in Claude", exact=True)
+    expect(link).to_have_attribute("href", cloud.link(CLOUD_KEY))
+    expect(link).to_have_attribute("target", "_blank")
+    expect(detail.locator('[data-line="resume"]')).to_have_count(0)
+    expect(detail.locator('[data-action="box"]')).to_have_count(0)
     ui_times.check(page)

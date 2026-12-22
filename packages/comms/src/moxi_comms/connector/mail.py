@@ -11,9 +11,12 @@ Every line goes through secrets' `chat_redact` before it is returned, reached th
 needs it nowhere else. When that can't run, the section is off with the interface's
 `why`, and a line that comes back unscanned is dropped and counted.
 
-While `[connector] identities` lists names, the section can't tell which name the chat
-chose, so it shows `NAMELESS` instead (`read_nameless`): it names no name, counts no
-mail and reads no link, the same line for every chat.
+On a host whose section is keyed (interface 6 and later), the read gets the chat's
+identifier and comms reads the line of the name it picks. An identifier comms refuses
+gets `NO_NAME` instead (`read_fixed`). On an older host, while `[connector] identities`
+lists names, the section can't tell which name the chat chose, so it shows `NAMELESS`
+(`read_fixed` again): it names no name, counts no mail and reads no link, the same line
+for every chat.
 """
 
 from __future__ import annotations
@@ -39,6 +42,8 @@ UNREACHABLE = "comms isn't reachable from the connector now."
 #: The line while `[connector] identities` lists names.
 NAMELESS = ("comms acts for several names here; check_messages with your Moxi identifier "
             "reads your own mail.")
+#: The line for a chat whose identifier comms refuses.
+NO_NAME = "This chat's Moxi identifier names no comms identity here."
 
 
 def summary(link: Any, now: float) -> tuple[str, dict[str, int]]:
@@ -71,12 +76,12 @@ def read(link: Any, reading: Callable[..., Any], *,
     return _redacted(reading, redact, lambda: summary(link, clock()))
 
 
-def read_nameless(reading: Callable[..., Any], *,
-                  redact: Callable[[], tuple[Callable[[str], str] | None, str | None]]
-                  = redaction) -> Any:
-    """The section's `Reading` while names are listed: `NAMELESS`, redacted like every
-    line, and off when secrets can't redact."""
-    return _redacted(reading, redact, lambda: (NAMELESS, {}))
+def read_fixed(line: str, reading: Callable[..., Any], *,
+               redact: Callable[[], tuple[Callable[[str], str] | None, str | None]]
+               = redaction) -> Any:
+    """The section's `Reading` of one fixed line that reads no link (`NAMELESS`,
+    `NO_NAME`), redacted like every line, and off when secrets can't redact."""
+    return _redacted(reading, redact, lambda: (line, {}))
 
 
 def _redacted(reading, redact, make) -> Any:
@@ -113,5 +118,5 @@ def _senders(pending: Sequence[dict]) -> str:
     return shown[0] if len(shown) == 1 else ", ".join(shown[:-1]) + " and " + shown[-1]
 
 
-__all__ = ["KIND", "NAMELESS", "NAMES_SHOWN", "OFF_WHY", "SECRETS_INTERFACE", "TITLE",
-           "UNREACHABLE", "UNSCANNED", "read", "read_nameless", "redaction", "summary"]
+__all__ = ["KIND", "NAMELESS", "NAMES_SHOWN", "NO_NAME", "OFF_WHY", "SECRETS_INTERFACE",
+           "TITLE", "UNREACHABLE", "UNSCANNED", "read", "read_fixed", "redaction", "summary"]

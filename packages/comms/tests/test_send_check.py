@@ -37,7 +37,7 @@ from conftest import send_turn, wait_for_queue, wait_until, write_config, write_
 from moxi_dev.testing import PROC_WAIT_S
 
 from moxi_comms import chat_address as address
-from moxi_comms import cache, cli, provision, reserved, secrets, sending
+from moxi_comms import cache, cli, name_holders, provision, reserved, secrets, sending
 from moxi_comms.client import DaemonClient, DaemonOffline
 from moxi_comms.daemon import Daemon, Refusal
 from moxi_comms.record import RecordError
@@ -618,6 +618,20 @@ def s_words_line(rig, mp):
                 PLANNER, 3)
 
 
+def s_words_shape(rig, mp):
+    """The command carries no operator words, so the words a message tool would pass
+    are put on the verb's arguments on their way to the send."""
+    pair(rig)
+    real = sending.run
+
+    def with_words(ctx, args, **kwargs):
+        args.words, args.asked = ["one\ntwo"], None
+        return real(ctx, args, **kwargs)
+
+    mp.setattr(cli.sending, "run", with_words)
+    return Case(["send", "reviewer", "x", "--posture", "none"], PLANNER, 3)
+
+
 # ---- before the checks: who is sending (`_send`)
 
 def s_stamp_only(rig, mp):
@@ -699,6 +713,8 @@ ROWS = [
         (("_bodies", "-character cap on one message"),)),
     Row("words-line", s_words_line, 3,
         (("_bodies", "words.parse("),)),
+    Row("words-shape", s_words_shape, 3,
+        (("_bodies", "words.WordsRefused"),)),
     # before the checks: who is sending (`_send`, not guarded)
     Row("stamp-without-a-session", s_stamp_only, 3),
 ]
@@ -756,7 +772,7 @@ def test_the_site_reader_finds_send_checks_refusals():
     assert by_func["_send_checks"] >= 20
     assert by_func["_claim_token"] == 4
     assert by_func["_reply_checks"] >= 7
-    assert by_func["_bodies"] == 2
+    assert by_func["_bodies"] == 3
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[r.id for r in ROWS])
@@ -808,6 +824,7 @@ CODES = {
     "cold-not-held": "cache-unread", "reply-changes-the-audience": "audience-differs",
     "over-the-cap": "too-long", "ask-with-nothing-recording": "asks-off",
     "stamp-without-a-session": "no-claim-socket", "words-line": "words-line",
+    "words-shape": "words-shape",
 }
 
 
@@ -1143,7 +1160,9 @@ def test_with_ringing_off_a_send_to_the_chat_reads_as_before(rig, monkeypatch):
     assert result.recipients[0].delivery == "live" and ASLEEP not in out
 
 
-def test_the_chats_name_held_by_another_kind_of_session_is_no_chat(rig):
+def test_the_chats_name_held_by_another_kind_of_session_is_no_chat(rig, monkeypatch):
+    # Another kind binds the chat's name as the daemon lets it without the connector module.
+    monkeypatch.setattr(name_holders, "connector_installed", lambda: False)
     address.record_session(CHAT, CHAT_ID, names=(CHAT,))
     address.update(lambda doc: (address.ended(doc, CHAT_ID, address.GONE, 0, "archived"),
                                 doc)[1], name=CHAT, names=(CHAT,))

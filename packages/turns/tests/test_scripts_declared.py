@@ -23,7 +23,8 @@ PACKAGES_DIR = Path(__file__).resolve().parents[2]
 #: turns' hosts, each the module whose `main` its console script runs.
 HOSTS = {"moxi-turns-claude-host": "moxi_turns.claude_host:main",
          "moxi-turns-codex-host": "moxi_turns.codex_host:main",
-         "moxi-turns-opencode-host": "moxi_turns.opencode_host:main"}
+         "moxi-turns-opencode-host": "moxi_turns.opencode_host:main",
+         "moxi-turns-terminal-host": "moxi_turns.terminal.host:main"}
 
 
 def _workspace() -> list[Path]:

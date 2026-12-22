@@ -132,6 +132,103 @@ def test_a_write_leaves_the_rounds_dir_status_and_flow_and_its_logs_digest(home)
     assert found["items"] == []
 
 
+def hold_the_index() -> sqlite3.Connection:
+    """Another connection to the index, holding its write lock until it lets go."""
+    holder_conn = sqlite3.connect(paths.index_file(), isolation_level=None)
+    holder_conn.execute("BEGIN IMMEDIATE")
+    return holder_conn
+
+
+def finished(at: write.Where) -> write.Written:
+    return write.record(at, by="planner", at=AT, event=lambda view, result: write.Entry(
+        "finish.done", {"stage": "B1", "tip": "0" * 40}))
+
+
+def noted_tries(monkeypatch, after_first=None) -> list[float]:
+    """The wait of each try the index's update makes, noted as it ends; `after_first` is
+    called when the first try has ended, however it ended."""
+    tries: list[float] = []
+    bring_up = index._bring_up
+
+    def noted(written, *, wait_s):
+        tries.append(wait_s)
+        try:
+            bring_up(written, wait_s=wait_s)
+        finally:
+            if len(tries) == 1 and after_first is not None:
+                after_first()
+
+    monkeypatch.setattr(index, "_bring_up", noted)
+    return tries
+
+
+def test_a_write_that_finds_the_index_locked_tries_once_more_and_brings_it_up(
+        home, monkeypatch):
+    at = open_round(home)
+    monkeypatch.setattr(index, "WRITE_WAIT_S", 0.05)
+    holder_conn = hold_the_index()
+    tries = noted_tries(monkeypatch, after_first=lambda: holder_conn.execute("ROLLBACK"))
+    try:
+        written = finished(at)
+    finally:
+        holder_conn.close()
+
+    assert written.failed == ()
+    assert tries == [0.05, index.AGAIN_WAIT_S]
+    [found] = rows(times=False)["logs"]
+    assert found[3] == len(at.round_log.read_bytes())
+
+
+def test_a_write_whose_index_stays_locked_warns_in_a_bounded_time(home, monkeypatch,
+                                                                    capsys):
+    import time
+
+    from moxi_rounds import cli
+
+    at = open_round(home)
+    before = rows()
+    monkeypatch.setattr(index, "WRITE_WAIT_S", 0.05)
+    monkeypatch.setattr(index, "AGAIN_WAIT_S", 0.05)
+    tries = noted_tries(monkeypatch)
+    holder_conn = hold_the_index()
+    started = time.monotonic()
+    try:
+        written = finished(at)
+    finally:
+        took_s = time.monotonic() - started
+        holder_conn.close()
+
+    assert tries == [0.05, 0.05]
+    assert took_s < 3.0
+    assert [(callback, str(error)) for callback, error in written.failed] == [
+        (index.on_append, "database is locked")]
+    assert rows() == before
+    cli._warn_of(written.failed, "moxi rounds", "mark")
+    assert capsys.readouterr().err == (
+        "moxi rounds mark: warning: recorded, but what is kept from the record was not "
+        "brought up to date (database is locked); the next command that writes does it "
+        "again\n")
+
+
+def test_the_second_try_waits_less_than_the_first():
+    assert 0 < index.AGAIN_WAIT_S <= index.WRITE_WAIT_S
+
+
+def test_an_index_error_that_is_not_a_lock_is_not_tried_again(home, monkeypatch):
+    at = open_round(home)
+    tries = noted_tries(monkeypatch)
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(index, "_refresh", broken)
+    written = finished(at)
+
+    assert len(tries) == 1
+    assert [(callback, str(error)) for callback, error in written.failed] == [
+        (index.on_append, "disk I/O error")]
+
+
 def test_a_write_on_one_round_leaves_the_others_rows_alone(home):
     open_round(home, "a-round")
     other = open_round(home, "b-round")
@@ -675,3 +772,28 @@ def test_a_row_made_before_prepared_answers_were_kept_reads_them_from_the_log(ho
 
     [item] = index.read("proj-a", home.rounds_dir, "a-round").items
     assert item.body["prepared"]["recommend"] == "a"
+
+
+# -- what a round opened past the small fixes' list says is broken -------------------------
+
+def test_a_row_made_before_what_is_broken_was_kept_reads_it_from_the_log(home):
+    home.round_dir("a-round").mkdir()
+    write.record(where(home, "a-round"), by="planner", opens=True, at=AT,
+                 event=lambda view, result: write.Entry(
+                     "round.opened", {**OPENED, "broken": "data", "proof": "comms:7"}))
+    assert [(item.kind, item.body) for item in index.read(
+        "proj-a", home.rounds_dir, "a-round").of(index.BROKEN)] == [
+        ("broken", {"broken": "data", "proof": "comms:7"})]
+    # As the version before left the row: no such item, made under the count before.
+    conn = sqlite3.connect(paths.index_file())
+    with conn:
+        conn.execute("DELETE FROM items WHERE kind = ?", (index.BROKEN,))
+        conn.execute("UPDATE logs SET derived = ?", (index.DERIVED - 1,))
+    conn.close()
+
+    found = index.read("proj-a", home.rounds_dir, "a-round")
+
+    assert [item.body for item in found.of(index.BROKEN)] == [
+        {"broken": "data", "proof": "comms:7"}]
+    assert [one.problem for one in index.disagreements([home])] == [
+        "has a log that changed since the index last read it"]

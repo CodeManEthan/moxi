@@ -152,6 +152,12 @@ def synthetic_only(harness: str, session_id: str | None, row: Any, *,
                    env: Mapping[str, str] | None = None) -> Synthetic | None:
     """Read a session that contains synthetic API-error replies and no model request.
 
+    A fork launch (`fork_of` on `row`) starts with a copy of the transcript of the session
+    it forked, real requests and replies included, so for one only the records dated
+    after its harness started (the row's `pid_started`, `_launched_at`) count, the
+    synthetic replies too. A record with no date counts, and so does every record of a
+    fork whose row holds no start time, as for a launch that is no fork.
+
     None also covers a missing sessions reader, a missing or bounded read, an ordinary
     assistant reply, and any read failure. The queue must keep its existing outcome
     whenever this read cannot prove the narrower result.
@@ -170,19 +176,25 @@ def synthetic_only(harness: str, session_id: str | None, row: Any, *,
         root = joiner.transcripts_root(
             sessions, row, os.environ if env is None else env, session_id=session_id)
         found = sessions.find(harness, session_id, root=root)
+        launched = _launched_at(row)
         replies = 0
         newest: tuple[tuple[int, float], str] | None = None
         for hit in found.hits:
             if hit.compressed or getattr(hit.source, "agent_id", None) is not None:
                 continue
             last = sessions.last_request(hit.source)
-            if last.request is not None or last.ended != "start":
+            if last.request is not None:
+                if not _before(last.request, launched):
+                    return None
+            elif last.ended != "start":
                 return None
             back = sessions.records_back(hit.source, kinds=("message",))
             try:
                 for message in back:
                     if getattr(message, "agent_id", None) is not None \
                             or getattr(message, "role", None) != "assistant":
+                        continue
+                    if _before(message, launched):
                         continue
                     if getattr(message, "synthetic", None) is not True:
                         return None
@@ -206,6 +218,27 @@ def synthetic_only(harness: str, session_id: str | None, row: Any, *,
         return Synthetic(newest[1], replies) if newest is not None and replies else None
     except Exception:  # noqa: BLE001 -- an unprovable result keeps today's outcome
         return None
+
+
+def _launched_at(row: Any) -> float | None:
+    """When the harness of fork launch `row` started, in epoch seconds: its row's
+    `pid_started`, the start of the process that writes the transcript, which a launch
+    that waited sets later than the row's `created_at`. None for a launch that is no
+    fork, and for one whose row holds no start time."""
+    if not getattr(row, "fork_of", None):
+        return None
+    started = getattr(row, "pid_started", None)
+    return float(started) if _is_epoch(started) else None
+
+
+def _before(record: Any, launched: float | None) -> bool:
+    """Whether `record` is dated before `launched`; never for an undated record."""
+    when = getattr(record, "time", None)
+    return launched is not None and _is_epoch(when) and float(when) < launched
+
+
+def _is_epoch(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def wrapped_headless(argv: Sequence[str]) -> bool:

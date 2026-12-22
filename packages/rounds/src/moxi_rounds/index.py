@@ -16,11 +16,13 @@ loses no record, and `rebuild` makes the same rows from the logs again. Four tab
             and target, kept whatever became of the build since
 
 **Who writes it.** Every write to a log updates that log's rows before the lock is let go
-(`on_append`, one of the write path's after-append callbacks). `refresh` and `rebuild`
-bring rows up to the logs as they stand; they are for the commands that show rounds. No
-other call writes: `read` and `rounds` open the index without creating or changing it,
-and for a log whose row is missing or stale they fold the log themselves and answer from
-that, leaving the row as it was.
+(`on_append`, one of the write path's after-append callbacks). Each writer takes the
+index's write lock, and other commands writing at once can keep a waiter from it past its
+wait, `WRITE_WAIT_S`; such an update is tried once more, waiting up to `AGAIN_WAIT_S`.
+`refresh` and `rebuild` bring rows up to the logs as they stand; they are for the
+commands that show rounds. No other call writes: `read` and `rounds` open the index
+without creating or changing it, and for a log whose row is missing or stale they fold
+the log themselves and answer from that, leaving the row as it was.
 
 **Stale.** A row is fresh when the log's bytes are the bytes the row was made from (same
 length, same SHA-256) by this version of the code (`DERIVED`). Anything else is stale.
@@ -112,7 +114,13 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 39
+DERIVED = 40
+
+#: How long a write's update of the index waits for the index's write lock, in seconds.
+WRITE_WAIT_S = 5.0
+#: How long the one more try of an update that found the index busy or locked waits for
+#: its lock, in seconds. The write's own lock is held meanwhile, so it is kept short.
+AGAIN_WAIT_S = 2.0
 
 #: What a log holds open, by kind: each function is given the log's `State` and lists
 #: `(id, body)` pairs, the body a JSON-ready mapping. A question is here while it is
@@ -151,6 +159,9 @@ SWITCH = "switch"
 #: And each hold mark that stands, held or released, under its stage's id, or in a
 #: project's log under an empty one (`on_hold.items`).
 HOLD = "hold"
+#: And what a round opened past the small fixes' list says is broken now, with its
+#: proof, under the id `opening` (`small_fixes.broken_items`).
+BROKEN = "broken"
 
 
 def _step(folded: state.State):
@@ -190,6 +201,13 @@ def _switches(folded: state.State):
         yield one.id, body
 
 
+def _broken(folded: state.State):
+    # The small fixes' module opens and commissions through the write path, which
+    # updates the index: it too is loaded when a log is first read.
+    from . import small_fixes
+    return small_fixes.broken_items(folded)
+
+
 def _waits(folded: state.State):
     # The waiting items' module marks one done or misfiled through the write path,
     # which updates the index: it too is loaded when a log is first read.
@@ -202,7 +220,8 @@ ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
     PENDING: versions.waiting, VERDICT: versions.verdicts,
     THREAD: versions.threads, STEP: _step, BUILD: builds.opened, WAIT: _waits,
     DECISION: decisions.items, STANDING: since.standing, SWITCH: _switches,
-    HOLD: on_hold.items}
+    HOLD: on_hold.items,
+    BROKEN: _broken}
 
 #: The slug the tables give a project's own log.
 _PROJECT = ""
@@ -282,11 +301,29 @@ class Disagreement:
 
 def on_append(written) -> None:
     """Bring the index up to the logs a write just touched. Called by the write path
-    with its `Written`, the lock still held."""
+    with its `Written`, the lock still held. An update that finds the index busy or
+    locked past `WRITE_WAIT_S` is tried once more, waiting up to `AGAIN_WAIT_S`; that
+    try's error, or any other, is raised."""
+    try:
+        _bring_up(written, wait_s=WRITE_WAIT_S)
+    except sqlite3.OperationalError as exc:
+        if not _busy(exc):
+            raise
+        _bring_up(written, wait_s=AGAIN_WAIT_S)
+
+
+def _busy(exc: sqlite3.OperationalError) -> bool:
+    """Whether SQLite answered that another connection holds the store's lock."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    return code is not None and code & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def _bring_up(written, *, wait_s: float) -> None:
+    """One try of `on_append`, waiting up to `wait_s` for the index's write lock."""
     where = written.where
     wrote_round = len(written.round_events) > len(written.view.events)
     wrote_project = len(written.project_events) > len(written.view.project_events)
-    with _writing(None) as conn:
+    with _writing(None, wait_s=wait_s) as conn:
         if where.slug is not None:
             _refresh(conn, where.project, where.slug, where.rounds_dir, wrote=wrote_round)
         # A round's verb that only read the project's log holds no lock on it, so that
@@ -525,10 +562,10 @@ def _read(conn, project: str, slug: str, rounds_dir: Path) -> Summary:
 # -- the store ------------------------------------------------------------------------------
 
 @contextmanager
-def _writing(env) -> Iterator[sqlite3.Connection]:
+def _writing(env, *, wait_s: float = WRITE_WAIT_S) -> Iterator[sqlite3.Connection]:
     """The index open for a change, made and brought to this schema when need be, inside
-    one transaction."""
-    conn = store.connect(paths.index_file(env))
+    one transaction, each lock waited for up to `wait_s`."""
+    conn = store.connect(paths.index_file(env), timeout_s=wait_s)
     try:
         store.migrate(conn, STEPS)
         with store.transaction(conn):

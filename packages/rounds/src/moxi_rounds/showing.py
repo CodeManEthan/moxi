@@ -48,7 +48,9 @@ whether that owes a re-check (`drift`). Each build lists what its finish left be
 the target its merge added and kept, each with where it is and why. Each build carries
 its stage's slices, each with the sized brief that counts for it, and the verifications
 a brief was sized for (`sizing`); the lines say which slices of an open build have a
-sized brief and which have none. Each of the lead's repairs is shown with what
+sized brief and which have none. Each build lists its open findings the checker left
+for later (`later`, under "left for later"): they stay on its record, open and tagged,
+and nothing files them anywhere. Each of the lead's repairs is shown with what
 it derived again and the old and new value of each field it changed.
 
 Its switches are shown each with its state, who needs it, its stage, how it is turned
@@ -74,10 +76,11 @@ from pathlib import Path
 
 from moxi import store, times
 
-from . import (answering, builds, checking, checklist, ci, closing, decisions, drift,
-               findings, finish_actions, folders,
+from . import (answering, builds, checking, checklist, ci, closing, decisions,
+               done_when, drift, findings, finish_actions, folders,
                index, leads, log, numbers, on_hold,
-               open_builds, places, queue_log, questions, sizing, skips, step_workers,
+               open_builds, places, queue_log, questions, sizing, skips, small_fixes,
+               step_workers,
                steps, switches, tracing, versions, waits, workers)
 from . import settings as own
 from . import state as states
@@ -558,6 +561,9 @@ def _builds(found: Shown) -> list:
                "verdict": build_verdict(found.state, one),
                "findings": [finding.data()
                             for finding in findings.of_build(found.state, one)],
+               "later": [finding.data()
+                         for finding in findings.of_build(found.state, one)
+                         if finding.open and finding.goes == findings.LATER],
                "slices": sizing.slices_of(found.state, one),
                "briefs": sizing.verifications_of(found.state, one),
                "drift": None, "finish": [], "kept": kept_of(found.state, one),
@@ -745,9 +751,9 @@ def ci_line(read: dict) -> str:
 
 
 def command_steps(state: states.State) -> list[str]:
-    """The command steps of the user's own the round's flow lists, in its order."""
-    return [str(entry.get("step")) for entry in state.steps
-            if checking.step_entry(state, str(entry.get("step"))) is not None]
+    """The command steps of the user's own the round's flow lists, in its order, and
+    `done-when` where a stage names `done_run` (`checking.command_steps`)."""
+    return list(checking.command_steps(state))
 
 
 def check_run(state: states.State, build: builds.Build,
@@ -869,6 +875,9 @@ def _build_lines(listed: list) -> list[str]:
         lines += [f"    {finish_action_line(action)}" for action in one.get("finish", ())]
         lines += [f"    {kept_line(kept)}" for kept in one.get("kept", ())]
         lines += [f"    {finding_line(finding)}" for finding in one.get("findings", ())]
+        if one.get("later"):
+            lines.append("    left for later:")
+            lines += [f"      {finding_line(finding)}" for finding in one["later"]]
         if one["ended"] is None:
             lines += [f"    {line}" for line in worker_lines(one)]
             lines += [f"    {line}" for line in briefs_lines(one)]
@@ -1171,11 +1180,13 @@ def _head(found: Shown) -> dict:
             "parent": state.parent, "inherits": list(state.inherits),
             "flow": state.flow, "steps": state.steps,
             "checklist": _marks(state, found.project, settings),
+            "broken": small_fixes.broken_of(state),
             "step": None if at is None else at.data(),
             "close": (None if state.status != states.OPEN
                       else {"waits": list(closing.waits(
                           state, on_closed=found.on_closed,
                           ratify=closing.ratify_of(settings, found.name), seen=seen))}),
+            "done_when": done_when.round_shown(state),
             "skips": _skips(state), "stages": _stages(state),
             "on_hold": _on_hold(found),
             "step_workers": [one.data() for one in step_workers.of_round(state)],
@@ -1487,6 +1498,8 @@ def as_text(found: Shown) -> str:
     lines += step_lines(shown_as["step"])
     if shown_as["close"] is not None:
         lines.append(closing.said(shown_as["close"]["waits"]))
+    if shown_as["done_when"] is not None:
+        lines.append(done_when.shown_line(shown_as["done_when"]))
     lines += [f"skipped: {skip_line(one)}" for one in shown_as["skips"]]
     lines += version_lines(shown_as["versions"], shown_as["standing"],
                            shown_as["threads"], shown_as["trace"], format_times=True)
@@ -1503,6 +1516,8 @@ def as_text(found: Shown) -> str:
         lines.append(f"inherits: {', '.join(shown_as['inherits'])}")
     if shown_as["checklist"] is not None:
         lines.append(f"checklist: {marks_line(shown_as['checklist'])}")
+    if shown_as["broken"] is not None:
+        lines.append(small_fixes.broken_line(shown_as["broken"]))
     if shown_as["ended"] is not None:
         lines.append(f"ended: {ended_line(shown_as['ended'], format_times=True)}")
         lines += [f"  {decisions.left_open_line(one)}"

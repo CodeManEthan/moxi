@@ -2320,7 +2320,7 @@ def _gains_a_finding(tree, tmp_path):
         'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', 'stage = "B1"', f'head = "{tree.rev()}"',
         "[[finding]]", 'id = "L1"', 'severity = "minor"', 'state = "open"',
-        'text = "a name is unclear"']) + "\n```\n", encoding="utf-8")
+        'text = "a name is unclear"', 'goes = "fix"']) + "\n```\n", encoding="utf-8")
     verdicts.record(OTHER, report, by="critic")
 
 
@@ -2329,8 +2329,21 @@ def _gains_a_question(tree, tmp_path):
                  "--blocks", "B1", "--as", "planner"]) == 0
 
 
-@pytest.mark.parametrize("gain", [_gains_a_finding, _gains_a_question],
-                         ids=["finding", "question"])
+def _gains_a_rejected_decision(tree, tmp_path):
+    report = round_log_of(tmp_path, OTHER).parent / "second.md"
+    report.write_text("# second\n\n```toml rounds\n" + "\n".join([
+        'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"',
+        'by = "critic"', 'model = "a-model"', 'stage = "B1"', f'head = "{tree.rev()}"',
+        "[[decision]]", 'id = "M1"', 'weight = "major"', "forecloses = false",
+        'text = "the page is read again on each visit"']) + "\n```\n", encoding="utf-8")
+    verdicts.record(OTHER, report, by="critic")
+    assert main(["rule", OTHER, "B1.M1=reject", "--record", "comms:1234567", "--as",
+                 "planner"]) == 0
+
+
+@pytest.mark.parametrize("gain", [_gains_a_finding, _gains_a_question,
+                                  _gains_a_rejected_decision],
+                         ids=["finding", "question", "rejected-decision"])
 def test_a_member_that_gained_a_finding_or_a_question_is_dropped_at_the_landing(
         repo, ready, fake, lander_pass, tmp_path, gain):
     ready()
@@ -2340,6 +2353,9 @@ def test_a_member_that_gained_a_finding_or_a_question_is_dropped_at_the_landing(
     lander_pass()
     member = queue().member(OTHER, "B1")
     assert member.state == queue_file.LEFT and member.reason.startswith("gate ")
+    if gain is _gains_a_rejected_decision:
+        assert member.reason == ("gate 2: decision B1.M1 was rejected and its fix is "
+                                 "owed")
     assert queue().batches[-1].why == f"rebuilt without {OTHER} B1"
     lander_pass()
     lander_pass()

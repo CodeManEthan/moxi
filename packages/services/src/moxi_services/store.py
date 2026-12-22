@@ -36,6 +36,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import TypeVar
 
 import moxi.paths
@@ -174,14 +175,58 @@ STEPS: tuple[str, ...] = (
     DROP TABLE services;
     ALTER TABLE services_next RENAME TO services;
     """,
+    # Approvals: a request to turn a row on (at most one waiting per row, and no two
+    # waiting with one code), an approval of a row's digest (at most one standing per
+    # row) with its use, pause and end, and a decline kept by the row's id.
+    """
+    CREATE TABLE requests (
+        id         TEXT PRIMARY KEY,
+        row        TEXT NOT NULL,
+        digest     TEXT NOT NULL,
+        code       TEXT NOT NULL,
+        block      TEXT NOT NULL,
+        asked_by   TEXT NOT NULL,
+        asked      TEXT NOT NULL,
+        ended      TEXT,
+        end_reason TEXT,
+        CHECK ((ended IS NULL) = (end_reason IS NULL))
+    );
+    CREATE UNIQUE INDEX requests_waiting ON requests (row) WHERE ended IS NULL;
+    CREATE UNIQUE INDEX requests_code ON requests (code) WHERE ended IS NULL;
+    CREATE TABLE approvals (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        row        TEXT NOT NULL,
+        digest     TEXT NOT NULL,
+        way        TEXT NOT NULL CHECK (way IN ('terminal', 'comms')),
+        pointer    TEXT,
+        given      TEXT NOT NULL,
+        given_by   TEXT NOT NULL,
+        used       TEXT,
+        used_by    TEXT,
+        paused     TEXT,
+        paused_by  TEXT,
+        ended      TEXT,
+        end_reason TEXT,
+        CHECK ((ended IS NULL) = (end_reason IS NULL)),
+        CHECK ((way = 'comms') = (pointer IS NOT NULL))
+    );
+    CREATE UNIQUE INDEX approvals_standing ON approvals (row) WHERE ended IS NULL;
+    CREATE TABLE declines (
+        row         TEXT PRIMARY KEY,
+        digest      TEXT NOT NULL,
+        declined    TEXT NOT NULL,
+        declined_by TEXT NOT NULL,
+        live        INTEGER NOT NULL DEFAULT 1 CHECK (live IN (0, 1))
+    );
+    """,
 )
 
 #: The schema version this code writes.
 VERSION = len(STEPS)
 #: The schema versions this code reads as they are. A version-1 store has no module
 #: stops; a store before version 3 holds no adopted timer's schedule; a store before
-#: version 4 holds no triggered kind.
-READS = frozenset({1, 2, 3, 4})
+#: version 4 holds no triggered kind; a store before version 5 holds no approvals.
+READS = frozenset({1, 2, 3, 4, 5})
 #: How long a read or a write waits for another writer's lock, in seconds, before `Busy`.
 TIMEOUT = 5.0
 
@@ -482,8 +527,190 @@ def delete(conn: sqlite3.Connection, name: str) -> bool:
     return conn.execute("DELETE FROM services WHERE name = ?", (name,)).rowcount > 0
 
 
+# --- approvals --------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Request:
+    """A request to turn row `row` (its id) on: the digest it asks for, its code, the
+    block shown, who asked and when (UTC), and when and why it ended (None while it
+    waits)."""
+
+    id: str
+    row: str
+    digest: str
+    code: str
+    block: str
+    asked_by: str
+    asked: str
+    ended: str | None = None
+    end_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class Approval:
+    """An approval of row `row` at `digest`: how it was given (`terminal` or `comms`),
+    its pointer (`comms:<id>` for a message), when and by whom, its last use and pause,
+    and when and why it ended (None while it stands)."""
+
+    id: int
+    row: str
+    digest: str
+    way: str
+    pointer: str | None
+    given: str
+    given_by: str
+    used: str | None = None
+    used_by: str | None = None
+    paused: str | None = None
+    paused_by: str | None = None
+    ended: str | None = None
+    end_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class Decline:
+    """The operator's decline of row `row` at `digest`, when and by whom. `live` while it
+    holds the retry back; a decline of a row since removed is only shown."""
+
+    row: str
+    digest: str
+    declined: str
+    declined_by: str
+    live: bool = True
+
+
+@dataclass(frozen=True)
+class Ledger:
+    """Every request, approval and decline, oldest first."""
+
+    requests: tuple[Request, ...] = ()
+    approvals: tuple[Approval, ...] = ()
+    declines: tuple[Decline, ...] = ()
+
+    def waiting(self, row: str) -> Request | None:
+        """Row `row`'s waiting request, or None."""
+        return next((r for r in self.requests if r.row == row and r.ended is None), None)
+
+    def standing(self, row: str) -> Approval | None:
+        """Row `row`'s standing approval, or None."""
+        return next((a for a in self.approvals if a.row == row and a.ended is None), None)
+
+    def last_ended(self, row: str) -> Approval | None:
+        """Row `row`'s approval that ended last, or None."""
+        ended = [a for a in self.approvals if a.row == row and a.ended is not None]
+        return ended[-1] if ended else None
+
+    def decline(self, row: str) -> Decline | None:
+        """Row `row`'s decline on record, or None."""
+        return next((d for d in self.declines if d.row == row), None)
+
+    def request(self, request_id: str) -> Request | None:
+        return next((r for r in self.requests if r.id == request_id), None)
+
+
+_REQUESTS = ("id", "row", "digest", "code", "block", "asked_by", "asked", "ended",
+             "end_reason")
+_APPROVALS = ("id", "row", "digest", "way", "pointer", "given", "given_by", "used",
+              "used_by", "paused", "paused_by", "ended", "end_reason")
+_DECLINES = ("row", "digest", "declined", "declined_by", "live")
+
+
+def ledger_of(conn: sqlite3.Connection, version: int | None = None) -> Ledger:
+    """The ledger as connection `conn` sees it; empty in a store before version 5."""
+    version = _version(conn) if version is None else version
+    if version < 5:
+        return Ledger()
+    requests = tuple(Request(*r) for r in conn.execute(
+        f"SELECT {', '.join(_REQUESTS)} FROM requests ORDER BY asked, rowid").fetchall())
+    approvals = tuple(Approval(*r) for r in conn.execute(
+        f"SELECT {', '.join(_APPROVALS)} FROM approvals ORDER BY id").fetchall())
+    declines = tuple(Decline(*r[:4], live=bool(r[4])) for r in conn.execute(
+        f"SELECT {', '.join(_DECLINES)} FROM declines ORDER BY row").fetchall())
+    return Ledger(requests, approvals, declines)
+
+
+def read_ledger(where: str | None = None) -> Ledger:
+    """Every request, approval and decline. Never writes. A missing store, and one before
+    schema version 5, has none. Raises as `read_rows` does."""
+    return _read(where, ledger_of, Ledger())
+
+
+def waiting_codes(conn: sqlite3.Connection) -> set[str]:
+    """The codes of every waiting request."""
+    return {r[0] for r in conn.execute("SELECT code FROM requests WHERE ended IS NULL")}
+
+
+def insert_request(conn: sqlite3.Connection, request: Request) -> None:
+    """Record `request`, waiting."""
+    conn.execute(f"INSERT INTO requests ({', '.join(_REQUESTS)}) VALUES "
+                 f"({', '.join('?' for _ in _REQUESTS)})",
+                 (request.id, request.row, request.digest, request.code, request.block,
+                  request.asked_by, request.asked, None, None))
+
+
+def end_request(conn: sqlite3.Connection, row: str, reason: str) -> bool:
+    """End row `row`'s waiting request for `reason`; True when there was one."""
+    return conn.execute("UPDATE requests SET ended = ?, end_reason = ? "
+                        "WHERE row = ? AND ended IS NULL", (now(), reason, row)).rowcount > 0
+
+
+def insert_approval(conn: sqlite3.Connection, *, row: str, digest: str, way: str,
+                    pointer: str | None, by: str) -> None:
+    """Record an approval of row `row` at `digest`, ending the one that stood before."""
+    end_approval(conn, row, "replaced by a new approval")
+    conn.execute("INSERT INTO approvals (row, digest, way, pointer, given, given_by) "
+                 "VALUES (?, ?, ?, ?, ?, ?)", (row, digest, way, pointer, now(), by))
+
+
+def end_approval(conn: sqlite3.Connection, row: str, reason: str) -> bool:
+    """End row `row`'s standing approval for `reason`; True when there was one."""
+    return conn.execute("UPDATE approvals SET ended = ?, end_reason = ? "
+                        "WHERE row = ? AND ended IS NULL", (now(), reason, row)).rowcount > 0
+
+
+def mark_used(conn: sqlite3.Connection, row: str, *, by: str) -> bool:
+    """Record a use of row `row`'s standing approval now, by `by`, and clear its pause;
+    True when there was one."""
+    return conn.execute("UPDATE approvals SET used = ?, used_by = ?, paused = NULL, "
+                        "paused_by = NULL WHERE row = ? AND ended IS NULL",
+                        (now(), by, row)).rowcount > 0
+
+
+def mark_paused(conn: sqlite3.Connection, row: str, *, by: str) -> bool:
+    """Record a pause of row `row`'s standing approval now, by `by`; True when there was
+    one."""
+    return conn.execute("UPDATE approvals SET paused = ?, paused_by = ? "
+                        "WHERE row = ? AND ended IS NULL", (now(), by, row)).rowcount > 0
+
+
+def set_decline(conn: sqlite3.Connection, row: str, digest: str, *, by: str) -> None:
+    """Record the operator's decline of row `row` at `digest`, in place of one before."""
+    conn.execute("INSERT INTO declines (row, digest, declined, declined_by, live) "
+                 "VALUES (?, ?, ?, ?, 1) ON CONFLICT (row) DO UPDATE SET "
+                 "digest = excluded.digest, declined = excluded.declined, "
+                 "declined_by = excluded.declined_by, live = 1", (row, digest, now(), by))
+
+
+def clear_decline(conn: sqlite3.Connection, row: str) -> None:
+    """Take row `row`'s decline off the record."""
+    conn.execute("DELETE FROM declines WHERE row = ?", (row,))
+
+
+def forget_approvals(conn: sqlite3.Connection, row: str) -> None:
+    """For a row removed: end its approval and its waiting request, and keep its decline
+    to show, no longer holding a retry back."""
+    if _version(conn) < 5:
+        return
+    end_approval(conn, row, "the row was removed")
+    end_request(conn, row, "the row was removed")
+    conn.execute("UPDATE declines SET live = 0 WHERE row = ?", (row,))
+
+
 __all__ = [
     "FILE", "STEPS", "VERSION", "READS", "TIMEOUT", "path", "now", "unreadable",
     "read_rows", "read_module_stops", "get", "of_project", "writing", "write",
     "migrate_existing", "fetch", "insert", "set_enabled", "set_removing", "set_stopped",
-    "set_module_stop", "delete"]
+    "set_module_stop", "delete", "Request", "Approval", "Decline", "Ledger", "ledger_of",
+    "read_ledger", "waiting_codes", "insert_request", "end_request", "insert_approval",
+    "end_approval", "mark_used", "mark_paused", "set_decline", "clear_decline",
+    "forget_approvals"]

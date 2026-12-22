@@ -1,8 +1,9 @@
 # The release of one package, on its release tag <distribution>-v<version>: the tag gate,
 # the public scan of the tagged tree, one build tested from a fresh install, the test
-# against the published siblings, the gate again with the build's files, the upload to
-# the package index, then the GitHub Release. Each job needs the one before, so a GitHub
-# Release exists only for a version the index has. The upload waits for a reviewer to
+# against the published siblings (the newest and the lowest admitted, in two jobs side by
+# side), the gate again with the build's files, the upload to the package index, then the
+# GitHub Release. Each job needs the one before, so a GitHub Release exists only for a
+# version the index has. The upload waits for a reviewer to
 # approve the pypi environment; that approval and the index's trusted publisher, which
 # hands a token only to this file's publish job in that environment, are what hold
 # against a bad commit, since this run uses the workflow file and the code of the tagged
@@ -124,10 +125,17 @@ jobs:
       - name: the whole test suite against the installed wheel
         run: uv run --locked moxi publishing ci siblings "$TAG" --artifact dist --resolution highest
 
+  # The test against the published siblings, a job for each resolution, side by side:
+  # the newest siblings the package admits, and the lowest set that resolves. Neither
+  # stops the other when it fails, and verify waits for both.
   siblings:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        resolution: [highest, lowest-direct]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -141,8 +149,10 @@ jobs:
         with:
           name: dist
           path: dist
-      - name: the suite against the newest and the lowest published siblings admitted
-        run: uv run --locked moxi publishing ci siblings "$TAG" --artifact dist
+      - name: the suite against the published siblings admitted, at ${{ matrix.resolution }}
+        env:
+          RESOLUTION: ${{ matrix.resolution }}
+        run: uv run --locked moxi publishing ci siblings "$TAG" --artifact dist --resolution "$RESOLUTION"
 
   # The gate once more, now with the build: files of the version the index already holds
   # pass only when each is one of these. No upload token here, so the repo's code runs.

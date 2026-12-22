@@ -499,7 +499,8 @@ def test_a_stage_is_a_build_or_a_round_and_not_both(block):
     [problem] = problems(path)
     assert problem.line == line_with(path, "files = 3")
     assert "names a round and has `files` too" in problem.what
-    assert "no repo, branch, size, pages, systems or slices of its own" in problem.what
+    assert ("no repo, branch, size, pages, systems, done-when line or slices of its own"
+            in problem.what)
 
     path = block(entry("[[stage]]", {"id": 'id = "B1"', "round": 'round = "proj-b/child"'},
                        'render_pages = ["rounds"]'))
@@ -605,7 +606,7 @@ def test_a_file_with_no_block_or_two_is_refused_as_a_designs(design):
 
 
 FILL = {
-    ("", "checklist"): "[]",
+    ("", "checklist"): "[]", ("", "done_when"): '"an archived note is found by name"',
     ("[[question]]", "id"): '"Q1"', ("[[question]]", "text"): '"Which?"',
     ("[[question]]", "blocks"): '["B1"]',
     ("[[question]]", "options"): '{ a = "this", b = "that" }',
@@ -625,6 +626,8 @@ FILL = {
     ("[[stage]]", "why"): '"it is the first"', ("[[stage]]", "round"): '"proj-b/child"',
     ("[[stage]]", "files"): "6", ("[[stage]]", "packages"): '["search"]',
     ("[[stage]]", "render_pages"): '["search"]', ("[[stage]]", "systems"): '["macos"]',
+    ("[[stage]]", "done_when"): '"a search on a mac finds the note"',
+    ("[[stage]]", "touches"): '["harness"]', ("[[stage]]", "done_run"): '["moxi", "{stage}"]',
     ("[[stage.slice]]", "id"): '"1a"', ("[[stage.slice]]", "what"): '"the index"',
     ("[[stage.slice]]", "minutes"): "40",
     ("[[trace]]", "id"): '"S1"', ("[[trace]]", "as"): '"amended"',
@@ -684,6 +687,9 @@ def test_the_empty_block_is_refused_as_it_stands_and_read_once_filled(design):
     assert read.stages[0].slices[0].minutes == 40
     assert read.stages[0].render_pages == ("search",)
     assert read.stages[0].systems == ("macos",)
+    assert (read.stages[0].done_when, read.stages[0].touches, read.stages[0].done_run) == (
+        "a search on a mac finds the note", ("harness",), ("moxi", "{stage}"))
+    assert read.done_when == "an archived note is found by name"
     assert read.traces[0].question == "Q1"
     assert [(one.words, one.tags, one.passed) for one in read.searches] == [
         ("archived notes", ("search",), ("S4", "proj-a/other:C2"))]

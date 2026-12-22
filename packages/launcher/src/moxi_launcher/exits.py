@@ -183,7 +183,8 @@ def end_process_tree(conn: sqlite3.Connection, row: store.LaunchRow, *,
     """End a launch's recorded process tree without asking its turns endpoint.
 
     Plain launches have no endpoint. A child that failed at a startup screen has not
-    claimed its endpoint yet, so its failed launch cleanup takes this path too.
+    claimed its endpoint yet, so its failed launch cleanup takes this path too, and so does
+    the slot target for a launch the run queue made that failed at one.
     """
     rid = row.request_id
     sid = row.newest_session_id or row.session_id or ""

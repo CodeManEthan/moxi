@@ -119,7 +119,8 @@ def test_every_selection_variable_the_kit_reads_is_in_selection_env(tmp_path):
     changed.write_text("packages/x/a.py\0", encoding="utf-8")
     env = Recording({testing.TIERS_ENV: "all", testing.CHANGED_ENV: str(changed),
                      testing.TIMED_ENV: "hold",
-                     testing.LEAVE_OUT_ENV: "browser", testing.SHARD_ENV: "1/2"})
+                     testing.LEAVE_OUT_ENV: "browser", testing.SHARD_ENV: "1/2",
+                     testing.PART_ENV: "1/3"})
     testing.selection(env)
     # Each variable is read whether or not it is set, a finding's name included.
     read = {name for name in env.read if name.startswith("MOXI_TEST_")}
@@ -137,10 +138,77 @@ def test_selection_env_names_every_collection_choice():
         testing.CHANGED_ENV,
         testing.FINDING_ENV,
         testing.LEAVE_OUT_ENV,
+        testing.PART_ENV,
         testing.SHARD_ENV,
         testing.TIERS_ENV,
         testing.TIMED_ENV,
     )))
+
+
+# --- parts: every nth test of what the selection leaves --------------------------------
+
+def _part_ids(result) -> list[str]:
+    return [line for line in result.outlines if "::" in line]
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 5, 7, 9, 12])
+def test_the_parts_of_a_collection_hold_each_test_once_in_collected_order(
+        pytester, monkeypatch, n):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(
+        test_a="\n".join(f"def test_{number}(): pass" for number in range(5)),
+        test_b="\n".join(f"def test_{number}(): pass" for number in range(4)))
+    every = [f"test_a.py::test_{number}" for number in range(5)] + [
+        f"test_b.py::test_{number}" for number in range(4)]
+    parts = []
+    for k in range(1, n + 1):
+        monkeypatch.setenv(testing.PART_ENV, f"{k}/{n}")
+        result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-q",
+                                               "--collect-only")
+        parts.append(_part_ids(result))
+        assert result.ret == (pytest.ExitCode.OK if parts[-1]
+                              else pytest.ExitCode.NO_TESTS_COLLECTED)
+    assert parts == [every[k::n] for k in range(n)]
+    # More parts than tests leaves the last ones empty.
+    assert sum(not part for part in parts) == max(0, n - len(every))
+
+
+def test_a_part_splits_what_the_run_s_own_marks_and_keywords_leave(pytester, monkeypatch):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_marked="\n".join([
+        "import pytest",
+        *(f"@pytest.mark.browser\ndef test_page_{number}(): pass" for number in range(6)),
+        *(f"def test_plain_{number}(): pass" for number in range(6)),
+    ]))
+    monkeypatch.setenv(testing.PART_ENV, "2/3")
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-q", "--collect-only",
+                                           "-m", "browser", "-k", "not page_0")
+    assert _part_ids(result) == ["test_marked.py::test_page_2",
+                                 "test_marked.py::test_page_5"]
+
+
+@pytest.mark.parametrize("workers", [None, "2"])
+def test_a_part_with_no_test_fails_the_run(pytester, monkeypatch, workers):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_two="def test_one(): pass\ndef test_two(): pass\n")
+    monkeypatch.setenv(testing.PART_ENV, "3/3")
+    args = ["-p", "no:cacheprovider", "-q", *(["-n", workers] if workers else [])]
+    assert pytester.runpytest_subprocess(*args).ret == pytest.ExitCode.NO_TESTS_COLLECTED
+    monkeypatch.setenv(testing.PART_ENV, "2/3")
+    result = pytester.runpytest_subprocess(*args)
+    assert result.ret == pytest.ExitCode.OK
+    result.assert_outcomes(passed=1)
+
+
+@pytest.mark.parametrize("value", ["0/3", "4/3", "1/0", "3", "a/b", "-1/3", "1/3/5"])
+def test_a_bad_part_is_a_usage_error(value):
+    with pytest.raises(pytest.UsageError, match="k from 1 to n"):
+        testing.selection({testing.PART_ENV: value})
+
+
+def test_an_empty_part_is_no_part():
+    assert testing.selection({testing.PART_ENV: ""}).part is None
+    assert testing.selection({testing.PART_ENV: "2/3"}).part == (2, 3)
 
 
 # --- served and wait_for ---------------------------------------------------------------

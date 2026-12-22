@@ -141,19 +141,23 @@ def brief_path(runs_dir: str, request_id: str) -> str:
     return str(Path(runs_dir) / f"{request_id}{BRIEF_SUFFIX}")
 
 
-def not_carried(harness: str, name: str) -> tuple[str, str] | None:
-    """Why a `harness` launch can't carry the launcher row `name`, as a refusal's problem
-    and hint; None when it can."""
+def not_carried(harness: str, name: str, target: object = None
+                ) -> tuple[str, str] | None:
+    """Why a `harness` launch on `target` (None when it is not known) can't carry the
+    launcher row `name`, as a refusal's problem and hint; None when it can. Every target
+    gets the same answer: the rows of `NOT_CARRIED`."""
     why = NOT_CARRIED.get(name)
     if why is None:
         return None
     return f"{harness} launches take {why}", f"leave {name} out of a {harness} launch"
 
 
-def refuse_not_carried(harness: str, values: Mapping[str, object]) -> None:
-    """Raise `NotCarried` for the first row of `NOT_CARRIED` that `values` set."""
+def refuse_not_carried(harness: str, values: Mapping[str, object],
+                       target: object = None) -> None:
+    """Raise `NotCarried` for the first row of `NOT_CARRIED` that `values` set that a
+    `harness` launch on `target` can't carry (`not_carried`)."""
     for name in NOT_CARRIED:
-        why = not_carried(harness, name)
+        why = not_carried(harness, name, target)
         if why is not None and catalog.is_set(values.get(name)):
             raise NotCarried(name, *why)
 
@@ -200,11 +204,12 @@ def refuse_compaction_keys(harness: str, cat: catalog.Catalog,
                 f"leave {key} out, or set compaction.enabled true")
 
 
-def launch_values(harness: str, values: Mapping[str, object]) -> dict[str, object]:
-    """`values` over the shipped default of every row a `harness` launch takes: the
-    launcher's rows but those needing a module outside the harness's `links`, then the
-    harness's."""
-    links = catalog.linked(harness)
+def launch_values(harness: str, values: Mapping[str, object],
+                  target: object = None) -> dict[str, object]:
+    """`values` over the shipped default of every row a `harness` launch on `target`
+    takes: the launcher's rows but those needing a module outside the `links` of that
+    launch (`catalog.linked`; the file's when `target` is None), then the harness's."""
+    links = catalog.linked(harness, target)
     full = common.with_defaults(harness, values)
     if links is None:
         return full
@@ -271,7 +276,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     harness's catalog."""
     harness = str(values.get("harness"))
     cat = catalog.load(harness)
-    values = launch_values(harness, values)
+    values = launch_values(harness, values, str(values.get("target") or "terminal"))
     target = str(values.get("target") or "terminal")
     mode = mode_of(harness, target)
     if ctx.mode is not None and ctx.mode != mode.name:
@@ -284,7 +289,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                 name, f"{name} is fixed at {value!r} for {harness} {target} launches",
                 f"leave {name} out, or launch {harness} in another target")
     values = {**values, **fixed}
-    refuse_not_carried(harness, values)
+    refuse_not_carried(harness, values, target)
     if ctx.resume:
         raise catalog.PlainHarness(harness, "resume")
     if ctx.fork_of:

@@ -134,6 +134,12 @@ def _is_report_step(step: str, seen, state) -> bool:
     return step in (getattr(seen, "reported", None) or {})
 
 
+def _is_user_step(step: str, state) -> bool:
+    """Whether the round's flow has a step of the user's own called `step`."""
+    return any(entry.get("step") == step and flows.is_user_step(entry)
+               for entry in getattr(state, "steps", ()) or ())
+
+
 def _seen_inputs(step: str, seen, state=None) -> dict:
     """The git and setting values this step reads from `steps.Seen`."""
     if seen is None:
@@ -147,6 +153,7 @@ def _seen_inputs(step: str, seen, state=None) -> dict:
         "check": ("state", "head", "clean", "check", "full_check", "ci", "land",
                   "problem"),
         "verify-build": ("state", "head", "since", "drift", "problem"),
+        "fix": ("state", "head", "problem"),
         "finish": ("state", "tip", "head", "clean", "check", "full_check", "ci",
                    "since", "drift", "reported", "values", "commands", "target_before",
                    "holds_target", "tree", "check_on", "land", "has_generated_files",
@@ -154,7 +161,8 @@ def _seen_inputs(step: str, seen, state=None) -> dict:
         "ratify": ("ratify",),
         "retro": ("ratify",),
     }
-    if step in by_step:
+    # A step of the user's own may be called `fix`: it is told apart before the table.
+    if step in by_step and not _is_user_step(step, state):
         return {field: _plain(getattr(seen, field, None)) for field in by_step[step]}
     if _is_report_step(step, seen, state):
         found = {field: _plain(getattr(seen, field, None))

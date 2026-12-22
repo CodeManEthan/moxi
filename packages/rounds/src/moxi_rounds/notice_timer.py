@@ -1,8 +1,9 @@
 """One timer pass: close the install steps this environment carries, retry the lander
 notices of each repo that has one owed (`_owed`) and the Landed lines, start the stages
-the self-start finds ready, then, while `notices.tell_stalls` is true, record and tell
-work that has started and then sat free, and list the stages that read ready with
-nobody on them.
+the self-start finds ready, make the due groups of small fixes in each project whose
+`small_fixes` setting is `grouped` and tell its lead of each, then, while
+`notices.tell_stalls` is true, record and tell work that has started and then sat free,
+and list the stages that read ready with nobody on them.
 
 A stall is work that started (an open build, a recorded start whose commission is
 ready, a round's own step that was claimed or whose design is frozen, or a switch the
@@ -50,8 +51,8 @@ from dataclasses import dataclass, field
 from moxi import accounts, modules, times
 
 from . import (builds, ending, flows, folders, gitreads, landed, leads, log, needs,
-               next_step, notices, on_hold, open_builds, places, queue_file, showing, stages,
-               starting, steps, switches, telling, versions, write)
+               next_step, notices, on_hold, open_builds, places, queue_file, showing,
+               small_fixes, stages, starting, steps, switches, telling, versions, write)
 from .gitreads import Snapshots
 from . import state as states
 from . import settings as own
@@ -1494,6 +1495,19 @@ def _start_ready(*, settings, env, comms) -> None:
         pass
 
 
+def _group_small_fixes(*, settings, env, comms, now: float) -> None:
+    """The small fixes' pass: each due group of a project whose setting is `grouped`
+    is made and its lead told (`small_fixes.pass_due`). A failure in it stops nothing
+    else this pass does."""
+    try:
+        small_fixes.pass_due(settings=settings, comms=comms, env=env,
+                             now=log.stamp(now))
+    except UnfencedTest:
+        raise
+    except Exception:  # one failed group cannot hide the round stalls this pass tells
+        pass
+
+
 def _close_installed(*, settings, opened=None) -> None:
     """Close the install steps this environment carries. `opened` is the open rounds
     already read, so the stall scan does not walk them again. A failure is left for
@@ -1514,13 +1528,13 @@ def _close_installed(*, settings, opened=None) -> None:
 def scan(*, settings=None, env=None, comms=telling.LOAD,
          interface: int = telling.HEADS_UP_INTERFACE, clock=time.time) -> list[dict]:
     """Run one pass: close the install steps this environment carries, retry lander
-    notices, start the stages the self-start finds ready, then record stalls and tell
-    the ones that have been free for the set time, and the stages that have read ready
-    with nobody on them for the set days. Return the notice events this pass appended.
-    While `notices.tell_stalls` is false it reads no round for stalls and records
-    none. `comms` is comms' API at `interface` (None for none), `LOAD` to load
-    it. The whole pass reads each needed round's log once while it is unchanged, and
-    folds the stall record once."""
+    notices, start the stages the self-start finds ready, make the due groups of small
+    fixes, then record stalls and tell the ones that have been free for the set time, and
+    the stages that have read ready with nobody on them for the set days. Return the
+    notice events this pass appended. While `notices.tell_stalls` is false it reads no
+    round for stalls and records none. `comms` is comms' API at `interface` (None for
+    none), `LOAD` to load it. The whole pass reads each needed round's log once while it
+    is unchanged, and folds the stall record once."""
     with needs.reading():
         return _scan(settings=settings, env=env, comms=comms, interface=interface,
                      clock=clock)
@@ -1547,6 +1561,7 @@ def _scan(*, settings, env, comms, interface: int, clock) -> list[dict]:
                             resend=bool(settings["notices.tell_stalls"]),
                             interface=interface, folded=folded)
     _start_ready(settings=settings, env=env, comms=api)
+    _group_small_fixes(settings=settings, env=env, comms=api, now=now)
     if not settings["notices.tell_stalls"]:
         return written
     written.extend(_tell_free(loaded, settings=settings, env=env, comms=api,
@@ -1561,9 +1576,9 @@ def ready_list(*, settings=None, env=None, comms=telling.LOAD, clock=time.time,
     its whole text. Where none is due, print the next lists instead, each as it would
     read at the moment it would go out if nothing changes, the first in full and any
     later ones in one line with their count; a stage with no `ready` row counts as
-    found now. Write nothing: no row, no message, no index, no started stage and no
-    closed install step. Return 0, or 1 when the launcher can't be read. What can't be
-    read is named on stderr, as a pass names it."""
+    found now. Write nothing: no row, no message, no index, no started stage, no group
+    of small fixes and no closed install step. Return 0, or 1 when the launcher can't be
+    read. What can't be read is named on stderr, as a pass names it."""
     with needs.reading():
         return _ready_list(settings=settings, env=env, comms=comms, clock=clock, say=say)
 
@@ -1689,8 +1704,9 @@ def main(argv: list[str] | None = None) -> int:
     out; any other argument is a usage error, exit 2."""
     parser = argparse.ArgumentParser(
         prog="moxi-rounds-notices", allow_abbrev=False,
-        description="Run one round notice pass: retry notices, start ready stages and "
-                    "tell stalls and the stages ready with nobody on them.")
+        description="Run one round notice pass: retry notices, start ready stages, "
+                    "make the due groups of small fixes, and tell stalls and the "
+                    "stages ready with nobody on them.")
     parser.add_argument("--ready-list", action="store_true",
                         help="print the ready list a pass would send now, and to whom, "
                              "or the next one and when it would go out; write nothing")

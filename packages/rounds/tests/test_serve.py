@@ -721,7 +721,111 @@ def test_the_probe_answers_the_payload_as_read_its_end_and_the_preflight(far):
     assert found["git"].startswith("git version")
     assert found["check_lock"] == {"at_once": 1, "holders": [], "waiting": 0}
     assert found["preflight"]["proj-a"] is None
-    assert found["preflight"]["proj-b"]["exit_code"] == 2
+    # No repository of proj-b is here, so its failing line proves nothing.
+    assert found["preflight"]["proj-b"] is None
+    assert found["preflight_where"]["proj-b"]["untried"] == [
+        shlex.join([PY, "-c", "import sys; sys.exit(2)"])]
+
+
+def seeded(far, work, tmp_path) -> Path:
+    """Run one check on the far side, which leaves its bare repository of proj-a there
+    with the branches `work` and `main`; that repository."""
+    one = far()
+    one.send(frames.REQUEST, request(work, [PY, "-c", "pass"]))
+    send_all(one, work, tmp_path, name="seed")
+    result, _seen = one.until(frames.RESULT)
+    assert result["exit_code"] == 0 and one.end() == 0
+    bare = serving.repo_dir("near-test", "proj-a", env=far.env)
+    assert (bare / serving.REF_TIMES_FILE).is_file()
+    return bare
+
+
+def snapshot(root_dir: Path) -> dict:
+    """Every entry under `root_dir`, with a file's bytes and the time it was last
+    written."""
+    if not root_dir.is_dir():
+        return {}
+    return {str(path.relative_to(root_dir)): (path.read_bytes(), path.stat().st_mtime_ns)
+            if path.is_file() else None for path in sorted(root_dir.rglob("*"))}
+
+
+def probed(far, tmp_path, lines: list[str]) -> dict:
+    """The far side's answer to a probe of proj-a's preflight `lines`, its temp folder
+    under `tmp_path / "far-tmp"`."""
+    temp_dir = tmp_path / "far-tmp"
+    temp_dir.mkdir(exist_ok=True)
+    far.env.update(TMPDIR=str(temp_dir), TEMP=str(temp_dir), TMP=str(temp_dir))
+    one = far("--probe")
+    one.send(frames.REQUEST, {"version": frames.VERSION, "preflight": {"proj-a": lines}})
+    one.send(frames.PROBE, b"x")
+    one.proc.stdin.close()
+    found, _seen = one.until(frames.PROBED)
+    assert one.proc.wait(timeout=PROC_WAIT_S) == 0
+    return found
+
+
+def where_line(tmp_path) -> str:
+    """A preflight line that reads a file the build's branch tracks, and writes where it
+    ran to `cwd.txt` under `tmp_path`."""
+    return shlex.join([PY, "-c", "import os, sys; open('src.txt').read(); "
+                       "open(sys.argv[1], 'w').write(os.getcwd())",
+                       str(tmp_path / "cwd.txt")])
+
+
+def test_the_probe_runs_the_preflight_in_a_tree_of_the_lanes_newest_branch(
+        far, work, tmp_path):
+    bare = seeded(far, work, tmp_path)
+    before = (snapshot(bare), snapshot(far.trees))
+    lines = [where_line(tmp_path), "git merge-base HEAD main"]
+
+    found = probed(far, tmp_path, lines)
+
+    assert found["preflight"]["proj-a"] is None, found["preflight"]
+    assert found["preflight_where"]["proj-a"] == {"tree": "work", "untried": []}
+    ran = Path((tmp_path / "cwd.txt").read_text(encoding="utf-8"))
+    assert ran.parent.name.startswith("rounds-probe-")
+    assert ran.parent.parent.resolve() == (tmp_path / "far-tmp").resolve()
+    assert list((tmp_path / "far-tmp").iterdir()) == []   # the probe's folder is gone
+    assert (snapshot(bare), snapshot(far.trees)) == before
+
+
+def test_with_no_repository_a_line_that_needs_the_tree_is_not_tried(far, tmp_path):
+    line = where_line(tmp_path)
+
+    found = probed(far, tmp_path, [line])
+
+    assert found["preflight"]["proj-a"] is None
+    where = found["preflight_where"]["proj-a"]
+    assert where["tree"] is None and where["untried"] == [line]
+    assert "holds none" in where["why"]
+    assert list((tmp_path / "far-tmp").iterdir()) == []
+
+
+def test_with_a_repository_from_each_of_two_machines_no_tree_is_made(far, work, tmp_path):
+    import shutil
+
+    bare = seeded(far, work, tmp_path)
+    shutil.copytree(bare, serving.repo_dir("other-near", "proj-a", env=far.env))
+    line = where_line(tmp_path)
+
+    found = probed(far, tmp_path, [line])
+
+    where = found["preflight_where"]["proj-a"]
+    assert where["tree"] is None and where["untried"] == [line]
+    assert "holds 2 of its repository" in where["why"]
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["no-repository", "a-repository"])
+def test_a_missing_program_is_still_a_failing_preflight_line(far, work, tmp_path, held):
+    if held:
+        seeded(far, work, tmp_path)
+    line = "no-such-program-of-the-probe --version"
+
+    found = probed(far, tmp_path, [line])
+
+    failed = found["preflight"]["proj-a"]
+    assert failed["line"] == line and "could not start" in failed["reason"]
+    assert failed["exit_code"] is None
 
 
 def test_the_probe_refuses_another_version(far):
