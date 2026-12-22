@@ -63,6 +63,9 @@ TOKENS_DIR = "tasks"
 MASK = "<token>"
 #: Where a task and its token are made.
 ROUTINES_URL = "https://claude.ai/code/routines"
+#: Where a person finds the proxy setting.
+PROXY_PLACE = ("the https_proxy environment variable, or the system's proxy setting where "
+               "that isn't set")
 
 #: What `post` is: given the URL, the headers, the body and the bound in seconds, it
 #: returns the answer's status, body text and `Retry-After` header (None when absent).
@@ -81,16 +84,11 @@ class NotSent(OSError):
 
 
 class Unusable(NotSent):
-    """Nothing can be sent until a person fixes what `reason` names: the URL (`UrlUnusable`)
-    or the proxy setting (`ProxyUnusable`). Its words show neither."""
+    """Nothing can be sent until a person fixes the task's URL or the proxy setting. Its
+    words say which is at fault and what to do, and show no part of either."""
 
-
-class UrlUnusable(Unusable):
-    """No request can be made to the URL."""
-
-
-class ProxyUnusable(Unusable):
-    """The proxy setting can't be used, or the proxy wants a sign-in it doesn't give."""
+    def __init__(self, words: str):
+        super().__init__(ValueError(words))
 
 
 def token_path(name: str, env: Mapping[str, str] | None = None) -> Path:
@@ -123,8 +121,6 @@ class _Connects:
 
         class Watched(http_class):
             def connect(self):
-                if not self.host or not 0 < self.port < 65536:
-                    raise ValueError("no host, or no port from 1 to 65535")
                 super().connect()
                 connects.made = True
 
@@ -145,63 +141,117 @@ class _Connects:
         return Http(), Https()
 
 
-def _url_problem(url: str) -> str | None:
-    """Why no request can be made to `url`, in words that show none of it, or None."""
+def _address_problem(address: str) -> str | None:
+    """Why no connection can be made to `address`, a decoded `host[:port]`, in words that
+    show none of it, or None. It connects to nothing."""
     try:
-        parts = urllib.parse.urlsplit(url)
-        host = urllib.request.Request(url).host or ""
-        if parts.username is not None or "@" in host:
-            return "it has a user in it"
-        # Reading `port` refuses one that is no number from 0 to 65535.
-        if not parts.hostname or parts.port == 0:
-            return "it names no host, or port 0"
-        parts.hostname.encode("idna")
-    except ValueError:
+        conn = http.client.HTTPConnection(address)
+        conn.host.encode("idna")
+    except (ValueError, http.client.InvalidURL):
         return "its host or port can't be read"
+    if not conn.host or not 0 < conn.port < 65536:
+        return "it names no host, or no port from 1 to 65535"
+    if any(ch in conn.host for ch in "/?#@"):
+        return "its host holds a character no host has"
+    return None
+
+
+def _url_problem(url: str) -> str | None:
+    """Why no request can be made to `url`, in words that show none of it, or None. It
+    reads the host and path as the request sends them, and no proxy setting."""
     try:
-        # Neither call connects: they check the characters of the host and the path.
-        http.client.HTTPConnection(host).putrequest("POST", parts.path)
+        urllib.parse.urlsplit(url)
+        request = urllib.request.Request(url)
+    except ValueError:
+        return "it can't be read"
+    address = request.host or ""
+    if "@" in address:
+        return "it has a user in it"
+    if problem := _address_problem(address):
+        return problem
+    try:
+        # The Host header and the request line, which putrequest checks and doesn't send.
+        address.encode("latin-1")
+        http.client.HTTPConnection(address).putrequest("POST", request.selector)
     except (ValueError, http.client.InvalidURL):
         return "it holds a character a request can't carry"
     return None
 
 
-def _proxy_problem(exc: Exception) -> str | None:
-    """What is wrong with the proxy setting, where `exc`, raised before a connection was
-    made to a URL `_url_problem` passes, comes from it; or None. The words show none of
-    the setting."""
-    # A certificate that fails is a ValueError too, and an OSError.
-    if (isinstance(exc, (ValueError, http.client.InvalidURL))
-            and not isinstance(exc, OSError)):
-        return "it can't be read, or its host or port can't be used"
-    if str(getattr(exc, "reason", exc)).startswith("Tunnel connection failed: 407"):
-        return "the proxy wants a user and password, and the setting gives none it takes"
-    return None
+def _proxy_for(url: str) -> str | None:
+    """The proxy setting `urllib` sends a request to `url` through, or None."""
+    request = urllib.request.Request(url)
+    proxy = urllib.request.getproxies().get(request.type)
+    if proxy is None or urllib.request.proxy_bypass(request.host):
+        return None
+    return proxy
+
+
+def _proxy_problem(url: str, proxy: str) -> str | None:
+    """Why the setting `proxy` can't carry a request to `url`, in words that show none of
+    it, or None."""
+    # As https, for which proxy_open only reads the setting and points the request at it.
+    request = urllib.request.Request("https:" + url.partition(":")[2])
+    try:
+        urllib.request.ProxyHandler({}).proxy_open(request, proxy, "https")
+    except ValueError:
+        return "it can't be read"
+    return _address_problem(request.host or "")
+
+
+def _of_the_network(exc: Exception) -> bool:
+    """Whether `exc`, raised before a connection was made, is the network's or the far
+    end's doing: another try may pass. A `URLError` with no error inside is `urllib`
+    refusing the request itself."""
+    while isinstance(exc, urllib.error.URLError):
+        exc = exc.reason
+    return (isinstance(exc, (OSError, http.client.HTTPException))
+            and not isinstance(exc, http.client.InvalidURL))
+
+
+def _proxy_fault(problem: str) -> Unusable:
+    return Unusable(f"this machine's proxy setting is at fault: {problem}: correct "
+                    f"{PROXY_PLACE}")
 
 
 def _post(url: str, headers: Mapping[str, str], body: bytes,
           timeout_s: float) -> tuple[int, str, str | None]:
-    """POST `body` to `url` with `headers`; see `Post`. An answer whose body breaks off
-    keeps its status, with an empty body."""
+    """POST `body` to `url` with `headers`; see `Post`. The URL and then the proxy setting
+    are looked at before anything is opened, so each fault names its own setting. An
+    answer whose body breaks off keeps its status, with an empty body."""
     if problem := _url_problem(url):
-        raise UrlUnusable(ValueError(problem))
+        raise Unusable(f"no request can be made to the task's URL in cloud's tasks setting: "
+                       f"{problem}: copy the Fire URL of the task's API trigger on "
+                       f"{ROUTINES_URL} into it")
     connects = _Connects()
     try:
+        proxy = _proxy_for(url)
+        if proxy is not None and (problem := _proxy_problem(url, proxy)):
+            raise _proxy_fault(problem)
         request = urllib.request.Request(url, data=body, headers=dict(headers),
                                          method="POST")
-        opener = urllib.request.build_opener(_NoRedirect(), *connects.handlers())
+        proxies = {} if proxy is None else {request.type: proxy}
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies),
+                                             _NoRedirect(), *connects.handlers())
         try:
             answer_fh = opener.open(request, timeout=timeout_s)
         except urllib.error.HTTPError as exc:
             answer_fh = exc
-    except (OSError, ValueError, http.client.HTTPException) as exc:
-        if not connects.made:
-            if problem := _proxy_problem(exc):
-                raise ProxyUnusable(ValueError(problem)) from None
-            raise NotSent(exc) from exc
-        if isinstance(exc, http.client.HTTPException):
-            raise OSError(str(exc) or type(exc).__name__) from exc
+    except Unusable:
         raise
+    except Exception as exc:  # noqa: BLE001 -- fire never raises, and says what was sent
+        if connects.made:
+            if isinstance(exc, OSError):
+                raise
+            raise OSError(str(exc) or type(exc).__name__) from exc
+        if str(getattr(exc, "reason", exc)).startswith("Tunnel connection failed: 407"):
+            raise _proxy_fault("the proxy wants a user and password, and the setting gives "
+                               "none it takes") from None
+        if _of_the_network(exc):
+            raise NotSent(exc) from exc
+        raise Unusable(f"the task's URL or the proxy setting is at fault "
+                       f"({type(exc).__name__}): check the task's URL in cloud's tasks "
+                       f"setting, and {PROXY_PLACE}") from None
     with answer_fh:
         try:
             said = answer_fh.read().decode("utf-8", "replace")
@@ -289,15 +339,8 @@ def fire(name: str, text: str, *, tasks: Mapping[str, str] | None = None,
     body = json.dumps({"text": text}).encode("utf-8")
     try:
         status, said, retry_after = (post or _post)(url, headers, body, FIRE_TIMEOUT_S)
-    except ProxyUnusable as exc:
-        return _refused(f"fire: the task {name!r} could not be fired: this machine's proxy "
-                        f"setting is at fault: {_why(exc)}: correct the https_proxy "
-                        f"environment variable, or the system's proxy setting where that "
-                        f"isn't set", token)
     except Unusable as exc:
-        return _refused(f"fire: no request can be made to the task {name!r}'s URL in "
-                        f"cloud's tasks setting: {_why(exc)}: copy the Fire URL of the "
-                        f"task's API trigger on {ROUTINES_URL} into it", token)
+        return _refused(f"fire: the task {name!r} could not be fired: {exc}", token)
     except (OSError, ValueError) as exc:
         return _refused(f"fire: the task {name!r} could not be fired: {_why(exc)}", token,
                         ready=True, sent=not isinstance(exc, NotSent))
@@ -320,5 +363,5 @@ def fire(name: str, text: str, *, tasks: Mapping[str, str] | None = None,
 
 
 __all__ = ["API_VERSION", "BETA", "FIRE_TIMEOUT_S", "MASK", "NotSent", "Post",
-           "ProxyUnusable", "ROUTINES_URL", "SAID_CHARS", "TOKENS_DIR", "Unusable",
-           "UrlUnusable", "fire", "token_path"]
+           "PROXY_PLACE", "ROUTINES_URL", "SAID_CHARS", "TOKENS_DIR", "Unusable", "fire",
+           "token_path"]

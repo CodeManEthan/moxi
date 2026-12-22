@@ -3,11 +3,13 @@ it gives back, and each refusal, with the endpoint faked so no request leaves th
 
 from __future__ import annotations
 
+import http.client
 import http.server
 import json
 import socket
 import ssl
 import threading
+import urllib.error
 from contextlib import contextmanager, suppress
 
 import pytest
@@ -377,7 +379,7 @@ def test_a_url_no_request_can_be_made_to_is_not_ready(url):
     started = firing.fire("check", "x", tasks={"check": url})
 
     assert not started.ok and kind(started) == (False, False, None, None)
-    assert "no request can be made to the task 'check'" in started.refused
+    assert "no request can be made to the task's URL" in started.refused
     assert firing.ROUTINES_URL in started.refused and TOKEN not in started.refused
 
 
@@ -404,7 +406,7 @@ def test_a_url_with_a_user_in_it_is_not_ready_and_is_not_shown(monkeypatch, url)
     started = firing.fire("check", "x")
 
     assert not started.ok and kind(started) == (False, False, None, None)
-    assert "no request can be made to the task 'check'" in started.refused
+    assert "no request can be made to the task's URL" in started.refused
     assert "made-up" not in repr(started)
 
 
@@ -435,7 +437,8 @@ def proxy(monkeypatch):
     f"http://user:{PASSWORD}@127.0.0.1:bad", f"http://user:{PASSWORD}@127.0.0.1:99999",
     f"http://user:{PASSWORD}@127.0.0.1:0", f"http://user:{PASSWORD}@:3128",
     f"http:/user:{PASSWORD}@127.0.0.1:3128", f"http://user:x@h:{PASSWORD}/y@127.0.0.1:3128",
-    f"http://user:{PASSWORD}@a..b:3128",
+    f"http://user:{PASSWORD}@a..b:3128", "http://", f"http://user:{PASSWORD}@",
+    f"http://user:{PASSWORD}@h%3Abad", f"user:{PASSWORD}@",
 ])
 def test_a_proxy_setting_that_cannot_be_used_is_named_and_not_shown(proxy, value):
     proxy(value)
@@ -449,14 +452,64 @@ def test_a_proxy_setting_that_cannot_be_used_is_named_and_not_shown(proxy, value
     assert "made-up" not in repr(started) and "user:" not in started.refused
 
 
-def test_the_url_is_blamed_before_the_proxy_setting(proxy):
-    proxy(f"http://user:{PASSWORD}@127.0.0.1:bad")
+@pytest.mark.parametrize("value", [
+    None, f"http://user:{PASSWORD}@127.0.0.1:3128", f"http://user:{PASSWORD}@127.0.0.1:bad",
+])
+@pytest.mark.parametrize("url", [
+    "https://127.0.0.1:port/fire", f"https://user:{PASSWORD}@h/fire",
+    f"https://\u0430pi.{PASSWORD}.com/fire", f"https://{PASSWORD}%3A0/fire",
+    f"https://{PASSWORD}%3Abad/fire", f"https://{PASSWORD}%2E%2Eb/fire",
+    f"https://{PASSWORD}%2Fb/fire", "https://%3A443/fire", f"https://h/{PASSWORD}\u0430/fire",
+])
+def test_a_fault_of_the_url_names_the_url_whatever_the_proxy(proxy, monkeypatch, url, value):
+    monkeypatch.delenv("https_proxy", raising=False)
+    if value is not None:
+        proxy(value)
     put_token()
 
-    started = firing.fire("check", "x", tasks={"check": "https://127.0.0.1:port/fire"})
+    started = firing.fire("check", "x", tasks={"check": url})
 
-    assert kind(started) == (False, False, None, None)
-    assert "the task 'check'" in started.refused and "proxy" not in started.refused
+    assert not started.ok and kind(started) == (False, False, None, None)
+    assert "no request can be made to the task's URL" in started.refused
+    assert "proxy" not in started.refused and "made-up" not in repr(started)
+
+
+@pytest.mark.parametrize("value", ["http:/broken", "http://", "http://127.0.0.1:bad"])
+def test_a_proxy_setting_that_does_not_apply_is_not_looked_at(proxy, monkeypatch, value):
+    def refused(*args, **kwargs):
+        raise ConnectionRefusedError("refused")
+
+    proxy(value)
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    monkeypatch.setattr(socket, "create_connection", refused)
+    put_token()
+
+    started = firing.fire("check", "x", tasks={"check": "https://127.0.0.1:9/fire"})
+
+    assert kind(started) == (True, False, None, None) and "refused" in started.refused
+
+
+@pytest.mark.parametrize("error", [
+    ValueError(f"odd {PASSWORD}"), RuntimeError(f"odd {PASSWORD}"),
+    urllib.error.URLError(f"odd {PASSWORD}"), http.client.InvalidURL(f"odd {PASSWORD}"),
+])
+@pytest.mark.parametrize("value", [None, f"http://user:{PASSWORD}@127.0.0.1:3128"])
+def test_an_unknown_failure_with_no_connection_blames_neither_alone(
+        proxy, monkeypatch, value, error):
+    def failed(*args, **kwargs):
+        raise error
+
+    monkeypatch.delenv("https_proxy", raising=False)
+    if value is not None:
+        proxy(value)
+    monkeypatch.setattr(socket, "create_connection", failed)
+    put_token()
+
+    started = firing.fire("check", "x", tasks={"check": "https://127.0.0.1:9/fire"})
+
+    assert not started.ok and kind(started) == (False, False, None, None)
+    assert "the task's URL or the proxy setting is at fault" in started.refused
+    assert "made-up" not in repr(started)
 
 
 @pytest.mark.parametrize(("status", "ready", "said"), [
