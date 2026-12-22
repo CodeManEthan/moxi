@@ -227,11 +227,14 @@ shell commands with no request, and `auto` has Grok judge each shell command wit
 of its own and refuse one it finds unsafe, with no question to you. Your hooks and Moxi's
 guard hook are still asked about each call in both.
 
-On Grok Build, a file of the session's folder named with `@` in a text you didn't type on the
-Sessions page (a delivery, a steer, the start context and instructions on a first prompt)
+On Grok Build, a file named with `@` in a text you didn't type on the Sessions page (a
+delivery, a steer, the start context and instructions on a first prompt)
 reaches Grok as plain text, written by the core's `moxi.mentions`, so Grok attaches nothing
-for it. A name that is no file there, a folder and an address such as `me@example.com` go as
-written, and so does what you type on the page.
+for it. That holds for a file of the session's folder and for one outside it, named from the
+root, from `~/` or with `../`. A name that is no file, a folder and an address such as `me@example.com`
+go as written, and so does what you type on the page. Where the host can't look a name up,
+as in a folder it may not read, the name counts as a file: `@missing.txt` then goes as
+`missing.txt`.
 
 Text a person didn't type reaches an ACP agent as plain text. On every ACP harness, a
 delivery that isn't from the Sessions page and starts with `/`, after any white space, goes
