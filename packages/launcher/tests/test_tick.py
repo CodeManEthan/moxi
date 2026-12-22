@@ -1858,9 +1858,10 @@ class Composing(Launcher):
 
 
 def entry_for(harness: str) -> None:
-    """One rotation entry `e1` for `harness`, on a target its launches take."""
+    """One rotation entry `e1` for `harness`, on a target its launches take: a slot for
+    Antigravity, and on Windows for Pi, whose headless launch is refused there."""
     write_rotation(("e1", harness, 1), rules=False)
-    if harness == "antigravity":
+    if harness == "antigravity" or (harness == "pi" and os.name == "nt"):
         rotation.save("e1", {"target": "slot"})
 
 
