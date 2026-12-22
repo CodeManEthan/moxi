@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A Grok launch over ACP takes `permission_mode` when the preset or your flags choose
+  `default`, `auto` or `bypassPermissions`, and gives it to turns' host for each session it
+  opens, a resume and a relaunch included; `auto` and `bypassPermissions` need
+  `--off-posture`, and the prompts-off grant refuses them for Grok, naming the `@`-attached
+  file no guard sees. Another value chosen is refused, and one from `[defaults]` alone is
+  left out.
 - The launcher now sweeps owned scratch folders under `<launcher cache dir>/scratch` via
   `moxi.owned`: marker validation, read-only store and owner-end checks, keep and quiet
   windows, process-use checks, a trash log with retry (`scratch-sweep.jsonl`), an

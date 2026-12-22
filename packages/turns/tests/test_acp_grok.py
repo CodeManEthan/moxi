@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_turns import doctor
+from moxi_turns import doctor, pagehandlers
 from moxi_turns.acp import grok, profiles
 from moxi_turns.acp.grok import PROFILE
 from moxi_turns.acp.host import AcpHost, launch
@@ -23,6 +23,7 @@ from moxi_turns.endpoint import Endpoint
 from moxi_turns.guards import Found, Guard, Loaded, On
 from moxi_turns.guards.run import GuardRunner
 from moxi_turns.harness import CommandRequest
+from moxi_turns.results import LeftShell, Ran, Shells
 
 FAKE = Path(__file__).with_name("fake_acp_agent.py")
 MARK = "_x.ai/session_notification"
@@ -82,22 +83,23 @@ def emit(host, method, session_id, update):
 def test_the_profile_is_registered_with_its_own_process():
     assert "grok" in profiles.names() and profiles.get("grok") is PROFILE
     assert PROFILE.command({}, {}) == ("grok", "agent", "--no-leader", "stdio")
-    assert not PROFILE.client_meta
+    assert PROFILE.client_meta == {"x.ai/folderTrust": {"interactive": True}}
     assert PROFILE.session_meta({}) == {"askUserQuestion": True, "x.ai/hooks": grok.HOOKS}
     assert PROFILE.pre_tool_complete and PROFILE.hooks == {
         "after": True, "pre": True, "registered": True}
 
 
-def test_a_session_updates_nothing_and_puts_its_instructions_on_the_first_prompt(
+def test_a_session_updates_nothing_and_takes_its_instructions_as_its_rules(
         hosted, tmp_path):
     log = tmp_path / "agent.jsonl"
     host, endpoint = hosted(instructions="the seat", env={"FAKE_ACP_LOG": str(log)})
     ended = endpoint.wait(endpoint.deliver("hello").id, "ended", 5)
-    assert ended.outcome == "answer" and "the seat" in ended.answer
+    assert ended.outcome == "answer" and "the seat" not in ended.answer
     frames = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     [new] = [f["params"] for f in frames if f.get("method") == "session/new"]
     assert set(new) == {"_meta", "cwd", "mcpServers"}
-    assert new["_meta"] == {"askUserQuestion": True, "x.ai/hooks": grok.HOOKS}
+    assert new["_meta"] == {"askUserQuestion": True, "x.ai/hooks": grok.HOOKS,
+                            "rules": "the seat"}
     ended = endpoint.wait(
         endpoint.deliver("show-env GROK_DISABLE_AUTOUPDATER").id, "ended", 5)
     assert ended.answer == "answer:1"
@@ -757,3 +759,488 @@ def test_a_machine_without_grok_gets_one_off_row_of_its_own(rows):
     assert got["ACP grok"].state == "off"
     assert got["ACP grok guards"].state == "off"
     assert not {"ACP grok terms", "ACP grok sandbox"} & set(got)
+
+
+# -- Grok's own fields: the client, the rules and the modes ----------------------------------
+
+
+def frames_of(log):
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def sent(log, method):
+    return [f["params"] for f in frames_of(log) if f.get("method") == method]
+
+
+def answers_to(log, request_id):
+    return [f for f in frames_of(log) if f.get("id") == request_id and "method" not in f]
+
+
+def test_initialize_names_the_client_at_its_top_and_offers_to_ask_for_trust(hosted, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    hosted(env={"FAKE_ACP_LOG": str(log)})
+    [params] = sent(log, "initialize")
+    assert params["_meta"] == {"clientIdentifier": "moxi"}
+    assert params["clientCapabilities"]["_meta"] == {"x.ai/folderTrust": {"interactive": True}}
+
+
+def test_another_profile_keeps_its_initialize_and_offers_no_shell_stop(turns_env, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    env = {**os.environ, "FAKE_ACP_LOG": str(log)}
+    _, endpoint = launch(profiles.test_profile((sys.executable, str(FAKE))), cwd=tmp_path,
+                         env=env)
+    try:
+        [params] = sent(log, "initialize")
+        assert "_meta" not in params and "_meta" not in params["clientCapabilities"]
+        assert "stop-shells" not in endpoint.capabilities
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+
+
+def test_stop_shells_is_offered_for_grok_and_for_no_other_shipped_profile(hosted):
+    _, endpoint = hosted()
+    assert "stop-shells" in endpoint.capabilities
+    assert [name for name in profiles.names()
+            if profiles.get(name).stop_shell is not None] == ["grok"]
+
+
+@pytest.fixture
+def start_context(monkeypatch):
+    """The listeners' start context for every session a host opens."""
+    real = Endpoint.ready
+
+    def ready(self, source, session_id, **kw):
+        real(self, source, session_id, **kw)
+        return "the start"
+
+    monkeypatch.setattr(Endpoint, "ready", ready)
+
+
+def test_a_new_session_and_a_clears_take_the_start_context_and_instructions_as_rules(
+        hosted, tmp_path, start_context):
+    log = tmp_path / "agent.jsonl"
+    host, endpoint = hosted(instructions="the seat", env={"FAKE_ACP_LOG": str(log)})
+    ended = endpoint.wait(endpoint.deliver("hello").id, "ended", 5)
+    assert ended.answer == "answer:hello"
+    host.command(CommandRequest("c1", "clear"))
+    assert [new["_meta"]["rules"] for new in sent(log, "session/new")] == [
+        "the start\n\nthe seat", "the start\n\nthe seat"]
+    [prompt] = sent(log, "session/prompt")
+    assert "".join(part["text"] for part in prompt["prompt"]) == "hello"
+
+
+def test_a_resume_sends_no_rules_and_puts_them_on_the_first_prompt(
+        hosted, tmp_path, start_context):
+    log = tmp_path / "agent.jsonl"
+    _, endpoint = hosted(resume="kept-1", instructions="the seat",
+                         env={"FAKE_ACP_LOG": str(log)})
+    ended = endpoint.wait(endpoint.deliver("hello").id, "ended", 5)
+    [resumed] = sent(log, "session/resume")
+    assert "rules" not in resumed["_meta"]
+    assert "the start" in ended.answer and "the seat" in ended.answer
+
+
+def test_a_session_with_neither_sends_no_rules(hosted, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    hosted(env={"FAKE_ACP_LOG": str(log)})
+    [new] = sent(log, "session/new")
+    assert "rules" not in new["_meta"]
+
+
+def mode_fields(params):
+    meta = params.get("_meta") or {}
+    return {name: meta[name] for name in ("autoMode", "yoloMode") if name in meta}
+
+
+@pytest.mark.parametrize("mode, field", [("bypassPermissions", "yoloMode"),
+                                         ("auto", "autoMode")])
+def test_each_mode_sets_its_field_on_every_session_it_opens(hosted, tmp_path, mode, field):
+    log = tmp_path / "agent.jsonl"
+    host, _ = hosted(mode=mode, env={"FAKE_ACP_LOG": str(log)}, off_posture=True)
+    host.command(CommandRequest("c1", "clear"))
+    hosted(mode=mode, resume="kept-1", env={"FAKE_ACP_LOG": str(log)}, off_posture=True)
+    opened = [*sent(log, "session/new"), *sent(log, "session/resume")]
+    assert len(opened) == 3
+    assert [mode_fields(params) for params in opened] == [{field: True}] * 3
+
+
+def test_the_default_mode_sends_neither_field_and_none_is_ever_sent_false(hosted, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    host, _ = hosted(mode="default", env={"FAKE_ACP_LOG": str(log)})
+    host.command(CommandRequest("c1", "clear"))
+    assert [mode_fields(params) for params in sent(log, "session/new")] == [{}, {}]
+    assert '"autoMode": false' not in log.read_text(encoding="utf-8")
+    assert '"yoloMode": false' not in log.read_text(encoding="utf-8")
+
+
+def test_no_mode_is_set_by_an_option_or_read_back(hosted, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    host, _ = hosted(mode="auto", off_posture=True,
+                     env={"FAKE_ACP_LOG": str(log), "FAKE_ACP_OPTIONS": "legacy"})
+    assert host.mode == "auto" and host.posture() == {}
+    assert not sent(log, "session/set_mode") and not sent(log, "session/set_config_option")
+    record = json.loads((host.endpoint.dir / "agent.json").read_text(encoding="utf-8"))
+    assert "posture" not in record and "mode" not in record
+
+
+@pytest.mark.parametrize("mode", ["default", "auto", "bypassPermissions"])
+def test_the_hooks_are_registered_and_deny_a_covered_call_in_every_mode(hosted, tmp_path,
+                                                                        mode):
+    log = tmp_path / "agent.jsonl"
+    host, _ = hosted(mode=mode, off_posture=True, env={"FAKE_ACP_LOG": str(log)},
+                     on=[found({"grok": ("run_terminal_command",)})])
+    [new] = sent(log, "session/new")
+    assert new["_meta"]["x.ai/hooks"] == grok.HOOKS
+    assert hook(host) == {"decision": "deny", "reason": "no"}
+
+
+@pytest.mark.parametrize("mode", ["auto", "bypassPermissions"])
+def test_needs_guards_in_a_mode_where_nothing_asks_is_refused_before_a_session_opens(
+        hosted, tmp_path, mode):
+    log = tmp_path / "agent.jsonl"
+    with pytest.raises(ValueError, match="attached without a tool call") as caught:
+        hosted(mode=mode, needs_guards=True, off_posture=True, env={"FAKE_ACP_LOG": str(log)},
+               on=[found({"grok": ("run_terminal_command",)})])
+    assert "--needs-guards" in str(caught.value) and mode in str(caught.value)
+    assert not log.exists() or not sent(log, "session/new")
+
+
+@pytest.mark.parametrize("mode", [None, "default"])
+def test_needs_guards_in_an_asking_mode_starts(hosted, mode):
+    _, endpoint = hosted(mode=mode, needs_guards=True,
+                         on=[found({"grok": ("run_terminal_command",)})])
+    assert "guards" in endpoint.capabilities
+
+
+# -- an MCP server's question and the plan -------------------------------------------------
+
+
+def test_an_mcp_servers_question_carries_its_title_schema_and_server(hosted):
+    _, endpoint = hosted()
+    delivery = endpoint.deliver("ask-mcp")
+    [record] = wait_for(endpoint.interactions)
+    assert record["kind"] == "question" and record["title"] == "Which ticket?"
+    assert record["schema"] == {"type": "object", "properties": {"ticket": {"type": "string"}}}
+    assert record["detail"]["serverName"] == "tickets"
+    assert "tickets" in pagehandlers._interaction_row(record)["detail"]["title"]  # noqa: SLF001
+    assert endpoint.answer_interaction(record["interaction"], {
+        "action": "accept", "content": {"ticket": "T-1"}})
+    ended = endpoint.wait(delivery.id, "ended", 5)
+    assert ended.answer == "interaction:" + json.dumps(
+        {"content": {"ticket": "T-1"}, "outcome": "accept"}, sort_keys=True)
+
+
+@pytest.mark.parametrize("action", ["decline", "cancel"])
+def test_an_mcp_question_declined_or_cancelled_goes_as_it_is(hosted, action):
+    _, endpoint = hosted()
+    delivery = endpoint.deliver("ask-mcp")
+    [record] = wait_for(endpoint.interactions)
+    assert endpoint.answer_interaction(record["interaction"], {"action": action})
+    ended = endpoint.wait(delivery.id, "ended", 5)
+    assert ended.answer == "interaction:" + json.dumps({"outcome": action})
+
+
+def test_an_mcp_question_in_another_mode_is_refused_as_the_standard_one_is(hosted, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    _, endpoint = hosted(env={"FAKE_ACP_LOG": str(log)})
+    ended = endpoint.wait(endpoint.deliver("ask-mcp-url").id, "ended", 5)
+    assert ended.answer == "interaction:null" and endpoint.interactions() == []
+    [answer] = answers_to(log, "grok-q")
+    assert answer["error"]["code"] == -32601
+
+
+@pytest.mark.parametrize("text", ["ask-mcp", "ask-plan"])
+@pytest.mark.parametrize("calls", [{"grok": ("ask_user_question",)},
+                                   {"acp": ("ask_user_question",)}])
+def test_question_mode_judges_an_mcp_question_and_a_plan(hosted, text, calls):
+    _, endpoint = hosted(on=[found(calls, step="ask")])
+    ended = endpoint.wait(endpoint.deliver(text).id, "ended", 5)
+    want = {"outcome": "decline"} if text == "ask-mcp" else {"outcome": "cancelled"}
+    assert ended.answer == "interaction:" + json.dumps(want)
+
+
+@pytest.mark.parametrize("text, call_id", [("ask-mcp", "mcp-elicit-1"), ("ask-plan", "plan-1")])
+def test_grok_resolving_an_mcp_question_or_a_plan_withdraws_it(hosted, text, call_id):
+    host, endpoint = hosted()
+    delivery = endpoint.deliver(text)
+    [record] = wait_for(endpoint.interactions)
+    emit(host, MARK, host.session_id,
+         {"sessionUpdate": "interaction_resolved", "tool_call_id": call_id})
+    wait_for(lambda: endpoint.interactions() == [])
+    closed = host._interactions[record["interaction"]]  # noqa: SLF001 -- seam test
+    assert closed["how"] == "withdrawn"
+    host.cancel()
+    assert endpoint.wait(delivery.id, "ended", 5).outcome == "aborted"
+
+
+@pytest.mark.parametrize("text", ["ask-mcp-child", "ask-plan-child"])
+def test_a_subagents_mcp_question_or_plan_is_recorded_under_the_child(hosted, text):
+    _, endpoint = hosted()
+    delivery = endpoint.deliver(text)
+    [record] = wait_for(endpoint.interactions)
+    assert record["session_id"] == record["agent_id"] == "child-9"
+    assert endpoint.answer_interaction(record["interaction"], {"action": "cancel"})
+    endpoint.wait(delivery.id, "ended", 5)
+
+
+@pytest.mark.parametrize("content, want", [
+    ({"choice": "Approve the plan"}, {"outcome": "approved"}),
+    ({"choice": "Approve the plan", "feedback": "shorter"}, {"outcome": "approved"}),
+    ({"choice": "Keep planning"}, {"outcome": "cancelled"}),
+    ({"choice": "Keep planning", "feedback": "shorter"},
+     {"feedback": "shorter", "outcome": "cancelled"}),
+    ({"choice": "Drop the plan"}, {"outcome": "abandoned"}),
+    ({"choice": "Drop the plan", "feedback": "shorter"}, {"outcome": "abandoned"}),
+    ({}, {"outcome": "cancelled"}),
+    ({"feedback": "shorter"}, {"outcome": "cancelled"}),
+])
+def test_each_choice_on_the_plan_answers_its_outcome(hosted, content, want):
+    _, endpoint = hosted()
+    delivery = endpoint.deliver("ask-plan")
+    [record] = wait_for(endpoint.interactions)
+    assert endpoint.answer_interaction(record["interaction"],
+                                       {"action": "accept", "content": content})
+    ended = endpoint.wait(delivery.id, "ended", 5)
+    assert ended.answer == "interaction:" + json.dumps(want, sort_keys=True)
+
+
+@pytest.mark.parametrize("action", ["decline", "cancel"])
+def test_a_plan_declined_or_cancelled_keeps_planning(hosted, action):
+    _, endpoint = hosted()
+    delivery = endpoint.deliver("ask-plan")
+    [record] = wait_for(endpoint.interactions)
+    assert endpoint.answer_interaction(record["interaction"], {"action": action})
+    ended = endpoint.wait(delivery.id, "ended", 5)
+    assert ended.answer == "interaction:" + json.dumps({"outcome": "cancelled"})
+
+
+def test_the_plan_is_one_question_whose_text_the_page_shows(hosted):
+    _, endpoint = hosted()
+    delivery = endpoint.deliver("ask-plan")
+    [record] = wait_for(endpoint.interactions)
+    row = pagehandlers._interaction_row(record)  # noqa: SLF001 -- what the page draws
+    assert "1. read\\n2. write" in row["detail"]["rawInput"]
+    fields = record["schema"]["properties"]
+    assert fields["choice"]["enum"] == list(grok.PLAN_CHOICES)
+    assert fields["feedback"]["type"] == "string" and "required" not in record["schema"]
+    assert endpoint.answer_interaction(record["interaction"], {"action": "cancel"})
+    endpoint.wait(delivery.id, "ended", 5)
+
+
+def test_a_plan_grok_gave_no_text_for_says_so(hosted):
+    _, endpoint = hosted()
+    delivery = endpoint.deliver("ask-plan-null")
+    [record] = wait_for(endpoint.interactions)
+    assert "gave no plan" in record["title"]
+    assert "gave no plan" in pagehandlers._interaction_row(record)["detail"]["rawInput"]  # noqa: SLF001
+    assert endpoint.answer_interaction(record["interaction"], {
+        "action": "accept", "content": {"choice": "Approve the plan"}})
+    ended = endpoint.wait(delivery.id, "ended", 5)
+    assert ended.answer == "interaction:" + json.dumps({"outcome": "approved"})
+
+
+# -- folder trust ------------------------------------------------------------------------------
+
+
+def trusting(hosted, tmp_path, *, when="after", **given):
+    log = tmp_path / "agent.jsonl"
+    host, endpoint = hosted(env={"FAKE_ACP_LOG": str(log), "FAKE_ACP_TRUST": when,
+                                 **given.pop("env", {})}, **given)
+    [record] = wait_for(endpoint.interactions)
+    return host, endpoint, record, log
+
+
+def trust_answer(log, request_id="trust-1"):
+    [answer] = wait_for(lambda: answers_to(log, request_id))
+    return answer["result"]
+
+
+def test_the_trust_question_names_the_place_and_what_trusting_it_allows(hosted, tmp_path):
+    host, _, record, _ = trusting(hosted, tmp_path)
+    assert record["kind"] == "question" and str(tmp_path) in record["title"]
+    assert "MCP servers and hooks run" in record["title"] and "mcp" in record["title"]
+    assert record["agent_id"] is None
+    assert record["schema"]["properties"]["choice"]["enum"] == list(grok.TRUST_CHOICES)
+    assert "required" not in record["schema"]
+
+
+def test_the_trusting_choice_answers_trust(hosted, tmp_path):
+    _, endpoint, record, log = trusting(hosted, tmp_path)
+    assert endpoint.answer_interaction(record["interaction"], {
+        "action": "accept", "content": {"choice": grok.TRUST_CHOICES[0]}})
+    assert trust_answer(log) == {"outcome": "trust"}
+
+
+@pytest.mark.parametrize("answer", [
+    {"action": "accept", "content": {"choice": grok.TRUST_CHOICES[1]}},
+    {"action": "accept", "content": {}}, {"action": "decline"}, {"action": "cancel"}])
+def test_any_other_answer_leaves_it_untrusted(hosted, tmp_path, answer):
+    _, endpoint, record, log = trusting(hosted, tmp_path)
+    assert endpoint.answer_interaction(record["interaction"], answer)
+    assert trust_answer(log) == {"outcome": "reject"}
+
+
+def test_the_trust_question_waits_whatever_guards_and_question_mode_are_on(hosted, tmp_path):
+    on = [found({"grok": ("ask_user_question",)}, step="ask"),
+          found({"acp": ("ask_user_question", "execute")}, name="h", step="ask")]
+    _, endpoint, record, log = trusting(hosted, tmp_path, on=on)
+    time.sleep(0.2)
+    assert [r["interaction"] for r in endpoint.interactions()] == [record["interaction"]]
+    assert answers_to(log, "trust-1") == []
+
+
+def test_a_prompt_runs_while_the_trust_question_waits_and_it_is_answered_later(hosted,
+                                                                             tmp_path):
+    _, endpoint, record, log = trusting(hosted, tmp_path)
+    assert endpoint.wait(endpoint.deliver("hello").id, "ended", 5).answer == "answer:hello"
+    assert answers_to(log, "trust-1") == []
+    assert endpoint.answer_interaction(record["interaction"], {
+        "action": "accept", "content": {"choice": grok.TRUST_CHOICES[0]}})
+    assert trust_answer(log) == {"outcome": "trust"}
+
+
+def test_a_trust_request_before_the_sessions_answer_is_the_main_sessions(hosted, tmp_path):
+    host, endpoint, record, log = trusting(hosted, tmp_path, when="before")
+    assert record["agent_id"] is None
+    assert endpoint.wait(endpoint.deliver("hello").id, "ended", 5).outcome == "answer"
+
+
+def test_the_trust_question_open_at_a_clear_is_closed_as_a_cancel_closes_it(hosted, tmp_path):
+    host, endpoint, record, log = trusting(hosted, tmp_path)
+    host.command(CommandRequest("c1", "clear"))
+    assert trust_answer(log) == {"outcome": "reject"}
+    closed = host._interactions[record["interaction"]]  # noqa: SLF001 -- seam test
+    assert (closed["how"], closed["by"]) == ("cancelled", "policy")
+    # The new session's own question stays open.
+    [again] = wait_for(endpoint.interactions)
+    assert again["interaction"] != record["interaction"]
+
+
+def test_the_trust_question_open_at_an_exit_is_closed_as_a_cancel_closes_it(hosted, tmp_path):
+    host, _, record, log = trusting(hosted, tmp_path)
+    host.command(CommandRequest("e1", "exit"))
+    assert trust_answer(log) == {"outcome": "reject"}
+    assert host._interactions[record["interaction"]]["how"] == "cancelled"  # noqa: SLF001
+
+
+# -- a clear that stops background tasks -----------------------------------------------------
+
+
+def listed_task(name, **more):
+    return {"task_id": name, "command": "sleep 9", "description": f"does {name}",
+            "completed": False, "exit_code": None, "explicitly_killed": False,
+            "is_backgrounded": True, **more}
+
+
+TWO_TASKS = json.dumps([listed_task("runs"), listed_task("ends", completed=True, exit_code=0)])
+
+
+def stopping_clear(host, endpoint, monkeypatch, *, took=True):
+    """`clear` with `stop_shells` handed to the host as the endpoint hands it: what it
+    reported and how it settled."""
+    ran, settled = [], []
+    monkeypatch.setattr(endpoint, "command_took_effect", lambda _id: took)
+    monkeypatch.setattr(endpoint, "command_ran", lambda _id, **kw: ran.append(kw))
+    monkeypatch.setattr(endpoint, "command_settled", lambda _id, result: settled.append(result))
+    host.command(CommandRequest("c1", "clear", stop_shells=True))
+    return ran, settled
+
+
+def test_a_clear_stopping_shells_opens_the_new_session_kills_then_closes_the_old(hosted,
+                                                                                tmp_path):
+    log = tmp_path / "agent.jsonl"
+    host, endpoint = hosted(env={"FAKE_ACP_LOG": str(log), "FAKE_ACP_TASKS": TWO_TASKS,
+                                 "MOXI_TURNS_COMMANDS": "clear"})
+    old = host.session_id
+    got = endpoint.command("clear", stop_shells=True)
+    assert got == Ran(host.session_id, Shells(("runs",), (), complete=True))
+    assert host.session_id != old
+    order = [(f["method"], f["params"].get("sessionId"), f["params"].get("taskId"))
+             for f in frames_of(log)
+             if f.get("method") in ("session/new", "_x.ai/task/kill", "session/close")]
+    assert order == [("session/new", None, None), ("session/new", None, None),
+                     ("_x.ai/task/kill", old, "runs"), ("session/close", old, None)]
+
+
+def test_a_clear_without_stop_shells_keeps_its_order(hosted, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    host, endpoint = hosted(env={"FAKE_ACP_LOG": str(log), "FAKE_ACP_TASKS": TWO_TASKS})
+    old = host.session_id
+    host.command(CommandRequest("c1", "clear"))
+    order = [(f["method"], f["params"].get("sessionId")) for f in frames_of(log)
+             if f.get("method") in ("session/new", "_x.ai/task/kill", "session/close")]
+    assert order == [("session/new", None), ("session/close", old), ("session/new", None)]
+
+
+@pytest.mark.parametrize("how", ["not_found", "gone"])
+def test_a_task_grok_no_longer_has_counts_as_stopped(hosted, monkeypatch, how):
+    host, endpoint = hosted(env={"FAKE_ACP_TASKS": TWO_TASKS,
+                                 "FAKE_ACP_KILL": json.dumps({"runs": how})})
+    ran, _ = stopping_clear(host, endpoint, monkeypatch)
+    assert ran == [{"new_session_id": host.session_id,
+                    "shells": Shells(("runs",), (), complete=True)}]
+
+
+def test_a_kill_that_fails_leaves_the_task_with_why(hosted, monkeypatch):
+    host, endpoint = hosted(env={"FAKE_ACP_TASKS": TWO_TASKS,
+                                 "FAKE_ACP_KILL": json.dumps({"runs": "error"})})
+    [ran], _ = stopping_clear(host, endpoint, monkeypatch)
+    [left] = ran["shells"].left
+    assert left.id == "runs" and "the kill failed" in left.why
+    assert ran["shells"].stopped == () and ran["shells"].complete
+
+
+def test_a_kill_grok_does_not_answer_in_time_is_left_timeout(hosted, monkeypatch):
+    from moxi_turns import harness
+
+    monkeypatch.setattr(harness, "SHELL_STOP_S", 0.5)
+    tasks = json.dumps([listed_task("runs"), listed_task("more")])
+    host, endpoint = hosted(env={"FAKE_ACP_TASKS": tasks,
+                                 "FAKE_ACP_KILL": json.dumps({"runs": "silent"})})
+    started = time.monotonic()
+    [ran], _ = stopping_clear(host, endpoint, monkeypatch)
+    assert time.monotonic() - started < 5
+    assert ran["shells"] == Shells((), (LeftShell("runs", "timeout"),
+                                        LeftShell("more", "timeout")), complete=True)
+
+
+def test_an_unreadable_list_is_not_vouched_for_and_the_clear_runs(hosted, tmp_path,
+                                                                  monkeypatch):
+    log = tmp_path / "agent.jsonl"
+    host, endpoint = hosted(env={"FAKE_ACP_LOG": str(log), "FAKE_ACP_TASKS": "null"})
+    old = host.session_id
+    [ran], _ = stopping_clear(host, endpoint, monkeypatch)
+    assert host.session_id != old and ran["new_session_id"] == host.session_id
+    assert ran["shells"] == Shells((), (LeftShell(None, "unlisted"),), complete=False)
+    assert not sent(log, "_x.ai/task/kill") and sent(log, "session/close")
+
+
+def test_a_new_session_that_fails_stops_nothing_and_the_old_session_goes_on(
+        hosted, tmp_path, monkeypatch):
+    log = tmp_path / "agent.jsonl"
+    host, endpoint = hosted(env={"FAKE_ACP_LOG": str(log), "FAKE_ACP_TASKS": TWO_TASKS,
+                                 "FAKE_ACP_FAIL_NEW": "2"})
+    old = host.session_id
+    ran, settled = stopping_clear(host, endpoint, monkeypatch)
+    assert ran == [] and len(settled) == 1 and "the new session failed" in settled[0].reason
+    assert host.session_id == old
+    assert not sent(log, "_x.ai/task/kill") and not sent(log, "session/close")
+    monkeypatch.undo()
+    assert endpoint.wait(endpoint.deliver("still here").id, "ended", 5).outcome == "answer"
+
+
+def test_a_clear_settled_before_it_took_effect_stops_nothing(hosted, tmp_path, monkeypatch):
+    log = tmp_path / "agent.jsonl"
+    host, endpoint = hosted(env={"FAKE_ACP_LOG": str(log), "FAKE_ACP_TASKS": TWO_TASKS})
+    stopping_clear(host, endpoint, monkeypatch, took=False)
+    assert not sent(log, "_x.ai/task/kill") and sent(log, "session/close")
+
+
+def test_the_left_sessions_late_notices_open_no_turn_and_list_nothing(hosted, monkeypatch):
+    host, endpoint = hosted(env={"FAKE_ACP_TASKS": TWO_TASKS, "FAKE_ACP_KILL_NOTICES": "1"})
+    [ran], _ = stopping_clear(host, endpoint, monkeypatch)
+    assert ran["shells"].stopped == ("runs",)
+    time.sleep(0.3)
+    assert endpoint.ledger.open is None
+    assert host.agents().entries == () and not host.live().busy()

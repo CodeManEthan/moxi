@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A Grok Build session names itself `moxi` to Grok, so an "always allow" given in Moxi is
+  saved apart from Grok's own terminal (those saved before still apply); takes the start
+  context and the instructions as its rules on a new session and a clear; opens in the
+  launcher's `default`, `auto` or `bypassPermissions` mode; asks you an MCP server's question,
+  Grok's plan approval and whether to trust a folder whose MCP servers and hooks would run;
+  and offers `stop-shells`, which stops the old session's background tasks on a clear. The
+  host refuses `--needs-guards` in Grok's `auto` and `bypassPermissions` modes.
 - `touched_files` reads a Copilot `Write` and `Edit` from `path` and `file_text` or
   `new_str`, and a Muse `write_file` and `edit_file` from `path` and `content` or
   `replace`.
