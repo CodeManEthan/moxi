@@ -639,7 +639,8 @@ Who answers the line:
   exit code; `check ROUND B<n> --step done-when` runs it alone. A check that passed by
   CI, in a cloud session or in a lane runs it here once the result is read, and where
   it cannot run here (a worktree not clean, or elsewhere) prints that it is left for
-  `--step done-when`. `check --if-due` with the check already passed at the tip runs it
+  `--step done-when`. So does a check that ran without `--if-due` when an install goes
+  first just then, since starting it again would run it twice. `check --if-due` with the check already passed at the tip runs it
   only when it has no run there. A stage without `done_run` has no such step. A flow
   that declares its own command step named `done-when` keeps it, and a stage with
   `done_run` runs its own argv under that name;

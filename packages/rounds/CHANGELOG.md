@@ -10,7 +10,8 @@
   ready kept its ticket and held the install up. Each run now looks for an install before it
   asks for a place and at each poll of a wait, holds its ticket from its place until its
   result is on record, and lets go of everything it holds before it waits for the install
-  and starts itself again. No setting changes.
+  and starts itself again. An install that comes between a passed check and its stage's
+  `done-when` run no longer makes that check run twice. No setting changes.
 - In a job of the launcher's queue, a pre-check part that `check --if-due` runs leaves the
   queue's command count while it waits in the check line and is back in before it runs, as
   the check does; and a check that waits for a cloud session of the project's own lanes

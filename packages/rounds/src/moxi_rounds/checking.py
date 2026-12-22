@@ -1315,7 +1315,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     with no `step` whose pass at the tip it ran, read or yielded to, run the stage's
     `done-when` step (`done_when_after`). `on_done_when` gets that run's `Ran`, or the
     `Refused` that kept it from running. The result is the check's own, whatever the
-    `done-when` run gives."""
+    `done-when` run gives. An update of the install that comes before that run starts
+    this process again only where the check isn't run twice for it."""
     settings = own.load() if settings is None else settings
     found = _check_run(
         name, stage, by=by, step=step, full=full, timeout_s=timeout_s, settings=settings,
@@ -1324,7 +1325,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         local=local, early=early, first=first)
     if step is None:
         done_when_after(found, by=by, settings=settings, wait_s=wait_s, at=at, env=env,
-                        wait=wait, say=say, on_done_when=on_done_when)
+                        wait=wait, say=say, on_done_when=on_done_when, if_due=if_due)
     return found
 
 
@@ -1348,7 +1349,7 @@ def _passed_at(found) -> tuple[str | None, bool]:
 
 def done_when_after(found, *, by: str, settings, wait_s: float = write.WAIT_S,
                     at: str | None = None, env=None, wait: bool = True, say=None,
-                    on_done_when: Callable | None = None):
+                    on_done_when: Callable | None = None, if_due: bool = False):
     """Run the `done-when` step of the stage a check's result `found` is of, right after
     the check passed at the tip, where the stage's record names `done_run`: at once
     after a run, a read of CI or of a cloud session, or a run on a lane that passed
@@ -1358,7 +1359,12 @@ def done_when_after(found, *, by: str, settings, wait_s: float = write.WAIT_S,
     time limit and output file; where those refuse it (a worktree on another machine,
     one that is not clean), nothing runs, and it is left to be run by hand. Gives
     the `Ran`, or the `Refused`, also passed to `on_done_when`; None where nothing was
-    due."""
+    due.
+
+    Where an update of the install goes first, a check that ran just now is not to run
+    again for this: the `done-when` run is left to be run by hand. After a check with
+    `if_due`, or a read of CI or of a cloud session, `quiet.Blocked` goes out to
+    `quiet.restarts`: started again, that check yields to its pass, or reads it."""
     tip, now = _passed_at(found)
     if tip is None:
         return None
@@ -1377,6 +1383,14 @@ def done_when_after(found, *, by: str, settings, wait_s: float = write.WAIT_S,
                          say=say)
     except Refused as exc:
         ran = exc
+    except quiet.Blocked:
+        if if_due or not isinstance(found, Ran):
+            raise
+        ran = Refused([Unmet(
+            "an update of the install goes first, and started again after it this check "
+            "would run a second time",
+            f"once the update is through: moxi rounds check {found.name} {found.stage} "
+            f"--step {done_when.STEP}")])
     if on_done_when is not None:
         on_done_when(ran)
     return ran

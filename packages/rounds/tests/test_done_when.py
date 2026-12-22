@@ -12,9 +12,10 @@ from pathlib import Path
 
 import design_kit
 import pytest
+from quiet_kit import update  # noqa: F401 -- a fixture
 
 from moxi_rounds import (checking, commissioning, done_when, finish_gates, finishing,
-                         freezing, log, opening, ruling, steps, verdicts, waits)
+                         freezing, log, opening, quiet, ruling, steps, verdicts, waits)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
@@ -505,6 +506,47 @@ def test_if_due_runs_done_run_and_after_a_pass_already_recorded_runs_it_once(
     assert len(runs(path, done_when.STEP)) == 1
     assert check("--if-due") == 0
     assert len(runs(path, done_when.STEP)) == 1
+
+
+@pytest.fixture
+def before_done_run(monkeypatch, update):  # noqa: F811 -- the fixture's value
+    """The `update`, started once between the check's record and the run of `done_run`."""
+    after = checking.done_when_after
+
+    def as_it_comes(*args, **options):
+        if not update.held:
+            update.start()
+        return after(*args, **options)
+
+    monkeypatch.setattr(checking, "done_when_after", as_it_comes)
+    return update
+
+
+def test_an_install_before_done_run_never_runs_the_passed_check_twice(
+        opened, capsys, before_done_run):
+    path, _tree = opened(done_when=LINE, done_run=SAYS_YES)
+
+    assert check() == 0
+
+    assert before_done_run.held == []
+    assert len(runs(path, checking.CHECK)) == 1 and runs(path, done_when.STEP) == []
+    out = capsys.readouterr().out
+    assert f"by hand: moxi rounds check {ROUND} B1 --step done-when" in out
+    assert "an update of the install goes first" in out
+
+
+def test_an_install_before_done_run_starts_a_check_if_due_again(
+        opened, before_done_run):
+    path, _tree = opened(done_when=LINE, done_run=SAYS_YES)
+
+    with pytest.raises(quiet.Restarted) as raised:
+        checking.check(ROUND, "B1", by="coder", if_due=True)
+    assert raised.value.code == before_done_run.code and before_done_run.was_met()
+    assert len(runs(path, checking.CHECK)) == 1 and runs(path, done_when.STEP) == []
+
+    # The fresh start, with the update through, yields to the pass and runs done_run.
+    assert check("--if-due") == 0
+    assert len(runs(path, checking.CHECK)) == 1 and len(runs(path, done_when.STEP)) == 1
 
 
 def test_step_done_when_runs_it_alone(opened):
