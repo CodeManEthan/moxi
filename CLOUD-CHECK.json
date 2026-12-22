@@ -1,0 +1,21 @@
+{
+  "tip": "e1609781b7d9805a362ae685fdbbd1e5cb43efde",
+  "base": "b61d8436b2f2576c421b2834a49bcc87244ddc7f",
+  "command": "uv run --locked moxi-dev check --base b61d8436b2f2576c421b2834a49bcc87244ddc7f",
+  "exit": 0,
+  "packages": {
+    "moxi": "passed",
+    "moxi-dev": "passed",
+    "ui": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 184,
+    "moxi-dev": 16,
+    "ui": 24
+  },
+  "duration_s": 1289,
+  "notes": "All static steps and suites passed (browser tests ran; Playwright chromium-1248 symlinked to preinstalled 1243). git 2.43.0 (git-core PPA blocked), older than 2.54; no memory cap (no systemd user manager)."
+}
