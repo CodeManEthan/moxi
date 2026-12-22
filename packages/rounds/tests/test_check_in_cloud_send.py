@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -14,9 +16,10 @@ from test_check_in_cloud import ROUND, ask, configure, events, lane_push, result
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 
 from moxi import proc
-from moxi_rounds import checking, cloud_check, cloud_send, folders, log, settings
+from moxi_rounds import checking, cloud_check, cloud_send, folders, log, settings, write
 from moxi_rounds import state as states
-from moxi_rounds.errors import Refused
+from moxi_rounds.cli import main
+from moxi_rounds.errors import Locked, Refused
 
 CODE, OTHER = "c" * 40, "d" * 40
 WAIT_S = 1000.0
@@ -219,7 +222,7 @@ def one_try(made, start_set, cloud):  # noqa: F811 -- made is a fixture
 
     def send(request=None):
         read = settings.load()
-        check = cloud_send.Checked(ROUND, "B1", by="coder", settings=read,
+        check = cloud_send.Checked(ROUND, "B1", repo="proj-a", by="coder", settings=read,
                                    home=folders.home("proj-a", read), slug="a-round")
         check.see()
         return check.send_once(events(path, cloud_check.REQUESTED)[-1]
@@ -534,9 +537,6 @@ def test_without_a_cloud_that_says_what_it_answered_nothing_is_pushed(
 
 
 def test_the_outcome_waits_for_a_round_s_lock_that_is_held(one_try, monkeypatch):
-    from moxi_rounds import write
-    from moxi_rounds.errors import Locked
-
     real, held = write.record, [2]
 
     def record(where, **options):
@@ -570,3 +570,485 @@ def test_a_session_counts_until_it_is_removed_or_its_wait_ends(monkeypatch):
     counted.file.write_text("not json")
     assert counted.others("c") == 0 and counted.add("c", wait_s=1, at_once=1)
     assert cloud_send.Sessions("proj-b").others("c") == 0
+
+
+# -- a waiting check ---------------------------------------------------------------------------
+
+@pytest.fixture
+def waits(monkeypatch, made, start_set, cloud, tmp_path, repo):  # noqa: F811 -- made, repo
+    """A build with nothing asked, and a clock that moves by each sleep of a wait, which
+    then calls `on_sleep(n)`. `run()` is a waiting check; `answer(**fields)` pushes a result
+    to the branch of the newest start, or to `branch`."""
+    path, tree, bare = made()
+    start_set()
+    passed, sleeps, said = [0.0], [], []
+    one = SimpleNamespace(path=path, tree=tree, bare=bare, cloud=cloud, said=said,
+                          passed=passed, sleeps=sleeps, on_sleep=lambda n: None)
+    began, wall = time.time(), time.time
+
+    def sleep(wait_s):
+        passed[0] += wait_s
+        sleeps.append(wait_s)
+        assert len(sleeps) < 400, "the check waits without end"
+        one.on_sleep(len(sleeps))
+
+    stamp = log.stamp
+    monkeypatch.setattr(cloud_send, "_now", lambda: wall() + passed[0])
+    monkeypatch.setattr(log, "stamp", lambda when_s=None: stamp(
+        wall() + passed[0] if when_s is None else when_s))
+    monkeypatch.setattr(cloud_send, "_monotonic", lambda: wall() - began + passed[0])
+    monkeypatch.setattr(cloud_send, "_sleep", sleep)
+
+    def run(**options):
+        return checking.check(ROUND, "B1", by="coder", say=said.append,
+                              **{"wait_for_result": True, **options})
+
+    def answer(branch=None, **fields):
+        return session_push(repo, tmp_path, bare, branch or cloud.branches[-1],
+                            result(tree, repo, **fields))
+
+    one.run, one.answer = run, answer
+    one.kinds = lambda: [event["type"] for event in log.read_round(path)
+                         if event["type"].startswith("check.")]
+    return one
+
+
+def at_sleep(n: int, act):
+    return lambda count: act() if count == n else None
+
+
+@pytest.mark.parametrize("fields, state, kind", [
+    ({}, "green", "check.ran"),
+    ({"exit": 1, "failed_ids": ["t::broken"]}, "red", "check.ran"),
+    ({"exit": 124, "packages": {}}, "unfinished", "check.unfinished"),
+])
+def test_one_waiting_check_asks_sends_waits_and_records(waits, fields, state, kind):
+    waits.on_sleep = at_sleep(2, lambda: waits.answer(**fields))
+
+    done = waits.run()
+
+    assert (done.state, done.passed) == (state, state == "green")
+    assert waits.kinds() == ["check.requested", "check.sending", "check.sent", kind]
+    assert waits.sleeps == [cloud_send.POLL_S] * 2
+    assert len(waits.cloud.fires) == 1
+    assert [line for line in waits.said if LINK in line] == [
+        line for line in waits.said if "waiting for the result" in line]
+    assert len([line for line in waits.said if LINK in line]) == 1
+    assert cloud_send.Sessions("proj-a").others("") == 0
+
+    again = waits.run()
+    assert (again.state, again.already, len(waits.cloud.fires)) == (state, True, 1)
+
+
+def test_if_due_sends_and_waits_and_yields_to_a_run_on_record(waits):
+    waits.on_sleep = at_sleep(1, waits.answer)
+
+    done = waits.run(wait_for_result=False, if_due=True)
+    again = waits.run(wait_for_result=False, if_due=True)
+
+    assert (done.state, len(waits.cloud.fires)) == ("green", 1)
+    assert isinstance(again, checking.NotRun) and again.exit_code == 0
+
+
+def test_a_plain_check_asks_and_reads_and_never_sends(waits):
+    first, second = waits.run(wait_for_result=False), waits.run(wait_for_result=False)
+
+    assert (first.state, second.state) == (cloud_check.ASKED, cloud_check.PENDING)
+    assert waits.cloud.fires == [] and waits.kinds() == ["check.requested"]
+
+
+def test_a_build_the_pick_keeps_here_is_never_sent(waits, start_set, monkeypatch):
+    monkeypatch.setattr(checking, "run_pick", lambda look, *, settings: ([], "{name}", None))
+
+    done = waits.run()
+
+    assert isinstance(done, checking.Ran) and waits.cloud.fires == []
+    assert waits.kinds() == ["check.ran"]
+
+
+def test_a_start_the_service_puts_off_is_tried_again_after_what_it_says(waits):
+    waits.cloud.answers = [answer(status=429, retry_after_s=130, refused="busy"),
+                           answer(status=503, refused="busy")]
+    waits.on_sleep = at_sleep(5, waits.answer)
+
+    done = waits.run()
+
+    assert done.state == "green"
+    assert waits.sleeps == [60.0, 60.0, 10.0, 60.0, 60.0]
+    assert [one["outcome"] for one in events(waits.path, cloud_send.SENT)] == [
+        "refused", "refused", "started"]
+    assert len({one["push_commit"] for one in events(waits.path, cloud_send.SENDING)}) == 1
+    assert len(events(waits.path, cloud_check.REQUESTED)) == 1
+
+
+def test_a_service_that_puts_every_start_off_ends_with_75_after_wait_s(waits, capsys):
+    waits.cloud.answers = [lambda: answer(status=429, retry_after_s=700, refused="busy")] * 9
+
+    assert main(["check", ROUND, "B1", "--wait"]) == 75
+
+    assert "busy" in capsys.readouterr().err
+    assert 950 < waits.passed[0] <= 1000  # never past what is left of wait_s
+    assert len(waits.cloud.fires) == 3 and len(events(waits.path, cloud_check.REQUESTED)) == 1
+    waits.cloud.answers = []
+    waits.on_sleep = at_sleep(len(waits.sleeps) + 1, waits.answer)
+    assert waits.run().state == "green"
+    assert len(events(waits.path, cloud_check.REQUESTED)) == 1
+
+
+@pytest.mark.parametrize("given", [answer(status=401, refused="a bad token"),
+                                   answer(ready=False, sent=False, refused="a bad token")])
+def test_a_send_a_person_must_fix_ends_with_3_and_the_next_run_sends_it(
+        waits, capsys, given):
+    waits.cloud.answers = [given]
+
+    assert main(["check", ROUND, "B1", "--wait"]) == 3
+
+    assert "a bad token" in capsys.readouterr().err and waits.sleeps == []
+    waits.on_sleep = at_sleep(1, waits.answer)
+    assert waits.run().state == "green"
+    assert len(events(waits.path, cloud_check.REQUESTED)) == 1
+
+
+def test_no_result_in_wait_s_ends_with_75_and_three_requests_are_the_most(waits, capsys):
+    links = [f"https://claude.example/session/{n}" for n in range(4)]
+    waits.cloud.answers = [started(link) for link in links]
+
+    for n in range(1, 4):
+        assert main(["check", ROUND, "B1", "--wait"]) == 75
+        assert len(waits.cloud.fires) == len(events(waits.path, cloud_check.REQUESTED)) == n
+        assert links[n - 1] in capsys.readouterr().err
+    assert main(["check", ROUND, "B1", "--wait"]) == 3
+    refused = capsys.readouterr().err
+    assert all(link in refused for link in links[:3]) and "--again" in refused
+    assert len(waits.cloud.fires) == 3
+
+    checking.check(ROUND, "B1", by="coder", ask_again=True)
+    waits.on_sleep = at_sleep(len(waits.sleeps) + 1, waits.answer)
+    assert waits.run().state == "green"
+    assert len(waits.cloud.fires) == 4 and waits.cloud.branches[3].endswith("-r4")
+
+
+def test_a_late_result_of_a_dead_request_is_recorded_and_starts_nothing(waits):
+    with pytest.raises(cloud_send.NoResult):
+        waits.run()
+    waits.passed[0] += 50_000
+    waits.answer()
+
+    done = waits.run()
+
+    assert (done.state, len(waits.cloud.fires)) == ("green", 1)
+    assert len(events(waits.path, cloud_check.REQUESTED)) == 1
+
+
+def test_a_result_the_reader_refuses_ends_the_check_and_asks_for_nothing(waits):
+    waits.on_sleep = at_sleep(1, lambda: waits.answer(tip="0" * 40))
+
+    done, again = waits.run(), waits.run()
+
+    assert (done.state, again.state) == (cloud_check.UNUSABLE,) * 2
+    assert waits.kinds() == ["check.requested", "check.sending", "check.sent"]
+
+
+def test_a_branch_someone_else_pushed_is_waited_for_and_never_sent(waits):
+    branch = ask().branch
+    lane_push(waits.tree, branch)
+    waits.on_sleep = at_sleep(3, lambda: waits.answer(branch))
+
+    assert waits.run().state == "green"
+    assert waits.cloud.fires == [] and len(waits.sleeps) == 3
+
+
+def test_someone_else_s_branch_with_no_result_is_waited_for_from_the_request(waits):
+    lane_push(waits.tree, ask().branch)
+    waits.passed[0] += 400
+
+    with pytest.raises(cloud_send.NoResult):
+        waits.run()
+
+    assert sum(waits.sleeps) == 600 and waits.cloud.fires == []
+
+
+def test_a_request_asked_afresh_meanwhile_is_the_one_waited_for(waits):
+    def afresh():
+        checking.check(ROUND, "B1", by="coder", ask_again=True)
+
+    waits.on_sleep = lambda n: {1: afresh, 2: waits.answer}.get(n, lambda: None)()
+
+    done = waits.run()
+
+    assert done.state == "green" and done.branch.endswith("-r2")
+    assert [branch.endswith("-r2") for branch in waits.cloud.branches] == [False, True]
+
+
+def test_a_result_a_plain_check_recorded_meanwhile_ends_the_wait(waits):
+    def overtaken():
+        waits.answer(exit=1, failed_ids=["t::broken"])
+        waits.run(wait_for_result=False)
+
+    waits.on_sleep = at_sleep(1, overtaken)
+
+    done = waits.run()
+
+    assert (done.state, done.already, len(waits.cloud.fires)) == ("red", True, 1)
+    assert waits.kinds().count("check.ran") == 1
+
+
+def test_a_build_that_moves_while_it_waits_records_nothing_and_asks_for_nothing(waits):
+    waits.on_sleep = at_sleep(1, lambda: waits.tree.commit("more.txt", "more"))
+
+    with pytest.raises(Refused, match="moved from"):
+        waits.run()
+
+    assert waits.kinds() == ["check.requested", "check.sending", "check.sent"]
+
+
+def test_a_request_asked_meanwhile_is_taken_and_no_second_one_recorded(waits, monkeypatch):
+    real = cloud_send.Checked.ask
+
+    def overtaken(self, *args, **options):
+        monkeypatch.setattr(cloud_send.Checked, "ask", real)
+        ask()
+        assert real(self, *args, **options) is None
+
+    monkeypatch.setattr(cloud_send.Checked, "ask", overtaken)
+    waits.on_sleep = at_sleep(1, waits.answer)
+
+    assert waits.run().state == "green"
+    assert waits.kinds().count("check.requested") == len(waits.cloud.fires) == 1
+
+
+@pytest.mark.parametrize("cut", ["asked", *CUTS])
+def test_a_check_ended_after_any_step_and_run_again_starts_one_session(
+        waits, monkeypatch, start_set, cut):
+    start_set(at_once=1)
+    where, name, before, _again = (cloud_send.Checked, "ask", False, True) if (
+        cut == "asked") else CUTS[cut]
+    with monkeypatch.context() as patched:
+        patched.setattr(cloud_send.Sessions, "remove", lambda self, branch: None)
+        kill(patched, where, name, before=before)
+        with pytest.raises(Killed):
+            waits.run()
+    fired = len(waits.cloud.fires)
+    slept = len(waits.sleeps)
+
+    if cut == "the code pushed, nothing started":
+        # Whether a session started can't be known: it is waited for, and dies.
+        with pytest.raises(cloud_send.NoResult):
+            waits.run()
+        assert waits.cloud.fires == []
+        slept = len(waits.sleeps)
+    branch = events(waits.path, cloud_check.REQUESTED)[-1]["branch"]
+    waits.on_sleep = at_sleep(slept + 1, lambda: waits.answer(
+        waits.cloud.branches[-1] if waits.cloud.branches else branch))
+    done = waits.run()
+
+    assert done.state == "green" and fired <= 1
+    assert len(waits.cloud.fires) == len(set(waits.cloud.branches)) == 1
+
+
+def test_a_third_session_waits_until_one_of_two_ends(waits):
+    counted = cloud_send.Sessions("proj-a")
+    # The checks that started them are gone; what they started still counts.
+    counted.add("one", wait_s=5000, at_once=2)
+    counted.add("two", wait_s=150, at_once=2)
+    sent_at = []
+
+    def fired():
+        sent_at.append(waits.passed[0])
+        return started()
+
+    waits.cloud.answers = [fired]
+    waits.on_sleep = at_sleep(4, waits.answer)
+
+    assert waits.run().state == "green"
+    assert sent_at == [180.0]
+    assert [line for line in waits.said if "waiting to send" in line] == [
+        "waiting to send: 2 of proj-a's cloud sessions going, at most 2 at once; 0 checks "
+        "ahead"]
+
+
+def test_at_once_is_read_again_at_each_poll(waits, start_set):
+    cloud_send.Sessions("proj-a").add("one", wait_s=5000, at_once=9)
+    start_set(at_once=1)
+    waits.on_sleep = lambda n: {2: lambda: start_set(at_once=2),
+                                3: waits.answer}.get(n, lambda: None)()
+
+    assert waits.run().state == "green"
+
+
+def test_a_remote_that_can_t_be_read_is_read_again_and_ends_with_75(waits, monkeypatch):
+    real, broken = cloud_check.read_result, [2]
+
+    def read_(*args, **options):
+        if broken[0]:
+            broken[0] -= 1
+            raise cloud_check.ReadFailed(["git", "ls-remote"], "no route")
+        return real(*args, **options)
+
+    monkeypatch.setattr(cloud_check, "read_result", read_)
+    waits.on_sleep = at_sleep(3, waits.answer)
+    assert waits.run().state == "green"
+    assert len([line for line in waits.said if "no route" in line]) == 1
+
+    checking.check(ROUND, "B1", by="coder", ask_again=True)
+    broken[0], began = 10_000, waits.passed[0]
+    with pytest.raises(cloud_send.NoResult, match="no route"):
+        waits.run()
+    assert 1000 <= waits.passed[0] - began <= 1060 and len(waits.cloud.fires) == 1
+
+
+def test_a_round_s_lock_that_is_held_is_waited_for_and_ends_with_75(waits, monkeypatch):
+    real, held = write.look, [3]
+
+    def look(where, **options):
+        if held[0]:
+            held[0] -= 1
+            raise Locked(waits.path, 1, 30)
+        return real(where, **options)
+
+    monkeypatch.setattr(write, "look", look)
+    waits.on_sleep = at_sleep(4, waits.answer)
+    assert waits.run().state == "green"
+    held[0] = 10_000
+    assert main(["check", ROUND, "B1", "--wait"]) == 75
+
+
+def test_a_waiting_check_leaves_the_queue_s_count_once_and_never_comes_back(
+        waits, monkeypatch):
+    calls = []
+    count = SimpleNamespace(leave=lambda waits_on: calls.append(("leave", waits_on)),
+                            end=lambda: calls.append(("end",)))
+    monkeypatch.setattr(cloud_send.queue_count, "found", lambda *a, **o: count)
+    waits.on_sleep = lambda n: (calls.append(("sleep",)),
+                                waits.answer() if n == 2 else None)
+
+    waits.run()
+
+    assert calls == [("leave", "a cloud session"), ("sleep",), ("sleep",), ("end",)]
+
+
+# -- two processes at once ---------------------------------------------------------------------
+
+CHILD = """
+import json, sys, time
+from pathlib import Path
+from types import SimpleNamespace
+from moxi_rounds import checking, cloud_check, cloud_send, cli
+
+shared, me = Path(sys.argv[1]), sys.argv[2]
+load = cloud_send.modules.load
+
+def until(name):
+    while not (shared / name).exists():
+        time.sleep(0.02)
+
+def fire(task, text):
+    (shared / f"fired-{me}-{time.time_ns()}").write_text(text)
+    if (shared / f"hold-{me}").exists():
+        until(f"go-{me}")
+    refused = shared / f"refuse-{me}"
+    if refused.exists():
+        return SimpleNamespace(ok=False, session=None, refused="no token", ready=False,
+                               sent=False, status=None, retry_after_s=None)
+    return SimpleNamespace(ok=True, session="https://claude.example/session/" + me,
+                           refused=None, ready=True, sent=True, status=200,
+                           retry_after_s=None)
+
+cloud_send.modules.load = lambda name, *, interface=None: (
+    SimpleNamespace(ok=True, api=SimpleNamespace(fire=fire), state="ok", reason="")
+    if name == "cloud" else load(name, interface=interface))
+cloud_send.POLL_S = 0.2
+pick = checking.run_pick
+
+def slow_pick(look, *, settings):
+    (shared / f"picking-{me}").write_text("")
+    if (shared / "overlap").exists():
+        until("picking-a"), until("picking-b")
+    return pick(look, settings=settings)
+
+checking.run_pick = slow_pick
+sys.exit(cli.main(["check", "proj-a/a-round", "B1", "--wait"]))
+"""
+
+
+@pytest.fixture
+def two(made, start_set, tmp_path, repo):  # noqa: F811 -- made, repo
+    """`start(me)` runs a waiting check in a process of its own, named `me`; every one is
+    ended with the test."""
+    path, tree, bare = made()
+    start_set(wait_s=600)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (tmp_path / "child.py").write_text(CHILD)
+    running = []
+
+    def start(me):
+        out = (shared / f"out-{me}").open("w")
+        running.append(subprocess.Popen(
+            [sys.executable, str(tmp_path / "child.py"), str(shared), me],
+            stdout=out, stderr=subprocess.STDOUT, cwd=tree.root))
+        out.close()
+        return running[-1]
+
+    def until(found, timeout_s=60):
+        deadline = time.monotonic() + timeout_s
+        while not found():
+            assert time.monotonic() < deadline, "\n".join(
+                f"{one.name}: {one.read_text()}" for one in shared.glob("out-*"))
+            time.sleep(0.05)
+
+    one = SimpleNamespace(
+        path=path, start=start, until=until, shared=shared,
+        fired=lambda: sorted(shared.glob("fired-*")),
+        said=lambda me: (shared / f"out-{me}").read_text(),
+        answer=lambda: session_push(repo, tmp_path, bare,
+                                    events(path, cloud_check.REQUESTED)[-1]["branch"],
+                                    result(tree, repo)))
+    yield one
+    for process in running:
+        process.kill()
+        process.wait()
+
+
+def test_two_checks_whose_picks_overlap_make_one_request_and_one_start(two):
+    (two.shared / "overlap").write_text("")
+    first, second = two.start("a"), two.start("b")
+
+    two.until(lambda: all("waiting for the result" in two.said(me) for me in "ab"))
+    two.answer()
+
+    assert (first.wait(60), second.wait(60)) == (0, 0)
+    assert len(events(two.path, cloud_check.REQUESTED)) == len(two.fired()) == 1
+    assert len(events(two.path, checking.RAN)) == 1
+
+
+def test_a_second_check_joins_one_between_its_push_and_its_start(two):
+    (two.shared / "hold-a").write_text("")
+    first = two.start("a")
+    two.until(two.fired)
+    second = two.start("b")
+    two.until(lambda: "waiting for the result" in two.said("b"))
+    (two.shared / "go-a").write_text("")
+    two.until(lambda: "waiting for the result" in two.said("a"))
+    two.answer()
+
+    assert (first.wait(60), second.wait(60), len(two.fired())) == (0, 0, 1)
+
+
+def test_a_second_check_goes_on_when_the_first_one_s_start_is_refused(two):
+    (two.shared / "hold-a").write_text("")
+    (two.shared / "refuse-a").write_text("")
+    first = two.start("a")
+    two.until(two.fired)
+    second = two.start("b")
+    two.until(lambda: "waiting for the result" in two.said("b"))
+    (two.shared / "go-a").write_text("")
+
+    assert first.wait(60) == 3
+    two.until(lambda: "session/b" in two.said("b"))
+    two.answer()
+
+    assert second.wait(60) == 0
+    assert len(events(two.path, cloud_check.REQUESTED)) == 1
+    assert [one["outcome"] for one in events(two.path, cloud_send.SENT)] == [
+        "refused", "started"]

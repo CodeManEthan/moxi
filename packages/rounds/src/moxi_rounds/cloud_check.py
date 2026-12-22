@@ -631,10 +631,13 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
 
 def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug: str,
           again: bool, wait_s: float, at: str | None, env, say,
-          picked: set[tuple[str, str]], if_due: bool) -> CloudChecked:
+          picked: set[tuple[str, str]], if_due: bool,
+          reads_at: tuple[str, str] | None = None) -> CloudChecked:
     """One pass of `check`: ask, or read once. `picked` holds each tip and merge-base
     whose pick was read and sends the build to the cloud; this pass adds its own. With
-    `if_due` it raises `checking._AlreadyChecked` for a run on record at the tip."""
+    `if_due` it raises `checking._AlreadyChecked` for a run on record at the tip. With
+    `reads_at`, a tip and its merge-base, it asks for nothing: it reads the newest request
+    there, and refuses a build that is no longer there or has none."""
     where = write.Where(home.project, home.rounds_dir, slug)
     command = f"moxi rounds check {name} {stage}"
     found = _Found()
@@ -652,6 +655,10 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
             return look.unmet
         if not again:
             found.request = asked_at(view.state, stage, tip=look.tip, base=look.merge_base)
+        if reads_at is not None and (found.request is None or
+                                     reads_at != (look.tip, look.merge_base)):
+            return Unmet(f"the build is no longer at {reads_at[0][:12]} with a check asked "
+                         "there, so nothing is recorded", command)
         if found.request is not None:
             found.recorded = result_of(view.state, stage, found.request)
         return None

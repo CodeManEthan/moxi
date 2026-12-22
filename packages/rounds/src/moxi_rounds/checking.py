@@ -1373,8 +1373,10 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
-    in_the_cloud = step is None and not full and _in_the_cloud(
-        home, slug, stage, settings, wait_s=wait_s, env=env)
+    cloud_repo = None if step is not None or full else _cloud_repo(
+        home, slug, stage, settings, wait_s=wait_s, env=env,
+        say=say if wait_for_result or if_due else None)
+    in_the_cloud = cloud_repo is not None
     if local and not in_the_cloud:
         raise BadArgument(f"--local runs here the check of a build whose project is "
                           f"checked in a cloud session (check_by = \"cloud\"), and the "
@@ -1401,16 +1403,23 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         if stopped is not None:
             return stopped
     if in_the_cloud and not local:
-        from . import cloud_check
+        from . import cloud_check, cloud_send
 
         cloud_check.refuse_elsewhere(urgent=urgent, lane=lane)
         # An asked-for fresh run looks for no run on record and waits only when told to.
         yields = if_due and not ask_again
+        waits = wait_for_result or yields
+        run = (cloud_send.check if waits and not ask_again
+               and cloud_send.starts(settings, cloud_repo) else cloud_check.check)
+        options = ({"repo": cloud_repo} if run is cloud_send.check
+                   else {"again": ask_again, "wait": waits})
         try:
-            return cloud_check.check(name, stage, by=by, settings=settings, home=home,
-                                     slug=slug, again=ask_again,
-                                     wait=wait_for_result or yields, if_due=yields,
-                                     wait_s=wait_s, at=at, env=env, say=say)
+            done = run(name, stage, by=by, settings=settings, home=home, slug=slug,
+                       if_due=yields, wait_s=wait_s, at=at, env=env, say=say, **options)
+            if done.ran is not None:
+                # A result on record ends its session, whoever recorded it.
+                cloud_send.Sessions(cloud_repo, env).remove(done.branch)
+            return done
         except _AlreadyChecked as exc:
             return exc.found
         except cloud_check.KeptHere as exc:
@@ -1563,17 +1572,28 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                failed=written.failed, lane=one.get("lane"), lane_host=one.get("lane_host"))
 
 
-def _in_the_cloud(home: folders.Home, slug: str, stage: str, settings, *,
-                  wait_s: float, env) -> bool:
-    """Whether the current build of `stage` is in a repo checked in a cloud session
-    (`by_cloud`), read under the round's lock; False when no project is, with nothing
-    read."""
+def _cloud_repo(home: folders.Home, slug: str, stage: str, settings, *,
+                wait_s: float, env, say=None) -> str | None:
+    """The repo of the current build of `stage` where it is checked in a cloud session
+    (`by_cloud`), read under the round's lock; None where it isn't, with nothing read when
+    no project is. For a check that waits (`say` given) a round's lock that is held is
+    waited for where a project starts its cloud checks (`cloud_send.past_lock`)."""
     if not any(table.get("check_by") == own.CHECK_BY_CLOUD
                for table in settings["projects"].values()):
-        return False
+        return None
     where = write.Where(home.project, home.rounds_dir, slug)
-    build = builds.current(write.look(where, wait_s=wait_s, env=env).state, stage)
-    return build is not None and by_cloud(settings, build.repo)
+
+    def read():
+        return write.look(where, wait_s=wait_s, env=env)
+
+    if say is None:
+        view = read()
+    else:
+        from . import cloud_send
+
+        view = cloud_send.past_lock(read, settings=settings, say=say)
+    build = builds.current(view.state, stage)
+    return build.repo if build is not None and by_cloud(settings, build.repo) else None
 
 
 def _one_at_a_time() -> check_line.Limits:
