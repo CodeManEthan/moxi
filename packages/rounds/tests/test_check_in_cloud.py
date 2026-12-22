@@ -93,7 +93,8 @@ def test_check_by_cloud_reads_with_the_cloud_check_defaults(write_config):
     assert checking.by_cloud(read, "proj-a") and not checking.by_ci(read, "proj-a")
     assert settings.cloud_check(read, "proj-a") == {
         "branch": "claude/cloud-check-{slug}-{stage}-{tip8}", "wait_s": 4500,
-        "remote": "origin", "packages_max": 0, "not_packages": ()}
+        "remote": "origin", "packages_max": 0, "not_packages": (), "start": "",
+        "at_once": 2, "push_env": {}}
 
 
 @pytest.mark.parametrize("table, key, said", [
@@ -116,6 +117,16 @@ def test_check_by_cloud_reads_with_the_cloud_check_defaults(write_config):
     *((f'land = "queue"\ncheck_by = "cloud"\n{CHECK}cloud_check = {{ not_packages = '
        f'{bad} }}\n', "cloud_check.not_packages", "list of packages")
       for bad in ('"core"', "[1]", '[""]')),
+    *((f'land = "queue"\ncheck_by = "cloud"\n{CHECK}cloud_check = {{ {key} = {bad} }}\n',
+       f"cloud_check.{key}", said)
+      for key, bad, said in (
+          ("start", "1", "task's name"), ("start", "true", "task's name"),
+          ("at_once", "0", "1 or more"), ("at_once", "true", "1 or more"),
+          ("at_once", "2.0", "1 or more"), ("at_once", '"2"', "1 or more"),
+          ("push_env", '"A=b"', "environment variables"),
+          ("push_env", "{ A = 1 }", "environment variables"),
+          ("push_env", '{ "A=B" = "c" }', "environment variables"),
+          ("push_env", '{ "" = "c" }', "environment variables"))),
 ])
 def test_the_config_check_refuses_a_check_in_the_cloud_it_can_t_read(table, key, said):
     with pytest.raises(ConfigError) as caught:
