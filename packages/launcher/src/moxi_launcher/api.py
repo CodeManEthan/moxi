@@ -63,7 +63,14 @@ launch already used it (`DeclarationUsed`), or when it is for another name than 
 this launch takes (`DeclarationOtherName`): the launch's identity as `identity.shown`
 writes it, else its seat's name. A launch with neither matches no declaration, except
 one that sets `LaunchRequest.declaration_nameless_ok`, which uses it. A replay
-(a relaunch, a resume, a fork) makes an existing launch again and takes none.
+(a relaunch, a resume, a fork) makes an existing launch again and takes none. A
+declaration of kind `change` (a request to change the allow list) is no launch's: it
+reads `DeclarationUnknown`. While the allow list is on (`allow.enabled`), an agent's launch
+whose declaration's request is not answered yes is refused too, in the same two places
+and on another machine's launch before the hand-on (`allow.held_state`): still waiting
+(`DeclarationHeld`, exit 75), refused by the user (`DeclarationRefused`), not answered in
+time (`DeclarationExpired`), or with no request that reached the user
+(`DeclarationUntold`), each exit 3 but the first.
 
 **A refusal before the row is written writes no row** (crash discovery's entries, holds
 and settles stand): `launch` raises it, a
@@ -351,6 +358,74 @@ class DeclarationOtherName(Refusal):
                        f"takes {name}")
             hint = f"declare {name}, or launch {declared}"
         super().__init__("declaration", problem, hint)
+
+
+class DeclarationHeld(Refusal):
+    """The declaration's request waits for the user's answer."""
+
+    code = "declaration-held"
+    exit_code = exits.TEMPFAIL
+
+    def __init__(self, found: store.Declaration):
+        from . import allow
+
+        super().__init__("declaration", f"declaration {found.declaration_id} waits for the "
+                                        f"user's answer: {allow.where_words(found)}",
+                         "launch with this mark again once the answer is yes")
+
+
+class DeclarationRefused(Refusal):
+    """The user refused the declaration's request."""
+
+    code = "declaration-refused"
+
+    def __init__(self, found: store.Declaration):
+        super().__init__("declaration", f"the user refused the launch of {found.name} "
+                                        f"(declaration {found.declaration_id}), in their "
+                                        f"words: {found.allow_words}",
+                         f"do not launch {found.name}")
+
+
+class DeclarationExpired(Refusal):
+    """The declaration's request was not answered in time."""
+
+    code = "declaration-expired"
+
+    def __init__(self, found: store.Declaration):
+        super().__init__("declaration", f"declaration {found.declaration_id}'s request was "
+                                        "not answered within allow.wait_hours",
+                         "run moxi launcher declare again; a reply older than a day can't "
+                         "be read")
+
+
+class DeclarationUntold(Refusal):
+    """No request for the declaration reached the user."""
+
+    code = "declaration-untold"
+
+    def __init__(self, found: store.Declaration):
+        why = found.allow_why or "no request or notice is on record"
+        super().__init__("declaration", f"no request for declaration "
+                                        f"{found.declaration_id} reached the user: {why}",
+                         "if the user is in this session, ask them here, and on a yes run "
+                         f"moxi launcher run --declaration {found.declaration_id} --said "
+                         '"THEIR WORDS"; or declare again once comms answers')
+
+
+#: The refusal each held state of a declaration's request gives (`allow.held_state`).
+_HELD = {"asked": DeclarationHeld, "refused": DeclarationRefused,
+         "expired": DeclarationExpired, "untold": DeclarationUntold}
+
+
+def _allow_refusal(found: store.Declaration) -> Refusal | None:
+    """The refusal the allow list gives a launch of `found`, or None (`allow.held_state`).
+    A row with no request reads nothing more."""
+    if found.allow is None:
+        return None
+    from . import allow
+
+    state = allow.held_state(found)
+    return None if state is None else _HELD[state](found)
 
 
 class ReuseRefused(Refusal):
@@ -1942,18 +2017,17 @@ def launch_name(resolved) -> str | None:
 def _declaration_check(declaration: str, name: str | None, *, nameless_ok: bool = False
                        ) -> Callable[[store.Declaration | None], Refusal | None]:
     """The check a launch taking `name` gives its declaration: None when the declaration
-    is there, unused and for `name` (or `name` is None and `nameless_ok`), else the
-    refusal."""
+    is there, a launch's, unused and for `name` (or `name` is None and `nameless_ok`) and
+    the allow list holds it not (`_allow_refusal`), else the refusal."""
     def check_one(found: store.Declaration | None) -> Refusal | None:
-        if found is None:
+        if found is None or found.kind == store.CHANGE_KIND:
             return DeclarationUnknown(declaration)
         if found.request_id is not None:
             return DeclarationUsed(declaration, found.request_id)
-        if name is None and nameless_ok:
-            return None
-        if name is None or found.name != name:
-            return DeclarationOtherName(declaration, found.name, name)
-        return None
+        if name is not None or not nameless_ok:
+            if name is None or found.name != name:
+                return DeclarationOtherName(declaration, found.name, name)
+        return _allow_refusal(found)
 
     return check_one
 
@@ -2437,8 +2511,12 @@ __all__ = [
     "CommsOffline",
     "CommsUnanswered",
     "CountAnswer",
+    "DeclarationExpired",
+    "DeclarationHeld",
     "DeclarationOtherName",
+    "DeclarationRefused",
     "DeclarationUnknown",
+    "DeclarationUntold",
     "DeclarationUsed",
     "ForkPoint",
     "IdentityRefused",
@@ -2613,10 +2691,13 @@ def _use_declaration(declaration: str, request_id: str) -> bool:
         raise DeclarationUnknown(declaration) from exc
     try:
         found = store.get_declaration(conn, declaration)
-        if found is None:
+        if found is None or found.kind == store.CHANGE_KIND:
             raise DeclarationUnknown(declaration)
         if found.request_id == request_id:
             return False
+        refused = _allow_refusal(found)
+        if refused is not None:
+            raise refused
         if found.request_id is None and store.use_declaration(conn, declaration, request_id):
             return True
         now = store.get_declaration(conn, declaration) or found

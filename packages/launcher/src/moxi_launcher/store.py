@@ -75,6 +75,16 @@ Schema version 13 adds `base_file` to the fork-base registry's key, in `queue_ba
 `queue_base_demand`: the SHA-256 of the base brief file a job named, empty for a table's
 own base and on every row made before version 13.
 
+Schema version 14 rebuilds `declarations` so its `kind` may also be `change`, a request to
+change the launcher's allow list (`allow`), keeping every row, its order and its
+`request_id` link, and adds the allow list's columns, null on every row made before
+version 14: `allow`, the request's state (`listed`, `asked`, `untold`, `allowed`,
+`refused`, `expired`); `allow_door`, the door it went to; `allow_ask` and `allow_to`, the
+request's message id and the name it was sent as; `allow_told`, the id of the notice that
+told the user; `allow_reply`, `allow_words`, `allow_by` and `allow_at`, the answer;
+`allow_quoted_by` and `allow_quote_check`, a yes an agent quoted; `allow_why`, why no
+request reached the user; and `allow_change`, a change's steps.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -659,10 +669,48 @@ DROP TABLE queue_base_demand;
 ALTER TABLE queue_base_demand_new RENAME TO queue_base_demand;
 """
 
+SCHEMA_14 = """
+CREATE TABLE declarations_new (
+  declaration_id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  actor_request_id TEXT,
+  name TEXT NOT NULL,
+  comms TEXT,
+  seat INTEGER NOT NULL,
+  new INTEGER NOT NULL,
+  owner TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('lead','one-off','change')),
+  approved TEXT,
+  request_id TEXT UNIQUE,
+  used_at TEXT,
+  allow TEXT CHECK (allow IN ('listed','asked','untold','allowed','refused','expired')),
+  allow_door TEXT,
+  allow_ask TEXT,
+  allow_to TEXT,
+  allow_told TEXT,
+  allow_reply TEXT,
+  allow_words TEXT,
+  allow_by TEXT,
+  allow_at TEXT,
+  allow_quoted_by TEXT,
+  allow_quote_check TEXT,
+  allow_why TEXT,
+  allow_change TEXT
+);
+INSERT INTO declarations_new (rowid, declaration_id, created_at, actor, actor_request_id,
+  name, comms, seat, new, owner, kind, approved, request_id, used_at)
+  SELECT rowid, declaration_id, created_at, actor, actor_request_id, name, comms, seat, new,
+  owner, kind, approved, request_id, used_at FROM declarations ORDER BY rowid;
+DROP TABLE declarations;
+ALTER TABLE declarations_new RENAME TO declarations;
+CREATE INDEX declarations_created_at ON declarations(created_at);
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
                           SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11, SCHEMA_12,
-                          SCHEMA_13)
+                          SCHEMA_13, SCHEMA_14)
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -2399,6 +2447,11 @@ def entries_log(conn: sqlite3.Connection, *, limit: int | None = None,
 
 #: The kinds a declaration names: a session that leads lasting work, or one for one task.
 DECLARE_KINDS = ("lead", "one-off")
+#: The kind of a `declarations` row that asks to change the launcher's allow list
+#: (`allow`): no launch takes it.
+CHANGE_KIND = "change"
+#: The states of a request the allow list makes (`Declaration.allow`).
+ALLOW_STATES = ("listed", "asked", "untold", "allowed", "refused", "expired")
 
 
 @dataclass(frozen=True)
@@ -2411,7 +2464,15 @@ class Declaration:
     seat of that name was in the presets file, `new` whether no launch had used the name.
     `owner` is the owner given (`none` for none), `kind` `lead` or `one-off`, `approved`
     the pointer to where the name was agreed, if one was given. `request_id` is the launch that used it
-    and `used_at` when; both None while it is unused."""
+    and `used_at` when; both None while it is unused.
+
+    The `allow` fields are the allow list's (`allow`), all None while the list asked
+    nothing: the state, one of `ALLOW_STATES`; the door the request went to, its message
+    id and the name it was sent as; the id of the notice that told the user; the answer's
+    message id (or pointer), words, author and time; who quoted a yes and what the check
+    of the quote found; why no request reached the user; and, on a row of kind `change`
+    (`CHANGE_KIND`), the change's steps as JSON. A change row's `request_id` is its own id
+    once the change is made."""
 
     declaration_id: str
     created_at: str
@@ -2426,6 +2487,19 @@ class Declaration:
     approved: str | None
     request_id: str | None
     used_at: str | None
+    allow: str | None = None
+    allow_door: str | None = None
+    allow_ask: str | None = None
+    allow_to: str | None = None
+    allow_told: str | None = None
+    allow_reply: str | None = None
+    allow_words: str | None = None
+    allow_by: str | None = None
+    allow_at: str | None = None
+    allow_quoted_by: str | None = None
+    allow_quote_check: str | None = None
+    allow_why: str | None = None
+    allow_change: str | None = None
 
     def as_json(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -2451,19 +2525,82 @@ def new_declaration_id() -> str:
 def add_declaration(conn: sqlite3.Connection, *, name: str, by: str, owner: str,
                     kind: str, seat: bool, new: bool, comms: str | None = None,
                     actor_request_id: str | None = None, approved: str | None = None,
-                    declaration_id: str | None = None, at: str | None = None) -> Declaration:
-    """Record one declaration, unused, and return it. Raises `ValueError` for a kind not
-    in `DECLARE_KINDS`."""
-    if kind not in DECLARE_KINDS:
+                    declaration_id: str | None = None, at: str | None = None,
+                    allow: Mapping[str, Any] | None = None) -> Declaration:
+    """Record one declaration, unused, and return it. `allow` sets its `allow` fields
+    (`allow` itself named `allow`). Raises `ValueError` for a kind not in
+    `DECLARE_KINDS` or `CHANGE_KIND`, and for a field that is no `allow` field."""
+    if kind not in DECLARE_KINDS and kind != CHANGE_KIND:
         raise ValueError(f"unknown declaration kind {kind!r}")
+    extra = dict(allow or {})
+    for field_name in extra:
+        if field_name not in ALLOW_FIELDS:
+            raise ValueError(f"not an allow field: {field_name!r}")
     row = Declaration(declaration_id or new_declaration_id(), at or now(), by,
                       actor_request_id, name, comms, seat, new, owner, kind, approved,
-                      None, None)
+                      None, None, **extra)
     with _writing(conn):
         conn.execute(f"INSERT INTO declarations ({', '.join(DECLARATION_COLUMNS)}) "
                      f"VALUES ({', '.join('?' * len(DECLARATION_COLUMNS))})",
                      [getattr(row, name) for name in DECLARATION_COLUMNS])
     return row
+
+
+#: The `allow` fields of a declaration, which `set_allow` writes.
+ALLOW_FIELDS = tuple(name for name in DECLARATION_COLUMNS
+                     if name == "allow" or name.startswith("allow_"))
+
+
+def set_allow(conn: sqlite3.Connection, declaration_id: str, *, states: Sequence[str | None],
+              **values: Any) -> bool:
+    """Write `values` (`allow` fields) to a declaration in one guarded update, only while
+    its `allow` is one of `states` (None for none) and no launch has used it; say whether
+    this wrote it. Of two writers that race, one writes. Raises `ValueError` for a field
+    that is no `allow` field."""
+    for field_name in values:
+        if field_name not in ALLOW_FIELDS:
+            raise ValueError(f"not an allow field: {field_name!r}")
+    named = [state for state in states if state is not None]
+    where = []
+    if named:
+        where.append(f"allow IN ({', '.join('?' * len(named))})")
+    if None in states:
+        where.append("allow IS NULL")
+    if not values or not where:
+        return False
+    sets = ", ".join(f"{name} = ?" for name in values)
+    with _writing(conn):
+        return conn.execute(
+            f"UPDATE declarations SET {sets} WHERE declaration_id = ? "
+            f"AND request_id IS NULL AND ({' OR '.join(where)})",
+            [*values.values(), declaration_id, *named]).rowcount == 1
+
+
+def declarations_asked(conn: sqlite3.Connection) -> list[Declaration]:
+    """The declarations whose request waits for the user's answer (`allow` `asked`), not
+    used, oldest first."""
+    return [_declaration(values) for values in conn.execute(
+        f"{_SELECT_DECLARATION} WHERE allow = 'asked' AND request_id IS NULL "
+        "ORDER BY created_at, rowid")]
+
+
+def note_once(conn: sqlite3.Connection, kind: str, key: str) -> bool:
+    """Add an `events` row of `kind` whose detail is `{"key": key}` unless one is there
+    already, in one transaction; say whether this added it. Of two writers that race,
+    one adds it."""
+    with _writing(conn):
+        if conn.execute("SELECT 1 FROM events WHERE kind = ? AND detail_json = ? LIMIT 1",
+                        (kind, _encode({"key": key}))).fetchone() is not None:
+            return False
+        add_event(conn, kind, {"key": key})
+        return True
+
+
+def drop_note(conn: sqlite3.Connection, kind: str, key: str) -> None:
+    """Remove the `events` rows `note_once` added for `kind` and `key`."""
+    with _writing(conn):
+        conn.execute("DELETE FROM events WHERE kind = ? AND detail_json = ?",
+                     (kind, _encode({"key": key})))
 
 
 def use_declaration(conn: sqlite3.Connection, declaration_id: str, request_id: str, *,
@@ -2700,6 +2837,8 @@ def table_lines(name: str, *, limit: int | None = None, before: str | datetime |
 
 
 __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS", "DETAIL_CAP",
+           "ALLOW_FIELDS", "ALLOW_STATES", "CHANGE_KIND", "declarations_asked", "drop_note",
+           "note_once", "set_allow",
            "Declaration", "DeclarationUsed", "add_declaration", "declarations_log", "get_declaration",
            "launched", "new_declaration_id", "ENTRY_COLUMNS", "ENTRY_KINDS", "ENTRY_OUTCOMES",
            "ENTRY_STATES", "EXIT_COLUMNS", "EntryOpen", "HOLDER_PREFIX", "ParkEntry",
