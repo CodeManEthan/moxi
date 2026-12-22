@@ -1196,7 +1196,7 @@ def _resolve(request, env: Mapping[str, str] | None = None, *,
 
 _REUSE_JOB_ROWS = frozenset({
     "brief", "brief_file", "handoff", "handoff_to", "posture", "cwd", "warn_at",
-    "stop_at", "max_budget_usd", "name",
+    "stop_at", "max_budget_usd", "name", "hand_in_root", "stop_at_commit",
 })
 _REUSE_OWN_ROWS = frozenset({
     "target", "slot", "session_id", "resume", "append_system_prompt_file", "plugin_dir",

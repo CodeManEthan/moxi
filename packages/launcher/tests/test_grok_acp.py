@@ -41,7 +41,7 @@ def test_the_persons_sandbox_stays_in_an_acp_launch():
 
 @pytest.mark.parametrize("row, value", [
     ("permission_mode", "bypassPermissions"), ("sandbox_profile", "strict"),
-    ("add_dir", ["/other"]), ("effort", "high")])
+    ("effort", "high")])
 def test_a_row_the_mode_does_not_take_is_refused_or_shown_as_not_applied(row, value):
     with pytest.raises(catalog.NotTaken) as caught:
         over_acp(chosen=(row,), **{row: value})

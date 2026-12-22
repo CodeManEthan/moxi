@@ -23,7 +23,8 @@ read and to append:
    name (`read_settings`, `fingerprint`). Of the
    parts read in step 1, those recorded under that fingerprint are kept (`kept`). A new
    run id is made (`places.new_build_id`). The `precheck_run` words run in the worktree,
-   their placeholders filled as a check's are, `{base}` with `B` and `{part}` with the
+   their placeholders filled as a check's are (`{workers}` with the check table's
+   `precheck_workers`, else its `workers`), `{base}` with `B` and `{part}` with the
    part asked for, `next` when none is, or `wait` (`WAIT`) to read a part started
    detached. Their environment is the caller's less every `GIT_` variable and
    `gitreads.PASSED_ENV`, with `RUN_ENV` set to the run id over any value the caller
@@ -33,7 +34,9 @@ read and to append:
    read in step 1, and `checking.hand`); an empty list when none counts. On stdin each
    kept part is written as one JSON line (`handed`). stdout and stderr go to
    `precheck-<n>.log` in the scratch folder. The limit is the check table's `timeout_s`,
-   else `checking.DEFAULT_TIMEOUT_S`. No place of the machine's check lock is taken.
+   else `checking.DEFAULT_TIMEOUT_S`. It takes no place of the machine's check lock: the
+   caller may hold one for the part (`place`, `precheck_owed`), and the command then runs
+   in it, sampled and with its tag, without ending what it leaves running.
 3. The command prints one JSON object as its last line of stdout: `part` (the part's
    id, or null when nothing was owed), `run` (the run id the result was made under),
    `entry` (the part's result, of which rounds reads nothing), `owed` (how many parts
@@ -67,19 +70,22 @@ in the log.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import json
 import re
 import shlex
 import subprocess
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from moxi import files, proc
 
-from . import builds, check_temp, checking, folders, gitreads, paths, places, write
+from . import (builds, check_line, check_temp, checking, folders, gitreads, paths, places,
+               write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -214,6 +220,16 @@ def started(state: states.State, build: builds.Build, *, tip: str, merge_base: s
             and event.get("fingerprint") == fingerprint and event.get("part") == part]
 
 
+def runs_on(state: states.State, build: builds.Build, *, tip: str,
+            merge_base: str) -> bool:
+    """Whether a part rounds started detached for the build `build` at `tip` under
+    `merge_base` has no result recorded."""
+    ended = {event.get("run") for event in _of_build(state, build, RAN)}
+    return any(event.get("commit") == tip and event.get("merge_base") == merge_base
+               and event.get("run") not in ended
+               for event in _of_build(state, build, STARTED))
+
+
 def handed(events: Iterable[Mapping]) -> list[dict]:
     """What a part's command is handed for each `precheck.ran` of `events`: the event's
     `entry`, with `commit` and `base` set from the event's `commit` and `merge_base`."""
@@ -302,11 +318,15 @@ class _Result:
 
 def precheck(name: str, stage: str, *, by: str, part: str | None = None,
              wait: bool = False, settings=None, wait_s: float = write.WAIT_S,
-             at: str | None = None, env=None) -> Ran:
+             at: str | None = None, env=None,
+             place: check_line.Taken | None = None) -> Ran:
     """Run one part of the pre-check of the build of `stage` in the round `name` at its
     tip, and record its result: `part`, the part's id, else the first one owed; with
     `wait`, read the part this worktree started detached instead. `settings` is what
-    `settings.load()` gives, read now when left out.
+    `settings.load()` gives, read now when left out. It takes no place of the machine's
+    check lock itself: `place`, when given, is one the caller holds for this part, and
+    the part's command runs in it as a check's does, sampled and with its tag, but what
+    it leaves running is left so.
 
     Raises `BadArgument` for no stage, and for `part` with `wait`; what `folders.home`
     raises for a round that can't be found; and `Refused` with every condition that
@@ -348,7 +368,7 @@ def precheck(name: str, stage: str, *, by: str, part: str | None = None,
         return found.unmet
 
     def act(view):
-        return _run(first[-1], asked, env=env)
+        return _run(first[-1], asked, env=env, place=place)
 
     def event(view, result: _Result):
         return _event(view, first[-1], result, name=name, stage=stage, asked=asked,
@@ -387,7 +407,7 @@ def _look(view, *, name: str, stage: str, settings, again: str) -> _Look:
             f'set precheck_run = "..." and settings = "..." in the check of '
             f"[projects.{build.repo}] of {paths.LAYOUT.config_file()}"))
         return found
-    found.run_words = shlex.split(table["precheck_run"])
+    found.run_words = own.fill_precheck(shlex.split(table["precheck_run"]), table)
     found.settings_words = shlex.split(table["settings"])
     found.timeout_s = float(table.get("timeout_s") or checking.DEFAULT_TIMEOUT_S)
     found.settings_timeout_s = float(table.get("precheck_timeout_s") or SETTINGS_TIMEOUT_S)
@@ -471,7 +491,8 @@ def _read_git(found: _Look, git: Git, build: builds.Build, *, precheck_from: str
             f"moxi rounds check {name} {stage} as before"))
 
 
-def _run(found: _Look, asked: str, *, env=None) -> _Result:
+def _run(found: _Look, asked: str, *, env=None,
+         place: check_line.Taken | None = None) -> _Result:
     """Read the settings, then run the part's command with the parts kept under their
     fingerprint on stdin, a new run id in `RUN_ENV` and, where the build's line passes
     are handed on, their list under that fingerprint in `gitreads.PASSED_ENV`. It runs
@@ -493,20 +514,23 @@ def _run(found: _Look, asked: str, *, env=None) -> _Result:
     fix = (f"fix precheck_run in the check table of [projects.{found.build.repo}], or "
            f"run {shlex.join(argv)} in the worktree to see why")
     try:
-        with check_temp.held(handing_env, about={
-                "argv": argv, "cwd": str(found.worktree), "output": str(output)}) as temp:
+        with _in_place(place, output=output, cwd=found.worktree) as held, \
+                check_temp.held(handing_env, about={
+                    "argv": argv, "cwd": str(found.worktree),
+                    "output": str(output)}) as temp:
             started_at = time.monotonic()
             try:
                 done = proc.run(argv, timeout_s=found.timeout_s, env=temp.env,
                                 cwd=found.worktree,
                                 stdin_data=stdin_of(handing).encode("utf-8"),
                                 first_signal="SIGINT",
-                                grace_s=checking.GRACE_S)
+                                grace_s=checking.GRACE_S, **held.options)
             except subprocess.TimeoutExpired:
                 temp.ended(None)
                 raise
             duration_s = round(time.monotonic() - started_at, 3)
             temp.ended(done.returncode, detached=done.returncode == DETACHED)
+            held.ended(done.returncode)
     except subprocess.TimeoutExpired as exc:
         _write_output(output, exc.output, exc.stderr)
         raise Refused([Unmet(
@@ -519,6 +543,44 @@ def _run(found: _Look, asked: str, *, env=None) -> _Result:
     return _Result(argv=argv, exit_code=done.returncode, duration_s=duration_s,
                    output=output, stdout=_text(done.stdout), stderr=_text(done.stderr),
                    run=run, settings=read)
+
+
+class _NoPlace:
+    """A part's command that runs in no place of the check line."""
+
+    options: Mapping = {}
+
+    def ended(self, code: int) -> None:
+        pass
+
+
+class _InPlace:
+    """A part's command that runs in the place `taken`, its memory read into `sampled`:
+    the `options` `moxi.proc.run` runs it with."""
+
+    def __init__(self, taken: check_line.Taken, sampled: check_line.Sampled):
+        self.options = {"tag": taken.tag,
+                        "on_start": functools.partial(check_line.name_first, taken.path)}
+        self._sampled = sampled
+
+    def ended(self, code: int) -> None:
+        """A part that runs on detached left the tree that was sampled, so what was read
+        is not its peak."""
+        if code == DETACHED:
+            self._sampled.unrecorded = "the part runs on detached"
+
+
+@contextmanager
+def _in_place(place: check_line.Taken | None, *, output: Path,
+              cwd: Path) -> Iterator[_NoPlace | _InPlace]:
+    """Run a part's command in `place` for the block: its holder record names the output
+    and the folder, and holds its memory as sampled (`check_line.sampling`)."""
+    if place is None:
+        yield _NoPlace()
+        return
+    check_line.update_holder(place.path, output=str(output), cwd=str(cwd))
+    with check_line.sampling(place.path, peak_runs=place.limits.peak_runs) as sampled:
+        yield _InPlace(place, sampled)
 
 
 def fill(words: Sequence[str], part: str) -> list[str]:
@@ -661,4 +723,4 @@ def _moved(before: _Look, *, again: str) -> list[Unmet]:
 __all__ = ["RUN_ENV", "RAN", "STARTED", "OUTPUT", "SETTINGS_TIMEOUT_S", "NEXT", "WAIT",
            "PART_FIELD", "PASSED", "FAILED", "NOT_RUN", "DETACHED", "Settings",
            "fingerprint", "settings_of", "read_settings", "last_line", "last_object",
-           "applies", "kept", "started", "handed", "stdin_of", "fill", "Ran", "precheck"]
+           "applies", "kept", "started", "runs_on", "handed", "stdin_of", "fill", "Ran", "precheck"]

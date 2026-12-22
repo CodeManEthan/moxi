@@ -13,7 +13,7 @@ import pytest
 from moxi.config import Key
 from moxi.paths import Layout
 
-from moxi_launcher import catalog
+from moxi_launcher import catalog, queue
 from moxi_launcher.catalog import (BadValue, CatalogError, NeedsModule, NotTaken, Owned,
                                    Spelling)
 
@@ -46,7 +46,8 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "pr
                  "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at",
                  "stop_at", "headless_exit", "subconscious", "subconscious_route",
                  "lead_fleet", "tool_limit", "tool_limit_list", "usage_cli",
-                 "run_limit_s", "run_limit_calls", "skills"}
+                 "run_limit_s", "run_limit_calls", "skills", "hand_in_root",
+                 "stop_at_commit"}
 
 
 def test_each_shipped_catalog_holds_exactly_its_rows():
@@ -54,6 +55,14 @@ def test_each_shipped_catalog_holds_exactly_its_rows():
     assert set(catalog.load("codex").rows) == CODEX_ROWS
     assert set(catalog.load("pi").rows) == PI_ROWS
     assert set(catalog.launcher().rows) == LAUNCHER_ROWS
+
+
+def test_grok_lists_add_dir_in_help_but_does_not_offer_the_row():
+    assert catalog.row("grok", "add_dir") is None
+    assert "--add-dir" in {flag for help_ in catalog.load("grok").helps
+                           for flag in help_.others}
+    assert queue.harness_can("grok", {"add_dir": ["/work"]}, "headless") == (
+        "add_dir", "grok takes no add_dir")
 
 
 #: What a fork does with each shipped row: the rows that shape the request are copied,
@@ -64,7 +73,8 @@ FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "post
                 "handoff_to",
                 "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at", "warn_at",
                 "headless_exit", "name", "native_name", "remote_control", "notes_dir",
-                "subconscious", "stop_at", "subconscious_route", "lead_fleet", "title"}
+                "subconscious", "stop_at", "subconscious_route", "lead_fleet", "title",
+                "hand_in_root", "stop_at_commit"}
 FORK_OWN = {("launcher", "target"), ("launcher", "slot"), ("claude", "session_id"),
             ("claude", "resume"), ("claude", "plugin_dir"),
             ("claude", "append_system_prompt_file"), ("pi", "session_id")}
@@ -1481,3 +1491,19 @@ def test_a_help_shape_that_differs_from_the_table_is_named():
     helps[("claude", "--help")] = "Options:\n  --verbose <value>  something\n"
     (result,) = catalog.diff("claude", read=FakeHarness(helps)).helps
     assert "--verbose" in result.mismatched
+
+
+def test_a_hand_in_root_must_exist(tmp_path):
+    catalog.refuse_values("claude", {"hand_in_root": str(tmp_path)})
+    catalog.refuse_values("claude", {"hand_in_root": ""})
+    plain_file = tmp_path / "file"
+    plain_file.write_text("x")
+    for bad in (tmp_path / "gone", plain_file):
+        with pytest.raises(catalog.HandInRoot) as refused:
+            catalog.refuse_values("claude", {"hand_in_root": str(bad)})
+        assert (refused.value.code, refused.value.row) == ("no-hand-in-root",
+                                                           "hand_in_root")
+    with pytest.raises(catalog.BadValue):
+        catalog.launcher()["hand_in_root"].check("rounds/r")
+    with pytest.raises(catalog.BadValue):
+        catalog.launcher()["stop_at_commit"].check("yes")

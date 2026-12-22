@@ -97,17 +97,27 @@ _UNKNOWN = "unknown"
 
 def tokens(text: str) -> list[str]:
     """`text`'s tokens, case folded, in order, cut as the index tokenizer cuts text."""
+    return [word.casefold() for word in _words(text)]
+
+
+def _opening_words(prompt: str) -> tuple[str, ...]:
+    """The prompt's first `OPENING_WORDS` words as written, not case folded."""
+    return tuple(_words(prompt)[:OPENING_WORDS])
+
+
+def _words(text: str) -> list[str]:
     from .search import token_char
 
     out, word = [], []
     for ch in text:
         if token_char(ch):
             word.append(ch)
-        elif word:
-            out.append("".join(word).casefold())
+            continue
+        if word:
+            out.append("".join(word))
             word = []
     if word:
-        out.append("".join(word).casefold())
+        out.append("".join(word))
     return out
 
 
@@ -123,15 +133,26 @@ def _plain(text: str) -> str:
 
 @dataclass(frozen=True)
 class Marker:
-    """One marker: its words, and where it came from (a file and line, or the prompt)."""
+    """One marker: its words, where it came from (a file and line, or the prompt), and how
+    a file shows it: a marker line as fixed text, the prompt's opening as its words as
+    written, in order, whatever stands between them (punctuation, spaces, line breaks)."""
 
     words: tuple[str, ...]
     source: str
     line: int
+    text: str = ""
+    opening: tuple[str, ...] = ()
 
     @property
     def plain(self) -> str:
         return " " + " ".join(_WORD.findall(" ".join(self.words))) + " "
+
+    def opening_in(self, text: str) -> bool:
+        """Whether `text` holds the opening's words, as written and in order, with only
+        characters that are no part of a word between them."""
+        if not self.opening:
+            return False
+        return " " + " ".join(self.opening) + " " in " " + " ".join(_words(text)) + " "
 
 
 @dataclass
@@ -185,7 +206,7 @@ def load_markers(files: Iterable[str], *, prompt: str | None, min_words: int) ->
             if len(words) < min_words:
                 raise Refused(f"marker file {path} line {number} holds {len(words)} words, "
                               f"fewer than {min_words}: {line.strip()[:80]}", fix)
-            out.markers.append(Marker(tuple(words), path, number))
+            out.markers.append(Marker(tuple(words), path, number, text=line.strip()))
             count += 1
         out.files.append({"path": path, "sha256": hashlib.sha256(data).hexdigest(),
                           "lines": count})
@@ -194,7 +215,8 @@ def load_markers(files: Iterable[str], *, prompt: str | None, min_words: int) ->
         if len(words) < min_words:
             raise Refused(f"the prompt file's opening holds {len(words)} words, fewer than "
                           f"{min_words}, too few to mark the test", fix)
-        out.markers.append(Marker(tuple(words), "prompt", 0))
+        out.markers.append(Marker(tuple(words), "prompt", 0,
+                                  opening=_opening_words(prompt)))
         out.prompt_opening = True
     return out
 

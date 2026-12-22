@@ -24,6 +24,17 @@ group, a higher `priority` goes first and equal priorities keep the order they c
 (`order`). A waiter already running code that does not read `priority` keeps its old
 order until it ends; the lock still prevents two runs at once.
 
+**A run of several tickets.** A pre-check runs its parts one after another, each under a
+ticket and a place of its own (step `precheck`, `part`), and then the check. A later
+ticket brings the run's `line_n`, so it stands where the run's first did, or behind a
+whole check already waiting at its priority, whichever is later (`take`): nothing of the
+run starts ahead of a whole check that is first. It brings the run's `priority` too. A
+ticket raised while it waits hands both on through its holder record, and a raise made
+while the part runs, with no ticket to write on, is written into that record by
+`prioritize` from whatever process; the run reads it as its place is let go
+(`Taken.left`). A part whose command takes no ticket after it says so (`last_ticket`), and
+such a raise is refused.
+
 A coordinated check ticket opts in with `lanes`, a random `wait` identity, its first
 number `line_n` and a `turn`. Each lane has one stored owner in `lane-owners.json`; a
 live owner stays its head until a stored change ends that ownership. Placement renames
@@ -86,6 +97,46 @@ Each reading (the memory, the pressure, then the free disk) is taken once per po
 any limit is tested, and the first limit that fails, alone, then memory, then workers, then
 pressure, then disk, names the wait.
 
+**Before any start**, with no place held too, the line reads its gate (`Gate`), each
+limit off unless set: the free memory there must be (`check_lock.start_free_mib`), and by
+the machine's 1-minute load (`load_now`) the seconds since the line's last start
+(`check_lock.start_spacing_s`: the figure of the lowest load the machine is under). **The
+spacing counts only while the run started last still holds its place**
+(`since_last_start`), an orphan's included: `check.last-start.json` keeps when it started,
+its place and its `run_tag`, and once it has let that place go the next start waits for no
+spacing. At or above the highest load nothing starts until a live ticket has waited
+`check_lock.load_wait_max_s`; then the first in line starts whatever the load, the highest
+load's seconds after the last start while that run holds its place. A command held a place
+by hand (step `hold`, `name` in place of a round) keeps the spacing, at most
+`check_lock.hold_spacing_max_s` of it when that is above 0, and is never held by the load
+itself, so it reads no wait limit. These are tested after the limits above.
+
+**The window after a whole check.** With `check_lock.between_checks_s` above 0, a whole
+check (any run but a lander's, a pre-check part's, a plain pre-check's or a held
+command's) that lets its place go while another whole check waits, live and fresh, opens
+a window for that many seconds, written in the same hold of the line's lock as its record
+is removed (`check.window.json`, `window_now`); a whole check that dies holding its place
+opens none. While it is open the line is in `window_order`: at one priority the runs that
+are not whole checks stand ahead of the whole checks, each where its run's first ticket
+stood (`kept_n`, which `take` keeps from the `line_n` given before it moves the ticket
+behind the whole checks waiting), and a whole check tries no place but waits, saying so
+(on a lane, refused with the reason `window`). A whole check raised above every live
+ticket and place of those runs does not wait, and a whole check's start ends the window.
+It ends early, `ended_at_s` written, when the first of those runs is refused with none
+of them holding a place for a reason that would not hold the first whole check waiting
+(its own `alone`, `memory_mib`, memory need, workers or disk, by the figures on that
+whole check's ticket, a figure it lacks ending nothing), and when a waiting whole check
+reads none of them waiting or holding a place and the line's state unchanged for at
+least `LINE_POLL_S` since it first read it so. A place held with no record that can be
+read counts as theirs. A lander passes it by.
+
+**A lander** waits for whole checks and other landers alone. The places of pre-check
+parts and held commands, orphans of them too, are neither held nor free to it: it takes
+the lowest place no run holds, above `at_once` when parts have the rest, its waiting
+lines leave them out, and it passes the gate and writes no last start. It is one way: to
+a part, a held command or a check, a lander's place, workers, use and room count like
+any run's.
+
 A waiter whose caller gives a reader of the figures (`limits`, giving a `Limits`) calls
 it at every poll, and decides by what it gives then: a lowered `need_mib` or a raised
 `at_once` reaches a run already waiting. Its waiting line is said again when the figures
@@ -94,10 +145,11 @@ keeps the last good figures, says so once, and says once when they read again
 (`FiguresSaid`); neither line touches its stall clock.
 
 The run that holds a place writes its holder record (`write_holder`): the ticket's
-fields less `since`, `check_lock` (which place), its `memory_mib`, `workers` and `alone`
-when declared, the run's `run_tag`, the `measure` its memory figures are in (below),
-`expect_mib` when its repo and step have enough peaks (below), then `since`, the time it took the place; it adds `output` (the run's output
-file) and `cwd` (the working directory it starts in, the root its ticket named when one
+fields less `since`, with the priority it was raised to, `check_lock` (which place), its
+`memory_mib`, `workers` and `alone` when declared, the run's `run_tag`, the `measure` its memory figures are in (below),
+`expect_mib` when its repo and step have enough peaks (below; for a pre-check part or a
+held command with too few, the `need_mib` it was admitted on), then `since`, the time it
+took the place; it adds `output` (the run's output file) and `cwd` (the working directory it starts in, the root its ticket named when one
 was given) through `update_holder`, and `run_pid` and
 `run_started` once its command has started (`name_first`), and removes the record when
 it releases. A reader trusts it as the holder's only while its `pid` and `created` name a
@@ -116,7 +168,8 @@ process that refuses its PSS read makes the sample give no figure: `use_mib` is 
 null and the run records no peak, and the holder's error stream says so once. When the run ends,
 however it ends, its peak is added to its measure's peaks file beside the check lock
 (`peaks_file`: `check.peaks.json`, `PEAKS_FILE`, for RSS; `check.peaks.pss.json` for
-PSS; `remember_peak`), under the record's repo and step, the newest
+PSS; `remember_peak`), under the record's repo and step (`precheck:<part>` for a part,
+`hold:<name>` for a held command: `peaks_key`), the newest
 `check_lock.peak_runs` kept (`Limits.peak_runs`). What a run is expected to reach
 (`expected_mib`) is the highest of those in the system's measure, once there are
 `peak_min_runs`. A held place whose record is in another measure (one with no `measure`
@@ -175,7 +228,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from moxi import files, proc
@@ -228,13 +281,31 @@ PEAKS_FILE = "check.peaks.json"
 #: run's own part), beside the check lock, in RSS; in PSS the name carries the measure
 #: (`package_peaks_file`).
 PACKAGE_PEAKS_FILE = "check.package-peaks.json"
-#: Held around every change to a holder record this process makes, so a sampler's
-#: write and the run's own never drop each other's fields.
-_HOLDER_LOCK = threading.Lock()
+#: When the line last started a run, the place it took and its `run_tag`, beside the
+#: check lock (`start_spacing_s`).
+LAST_START_FILE = "check.last-start.json"
+#: When the window after a whole check opened and, once it ended before its time, when it
+#: ended, beside the check lock (`between_checks_s`).
+WINDOW_FILE = "check.window.json"
+#: A ticket's or holder record's `step` when it is one part of a build's pre-check, and
+#: when it is a command held a place by hand (`moxi rounds line --hold`). A lander's run
+#: leaves the places of both out of its reading.
+PRECHECK_STEP = "precheck"
+HOLD_STEP = "hold"
+#: The field, true, of a pre-check part's ticket and holder record when its command takes
+#: no ticket after it, so a raise made while it holds its place would reach nothing.
+LAST_TICKET = "last_ticket"
+#: This process's threads take the line's lock file one at a time behind this lock, and
+#: `_line_thread` is the thread that holds it, so a sampler waits for the run's own
+#: change instead of being refused as a second taker of the file.
+_LINE_GATE = threading.Lock()
+_line_thread: int | None = None
 #: The clock and the sleep this module's waiting and retry loops use. A test that fakes
 #: them patches these, never the `time` module every thread in the process shares.
 _monotonic = time.monotonic
 _sleep = time.sleep
+#: The clock the window after a whole check is dated by, patched the same way.
+_wall = time.time
 
 
 def order(ticket: Ticket) -> tuple[int, int, int, int]:
@@ -249,6 +320,29 @@ def order(ticket: Ticket) -> tuple[int, int, int, int]:
     if isinstance(line_n, bool) or not isinstance(line_n, int) or line_n < 1:
         line_n = ticket.n
     return (0 if ticket.fields.get("first") else 1, -priority, line_n, ticket.n)
+
+
+def window_order(ticket: Ticket) -> tuple[int, int, int, int, int]:
+    """Where `ticket` stands while the window after a whole check is open: as `order` has
+    it, but at one priority the runs that are not whole checks come first, and a run's
+    later ticket stands where its first did (`kept_n`), not behind the whole checks that
+    waited when it was taken."""
+    first, priority, line_n, n = order(ticket)
+    kept = ticket.fields.get("kept_n")
+    if isinstance(kept, int) and not isinstance(kept, bool) and kept >= 1:
+        line_n = kept
+    return first, priority, 0 if _fills_window(ticket.fields) else 1, line_n, n
+
+
+def _fills_window(record: Mapping) -> bool:
+    """Whether a ticket or holder record is a run the window after a whole check is for:
+    a pre-check part's, a plain pre-check's or a held command's."""
+    return record.get("step") in (PRECHECK_STEP, HOLD_STEP)
+
+
+def _whole_check(fields: Mapping) -> bool:
+    """Whether a ticket is a whole check's: not a lander's, nor a run the window is for."""
+    return not fields.get("first") and not _fills_window(fields)
 
 
 @dataclass(frozen=True)
@@ -323,10 +417,19 @@ def me() -> dict:
 
 @contextmanager
 def changing(lock_path: Path) -> Iterator[None]:
-    """Hold the line's own lock for a change to it."""
+    """Hold the line's own lock for a change to it. Threads of one process wait for each
+    other; a thread that already holds it gets `RuntimeError` at once."""
+    global _line_thread
+    if _line_thread == threading.get_ident():
+        raise RuntimeError("the check line's lock is already held by this thread")
     line_dir(lock_path).mkdir(parents=True, exist_ok=True)
-    with files.lock(lock_path.with_name(LINE_LOCK)):
-        yield
+    with _LINE_GATE:
+        _line_thread = threading.get_ident()
+        try:
+            with files.lock(lock_path.with_name(LINE_LOCK)):
+                yield
+        finally:
+            _line_thread = None
 
 
 def _ticket(path: Path, n: int) -> Ticket:
@@ -400,7 +503,12 @@ def lane_names(ticket: Ticket | Mapping) -> tuple[str, ...]:
 
 
 def take(lock_path: Path, fields: Mapping) -> Path:
-    """Take a ticket at the end of the line, holding `fields` and `since`; its file."""
+    """Take a ticket at the end of the line, holding `fields` and `since`; its file.
+
+    A `line_n` in `fields` is the place in line a run kept from its first ticket: the
+    ticket stands there, or behind the last live whole check (step `check`) already
+    waiting at its priority when that came later, and still ahead of what came after. The
+    place it kept stays on the ticket as `kept_n`, which `window_order` reads."""
     with changing(lock_path):
         every = records(lock_path)
         line_numbers = [one.fields.get("line_n") for one in every]
@@ -409,28 +517,83 @@ def take(lock_path: Path, fields: Mapping) -> Path:
                    if isinstance(one, int) and not isinstance(one, bool) and one > 0)]) + 1
         path = line_dir(lock_path) / f"{n:0{_DIGITS}d}.json"
         record = {**fields, "since": log.stamp()}
+        kept = record.get("line_n")
+        if isinstance(kept, int) and not isinstance(kept, bool):
+            mine = _priority(Ticket(n, path, record, 0.0))
+            record["kept_n"] = kept
+            record["line_n"] = max([kept, *(
+                order(one)[2] for one in tickets(lock_path)
+                if one.fields.get("step") == "check" and not one.fields.get("first")
+                and _priority(one) == mine and not one.dead)])
         if lane_names(record):
-            record.update(wait=secrets.token_hex(16), line_n=n, turn=1)
+            record.update(wait=secrets.token_hex(16), turn=1)
+            record.setdefault("line_n", n)
         files.atomic_write(path, json.dumps(record))
     return path
 
 
-def prioritize(lock_path: Path, round_name: str, stage: str, *, by: str) -> Ticket:
-    """Raise one live ticket's priority above its peers and record who set it.
+def _live_places(lock_path: Path) -> list[Held]:
+    """The places whose holder record names a live holder."""
+    found = [Held(k, holder(slot_path(lock_path, k))) for k in places(lock_path, None)]
+    return [one for one in found if one.record is not None]
+
+
+def _part_places(lock_path: Path) -> list[Held]:
+    """The places live runs of a pre-check part hold."""
+    return [one for one in _live_places(lock_path)
+            if one.record.get("step") == PRECHECK_STEP]
+
+
+def _highest_priority(lock_path: Path) -> int:
+    """The highest priority waiting in the line, or kept by a run whose part holds a
+    place and whose next ticket takes it."""
+    return max([_priority(one) for one in records(lock_path)]
+               + [_priority(one.record) for one in _part_places(lock_path)], default=0)
+
+
+def _takes_another(one: Held) -> bool:
+    """Whether the run of the part that holds `one` takes a ticket after it."""
+    return one.record.get(LAST_TICKET) is not True
+
+
+def above_all(lock_path: Path) -> int:
+    """The priority that puts a run ahead of every other now, as `prioritize` gives it."""
+    with changing(lock_path):
+        _remove_dead(lock_path)
+        return _highest_priority(lock_path) + 1
+
+
+def prioritize(lock_path: Path, round_name: str, stage: str, *, by: str) -> Ticket | Held:
+    """Raise one live ticket's priority above its peers and record who set it. With no
+    ticket, while a pre-check part of `round_name` and `stage` holds a place, write the
+    priority into that place's holder record, whose process gives it to the run's next
+    ticket: the `Held` place comes back, with its record as written. A part whose run
+    takes no ticket after it (`LAST_TICKET`) has nothing to give it to.
 
     The ticket remains in the line and the log is not rewritten. A waiter already
     running code that does not read `priority` keeps its old order until it ends.
-    Raises `ValueError` when no live ticket names `round_name` and `stage`.
+    Raises `ValueError` when neither names `round_name` and `stage`, or only such a part
+    does.
     """
+    def names(record: Mapping) -> bool:
+        return record.get(write.ROUND) == round_name and record.get("stage") == stage
+
     with changing(lock_path):
         _remove_dead(lock_path)
-        found = next((one for one in records(lock_path)
-                      if one.fields.get(write.ROUND) == round_name
-                      and one.fields.get("stage") == stage), None)
+        raised = {"priority": _highest_priority(lock_path) + 1, "priority_by": by}
+        found = next((one for one in records(lock_path) if names(one.fields)), None)
         if found is None:
-            raise ValueError(f"no live ticket for {round_name} {stage}")
-        highest = max((_priority(one) for one in records(lock_path)), default=0)
-        fields = {**dict(found.fields), "priority": highest + 1, "priority_by": by}
+            mine = [one for one in _part_places(lock_path) if names(one.record)]
+            place = next((one for one in mine if _takes_another(one)), None)
+            if place is None:
+                last = "".join(f": it holds place {one.k}, and its command takes no "
+                               "ticket after that" for one in mine[:1])
+                raise ValueError(f"no live ticket for {round_name} {stage}{last}")
+            place = Held(place.k, {**place.record, **raised})
+            files.atomic_write(holder_file(slot_path(lock_path, place.k)),
+                               json.dumps(place.record))
+            return place
+        fields = {**dict(found.fields), **raised}
         files.atomic_write(found.path, json.dumps(fields))
         changed = Ticket(found.n, found.path, fields, found.touched_s)
         owners = lane_owners(lock_path)
@@ -440,10 +603,12 @@ def prioritize(lock_path: Path, round_name: str, stage: str, *, by: str) -> Tick
         return changed
 
 
-def _priority(ticket: Ticket) -> int:
-    """The integer priority in `ticket`, defaulting malformed old records to zero."""
+def _priority(ticket: Ticket | Mapping) -> int:
+    """The integer priority in a ticket or a record, defaulting malformed old records to
+    zero."""
+    fields = ticket.fields if isinstance(ticket, Ticket) else ticket
     try:
-        return int(ticket.fields.get("priority", 0))
+        return int(fields.get("priority", 0))
     except (TypeError, ValueError):
         return 0
 
@@ -686,8 +851,10 @@ def remove_dead(lock_path: Path, *, own: Path | None = None) -> list[Ticket]:
         return _remove_dead(lock_path, own=own)
 
 
-def _remove_dead(lock_path: Path, *, own: Path | None = None) -> list[Ticket]:
-    """`remove_dead`, with the line's lock held by the caller."""
+def _remove_dead(lock_path: Path, *, own: Path | None = None,
+                 by: Callable[[Ticket], tuple] = order) -> list[Ticket]:
+    """`remove_dead`, with the line's lock held by the caller and the line in the order
+    `by` gives."""
     if own is not None:
         try:
             os.utime(own)
@@ -699,15 +866,15 @@ def _remove_dead(lock_path: Path, *, own: Path | None = None) -> list[Ticket]:
     for one in away_tickets(lock_path):
         if one.dead:
             remove(one.path)
-    mine = next((order(one) for one in every if one.path == own), None)
+    mine = next((by(one) for one in every if one.path == own), None)
     for one in every:
         if one.path == own:
             continue
         if one.dead:
             remove(one.path)
-        elif (own is None or mine is None or order(one) < mine) and not one.stale(now_s):
+        elif (own is None or mine is None or by(one) < mine) and not one.stale(now_s):
             found.append(one)
-    return sorted(found, key=order)
+    return sorted(found, key=by)
 
 
 def write_holder(lock_path: Path, fields: Mapping) -> None:
@@ -717,9 +884,9 @@ def write_holder(lock_path: Path, fields: Mapping) -> None:
 
 
 def update_holder(lock_path: Path, **fields) -> None:
-    """Add `fields` to this process's holder record, under a lock of this process's
-    own, so two threads' changes never drop each other's fields."""
-    with _HOLDER_LOCK:
+    """Add `fields` to this process's holder record, read and written under the line's
+    lock, so it never drops a field another thread or process wrote (`prioritize`)."""
+    with changing(lock_path):
         found = holder(lock_path)
         if found is not None and found.get("pid") == os.getpid():
             files.atomic_write(holder_file(lock_path), json.dumps({**found, **fields}))
@@ -732,12 +899,99 @@ def name_first(lock_path: Path, first: proc.ProcId) -> None:
     update_holder(lock_path, run_pid=first.pid, run_started=first.started)
 
 
-def remove_holder(lock_path: Path) -> None:
-    """Remove the holder record, when it is this process's."""
-    with _HOLDER_LOCK:
+def remove_holder(lock_path: Path, *, between_checks_s: int = 0,
+                  lander: bool = False) -> dict | None:
+    """Remove the holder record, when it is this process's, and give it as it stood,
+    read and removed in one hold of the line's lock; None when it is not. When it is a
+    whole check's (not a `lander`'s) and another whole check waits, the window after it
+    opens in that same hold, for `between_checks_s` seconds, none with 0."""
+    with changing(lock_path):
         found = holder(lock_path)
-        if found is not None and found.get("pid") == os.getpid():
-            remove(holder_file(lock_path))
+        if found is None or found.get("pid") != os.getpid():
+            return None
+        remove(holder_file(lock_path))
+        if (between_checks_s > 0 and not lander and _whole_check(found)
+                and _first_whole_check(lock_path) is not None):
+            _write_window(lock_path, {"at_s": _wall()})
+        return found
+
+
+def window_file(lock_path: Path) -> Path:
+    """The record of the window after a whole check, beside the check lock: when it
+    opened (`at_s`) and, once it ended before its time, when (`ended_at_s`)."""
+    return lock_path.with_name(WINDOW_FILE)
+
+
+@dataclass(frozen=True)
+class Window:
+    """The open window after a whole check: when it opened (`at_s`, seconds since the
+    epoch) and the seconds it has left (`left_s`)."""
+
+    at_s: float
+    left_s: float
+
+
+def window_now(lock_path: Path, between_checks_s: int) -> Window | None:
+    """The window after a whole check, while it is open: for `between_checks_s` seconds
+    from when it opened, unless it was ended before. None otherwise, with 0 (the record
+    is then not read), and where the record is missing, can't be read, has no `at_s` or
+    is ahead of the clock."""
+    if between_checks_s <= 0:
+        return None
+    try:
+        found = json.loads(window_file(lock_path).read_text(encoding="utf-8"))
+        at_s, ended = float(found["at_s"]), "ended_at_s" in found
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return None
+    since = _wall() - at_s
+    if ended or not 0 <= since < between_checks_s:
+        return None
+    return Window(at_s, between_checks_s - since)
+
+
+def _write_window(lock_path: Path, record: Mapping) -> None:
+    """Replace the window's record. The caller holds the line's lock."""
+    _retry_change(lambda: files.atomic_write(window_file(lock_path), json.dumps(record)))
+
+
+def _end_window(lock_path: Path, between_checks_s: int) -> None:
+    """End the window after a whole check, when it is open. The caller holds the line's
+    lock."""
+    window = window_now(lock_path, between_checks_s)
+    if window is not None:
+        _write_window(lock_path, {"at_s": window.at_s, "ended_at_s": _wall()})
+
+
+def _first_whole_check(lock_path: Path) -> Ticket | None:
+    """The first whole check waiting in the line, live and fresh, by `window_order`."""
+    now_s = time.time()
+    return min((one for one in tickets(lock_path)
+                if _whole_check(one.fields) and not one.dead and not one.stale(now_s)),
+               key=window_order, default=None)
+
+
+def _raised(lock_path: Path, ticket: Ticket) -> bool:
+    """Whether the whole check `ticket` was raised above every live ticket and place of
+    the runs the window is for, so the window does not hold it."""
+    mine = _priority(ticket)
+    others = [one.fields for one in tickets(lock_path) if not one.dead]
+    others += [one.record for one in _live_places(lock_path)]
+    return mine > 0 and all(_priority(one) < mine for one in others if _fills_window(one))
+
+
+def _ahead(lock_path: Path, own: Path, between_checks_s: int
+           ) -> tuple[list[Ticket], Window | None]:
+    """Under the line's lock, at a poll of the waiter whose ticket is `own`: the live,
+    fresh tickets ahead of it (`remove_dead`), by `window_order` while the window after a
+    whole check is open; and that window, when it holds `own` back: a whole check's
+    ticket, not raised above the runs the window is for."""
+    window = window_now(lock_path, between_checks_s)
+    if window is None:
+        return _remove_dead(lock_path, own=own), None
+    ahead = _remove_dead(lock_path, own=own, by=window_order)
+    mine = ticket_at(own)
+    holds = mine is not None and _whole_check(mine.fields) and not _raised(lock_path, mine)
+    return ahead, window if holds else None
 
 
 @functools.cache
@@ -940,7 +1194,15 @@ class Limits:
     the free disk a run beside others needs where it runs (`disk_need_mib`, 0 for no
     such limit); and the memory pressure above which no run starts beside others while
     places follow memory (`pressure_max`, the core's `memory_gate.psi_some_avg60_max` as
-    the caller read it, not a rounds setting; 0 reads no pressure). `problem` is set while
+    the caller read it, not a rounds setting; 0 reads no pressure); and what is read
+    before every start but a lander's: the seconds between starts by the load, while the
+    run started last holds its place (`start_spacing_s`, pairs of a load and its seconds,
+    the lowest load first; none reads no load), how long a ticket may wait before the load alone holds nothing
+    (`load_wait_max_s`, 0 for never), the free memory there must be
+    (`start_free_mib`, 0 for no floor) and the most seconds the spacing holds a held
+    command (`hold_spacing_max_s`, 0 for all of it); and the seconds after a whole check
+    ends in which runs that are not whole checks may start ahead of a waiting one
+    (`between_checks_s`, 0 for none). `problem` is set while
     the settings can't be read: the figures are then the last good ones.
     `pressure_problem` is why the core's config can't be read while no figure read from
     it before stands: while places follow memory no run then starts beside others."""
@@ -956,6 +1218,11 @@ class Limits:
     by_memory: bool = False
     workers_max: int = 0
     disk_need_mib: int = 0
+    start_spacing_s: tuple[tuple[float, float], ...] = ()
+    load_wait_max_s: int = 0
+    start_free_mib: int = 0
+    hold_spacing_max_s: int = 0
+    between_checks_s: int = 0
     pressure_max: float = 0.0
     problem: str | None = None
     pressure_problem: str | None = None
@@ -1090,6 +1357,15 @@ def remember_parts(lock_path: Path, repo: str | None, step: str | None,
         pass
 
 
+def peaks_key(record: Mapping) -> str | None:
+    """What a run's peaks are kept under beside its repo: `precheck:<part>` for one part
+    of a pre-check, `hold:<name>` for a held command, else its record's `step`."""
+    step = record.get("step")
+    named = {PRECHECK_STEP: "part", HOLD_STEP: "name"}.get(step)
+    name = None if named is None else record.get(named)
+    return f"{step}:{name}" if isinstance(name, str) and name else step
+
+
 def picked(record: Mapping | None) -> tuple[list[str], str] | None:
     """The packages a ticket or holder record names as its run's pick, and the folder
     template that places each in the run's root (`pick_folder`, `{name}` when absent);
@@ -1110,7 +1386,7 @@ def estimate_mib(lock_path: Path, record: Mapping, *, measure: str,
     once it has `peak_min_runs`; a part with fewer reads as its repo's `expected_mib`.
     None when a part reads none. A run with no pick is expected to reach its repo's
     figure."""
-    repo, step = record.get("repo"), record.get("step")
+    repo, step = record.get("repo"), peaks_key(record)
     figures = {"peak_runs": peak_runs, "peak_min_runs": peak_min_runs}
     whole = expected_mib(lock_path, repo, step, measure=measure, **figures)
     pick = picked(record)
@@ -1155,8 +1431,9 @@ def sampling(lock_path: Path, *, peak_runs: int = Limits.peak_runs) -> Iterator[
     places each process in its part (`tree_parts`) and credits the sample's figure to
     each package present, or to the run's own part, `""`, when none is. After the block,
     however it ends, the peak is added to the measure's peaks file under the record's
-    repo and step (`remember_peak`), and each part's to its package peaks file
-    (`remember_parts`), each keeping the newest `peak_runs`.
+    repo and step (`peaks_key`, `remember_peak`), and each part's to its package peaks
+    file (`remember_parts`), each keeping the newest `peak_runs`. The block may set the
+    yielded `unrecorded` to say why its run's peak is not one to keep.
 
     A sample that gives no figure, since a process refused the read (`Reading.refused`),
     writes `use_mib` as null, and the run's peak is then recorded in no file, since it
@@ -1164,7 +1441,7 @@ def sampling(lock_path: Path, *, peak_runs: int = Limits.peak_runs) -> Iterator[
     once. A sampler that fails says so there once, stops, and records no peak either.
     Samples never count as line progress: the stall clock does not read them."""
     record = read_holder(lock_path) or {}
-    repo, step = record.get("repo"), record.get("step")
+    repo, step = record.get("repo"), peaks_key(record)
     pick = picked(record)
     root = record.get("cwd")
     root = root if isinstance(root, str) else None
@@ -1334,6 +1611,18 @@ def orphan(lock_path: Path) -> dict | None:
     return found
 
 
+def inside(lock_path: Path, *, env: Mapping[str, str] | None = None) -> bool:
+    """Whether the caller runs in a place of the line already: its environment (`env`,
+    else this process's) carries the tag of a run whose holder record still stands. What
+    it starts is then counted by that place, and must not wait for a second."""
+    tag = (os.environ if env is None else env).get(proc.RUN_TAG_ENV)
+    if not tag:
+        return False
+    found = (read_holder(slot_path(lock_path, k)) for k in places(lock_path, None))
+    return any(one is not None and one.get("run_tag") == tag
+               and (_alive(one) or run_alive(one)) for one in found)
+
+
 def new_tag() -> str:
     """A run's tag: 32 random hex digits, made for that run alone."""
     return secrets.token_hex(16)
@@ -1353,6 +1642,41 @@ def cpu_count() -> int:
     import psutil
 
     return psutil.cpu_count() or 1
+
+
+def load_now() -> float:
+    """The machine's 1-minute load average: psutil's `getloadavg`, on every system (on
+    Windows 0 until its own sampler has run); 0 where it can't be read."""
+    import psutil
+
+    try:
+        return float(psutil.getloadavg()[0])
+    except OSError:
+        return 0.0
+
+
+def last_start_file(lock_path: Path) -> Path:
+    """The record of the run the line started last, beside the check lock: when
+    (`at_s`), its place (`k`) and its `run_tag`."""
+    return lock_path.with_name(LAST_START_FILE)
+
+
+def since_last_start(lock_path: Path, held: Iterable[Held], *,
+                     now_s: float | None = None) -> float | None:
+    """The seconds since the line last started a run, while that run still holds its place
+    among those `held`: the place its record names is held under its `run_tag`, an
+    orphan's too. None once it has let the place go, and where the record is missing,
+    can't be read, names no place or no tag, or is ahead of the clock."""
+    try:
+        found = json.loads(last_start_file(lock_path).read_text(encoding="utf-8"))
+        at_s, k, tag = float(found["at_s"]), found["k"], found["run_tag"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not tag or not any(one.k == k and one.record is not None
+                          and one.record.get("run_tag") == tag for one in held):
+        return None
+    since = (time.time() if now_s is None else now_s) - at_s
+    return since if since >= 0 else None
 
 
 def disk_free_mib(path: Path) -> int:
@@ -1438,11 +1762,25 @@ class Held:
         return self.record is not None and self.record.get("alone") is True
 
     @property
+    def unseen_by_lander(self) -> bool:
+        """Whether a lander leaves the place out of its reading: a pre-check part's or a
+        held command's, an orphan of either too."""
+        return self.record is not None and _fills_window(self.record)
+
+    @property
     def name(self) -> str:
         """Who holds it, in words."""
         if self.record is None:
             return f"check lock {self.k}'s holder"
-        return f"{self.record.get('round')} {self.record.get('stage')}"
+        return run_name(self.record)
+
+
+def run_name(record: Mapping) -> str:
+    """The run a ticket or holder record names, in words: its round and stage, or
+    `hold NAME` for a command held a place by hand, whose record has neither."""
+    if record.get("step") == HOLD_STEP:
+        return f"hold {record.get('name')}"
+    return f"{record.get(write.ROUND)} {record.get('stage')}"
 
 
 @dataclass(frozen=True)
@@ -1485,7 +1823,9 @@ class Decision:
     when it or a held place's run must run alone; `beside`, `held` when every place it
     may take is held, `memory`, `workers` when the test-worker budget is spent,
     `pressure` while the memory pressure reading is above its figure, or it or the figure
-    can't be read, `disk` when the free disk where it runs is short, `unknown` when a
+    can't be read, `disk` when the free disk where it runs is short, `floor` when the
+    free memory is under what any start needs, `load` while the machine's load is at or
+    above every figure, `spacing` too soon after the line's last start, `unknown` when a
     holder declares no memory_mib, `own` when the run declares none); the places `held`;
     the memory reading and need, when read; the room kept for the running checks to grow
     (`reserved_mib`), when reserving; the run's own need by its pick (`own_need`), when
@@ -1494,7 +1834,12 @@ class Decision:
     (`workers_max`); when a pressure limit is read, its figure (`pressure_max`), the
     reading (`pressure`, None where the gate reads none) or why it failed
     (`pressure_problem`; with no `pressure_max`, why the figure can't be read); and when
-    the free disk is read, that reading (`disk_mib`) and its figure (`disk_need_mib`)."""
+    the free disk is read, that reading (`disk_mib`) and its figure (`disk_need_mib`);
+    the free memory any start needs (`start_free_mib`), when read; when the load is
+    read, that reading (`load`), the highest load a start is given at (`load_max`), the
+    seconds kept between starts at it (`spacing_s`) and those since the last one
+    (`since_start_s`, None when its run holds no place now); and for a lander that waits, the lowest
+    place it could take (`free_k`), since some it doesn't read are held."""
 
     k: int | None
     reason: str
@@ -1511,6 +1856,52 @@ class Decision:
     pressure_problem: str | None = None
     disk_mib: int | None = None
     disk_need_mib: int | None = None
+    start_free_mib: int | None = None
+    load: float | None = None
+    load_max: float | None = None
+    spacing_s: float | None = None
+    since_start_s: float | None = None
+    free_k: int | None = None
+
+
+@dataclass(frozen=True)
+class Gate:
+    """What a start is held to whether or not another run holds a place: the free memory
+    there must be (`free_mib`, 0 for no floor), and the seconds between starts by the
+    load (`spacing_s`, as `Limits.start_spacing_s`), counted from the last one
+    (`since_start_s`, None when its run holds no place now). With `any_load` a load at or above the
+    highest figure holds nothing: that figure's seconds are then the spacing. No spacing
+    is more than `spacing_max_s`, when that is above 0."""
+
+    free_mib: int = 0
+    spacing_s: tuple[tuple[float, float], ...] = ()
+    since_start_s: float | None = None
+    any_load: bool = False
+    spacing_max_s: float = 0
+
+    def why_not(self, load: Callable[[], float], free_mib: int | None
+                ) -> tuple[str | None, dict]:
+        """What holds a start now (`floor`, `load` or `spacing`; None for nothing), with
+        the `Decision` fields of what was read: `load()` only with a spacing set."""
+        figures: dict = {}
+        if self.free_mib > 0:
+            figures.update(available_mib=free_mib, start_free_mib=self.free_mib)
+        if self.spacing_s:
+            now = load()
+            top, top_s = self.spacing_s[-1]
+            apart_s = next((one_s for under, one_s in self.spacing_s if now < under), top_s)
+            if self.spacing_max_s > 0:
+                apart_s = min(apart_s, self.spacing_max_s)
+            figures.update(load=now, load_max=top, since_start_s=self.since_start_s,
+                           spacing_s=apart_s)
+        if self.free_mib > 0 and free_mib is not None and free_mib < self.free_mib:
+            return "floor", figures
+        if self.spacing_s:
+            if now >= top and not self.any_load:
+                return "load", figures
+            if self.since_start_s is not None and self.since_start_s < figures["spacing_s"]:
+                return "spacing", figures
+        return None, figures
 
 
 def growth_mib(one: Held, need_mib: int) -> int:
@@ -1522,6 +1913,16 @@ def growth_mib(one: Held, need_mib: int) -> int:
     return max(0, expect - use)
 
 
+def _need_mib(own_mib: int, held: Iterable[Held], *, need_mib: int,
+              own_need: Need | None) -> int:
+    """The memory a run needs free to start beside the places `held`, each of which
+    declares its own: with `need_mib` above 0 its own need by its pick (`own_need`), else
+    `need_mib`; with 0, its own `own_mib` and theirs together."""
+    if need_mib <= 0:
+        return own_mib + sum(one.memory_mib for one in held)
+    return need_mib if own_need is None else own_need.mib
+
+
 def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: int,
            need_mib: int, available: Callable[[], int],
            reserve_growth: bool = False, own_need: Need | None = None,
@@ -1529,10 +1930,12 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
            cpus: Callable[[], int] | None = None, pressure_max: float = 0.0,
            pressure: Callable[[], float | None] | None = None,
            pressure_unread: str | None = None, alone: bool = False,
-           disk_need_mib: int = 0, disk: Callable[[], int] | None = None) -> Decision:
+           disk_need_mib: int = 0, disk: Callable[[], int] | None = None,
+           gate: Gate | None = None, load: Callable[[], float] | None = None) -> Decision:
     """Whether the first in line takes a place now, from the places `held` and `free`
-    (the free ones from 1 to `at_once`, or every free one read with `by_memory`). Alone
-    it takes the first, reading nothing. Beside others, fewer than `at_once` held (any
+    (the free ones from 1 to `at_once`, or every free one read with `by_memory`). With
+    none held it takes the lowest free one, reading nothing but what `gate` sets. Beside
+    others, fewer than `at_once` held (any
     number with `by_memory` and `need_mib` above 0), it waits while it must run alone
     (`alone`) or a held place's run must; else it takes the lowest free one when it and
     every held place declare memory_mib and every limit holds at one reading of
@@ -1554,10 +1957,18 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
       `by_memory` and `need_mib` above 0, a figure that can't be read (`pressure_unread`,
       why) holds too, the reading not taken.
     - disk: with `disk_need_mib` above 0, the free disk where the run runs (`disk()`,
-      which every caller gives; none given reads no disk) is at least `disk_need_mib`."""
+      which every caller gives; none given reads no disk) is at least `disk_need_mib`.
+    - the gate, read with no place held too: `available()` is at least its floor, the
+      load (`load()`, `load_now` when None) is under its highest figure, and the seconds
+      it gives have passed since the line's last start, where its run still holds its
+      place (`Gate`); None holds nothing."""
     held_t = tuple(held)
+    gate = gate or Gate()
     if not held:
-        return Decision(1, "alone", own_need=own_need)
+        why, figures = gate.why_not(load or load_now,
+                                    available() if gate.free_mib > 0 else None)
+        return Decision(None if why else min(free, default=1), why or "alone",
+                        own_need=own_need, **figures)
     by_memory = by_memory and need_mib > 0
     if (not by_memory and len(held) >= at_once) or not free:
         return Decision(None, "held", held_t, own_need=own_need)
@@ -1577,12 +1988,11 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
         except (OSError, ValueError) as exc:
             pressure_problem = str(exc) or type(exc).__name__
     disk_mib = disk() if disk_need_mib > 0 and disk is not None else None
-    need = need_mib if need_mib > 0 else own_mib + sum(one.memory_mib for one in held)
-    if own_need is not None and need_mib > 0:
-        need = own_need.mib
+    gated, gate_figures = gate.why_not(load or load_now, found)
+    need = _need_mib(own_mib, held, need_mib=need_mib, own_need=own_need)
     kept = (sum(growth_mib(one, need_mib) for one in held)
             if (reserve_growth or by_memory) and need_mib > 0 else None)
-    figures = {"held": held_t, "available_mib": found, "need_mib": need,
+    figures = {**gate_figures, "held": held_t, "available_mib": found, "need_mib": need,
                "reserved_mib": kept, "own_need": own_need}
     if workers_max > 0:
         declared = [own_workers, *(one.workers for one in held)]
@@ -1607,6 +2017,8 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
         return Decision(None, "pressure", **figures)
     if disk_mib is not None and disk_mib < disk_need_mib:
         return Decision(None, "disk", **figures)
+    if gated is not None:
+        return Decision(None, gated, **figures)
     return Decision(min(free), "beside", **figures)
 
 
@@ -1614,7 +2026,9 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
 class Taken:
     """A place a run holds: its number `k` of `at_once`, its lock file `path`, the run's
     `tag`, how it was taken (`decision`), the check lock's figures it was taken by
-    (`limits`), and the test workers the run declares (`workers`, None for none)."""
+    (`limits`), and the test workers the run declares (`workers`, None for none). Once
+    the place is let go, `left` is its holder record as it then stood, with what others
+    wrote there (`prioritize`)."""
 
     k: int
     at_once: int
@@ -1623,6 +2037,7 @@ class Taken:
     decision: Decision
     limits: Limits
     workers: int | None = None
+    left: dict = field(default_factory=dict, compare=False)
 
     @property
     def beside(self) -> bool:
@@ -1635,15 +2050,20 @@ class NotFree(Exception):
     says who holds it, how many wait, and the memory reading when it is short.
     `timed_out` says a wait reached its time limit rather than refusing immediately.
     `reason` is the stable admission reason when the caller will keep trying, and
-    `need` the run's own need by its pick at that try (None when it has none)."""
+    `need` the run's own need by its pick at that try (None when it has none). `window`
+    is the window after a whole check that held it, with the reason `window`, and `state`
+    the line as that try read it, for the next one (`coordinated_place`)."""
 
     def __init__(self, words: str, *, timed_out: bool = False,
-                 reason: str | None = None, need: Need | None = None):
+                 reason: str | None = None, need: Need | None = None,
+                 window: Window | None = None, state: LineState | None = None):
         super().__init__(words)
         self.words = words
         self.timed_out = timed_out
         self.reason = reason
         self.need = need
+        self.window = window
+        self.state = state
 
 
 def _look(lock_path: Path, stack: ExitStack, *,
@@ -1695,17 +2115,44 @@ def disk_reader(lock_path: Path, record: Mapping) -> Callable[[], int]:
     return read
 
 
+def _gate(lock_path: Path, record: Mapping, limits: Limits, held: list[Held]) -> Gate:
+    """What holds the start of the run `record` names, now, beside the places `held`. The
+    load alone holds no held command (step `hold`), whose spacing is at most
+    `hold_spacing_max_s`, and no one once a live ticket has waited `load_wait_max_s`."""
+    if not limits.start_spacing_s:
+        return Gate(free_mib=limits.start_free_mib)
+    by_hand = record.get("step") == HOLD_STEP
+    return Gate(free_mib=limits.start_free_mib, spacing_s=limits.start_spacing_s,
+                since_start_s=since_last_start(lock_path, held),
+                any_load=by_hand or _waited_out(lock_path, limits.load_wait_max_s),
+                spacing_max_s=limits.hold_spacing_max_s if by_hand else 0)
+
+
+def _waited_out(lock_path: Path, max_s: int) -> bool:
+    """Whether a live, fresh ticket has waited `max_s` seconds since it was taken."""
+    now_s = time.time()
+    return max_s > 0 and any(
+        (since := seconds(one.fields.get("since"))) is not None and now_s - since >= max_s
+        for one in tickets(lock_path) if not one.dead and not one.stale(now_s))
+
+
 def _try(lock_path: Path, stack: ExitStack, *, own_mib: int | None, record: Mapping,
-         limits: Limits, available: Callable[[], int]) -> Decision:
+         limits: Limits, available: Callable[[], int], first: bool = False) -> Decision:
     """Under the line's lock: read the places and decide by the figures `limits`, with
     the run's own need by its pick (`own_need`), its test workers, whether it runs alone
     and where it runs as `record` names them; the place decided on is left held in
     `stack`, every other free one let go. A place decided on whose lock file is missing
     has it created and locked now; when that lock can't be taken the place reads as held
-    and the run waits for the next poll."""
+    and the run waits for the next poll.
+
+    For a lander (`first`) the places of pre-check parts and held commands are neither
+    held nor free, every other place there is may be taken, one above `at_once` too, and
+    no gate is read: it is admitted as though none of them held a place."""
     workers = record.get("workers")
     with ExitStack() as tried:
-        held, free = _look(lock_path, tried, at_once=limits.fixed_places)
+        held, free = _look(lock_path, tried, at_once=None if first else limits.fixed_places)
+        if first:
+            held = [one for one in held if not one.unseen_by_lander]
         decision = decide(own_mib, held, sorted(free), at_once=limits.at_once,
                           need_mib=limits.need_mib, available=available,
                           reserve_growth=limits.reserve_growth,
@@ -1717,7 +2164,10 @@ def _try(lock_path: Path, stack: ExitStack, *, own_mib: int | None, record: Mapp
                           pressure_unread=limits.pressure_problem,
                           alone=record.get("alone") is True,
                           disk_need_mib=limits.disk_need_mib,
-                          disk=disk_reader(lock_path, record))
+                          disk=disk_reader(lock_path, record),
+                          gate=None if first else _gate(lock_path, record, limits, held))
+        if first and decision.k is None:
+            decision = replace(decision, free_k=min(free, default=None))
         if decision.k is not None:
             locked = free.pop(decision.k)
             if locked is not None:
@@ -1731,6 +2181,57 @@ def _try(lock_path: Path, stack: ExitStack, *, own_mib: int | None, record: Mapp
                                         held=(*decision.held, Held(decision.k, holder(path))),
                                         own_need=decision.own_need)
     return decision
+
+
+def _window_run_held(held: Iterable[Held]) -> bool:
+    """Whether one of the runs the window after a whole check is for holds one of the
+    places `held`, an orphan's aside. A place held with no record that can be read may
+    be such a run's, so it counts."""
+    return any(one.record is None or (_fills_window(one.record) and not one.orphan)
+               for one in held)
+
+
+def _end_unused_window(lock_path: Path, record: Mapping, decision: Decision,
+                       limits: Limits) -> None:
+    """Under the line's lock, once the first in line, the run `record` names, was refused
+    by `decision`: end the window after a whole check when that run is one it is for,
+    none of them holds a place, so nothing of theirs that ends can let it start, and what
+    refused it would not hold the first whole check waiting (`_passes_where_refused`)."""
+    if (limits.between_checks_s <= 0 or not _fills_window(record)
+            or _window_run_held(decision.held)):
+        return
+    check = _first_whole_check(lock_path)
+    if check is not None and _passes_where_refused(lock_path, check.fields, record,
+                                                   decision, limits):
+        _end_window(lock_path, limits.between_checks_s)
+
+
+def _passes_where_refused(lock_path: Path, check: Mapping, record: Mapping,
+                          decision: Decision, limits: Limits) -> bool:
+    """Whether the whole check whose ticket holds `check` passes the one test that
+    refused the run `record` names, by the figures `decision` read and the ticket's own.
+    What holds every run alike (every place held, a held place that must run alone or
+    declares no memory, the pressure, the gate) it doesn't pass, nor a test a figure of
+    the ticket is missing for. No place is tried for it."""
+    own_mib, workers, root = (check.get(key) for key in ("memory_mib", "workers", "cwd"))
+    declares = isinstance(own_mib, int) and not isinstance(own_mib, bool)
+    if decision.reason == "alone":
+        return (not any(one.alone for one in decision.held)
+                and check.get("alone") is not True)
+    if decision.reason == "own":
+        return declares
+    if decision.reason == "memory":
+        return declares and _need_mib(
+            own_mib, decision.held, need_mib=limits.need_mib,
+            own_need=own_need(lock_path, check, limits)
+        ) <= decision.available_mib - (decision.reserved_mib or 0)
+    if decision.reason == "workers":
+        return (isinstance(workers, int) and not isinstance(workers, bool)
+                and workers + decision.workers_held <= decision.workers_max)
+    if decision.reason == "disk":
+        return (isinstance(root, str) and root != record.get("cwd")
+                and disk_reader(lock_path, check)() >= decision.disk_need_mib)
+    return False
 
 
 def gib(mib: int | None) -> str:
@@ -1751,18 +2252,37 @@ def _one_lock(lock_path: Path, at_once: int | None) -> bool:
                                 for k in places(lock_path, at_once)[1:])
 
 
-def _held_words(lock_path: Path, at_once: int | None, ahead: int) -> str:
+def _held_words(lock_path: Path, at_once: int | None, ahead: int, *,
+                first: bool = False) -> str:
     """The line a waiter says while every place it may take is held, or a run ahead of
     it waits. With one place it reads as a single lock's; with `at_once` None (places
-    follow memory) it names no number of places."""
-    if _one_lock(lock_path, at_once):
+    follow memory) it names no number of places. A lander's (`first`) names only the
+    places it waits for."""
+    if _one_lock(lock_path, at_once) and not (
+            first and _landers_skip(lock_path, Held(1, holder(lock_path)))):
         who = held_by(holder(lock_path), lock_pid(lock_path))
         return f"waiting for the machine's check lock, held by {who}; {ahead} ahead of you"
     held = [Held(k, holder(slot_path(lock_path, k))) for k in places(lock_path, at_once)
             if not _free_now(slot_path(lock_path, k))]
+    if first:
+        held = [one for one in held if not _landers_skip(lock_path, one)]
     names = f" ({_names(held)})" if held else ""
     count = f"{len(held)}" if at_once is None else f"{len(held)} of {at_once}"
     return f"waiting for the check lock: {count} held{names}; {ahead} ahead of you"
+
+
+def _window_words(window: Window, ahead: int) -> str:
+    """The line a whole check says while the window after a whole check holds it."""
+    return ("waiting for the window after a whole check (check_lock.between_checks_s): "
+            f"runs that are not whole checks may start first for {window.left_s:.0f} s "
+            f"more; {ahead} ahead of you")
+
+
+def _landers_skip(lock_path: Path, one: Held) -> bool:
+    """Whether a lander leaves out the held place `one`, read without its lock: its
+    record is an orphan's when no live process wrote it."""
+    return one.unseen_by_lander or Held(
+        one.k, orphan(slot_path(lock_path, one.k))).unseen_by_lander
 
 
 def _free_now(path: Path) -> bool:
@@ -1780,7 +2300,11 @@ def _why_words(decision: Decision, *, at_once: int | None,
     names the run's own figure (`own_mib`) first, then each holder's. With `at_once`
     None (places follow memory) it names no number of places."""
     taken = {one.k for one in decision.held}
-    if at_once is None:
+    if decision.free_k is not None:
+        of = ("" if at_once is None else f" of {at_once}" if decision.free_k <= at_once
+              else f", above check_lock.at_once {at_once},")
+        place = f"check lock {decision.free_k}{of} is free"
+    elif at_once is None:
         free_k = next(k for k in range(1, len(taken) + 2) if k not in taken)
         place = f"check lock {free_k} is free"
     else:
@@ -1797,6 +2321,8 @@ def _why_words(decision: Decision, *, at_once: int | None,
     if decision.reason == "disk":
         return (f"{place}; waiting for disk: {disk_words(decision)}; "
                 f"read every {LINE_POLL_S:g} s")
+    if decision.reason in ("floor", "load", "spacing"):
+        return f"{place}; {gate_words(decision)}; read every {LINE_POLL_S:g} s"
     if decision.reason == "memory":
         kept = ("" if decision.reserved_mib is None else
                 f"{gib(decision.reserved_mib)} kept for the running checks to grow, ")
@@ -1887,6 +2413,19 @@ def disk_words(decision: Decision) -> str:
             f"{gib(decision.disk_need_mib)}")
 
 
+def gate_words(decision: Decision) -> str:
+    """What holds every start now, in words: the free memory under its floor, the load
+    at or above the highest figure, or the seconds between starts."""
+    if decision.reason == "floor":
+        return (f"waiting for free memory: {gib(decision.available_mib)} available, any "
+                f"start needs {gib(decision.start_free_mib)}")
+    if decision.reason == "load":
+        return (f"waiting for the machine's load: {decision.load:.1f}, a start needs it "
+                f"under {decision.load_max:g}")
+    return (f"waiting between starts: {decision.spacing_s:g} s apart at load "
+            f"{decision.load:.1f}, the last {decision.since_start_s:.0f} s ago")
+
+
 def pressure_words(decision: Decision) -> str:
     """The memory pressure reading against its figure, in words: `14.0 over 10.0`, `9.0,
     at most 10.0`, that the core gate reads none here, or that it or its figure (the
@@ -1914,7 +2453,8 @@ def _got_words(taken: Taken, waited_s: float) -> str:
     follows = taken.limits.follows_memory
     if not follows and taken.at_once == 1 and taken.k == 1:
         return f"got the check lock after {waited_s:.1f} s"
-    of = "" if follows else f" of {taken.at_once}"
+    of = ("" if follows else f" of {taken.at_once}" if taken.k <= taken.at_once
+          else f", above check_lock.at_once {taken.at_once},")
     where = f"got check lock {taken.k}{of} after {waited_s:.1f} s"
     decision = taken.decision
     if decision.reason != "beside":
@@ -1932,10 +2472,12 @@ def _got_words(taken: Taken, waited_s: float) -> str:
 
 
 def _refusal(lock_path: Path, decision: Decision | None, waiting: int,
-             at_once: int | None) -> str:
+             at_once: int | None, *, first: bool = False) -> str:
     """Why `--no-wait` takes no place: who holds the lock, how many wait, and the
-    reading and the need when memory is short."""
-    if _one_lock(lock_path, at_once):
+    reading and the need when memory is short. A lander's (`first`) names only the
+    places it waits for."""
+    if _one_lock(lock_path, at_once) and not (
+            first and _landers_skip(lock_path, Held(1, holder(lock_path)))):
         who = held_by(holder(lock_path), lock_pid(lock_path))
     else:
         held = decision.held if decision is not None else ()
@@ -1952,16 +2494,22 @@ def _refusal(lock_path: Path, decision: Decision | None, waiting: int,
         words += f"; disk {disk_words(decision)}"
     elif decision is not None and decision.reason == "alone":
         words += f"; {alone_words(decision)}"
+    elif decision is not None and decision.reason in ("floor", "load", "spacing"):
+        words += f"; {gate_words(decision)}"
     elif decision is not None and decision.reason in ("own", "unknown"):
         words += "; " + _why_words(decision, at_once=at_once)
     return words
 
 
 def _timeout_words(lock_path: Path, decision: Decision | None, waiting: int,
-                   at_once: int | None, stall_s: float, *, word: str = "stalled for") -> str:
-    """Why a wait ended at its time limit, naming the lock or memory it waited for."""
+                   at_once: int | None, stall_s: float, *, word: str = "stalled for",
+                   first: bool = False, window: Window | None = None) -> str:
+    """Why a wait ended at its time limit, naming the lock, the memory or the window
+    after a whole check it waited for."""
+    if window is not None:
+        return f"check line {word} {stall_s:g} s while {_window_words(window, waiting)}"
     if decision is None or decision.reason == "held":
-        words = _held_words(lock_path, at_once, waiting)
+        words = _held_words(lock_path, at_once, waiting, first=first)
         return f"check line {word} {stall_s:g} s while {words}"
     words = _why_words(decision, at_once=at_once)
     return f"check line {word} {stall_s:g} s: {words}"
@@ -1981,6 +2529,37 @@ def _shared_state(lock_path: Path, live_tickets: frozenset[int],
     return live_tickets, tuple(held)
 
 
+@dataclass(frozen=True)
+class LineState:
+    """The line's shared state (`_shared_state`) as a waiting whole check read it, and
+    when it first read it so (`since_s`, by `_monotonic`)."""
+
+    shared: tuple
+    since_s: float
+
+
+def _end_idle_window(lock_path: Path, before: LineState | None,
+                     limits: Limits) -> LineState:
+    """Under the line's lock, at a poll of a whole check the window after another holds:
+    end the window when none of the runs it is for waits or holds a place and the line
+    has stood unchanged for at least `LINE_POLL_S` since `before`, what this returned at
+    the poll before (None at the first, which ends nothing). That time covers the moment
+    between two parts of one run, with no place held and the next ticket not yet taken."""
+    live = [one for one in tickets(lock_path) if not one.dead]
+    shared = _shared_state(lock_path, frozenset(one.n for one in live),
+                           limits.fixed_places)
+    now = _monotonic()
+    if before is None or before.shared != shared:
+        return LineState(shared, now)
+    if (now - before.since_s >= LINE_POLL_S
+            and not any(_fills_window(one.fields) for one in live)):
+        with ExitStack() as probe:
+            held, _free = _look(lock_path, probe, at_once=None)
+        if not _window_run_held(held):
+            _end_window(lock_path, limits.between_checks_s)
+    return before
+
+
 @contextmanager
 def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
                       memory_mib: int | None = None, workers: int | None = None,
@@ -1988,14 +2567,17 @@ def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
                       at_once: int = 1,
                       need_mib: int = 0, reserve_growth: bool = False,
                       limits: Callable[[], Limits] | None = None,
-                      available: Callable[[], int] = available_mib) -> Iterator[Taken]:
+                      available: Callable[[], int] = available_mib,
+                      previous_state: LineState | None = None) -> Iterator[Taken]:
     """Take a local place for the active coordinated ticket `own`, only when it is
-    first and a place is free now. The ticket and its lane ownership end in the same
-    line-lock hold. Raise `NotFree` without changing either when it cannot run now.
+    first, the window after a whole check does not hold it and a place is free now. The
+    ticket and its lane ownership end in the same line-lock hold. Raise `NotFree` without changing either when it cannot run now.
     `memory_mib`, `workers`, `alone` and `root` go into the holder record as `slot` puts
     them. `limits`,
     when given, is called once and its figures stand for `at_once`, `need_mib`,
-    `reserve_growth` and the rest of `Limits`."""
+    `reserve_growth` and the rest of `Limits`. `previous_state` is the `state` of the
+    `NotFree` this wait's last try raised, None at the first: by it a window that no run
+    uses is ended (`_end_idle_window`)."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     now = (limits or (lambda: Limits(at_once, need_mib, reserve_growth=reserve_growth)))()
     at_once = now.fixed_places
@@ -2004,11 +2586,15 @@ def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
               "run_tag": tag}
     with ExitStack() as stack:
         with changing(lock_path):
-            ahead = _remove_dead(lock_path, own=own)
+            ahead, window = _ahead(lock_path, own, now.between_checks_s)
+            if window is not None:
+                raise NotFree(_window_words(window, len(ahead)), reason="window",
+                              window=window,
+                              state=_end_idle_window(lock_path, previous_state, now))
             ticket = next((one for one in tickets(lock_path) if one.path == own), None)
             decision = None if ahead or ticket is None else _try(
                 lock_path, stack, own_mib=memory_mib, record=record, limits=now,
-                available=available)
+                available=available, first=False)
             if decision is None or decision.k is None:
                 reason = "held" if decision is None else decision.reason
                 words = (_held_words(lock_path, at_once, len(ahead))
@@ -2025,7 +2611,8 @@ def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
         try:
             yield taken
         finally:
-            remove_holder(taken.path)
+            taken.left.update(remove_holder(
+                taken.path, between_checks_s=now.between_checks_s) or {})
 
 
 @contextmanager
@@ -2047,14 +2634,15 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     (its table's `alone`), and `root` is the folder it runs in, whose filesystem's free
     disk `check_lock.disk_need_mib` reads (as `cwd`; the check lock's folder when None).
     Each goes into the ticket and the holder record when given, and `workers` into the
-    place taken. With `wait` false it takes a place only when no live ticket waits and one can
-    be taken now, and raises `NotFree` otherwise. `say` gets the waiting lines, each once
+    place taken. With `wait` false it takes a place only when no live ticket waits (no
+    other lander's, for a lander) and one can be taken now, and raises `NotFree` otherwise. `say` gets the waiting lines, each once
     and again only when its reason or the figures in it change. `on_poll` gets the run's
     ticket at each poll of a wait, with no lock held. `available` reads the free memory,
     in MiB. `limits`, when given, is called at every poll of the wait (once without
     `wait`) and its figures stand for `at_once`, `need_mib`, `reserve_growth`,
     `by_package`, `reserve_mib`, `growth_mib`, `peak_runs`, `peak_min_runs`, `by_memory`,
-    `workers_max` and `disk_need_mib` at that poll; while its `problem` is set the waiter
+    `workers_max`, `disk_need_mib`, `between_checks_s` and what is read before every start
+    at that poll; while its `problem` is set the waiter
     says so once and keeps waiting.
     A waiting run ends with `NotFree(timed_out=True)` after `stall_s` seconds with no
     live ticket added or removed, no holder changed, and no run started or ended.
@@ -2073,14 +2661,15 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
         if not wait:
             now = limits()
             with changing(lock_path):
-                ahead = _remove_dead(lock_path)
+                ahead = [one for one in _remove_dead(lock_path)
+                         if not first or one.fields.get("first")]
                 decision = None if ahead else _try(lock_path, stack, own_mib=memory_mib,
                                                    record=record, limits=now,
-                                                   available=available)
+                                                   available=available, first=first)
                 if decision is None or decision.k is None:
                     raise NotFree(_refusal(lock_path, decision, len(ahead),
-                                           now.fixed_places))
-                taken = _hold(lock_path, decision, record, now, tag)
+                                           now.fixed_places, first=first))
+                taken = _hold(lock_path, decision, record, now, tag, first=first)
         else:
             taken = _wait(lock_path, stack, record, first=first, say=say, tag=tag,
                           stall_s=stall_s, limit_s=limit_s, own_mib=memory_mib,
@@ -2088,7 +2677,9 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
         try:
             yield taken
         finally:
-            remove_holder(taken.path)
+            taken.left.update(remove_holder(
+                taken.path, between_checks_s=taken.limits.between_checks_s,
+                lander=first) or {})
 
 
 def _declared(memory_mib: int | None, workers: int | None, *, alone: bool = False,
@@ -2103,23 +2694,48 @@ def _declared(memory_mib: int | None, workers: int | None, *, alone: bool = Fals
 
 
 def _hold(lock_path: Path, decision: Decision, record: Mapping, limits: Limits,
-          tag: str) -> Taken:
+          tag: str, *, first: bool = False) -> Taken:
     """Write the holder record of the place decided on, with the system's `measure`
     and what its run is expected to reach in it (`expect_mib`): its own need's estimate
-    when it has one, else its repo's figure when that measure's peaks file gives it;
-    under the line's lock."""
+    when it has one, else its repo's figure when that measure's peaks file gives it, and
+    for a pre-check part or a held command the `need_mib` it was admitted on; and, where
+    starts are spaced and but for a lander (`first`), that this run is the line's last
+    start (`last_start_file`). A whole check's start ends the window after the one before
+    it. Under the line's lock."""
     path = slot_path(lock_path, decision.k)
     measure = system_measure()
-    expect = (decision.own_need.estimate_mib if decision.own_need is not None else
-              expected_mib(lock_path, record.get("repo"), record.get("step"),
-                           measure=measure, peak_runs=limits.peak_runs,
-                           peak_min_runs=limits.peak_min_runs))
+    if decision.own_need is not None:
+        expect = decision.own_need.estimate_mib
+    elif record.get("step") in (PRECHECK_STEP, HOLD_STEP):
+        expect = limits.need_mib or None
+    else:
+        expect = expected_mib(lock_path, record.get("repo"), peaks_key(record),
+                              measure=measure, peak_runs=limits.peak_runs,
+                              peak_min_runs=limits.peak_min_runs)
+    if limits.start_spacing_s and not first:
+        _retry_change(lambda: files.atomic_write(last_start_file(lock_path), json.dumps(
+            {"at_s": time.time(), "k": decision.k, "run_tag": tag})))
+    if not first and _whole_check(record):
+        _end_window(lock_path, limits.between_checks_s)
     write_holder(path, {**record, "check_lock": decision.k, "measure": measure,
                         **({} if expect is None else {"expect_mib": expect})})
     workers = record.get("workers")
     return Taken(decision.k, limits.at_once, path, tag, decision, limits,
                  workers=(workers if isinstance(workers, int)
                           and not isinstance(workers, bool) else None))
+
+
+def _standing(ticket: Ticket | None) -> dict:
+    """What a ticket's holder record keeps of where it stood: the priority it was given
+    last and by whom, and for a pre-check part its place in line, which its run's next
+    ticket takes."""
+    if ticket is None:
+        return {}
+    kept = {key: ticket.fields[key] for key in ("priority", "priority_by")
+            if key in ticket.fields}
+    if ticket.fields.get("step") == PRECHECK_STEP:
+        kept["line_n"] = order(ticket)[2]
+    return kept
 
 
 def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, say, tag: str,
@@ -2143,6 +2759,7 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
     started = _monotonic()
     last_progress = started
     previous_state: tuple | None = None
+    in_window: LineState | None = None
     said: tuple | None = None
     figures = FiguresSaid()
     orphans: set = set()
@@ -2155,16 +2772,21 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
             for line in figures.note(read):
                 say(line)
             with changing(lock_path):
-                ahead = _remove_dead(lock_path, own=ticket)
+                ahead, window = _ahead(lock_path, ticket, read.between_checks_s)
                 live_tickets = frozenset(one.n for one in tickets(lock_path)
                                          if not one.dead)
-                if not ahead:
+                if not ahead and window is None:
                     decision = _try(lock_path, stack, own_mib=own_mib, record=record,
-                                    limits=read, available=available)
+                                    limits=read, available=available, first=first)
                     if decision.k is not None:
-                        taken = _hold(lock_path, decision, record, read, tag)
+                        taken = _hold(lock_path, decision,
+                                      {**record, **_standing(ticket_at(ticket))}, read,
+                                      tag, first=first)
                         remove(ticket)
                         break
+                    _end_unused_window(lock_path, record, decision, read)
+                in_window = None if window is None else _end_idle_window(
+                    lock_path, in_window, read)
             now = _monotonic()
             state = _shared_state(lock_path, live_tickets, at_once)
             if previous_state is not None and state != previous_state:
@@ -2175,19 +2797,24 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
                     orphans.add((one.k, (one.record or {}).get("run_pid")))
                     say(_orphan_words(one))
             reason = "held" if decision is None else decision.reason
-            key = (reason, at_once, read.need_mib, read.reserve_growth, read.workers_max,
-                   read.pressure_max, read.disk_need_mib,
+            key = (reason, None if window is None else window.at_s, at_once, read.need_mib, read.reserve_growth, read.workers_max,
+                   read.pressure_max, read.disk_need_mib, read.start_free_mib,
+                   read.start_spacing_s, read.hold_spacing_max_s,
                    None if decision is None else decision.own_need)
             if key != said:
-                say(_held_words(lock_path, at_once, len(ahead)) if reason == "held"
+                say(_window_words(window, len(ahead)) if window is not None
+                    else _held_words(lock_path, at_once, len(ahead), first=first)
+                    if reason == "held"
                     else _why_words(decision, at_once=at_once, own_mib=own_mib))
                 said = key
             if now - last_progress >= stall_s:
                 raise NotFree(_timeout_words(lock_path, decision, len(ahead), at_once,
-                                             stall_s), timed_out=True)
+                                             stall_s, first=first, window=window),
+                              timed_out=True)
             if limit_s is not None and now - started >= limit_s:
                 raise NotFree(_timeout_words(lock_path, decision, len(ahead), at_once,
-                                             limit_s, word="still busy after"),
+                                             limit_s, word="still busy after",
+                                             first=first, window=window),
                               timed_out=True)
             if on_poll is not None:
                 on_poll(ticket)
@@ -2202,7 +2829,11 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
 
 def quiet(record: Mapping, now_s: float) -> bool:
     """Whether a holder record's run has written no output for `QUIET_S` at `now_s`: an
-    output that is empty or not there counts from when its place was taken (`since`)."""
+    output that is empty or not there counts from when its place was taken (`since`). A
+    held command's record names no output, which goes where its caller's does, so nothing
+    says it is quiet."""
+    if record.get("step") == HOLD_STEP and record.get("output") is None:
+        return False
     try:
         seen = os.stat(record["output"])
     except (KeyError, TypeError, OSError):
@@ -2238,25 +2869,26 @@ def held_by(found: Mapping | None, pid: int | None) -> str:
     """Who holds the check lock, in words: from its holder record `found`, else the
     `pid` its file holds, else "no one"."""
     if found is not None:
-        return (f"pid {found.get('pid')} ({found.get('round')} {found.get('stage')}, for "
+        return (f"pid {found.get('pid')} ({run_name(found)}, for "
                 f"{age(found.get('since'))})")
     return f"pid {pid}" if pid else "no one"
 
 
 __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FILE", "LINE_POLL_S",
            "TICKET_STALE_S", "QUIET_S", "STALL_S", "REMOVE_RETRY_S", "SAMPLE_S", "PSS", "RSS",
-           "PEAKS_FILE",
+           "PEAKS_FILE", "LAST_START_FILE", "WINDOW_FILE", "PRECHECK_STEP", "HOLD_STEP", "LAST_TICKET",
            "PACKAGE_PEAKS_FILE", "Ticket", "line_dir",
-           "lane_owners_file", "holder_file", "slot_path", "places", "order", "me", "read_holder", "run_alive",
-           "orphan", "new_tag", "available_mib", "cpu_count", "pressure_now", "disk_free_mib",
-           "Limits", "Held", "Need", "own_need", "Decision", "growth_mib", "disk_reader", "decide",
-           "memory_words", "workers_words", "pressure_words", "alone_words", "disk_words", "Taken",
+           "lane_owners_file", "holder_file", "slot_path", "places", "order", "window_order", "me", "read_holder", "run_alive",
+           "orphan", "inside", "new_tag", "available_mib", "cpu_count", "pressure_now", "load_now",
+           "last_start_file", "since_last_start", "window_file", "Window", "window_now", "disk_free_mib",
+           "Limits", "Gate", "Held", "run_name", "Need", "own_need", "Decision", "growth_mib", "disk_reader", "decide",
+           "memory_words", "workers_words", "pressure_words", "alone_words", "disk_words", "gate_words", "Taken",
            "NotFree", "FiguresSaid", "slot", "coordinated_place", "gib",
-           "changing", "tickets", "away_tickets", "records", "ticket_at", "lane_names",
+           "changing", "above_all", "tickets", "away_tickets", "records", "ticket_at", "lane_names",
            "lane_owners", "write_lane_owners", "lane_heads", "own_lanes", "release_lanes",
            "place_away", "restore", "take", "prioritize", "remove", "leave", "remove_dead",
            "write_holder", "update_holder", "name_first", "remove_holder", "holder", "lock_pid",
            "quiet", "system_measure", "Reading", "tree_mib", "tree_parts", "peaks_file", "remember_peak", "expected_mib",
-           "package_peaks_file", "remember_parts", "picked", "estimate_mib", "Sampled",
+           "package_peaks_file", "remember_parts", "peaks_key", "picked", "estimate_mib", "Sampled",
            "sampling",
            "seconds", "age", "held_by"]

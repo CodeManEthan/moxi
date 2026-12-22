@@ -1326,18 +1326,24 @@ def _say_notes(ctx: Context, plan) -> None:
 
 
 def _asleep(ctx, targets) -> dict:
-    """The Claude apps' chat among `targets` while ringing is on and no ring can wake it,
-    by the one state its address file keeps: `{name: CHAT_ASLEEP}`, else empty. Only the
-    connector's own binding of `[connector] identity` is that chat."""
+    """The Claude apps' chats among `targets` while ringing is on and no ring can wake
+    them, each by the one state its address file keeps: `{name: CHAT_ASLEEP}`, else
+    empty. Only the connector's own bindings of the names it acts for
+    (`ConnectorConfig.names`) are those chats."""
     bound = {t.label for t in targets if t.adapter == "connector"}
     if not bound:
         return {}
     connector = config.load(env=ctx.env).connector
-    if not connector.ring_chat or connector.identity not in bound:
+    if not connector.ring_chat:
         return {}
-    doc = chat_address.read(name=connector.identity, names=connector.names, env=ctx.env)
-    state = chat_address.wake_state(doc, connector.identity)
-    return {connector.identity: CHAT_ASLEEP} if state in chat_address.CANT_WAKE else {}
+    asleep = {}
+    for name in connector.names:
+        if name not in bound:
+            continue
+        doc = chat_address.read(name=name, names=connector.names, env=ctx.env)
+        if chat_address.wake_state(doc, name) in chat_address.CANT_WAKE:
+            asleep[name] = CHAT_ASLEEP
+    return asleep
 
 
 def _waiting_note(qualified: str, seconds, ctx) -> str:
@@ -1771,8 +1777,9 @@ def _refs(args) -> list:
 
 
 def _chat_names(ctx) -> set:
-    """The chat's names: comms' `[connector] identity`."""
-    return {config.load(env=ctx.env).connector.identity}
+    """The chat's names: every name comms' connector acts for, `[connector] identity`
+    and each of `[connector] identities`."""
+    return set(config.load(env=ctx.env).connector.names)
 
 
 def _is_chat(qualified, answer, chat) -> bool:

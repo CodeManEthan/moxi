@@ -92,6 +92,7 @@ from typing import Any
 from moxi import modules
 from moxi.paths import Layout
 
+from . import code as turns_code
 from . import config as turns_config
 from . import held_copy as turns_held_copy
 from . import invocations as turns_invocations
@@ -400,6 +401,8 @@ class Endpoint:
         self.harness = harness
         #: The session's environment: the endpoint inherits it, and listeners get it.
         self.env: dict[str, str] = dict(os.environ if env is None else env)
+        #: Whether the files already held by this process still match its install.
+        self._code = turns_code.Held(harness.name, self.env)
         self.layout = Layout(turns_config.MODULE)
         entries = None
         if registry is None:
@@ -754,6 +757,7 @@ class Endpoint:
         if closed:
             protocol.remove_lock(self.address)
         self._end_life()
+        self._code.close()
         self._closed.set()
         log.info("endpoint %s ended: %s", self.nonce, reason)
 
@@ -785,6 +789,7 @@ class Endpoint:
         OpenCode host's both, the Codex host's the first), each only when it has one.
         `after_tool_dropped`, once there is one, counts per after-tool row the calls of a
         tool it names whose input and result would not fit a message."""
+        code = self.refresh_code()
         with self._lock:
             answer = {
                 "harness": self.harness.name,
@@ -797,6 +802,7 @@ class Endpoint:
                 "started": self.started_at,
                 "endpoint_version": self.version,
                 "mod_version": self.harness.mod_version,
+                "code": code,
             }
             transport = getattr(self.harness, "transport", None)
             if transport:
@@ -812,6 +818,16 @@ class Endpoint:
         if dropped:
             answer["after_tool_dropped"] = dropped
         return answer
+
+    def refresh_code(self) -> dict:
+        """Look at held code, at most once a second. Never raises."""
+        try:
+            reading = self._code.look()
+        except Exception as exc:  # noqa: BLE001 -- held-code trouble cannot stop turns
+            reading = {"state": "unknown", "packages": [], "since": None,
+                       "why": f"the held-code reading failed: {exc}"}
+        reading["asked"] = []
+        return reading
 
     def _write_hello(self) -> None:
         hello = {"address": self.address, "protocol": protocol.VERSION, **self.session()}

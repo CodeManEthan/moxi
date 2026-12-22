@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `moxi rounds check --if-due` runs every part a build's pre-check still owes, then the
+  check, so one job takes a build through both. With `wait_for_verdict` in a project's
+  check table it runs only the parts `precheck_before_verdict` names until the build's
+  verification counts at the tip; `--early` runs those alone and never the check, and
+  `check --first` puts a run's tickets ahead of the checks waiting. Each part holds one
+  place of the machine's check lock, on a memory figure of its own and with
+  `precheck_workers` test workers, and so does a plain `moxi rounds precheck`, which took
+  no place before. `moxi rounds line --hold` runs a command of your own in a place. A
+  lander never waits for a part or a held command. `check_lock.start_spacing_s`,
+  `load_wait_max_s`, `start_free_mib` and `hold_spacing_max_s`, all off, space the line's
+  starts by the machine's load while the run started last holds its place, and hold them
+  while memory is short. `check_lock.between_checks_s`, also off, gives the parts, plain
+  pre-checks and held commands a set time after a whole check ends to start ahead of the
+  next whole check waiting, ending early when none of them can use it.
 - A check in a queued command job of the launcher tells the run queue when it waits
   for the check lock and when it runs (launcher interface 8), so with the launcher's
   `queue.run_waits_max` above 0 it waits outside `queue.commands_max`. It first tries

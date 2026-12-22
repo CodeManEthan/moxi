@@ -31,6 +31,10 @@ file it did not mark unless told to move it aside (`replace=True`).
                                    what the supervisor says (`UnitState` per unit)
     definition(ref)                what runs and when for one unit, as its supervisor
                                    holds it (`Definition`)
+    written(module, name)          the last complete unit write (`Written`)
+    program(ref)                   the program and arguments the unit starts (`Program`)
+    put_back(module, name, keep=)  copy first, then restore the recorded program
+                                   (`PutBack`)
     hold(ref) and release(ref)     keep a foreign daemon's next start from using a change,
                                    without stopping its running process
     starts(found)                  what starts each socket daemon now: login or connection
@@ -48,13 +52,12 @@ file it did not mark unless told to move it aside (`replace=True`).
     start_in_session(name, argv, env=, cwd=, output=)
                                    one job run once in that session (`SessionJob`)
 
-`plan`, `definition`, `last_runs` and `wraps` change no unit and take no core lock.
-`status` changes no unit; it takes the core lock only when that lock is free, to drop a
-hold entry that was never placed. `apply`, `remove`,
-the acts, `resume`, `hold`, `release`, `wrap` and `unwrap` take the core lock with
-`nested=True`, so a module
-or services may call them alone and the settle step calls them under its install. To plan
-and apply as one step outside an install, hold
+`plan`, `definition`, `program`, `written`, `last_runs` and `wraps` change no unit and take
+no core lock. `status` changes no unit; it takes the core lock only when that lock is free,
+to drop a hold entry that was never placed. `apply`, `remove`, `put_back`, the acts,
+`resume`, `hold`, `release`, `wrap` and `unwrap` take the core lock with `nested=True`, so a
+module or services may call them alone and the settle step calls them under its install. To
+plan and apply as one step outside an install, hold
 `moxi.files.lock(moxi.paths.core_lock(), nested=True)` around both, so a plan is never
 applied after an install changed the files.
 
@@ -88,6 +91,7 @@ leaves it as it is with one line (see `moxi.units._apply`).
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 from . import _apply, _backend
 from ._act import disable, enable, restart, resume, start, stop
@@ -104,11 +108,12 @@ from ._status import last_runs, status
 from ._task import Registered, register_task, remove_task
 from ._types import (
     TASK_STATUS_CODES, Acted, Applied, DeclarationError, Declarations, Definition, Stopped,
-    UnitChange,
-    PathSource, SearchPath, TakenPath, UnitState, Wrapped)
+    UnitChange, PathSource, Program, PutBack, SearchPath, TakenPath, UnitState, Wrapped,
+    Written)
 from ._session import (SessionJob, SessionStartFailed, SessionUnavailable, has_session,
                        start_in_session)
 from ._wrap import unwrap, wrap, wraps
+from ._written import WriteRecordError
 
 
 def ids(module: str, name: str, kind: str = "daemon") -> tuple[str, ...]:
@@ -163,6 +168,70 @@ def definition(ref: str, *, runner=None) -> Definition:
         return impl.definition(ref, _apply.fence(impl, runner))
     except FenceError as exc:
         return Definition(ref, impl.name, problem=f"{ref}: {exc}; not read")
+
+
+def written(module: str, name: str) -> Written | None:
+    """The last complete daemon or timer write for ``module/name``, or None for no record.
+
+    A record file that can't be read, or that a newer Moxi wrote, raises
+    ``WriteRecordError`` naming the file.
+    """
+    from . import _written
+
+    return _written.read(module, name)
+
+
+def program(ref: str, *, runner=None) -> Program:
+    """The program and arguments ``ref`` would start now, past Moxi's recorded gate.
+
+    The gate is removed only when the current command still uses the exact prefix Moxi
+    wrote. A unit that cannot be read returns a ``Program`` with ``problem`` set.
+    """
+    if not isinstance(ref, str) or not ref.strip() or ref != ref.strip():
+        raise ValueError(f"a unit's ref is a name with no blank space around it, not {ref!r}")
+    try:
+        impl = _backend.implementation()
+    except NotImplementedError as exc:
+        return Program(ref, _backend.backend(), problem=str(exc))
+    if impl is None:
+        return Program(ref, None, problem=NO_SUPERVISOR)
+    from . import _written
+
+    try:
+        return impl.program(ref, _apply.fence(impl, runner), _written.for_ref(impl, ref))
+    except FenceError as exc:
+        return Program(ref, impl.name, problem=f"{ref}: {exc}; not read")
+    except WriteRecordError as exc:
+        return Program(ref, impl.name, problem=f"{ref}: Moxi's gate can't be told: {exc}")
+
+
+def put_back(module: str, name: str, *, keep: Path, runner=None) -> PutBack:
+    """Copy every file first, then restore Moxi's recorded program for ``module/name``.
+
+    ``keep`` receives each whole pre-change file. A copy failure changes nothing. The
+    result names every copy, restored file, and effective file that had to be left alone.
+    It is never raised: a failure it can describe is ``problem``, with what was copied,
+    restored and left until then.
+    """
+    keep = Path(keep)
+    try:
+        record = written(module, name)
+    except WriteRecordError as exc:
+        return PutBack(module, name, _backend.backend(), problem=str(exc))
+    if record is None:
+        return PutBack(module, name, _backend.backend(),
+                       problem=f"{module}/{name} has no complete unit write record")
+    try:
+        impl = _backend.implementation()
+    except NotImplementedError as exc:
+        return PutBack(module, name, _backend.backend(), problem=str(exc))
+    if impl is None:
+        return PutBack(module, name, None, problem=NO_SUPERVISOR)
+    with core_lock():
+        try:
+            return impl.put_back(record, keep, _apply.fence(impl, runner))
+        except FenceError as exc:
+            return PutBack(module, name, impl.name, problem=f"{module}/{name}: {exc}")
 
 
 def path_source() -> PathSource | None:
@@ -378,19 +447,76 @@ def apply_switch(module: str, key: str, *, runner=None,
 
 
 __all__ = [
-    "Acted", "Applied", "Backend", "DeclarationError", "Declarations", "Definition", "PathSource", "Registered",
-    "SearchPath", "SessionJob", "SessionStartFailed", "SessionUnavailable", "Stopped", "TakenPath", "NOT_INSTALLED", "NO_SUPERVISOR",
-    "TASK_REFS_ENV", "TASK_STATUS_CODES", "TIMER_ON_REFUSED", "UNITS_FROM_SECONDS", "UnitChange", "UnitState", "Wrapped",
-    "apply", "apply_switch", "backend", "core_lock", "declarations", "definition", "digest",
+    # keep-sorted start
+    "Acted",
+    "Applied",
+    "Backend",
+    "DeclarationError",
+    "Declarations",
+    "Definition",
+    "NOT_INSTALLED",
+    "NO_SUPERVISOR",
+    "PathSource",
+    "Program",
+    "PutBack",
+    "Registered",
+    "SearchPath",
+    "SessionJob",
+    "SessionStartFailed",
+    "SessionUnavailable",
+    "Stopped",
+    "TASK_REFS_ENV",
+    "TASK_STATUS_CODES",
+    "TIMER_ON_REFUSED",
+    "TakenPath",
+    "UNITS_FROM_SECONDS",
+    "UnitChange",
+    "UnitState",
+    "Wrapped",
+    "WriteRecordError",
+    "Written",
+    "apply",
+    "apply_switch",
+    "backend",
+    "core_lock",
+    "declarations",
+    "definition",
+    "digest",
     "disable",
-    "enable", "has_session",
+    "enable",
+    "has_session",
     "hold",
-    "home_tag", "ids", "unit_env",
+    "home_tag",
+    "ids",
     "is_listener",
-    "last_runs", "path_source", "plan", "recorded_path",
+    "last_runs",
+    "path_source",
+    "plan",
+    "program",
+    "put_back",
+    "recorded_path",
     "register_task",
     "release",
-    "remove", "remove_task", "restart", "search_path",
-    "resume", "start", "start_in_session", "starts", "status", "stop", "switch_problem", "switched_daemons",
-    "switched_timers", "timer_turned_on", "unwrap", "unwritten_timers", "wrap", "wraps",
-    "write_fix"]
+    "remove",
+    "remove_task",
+    "restart",
+    "resume",
+    "search_path",
+    "start",
+    "start_in_session",
+    "starts",
+    "status",
+    "stop",
+    "switch_problem",
+    "switched_daemons",
+    "switched_timers",
+    "timer_turned_on",
+    "unit_env",
+    "unwrap",
+    "unwritten_timers",
+    "wrap",
+    "wraps",
+    "write_fix",
+    "written",
+    # keep-sorted end
+]
