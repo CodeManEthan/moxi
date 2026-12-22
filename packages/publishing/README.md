@@ -507,7 +507,9 @@ notes, in the release workflow's gate summary, and in the GitHub Release's notes
 
 Only the names in `full-jobs` are read. Moxi's own list names every job of a whole run of
 `ci.yml` except its `pick` job and `check-job`, on Linux, Windows and macOS alike: the
-Linux legs `web (ubuntu-latest)` and each `browser (<module>, <browser>)`, and on Windows
+Linux legs `web (ubuntu-latest)`, each `browser (<module>, <browser>)` (a module whose
+tests run in parts has `browser (<module>, <browser>, k of n)`, one per part) and
+`browser (every part)`, and on Windows
 and macOS the `web`, `other (<system>, <group>)`, `rounds-windows` and `rounds-macos`
 (`first`, `rest`), `every-os` and `browser-other` legs, and `secrets-windows`, a job with
 no matrix. The jobs a whole run schedules come from `tools/ci/pick.py`'s table, and
