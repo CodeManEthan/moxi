@@ -1978,7 +1978,7 @@ past that it is for you to look at the sessions, whose links it prints, and to u
 | 1 | red, a result that can't be used, or a check that didn't run to its end |
 | 2 | `--again` beside `--wait` or `--if-due` |
 | 3 | refused: a gate of the build, a send a person must fix (a hook, the task, its token), or three requests used and the newest one dead |
-| 75 | worth running again: no result in `wait_s`; the service, the network, the remote or the round's lock failing for that long; or a line of checks waiting to send that doesn't move |
+| 75 | worth running again: no result in `wait_s`; the service, the network, the remote or the round's lock failing for that long; a line of checks waiting to send that doesn't move; or a count of the sessions that can't be written, where nothing is sent |
 
 While it waits a check holds no ticket of the quiet gate, so no update of the install waits
 for it: when one is pending or was made, the check gives back what it holds, waits until the
