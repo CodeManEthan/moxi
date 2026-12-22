@@ -24,8 +24,11 @@ A reading is one window of one harness's report, one row:
   `agy-usage`.
 * `session_id`, `plan_type`, and `extra` (JSON text of whatever else the reading said).
 * `source_root` and `usage_account_id`: the normalized root actually read and the exact
-  configured-root match, or NULL for legacy or unresolved evidence. `plan_epoch_id`
-  identifies the effective account plan at that observation.
+  configured-root match, or NULL for legacy or unresolved evidence, and for a reading
+  observed inside one of its account's sign-in spans (`signin_spans`: while the
+  account's folder was signed in to another account, as `signin` keeps them). Such a
+  reading keeps its root and belongs to no account. `plan_epoch_id` identifies the
+  effective account plan at that observation.
 
 The rule: an attributed window is
 `(usage_account_id, harness, limit_id, window_minutes)`, whatever slot the harness put
@@ -47,6 +50,12 @@ The write path:
 A reading older than the history cap is never stored, and a reading stored once is never
 stored again: each write returns the number of new rows. A Claude result that repeats
 its session's previous figures still returns 0, and moves `seen_at` forward.
+
+Every write takes the account off each reading whose own `observed_at` is inside a
+sign-in span of it (`without_span_accounts`), in its transaction and before anything
+there uses the account, so such a reading stamps no plan epoch, and a Claude result is
+compared with the session's previous one without an account. When a sign-in read opens
+a span, `unattribute_span` takes the account off the readings already stored inside it.
 """
 
 from __future__ import annotations
@@ -263,6 +272,21 @@ STEPS: Sequence[str] = (
       pending_at REAL,
       last_tier_change REAL);
     """,
+    # who an account's folder is signed in to, kept as a digest, and the spans in which
+    # it was signed in to another account
+    """
+    ALTER TABLE account_signins ADD COLUMN who_digest TEXT;
+    ALTER TABLE account_signins ADD COLUMN matched_at REAL;
+    CREATE TABLE signin_spans (
+      id INTEGER PRIMARY KEY,
+      usage_account_id TEXT NOT NULL,
+      harness TEXT NOT NULL,
+      started_at REAL NOT NULL,
+      ended_at REAL);
+    CREATE INDEX signin_spans_account ON signin_spans(usage_account_id, started_at);
+    CREATE UNIQUE INDEX signin_spans_open
+      ON signin_spans(usage_account_id) WHERE ended_at IS NULL;
+    """,
 )
 
 _COLUMNS = ("harness", "limit_id", "window_minutes", "slot", "used_percent", "resets_at",
@@ -390,6 +414,7 @@ def add_claude(rate_limits: Any, *, observed_at: float, session_id: str | None,
     conn = open_store(env)
     try:
         with transaction(conn):
+            found = without_span_accounts(conn, found)
             if _same_as_before(conn, found, session_id):
                 _note_seen(conn, session_id, observed_at, found[0].usage_account_id)
                 return 0
@@ -421,9 +446,90 @@ def store(conn: sqlite3.Connection, found: Iterable[Reading], *, now: float,
     if not kept:
         return 0
     with transaction(conn):
+        kept = without_span_accounts(conn, kept)
         kept = _stamp_plan_epochs(conn, kept, env=env)
         kept = [_fill_reset(conn, reading) for reading in kept]
         return _insert(conn, kept)
+
+
+def spans_of(conn: sqlite3.Connection, usage_account_ids: Iterable[str],
+             ) -> dict[str, list[tuple[float, float | None]]]:
+    """Each named account's sign-in spans in ``conn``, as ``(started_at, ended_at)``
+    pairs in start order; an open span ends in None. An account with none is left out."""
+    out: dict[str, list[tuple[float, float | None]]] = {}
+    for account_id in sorted(set(usage_account_ids)):
+        found = conn.execute(
+            "SELECT started_at, ended_at FROM signin_spans WHERE usage_account_id = ? "
+            "ORDER BY started_at", (account_id,)).fetchall()
+        if found:
+            out[account_id] = [(float(start), None if end is None else float(end))
+                               for start, end in found]
+    return out
+
+
+def inside_span(spans: Iterable[tuple[float, float | None]], at: float) -> bool:
+    """Whether ``at`` is inside one of ``spans``: after its start and before its end,
+    both left out; an open span has no end."""
+    return any(start < at and (end is None or at < end) for start, end in spans)
+
+
+def stored_spans(env: Mapping[str, str] | None = None,
+                 ) -> dict[str, list[tuple[float, float | None]]]:
+    """Every account's sign-in spans in the store as it is, without creating or migrating
+    it: nothing for no store or one from before the spans. Raises
+    `moxi.store.StoreTooNew` for a store a newer usage wrote, and `moxi.store.StoreError`
+    or `sqlite3.Error` for one that can't be read."""
+    from moxi.store import StoreTooNew, connect
+
+    target = path(env)
+    if not target.exists():
+        return {}
+    conn = connect(target, create=False)
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > len(STEPS):
+            raise StoreTooNew(target, version, len(STEPS))
+        if version < len(STEPS):
+            return {}
+        ids = [row[0] for row in conn.execute(
+            "SELECT DISTINCT usage_account_id FROM signin_spans")]
+        return spans_of(conn, ids)
+    finally:
+        conn.close()
+
+
+def without_span_accounts(conn: sqlite3.Connection, found: Iterable[Reading],
+                          ) -> list[Reading]:
+    """``found``, each reading whose own ``observed_at`` is inside a sign-in span of its
+    account taken off that account (and its plan epoch): it belongs to no account.
+    Writes nothing."""
+    found = list(found)
+    spans = spans_of(conn, {reading.usage_account_id for reading in found
+                            if reading.usage_account_id is not None})
+    if not spans:
+        return found
+    return [reading._replace(usage_account_id=None, plan_epoch_id=None)
+            if inside_span(spans.get(reading.usage_account_id, ()), reading.observed_at)
+            else reading for reading in found]
+
+
+def unattribute_span(conn: sqlite3.Connection, usage_account_id: str, *,
+                     started_at: float) -> None:
+    """Take ``usage_account_id`` off the stored readings inside the span that opens at
+    ``started_at``, inside the caller's transaction.
+
+    Each such reading loses its account and its plan epoch and keeps its root. Where the
+    same reading is stored without an account already, one row stays. A reading from
+    before the span whose ``seen_at`` was moved into it keeps its account, and its
+    ``seen_at`` goes back to NULL (its ``observed_at``).
+    """
+    conn.execute(
+        "UPDATE OR REPLACE readings SET usage_account_id = NULL, plan_epoch_id = NULL "
+        "WHERE usage_account_id = ? AND observed_at > ?", (usage_account_id, started_at))
+    conn.execute(
+        "UPDATE readings SET seen_at = NULL WHERE usage_account_id = ? "
+        "AND observed_at <= ? AND seen_at > ?",
+        (usage_account_id, started_at, started_at))
 
 
 def _stamp_plan_epochs(conn: sqlite3.Connection, found: list[Reading], *,
