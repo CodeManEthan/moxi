@@ -244,6 +244,9 @@ Codex's lists of line kinds and line-1 keys were checked against Codex 0.153.0 a
 and holds a line kind or line-1 key these lists don't know, `moxi doctor sessions` says so
 in one `warn` row, `codex`, naming the version and those names, never their content: cache
 reads such sessions as `unknown` until Moxi is updated.
+The look is short, so `moxi doctor` stays quick: at most the five newest rollouts by name,
+the first 256 KiB of each, and the version on line 1. A kind that first turns up later in a
+long rollout, or in an old thread a newer Codex went on with, gives no warning.
 
 The record fields follow the OpenTelemetry GenAI semantic conventions where those have a
 name: `session_id`, `model`, `provider`, `request_id`, the token counts and a tool's
