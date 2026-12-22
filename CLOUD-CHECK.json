@@ -1,0 +1,17 @@
+{
+  "tip": "17d75b43fd009dc8e1b293a39b1f4d64570a620b",
+  "base": "62b10f606dbd285d9f174c1478c2c3926502b0dd",
+  "command": "uv run --locked moxi-dev check --base '62b10f606dbd285d9f174c1478c2c3926502b0dd'",
+  "exit": 0,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 1
+  },
+  "duration_s": 1021.5,
+  "notes": "launcher suite: 10994 passed, 1 skipped; browser tests ran (Chromium 1243 symlinked as 1248). Sandbox git 2.43.0 (older than 2.54; PPA blocked)."
+}
