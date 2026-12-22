@@ -704,9 +704,12 @@ class GuardRunner:
     # -- asking ------------------------------------------------------------------------
 
     def ask(self, call: ToolCall, ids: Iterable[str], step: str = "call", *,
-            interaction: bool = False, cap_ms: int | None = None) -> Answer:
+            interaction: bool = False, cap_ms: int | None = None,
+            on_refused: Callable[[str], None] | None = None) -> Answer:
         """Judge `call` by the guards `ids` names, each bounded by its deadline from now,
-        and by `cap_ms` when given.
+        and by `cap_ms` when given. `on_refused` gets each judge's refusal the moment the
+        judge returns, on its thread, while the others may still judge; the answer is the
+        same with it or without.
         An id not on the table (it changed at a `ready`), or of another step, is skipped.
         Never raises."""
         t0 = self._clock()
@@ -770,8 +773,8 @@ class GuardRunner:
                         lane = self._lanes[gid]
                         if lane.free():
                             per = call if "prompts" in by_id[gid].wants else replace(call, prompts=())
-                            futures[gid] = (self._start(lane, by_id[gid], per, pending[gid]),
-                                            pending[gid])
+                            futures[gid] = (self._start(lane, by_id[gid], per, pending[gid],
+                                                        on_refused), pending[gid])
                             del pending[gid]
                         elif pending[gid] <= now or lane.hung(now):
                             outcomes[gid] = _Outcome(why=STILL_JUDGING, clean=False)
@@ -793,13 +796,13 @@ class GuardRunner:
         return self._answer(call, chosen, outcomes, step, prior_deny=fork_deny,
                             interaction=interaction)
 
-    def _start(self, lane: _Lane, e: Entry, call: ToolCall,
-               deadline: float) -> concurrent.futures.Future:
+    def _start(self, lane: _Lane, e: Entry, call: ToolCall, deadline: float,
+               on_refused: Callable[[str], None] | None) -> concurrent.futures.Future:
         """Under the condition: admit one job on `lane` and hand it to a thread."""
         job = next(self._jobs)
         lane.running[job] = deadline
         future: concurrent.futures.Future = concurrent.futures.Future()
-        lane.jobs.put((job, e, call, future))
+        lane.jobs.put((job, e, call, future, on_refused))
         if lane.idle == 0 and lane.threads < GUARD_WORKERS:
             lane.threads += 1
             lane.idle += 1
@@ -813,9 +816,11 @@ class GuardRunner:
             item = lane.jobs.get()
             if item is None:
                 return
-            job, e, call, future = item
+            job, e, call, future, on_refused = item
             try:
                 outcome = self._judge(e, call)
+                if on_refused is not None and outcome.deny is not None:
+                    on_refused(outcome.deny)
             except BaseException as exc:  # noqa: BLE001 - a judge's exit is its break
                 outcome = _Outcome(why=f"it raised {type(exc).__name__}: {exc}", clean=False)
             with self._cond:

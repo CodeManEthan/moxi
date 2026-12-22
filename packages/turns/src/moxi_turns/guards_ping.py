@@ -62,6 +62,8 @@ leaves the call to Claude Code. It differs from the other harnesses' ping:
   (`claude_cloud.sealed`), and every guard that covers the call having judged it and let
   it through. A guard that broke, ran past its bound or is left out of this check
   (question mode, the run limit) leaves its calls with no answer.
+- A guard's refusal is kept the moment its judge returns, and is the answer whatever the
+  other guards do after it: one that holds the interpreter past the wall doesn't lose it.
 - At the ask step it refuses or gives no answer, never an approval. The guards are told
   the session's mode as `bypassPermissions` while the seal holds in a cloud session,
   except in plan mode, which stays `plan`.
@@ -428,6 +430,8 @@ class ClaudePing(Ping):
         self._sealed = sealed if sealed is not None else claude_cloud.sealed
         self._remote = claude_cloud.is_remote(env)
         self._step = "ask" if point == "ask" else "call"
+        #: The first refusal a judge gave, kept as the judge returned.
+        self._kept: str | None = None
         #: The guards' refusal, or None, once every covering guard was asked.
         self._refusal: str | None = None
         self._asked = False
@@ -516,11 +520,12 @@ class ClaudePing(Ping):
                             permission_mode=mode)
             left_s = self.deadline - JUDGE_MARGIN_S - time.monotonic()
             answer = runner.ask(call, decision.ask, self._step,
-                                cap_ms=max(1, int(left_s * 1000)))
+                                cap_ms=max(1, int(left_s * 1000)),
+                                on_refused=self._keep)
             self._refusal = answer.deny
         self._asked = True
-        if self.point == "ask" or self._refusal is not None:
-            return claude_line(self.point, deny=self._refusal)
+        if self.point == "ask" or self._refused() is not None:
+            return claude_line(self.point, deny=self._refused())
         lines = () if answer is None else (
             *answer.lines, *(f"[turns] guard {b.id} could not check this call ({b.why}), so "
                              "turns left it to Claude Code." for b in answer.breaks))
@@ -530,7 +535,16 @@ class ClaudePing(Ping):
                  and not any(e.step == self._step and e.covers(tool, agent_id, given)
                              for e in runner.left_out)
                  and self._holds(runner))
-        return claude_line(self.point, allow=allow, lines=lines)
+        # A refusal that came meanwhile stands before any allow.
+        return claude_line(self.point, deny=self._refused(), allow=allow, lines=lines)
+
+    def _keep(self, reason: str) -> None:
+        if self._kept is None:
+            self._kept = reason
+
+    def _refused(self) -> str | None:
+        """The guards' refusal, or the first one a judge gave though the asking lost it."""
+        return self._refusal if self._refusal is not None else self._kept
 
     def _call(self, data: Mapping[str, Any]) -> tuple[str, str | None, dict]:
         return data["tool_name"], _text(data.get("agent_id")), dict(data["tool_input"])
@@ -547,11 +561,11 @@ class ClaudePing(Ping):
             return False
 
     def unanswered(self) -> str | None:
-        """The answer when the check failed or ran to its wall: the refusal it had
-        reached, or one where the table loaded and a guard that refuses on error covers
-        the call; else none."""
-        if self._asked:
-            return claude_line(self.point, deny=self._refusal)
+        """The answer when the check failed or ran to its wall: the refusal a guard gave,
+        or one where the table loaded and a guard that refuses on error covers the call;
+        else none."""
+        if self._asked or self._kept is not None:
+            return claude_line(self.point, deny=self._refused())
         data, entries = self.data, self.entries
         if not data or entries is None or not claude_shaped(data, self.point):
             return None

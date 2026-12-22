@@ -946,7 +946,8 @@ settings file as it was is kept in turns' state folder (`claude-settings`, the l
 The hook runs `moxi-turns-ping --guards-only --harness claude`, which judges the call in a
 process of its own and answers:
 
-- **Refused**, when a guard refuses it, sealed or not. The agent reads why.
+- **Refused**, when a guard refuses it, sealed or not, also when another guard then runs
+  past the check's time. The agent reads why.
 - **Allowed**, only when `CLAUDE_CODE_REMOTE` is `true`, the seal still matches the guards,
   settings and files loaded for this call, and every guard that covers the call judged it
   and let it through.

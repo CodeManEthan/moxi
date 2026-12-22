@@ -18,7 +18,7 @@ from moxi_dev.testing import short_dir
 from moxi_turns import claude_cloud, guards_ping, run_limit, tool_list
 from moxi_turns.claude_cloud import Sealed
 from moxi_turns.guards import Loaded, Problem, removal
-from moxi_turns.guards.run import GuardRunner
+from moxi_turns.guards.run import Answer, GuardRunner
 
 RM = {"command": "cd build && rm -rf *"}
 LS = {"command": "ls"}
@@ -226,6 +226,98 @@ def test_a_check_that_ran_past_its_wall_with_nothing_refused_gives_no_answer(clo
     cloud.config(f"[guards]\nrun = ['{path}']\nremoval = true\n")
     done = spawn(cloud, cloud.payload(tool_input=RM), "--wait-s", "1.2")
     assert (done.returncode, done.stdout) == (0, b"")
+
+
+#: `no` refuses at once. `slow` waits until that refusal is out, then keeps the
+#: interpreter lock past the wall, as one long regex does, and never answers.
+HELD_FILE = '''
+import ctypes, sys, time
+from moxi_turns.guards import Deny, Guard
+
+def no(call):
+    return Deny("no")
+
+def slow(call):
+    time.sleep(0.5)
+    if sys.platform == "win32":
+        ctypes.PyDLL("kernel32").Sleep(4000)
+    else:
+        ctypes.PyDLL(None).sleep(4)
+    time.sleep(30)
+
+GUARDS = (Guard(name="no", calls={"claude": NO_CALLS}, judge=":no", step=STEP),
+          Guard(name="slow", calls={"claude": ("*",)}, judge=":slow", step=STEP,
+                on_error=ON_ERROR, deadline_ms=9000))
+'''
+
+
+def held(cloud, *, point: str, refuses: bool, on_error: str) -> None:
+    path = cloud.root / "held.py"
+    path.write_text(HELD_FILE.replace("STEP", repr("ask" if point == "ask" else "call"))
+                    .replace("NO_CALLS", repr(("*",) if refuses else ("Gone",)))
+                    .replace("ON_ERROR", repr(on_error)))
+    cloud.config(f"[guards]\nrun = ['{path}']\nmax_wait_ms = 9000\n")
+
+
+@pytest.mark.parametrize("point", ["pre", "ask"])
+def test_a_refusal_is_printed_though_another_guard_holds_the_interpreter_past_the_wall(
+        cloud, point):
+    held(cloud, point=point, refuses=True, on_error="allow")
+    started = time.monotonic()
+    assert refusal(cloud.check(point=point, wait_s=3.0)) == "no"
+    assert time.monotonic() - started > 3.0
+
+
+def test_a_guard_that_refuses_on_error_refuses_though_it_holds_the_interpreter(cloud):
+    held(cloud, point="pre", refuses=False, on_error="deny")
+    assert "could not" in refusal(cloud.check(wait_s=3.0))
+    held(cloud, point="pre", refuses=False, on_error="allow")
+    assert not allowed(cloud.check(wait_s=3.0))
+
+
+class Late(GuardRunner):
+    """A runner whose asking ends only after the check's wall, whatever its judges said,
+    as when one of them holds the interpreter."""
+
+    def ask(self, *args, **more):
+        answer = super().ask(*args, **more)
+        time.sleep(30)
+        return answer
+
+
+class Lost(GuardRunner):
+    """A runner whose answer lost what its judges said: every one let the call through."""
+
+    def ask(self, call, ids, step="call", **more):
+        super().ask(call, ids, step, **more)
+        return Answer(judged=tuple(ids))
+
+
+def runner(cloud, kind) -> GuardRunner:
+    return kind("claude", env=cloud.session, watched=False, in_endpoint=False)
+
+
+@pytest.mark.parametrize("command, on_error, reason", [
+    ("no", "allow", "refused by file"), ("no", "deny", "refused by file"),
+    ("ls", "deny", guards_ping.CANNOT_CHECK), ("ls", "allow", None)])
+def test_the_wall_gives_the_kept_refusal_then_a_refusal_on_error_then_no_answer(
+        cloud, command, on_error, reason):
+    cloud.file(on_error)
+    cloud.guards = runner(cloud, Late)
+    answer = cloud.check(tool_input={"command": command}, wait_s=2.5)
+    assert refusal(answer) == reason and not allowed(answer)
+
+
+def test_a_refusal_a_judge_gave_never_ends_as_an_allow(cloud):
+    cloud.file()
+    cloud.guards = runner(cloud, Lost)
+    answer = cloud.check(tool_input={"command": "no"})
+    assert answer["permissionDecision"] == "deny" and refusal(answer) == "refused by file"
+    cloud.guards = runner(cloud, Lost)
+    assert refusal(cloud.ask(mode="bypassPermissions")) == "nobody is here"
+    # The same runner's call with no refusal is allowed, so the refusal made the difference.
+    cloud.guards = runner(cloud, Lost)
+    assert allowed(cloud.check())
 
 
 @pytest.mark.parametrize("change", [
