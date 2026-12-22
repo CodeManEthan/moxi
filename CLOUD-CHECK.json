@@ -1,0 +1,25 @@
+{
+  "tip": "1b7480c3fdfd654b8981993f5e8be4149c51b03c",
+  "base": "d05cf9a394e7a947038ee76564112c51f2439f61",
+  "command": "uv run --locked moxi-dev check --base d05cf9a394e7a947038ee76564112c51f2439f61",
+  "exit": 0,
+  "packages": {
+    "moxi": "passed",
+    "sessions": "passed",
+    "moxi-dev": "passed",
+    "launcher": "passed",
+    "memory": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 184,
+    "sessions": 36,
+    "moxi-dev": 16,
+    "launcher": 1,
+    "memory": 1
+  },
+  "duration_s": 2026,
+  "notes": "All static steps and the five suites passed, with browser tests running on the preinstalled Chromium (symlinked as build 1248). git is 2.43.0 (git-core PPA blocked by the proxy), which is older than 2.54; no failures came from that."
+}
