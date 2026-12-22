@@ -90,14 +90,14 @@ and to append:
 A run the caller interrupts records nothing: the interrupt ends the run's tree and the
 verb before its append.
 
-**The quiet gate.** From the moment a run holds a place of the check lock it announces
-itself to the quiet gate (`quiet.enter`, with the install's record read at this
-process's start), and passes its ticket to the commands it runs (`quiet.passing`).
-On a live pending or a changed record it gives the place back, waits until the
-update clears (`quiet.wait_clear`) and starts again fresh (`quiet.restart`: `exec`
-on POSIX, a child on Windows). Started nested under a live ticket
-(`quiet.TICKET_ENV`) it writes no ticket and does not wait. A check that rounds sends to
-a cloud session holds its ticket only while it works, never while it waits (`cloud_send`).
+**The quiet gate** (`quiet.Gate`). A run looks at the gate before it asks for a place, with
+no ticket written (`_look_at_gate`). Once it is given one it takes a ticket (`_now_held`),
+which its command is passed, and gives it back after its record. Where an update of the
+install is pending or was made, either stops it: it lets go of everything it holds, waits
+until the update is through and starts again fresh with the same words
+(`quiet.restarts`: `exec` on POSIX, a child on Windows). Started inside another's live
+ticket (`quiet.TICKET_ENV`) it writes none and does not look. A check that rounds sends to a
+cloud session holds its ticket only while it works, never while it waits (`cloud_send`).
 
 **The pre-check's gate.** Where the repo's check table names `precheck` (with
 `precheck_run` and `settings`, the pre-check's commands `prechecking` runs), a run of
@@ -1282,6 +1282,7 @@ def _watch_ended_for_memory(output: Path) -> bool:
     return _WATCH_MEMORY_END.search(tail) is not None
 
 
+@quiet.restarts
 def check(name: str, stage: str, *, by: str, step: str | None = None,
           full: bool = False, timeout_s: float | None = None, settings=None,
           wait_s: float = write.WAIT_S, at: str | None = None,
@@ -1349,6 +1350,10 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     a place here is refused, its owed pre-check parts too (`_not_inside`): one job holds
     one place.
 
+    Where an update of the install is pending or was made, before a place is asked for, at
+    a poll of a wait or as the place is given, it lets go of everything it holds, waits
+    until the update is through and starts this process again (`quiet.restarts`).
+
     Raises `BadArgument` for no stage, a time limit that is not above 0, `early` without
     `if_due` or with `step`, `step` with
     `full`, `urgent` with `lane`, `step` with `lane`, a `step` whose name no step of
@@ -1367,10 +1372,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         raise BadArgument(f"{timeout_s!r} is no time limit",
                           "give --timeout-s a number of seconds above 0")
     _step_name(name, stage, step)
-    # The quiet gate compares the install's record from the process's start; it
-    # announces only once this run holds a place of the check lock (`_announce_gate`).
-    gate: dict = {"stamp": quiet.record_stamp(), "stage": stage, "ticket": None,
-                  "tried": False, "stack": ExitStack()}
+    gate = quiet.Gate("check", round_name=name, stage=stage, env=env)
     if full and step is not None:
         raise BadArgument("--full runs the repo's check, and --step a step of your own",
                           "give one of them")
@@ -1392,7 +1394,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     project, slug = folders.split(name)
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
-    name = f"{home.project}/{slug}"
+    name = gate.round_name = f"{home.project}/{slug}"
     cloud_repo = None if step is not None or full else _cloud_repo(
         home, slug, stage, settings, wait_s=wait_s, env=env,
         say=say if wait_for_result or if_due else None)
@@ -1440,7 +1442,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         waits = wait_for_result or yields
         sends = cloud_send.starts(settings, cloud_repo)
         run = cloud_send.check if sends else cloud_check.check
-        options = {"repo": cloud_repo, "stamp": gate["stamp"]} if sends else {}
+        options = {"repo": cloud_repo, "stamp": gate.stamp} if sends else {}
         try:
             done = run(name, stage, by=by, settings=settings, home=home, slug=slug,
                        again=ask_again, wait=waits, if_due=yields, wait_s=wait_s, at=at,
@@ -1570,27 +1572,17 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
 
     # The place a run takes is let go only once its record is appended or refused.
     try:
-        try:
-            with ExitStack() as keep:
-                written = write.record(
-                    where, by=by, gates=[gate_and_keep],
-                    act=act, event=event, long_act=True, wait_s=wait_s, at=at, env=env)
-        except _QuietBlocked:
-            # The slot is given back as `_check_lock` leaves; wait out the update,
-            # then start again fresh (exec on POSIX, a child on Windows).
-            quiet.wait_clear(env=env)
-            if count is not None:
-                count.end()
-            raise quiet.Restarted(quiet.restart()) from None
+        with ExitStack() as keep:
+            written = write.record(
+                where, by=by, gates=[gate_and_keep],
+                act=act, event=event, long_act=True, wait_s=wait_s, at=at, env=env)
     except _AlreadyChecked as exc:
         return exc.found
     finally:
         if count is not None:
             count.end()
-        gate["stack"].close()
-        if gate["ticket"] is not None:
-            quiet.remove(gate["ticket"].path)
-            gate["ticket"] = None
+        # The place is let go and the run on record, or refused.
+        gate.leave()
     if looks[0].ci is not None:
         return _ci_checked(looks[0], written, name=name, stage=stage)
     one = written.events[-1]
@@ -1653,9 +1645,9 @@ class _Held:
     on_poll: object = None
     on_held: Callable[[], None] | None = None
     standing: Mapping = dataclasses.field(default_factory=dict)
-    #: The quiet gate's state for this run (a dict `check` makes), or None when the
-    #: run is not gated. Announced from the moment the run holds its slot.
-    quiet_gate: object = None
+    #: The quiet gate as this process meets it, or None when the run is not gated: looked
+    #: at before a place is asked for, entered once one is held.
+    quiet_gate: quiet.Gate | None = None
     #: The run's asks of the launcher's command count (`queue_count.Count`), or None
     #: when it is no queued run that waits.
     count: queue_count.Count | None = None
@@ -1673,37 +1665,20 @@ def _not_inside(held: _Held) -> None:
 
 
 def _now_held(held: _Held) -> None:
-    """Call `held.on_held`, where one is given: the run now holds its place."""
+    """The run now holds its place: call `held.on_held`, where one is given, then take the
+    quiet gate's ticket (`quiet.Gate.enter`), so an update waits for what runs there.
+    Raises `quiet.Blocked`, with no ticket left, where an update came first."""
     if held.on_held is not None:
         held.on_held()
-    _announce_gate(held)
+    if held.quiet_gate is not None:
+        held.quiet_gate.enter()
 
 
-class _QuietBlocked(Exception):
-    """The quiet gate refused this run once it held its slot; its ticket is removed
-    and the slot is given back as this leaves `_check_lock`, then `check` waits for
-    the update to clear and starts again fresh."""
-
-
-def _announce_gate(held: _Held) -> None:
-    """Announce this run to the quiet gate, from the moment it holds its slot.
-
-    Writes the run's ticket once (`quiet.enter` with the record read at `check`'s
-    start) and passes it to the commands the run makes (`quiet.passing`). Nested
-    under a live ticket it writes none and does not wait. Raises `_QuietBlocked`
-    on a live pending or a changed record."""
-    gate = held.quiet_gate
-    if gate is None or gate["ticket"] is not None or gate["tried"]:
-        return
-    gate["tried"] = True
-    try:
-        ticket = quiet.enter("check", gate["stamp"], round_name=held.name,
-                             stage=gate["stage"], env=held.env)
-    except quiet.Blocked:
-        raise _QuietBlocked from None
-    gate["ticket"] = ticket
-    if ticket is not None:
-        gate["stack"].enter_context(quiet.passing(ticket))
+def _look_at_gate(held: _Held) -> None:
+    """Raise `quiet.Blocked` where an update of the install is pending or was made: what a
+    run asks, holding no ticket, before it asks for a place and at each poll of a wait."""
+    if held.quiet_gate is not None:
+        held.quiet_gate.look()
 
 
 @contextmanager
@@ -1718,8 +1693,10 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
     takes a place only when one can be taken now, and raises `check_line.NotFree` otherwise, having taken nothing. The block gets the place
     taken, to name its output and its command in the holder record
     (`check_line.update_holder`, `check_line.name_first`). Refused inside a place the
-    caller is in (`_not_inside`)."""
+    caller is in (`_not_inside`). Raises `quiet.Blocked` where an update of the install is
+    pending or was made: before the place is asked for, and once it is held, let go."""
     _not_inside(held)
+    _look_at_gate(held)
     path = lock_file(held.env)
     build = found.build
     fields = {**check_line.me(), "round": held.name,

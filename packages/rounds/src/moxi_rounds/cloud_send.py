@@ -1229,9 +1229,9 @@ def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.
     process started (`quiet.record_stamp`), and `wait_s` is how long each write waits for
     the round's lock.
 
-    Where an update of the install is pending or was made, it gives back what it holds,
-    waits until the update is through and starts this process again (`quiet.restart`),
-    raising `quiet.Restarted` where a child ran in its place.
+    Raises `quiet.Blocked`, with all it held given back, where an update of the install is
+    pending or was made: its caller waits until the update is through and starts this
+    process again (`quiet.restarts`).
 
     Raises `checking._AlreadyChecked` where `if_due` finds a run, `cloud_check.KeptHere`
     for a build its pick keeps on this machine, `Refused` for a gate, a send a person must
@@ -1247,12 +1247,6 @@ def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.
             with at_work(name, stage, stamp, env):
                 done = cloud_check.check(name, stage, **options)
         return replace(done, sends=True)
-    except quiet.Blocked:
-        # All it held was given back on the way here, but for its mark in the count.
-        if count is not None:
-            count.end()
-        quiet.wait_clear(env=env)
-        raise quiet.Restarted(quiet.restart()) from None
     finally:
         if count is not None:
             count.end()

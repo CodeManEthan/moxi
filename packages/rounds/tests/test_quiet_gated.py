@@ -15,7 +15,10 @@ from pathlib import Path
 import pytest
 from moxi import times
 
-from moxi_rounds import checking, commissioning, finishing, log, opening, quiet, verdicts
+from quiet_kit import Update
+
+from moxi_rounds import (check_line, checking, commissioning, finishing, log, opening, quiet,
+                         verdicts)
 
 ROUND = "proj-a/a-round"
 PY = sys.executable
@@ -75,6 +78,13 @@ def _blocked_restart(monkeypatch, code: int = 99):
     monkeypatch.setattr(quiet, "restart", fake_restart)
     monkeypatch.setattr(quiet, "wait_clear", fake_wait_clear)
     return calls
+
+
+@pytest.fixture(params=[False, True], ids=["posix", "windows"])
+def update(request, monkeypatch):
+    found = Update(monkeypatch, windows=request.param)
+    yield found
+    found.end()
 
 
 # -- restart mechanics -------------------------------------------------------------------
@@ -206,6 +216,67 @@ def test_enter_nested_under_a_dead_ticket_writes_its_own(monkeypatch, tmp_path):
     quiet.remove(ticket.path)
 
 
+# -- one process's gate, and the fresh start of a verb ---------------------------------------
+
+
+def test_a_gate_looks_with_no_ticket_and_holds_one_from_enter_to_leave(update):
+    gate = quiet.Gate("check", round_name=ROUND, stage="B1")
+    for _run in range(2):
+        gate.look()
+        assert quiet.live_tickets() == []
+        gate.enter()
+        gate.enter()
+        [ticket] = quiet.live_tickets()
+        assert ticket.describe().startswith(f"check {ROUND} B1")
+        assert quiet.ticket_name() == str(ticket.path)
+        # An update that comes now waits for this ticket, so the look says nothing.
+        update.start()
+        gate.look()
+        update.end()
+        gate.leave()
+        gate.leave()
+        assert quiet.live_tickets() == [] and quiet.ticket_name() is None
+
+
+def test_a_gate_is_blocked_by_a_pending_update_at_the_look_and_at_the_place(update):
+    gate = quiet.Gate("check", round_name=ROUND, stage="B1")
+    update.start()
+    for act in (gate.look, gate.enter):
+        with pytest.raises(quiet.Blocked):
+            act()
+        assert quiet.live_tickets() == [] and quiet.ticket_name() is None
+
+
+def test_a_gate_inside_a_live_ticket_neither_looks_nor_takes_one(update, monkeypatch):
+    outer = quiet.write_ticket("finish", round_name=ROUND, stage="B1")
+    monkeypatch.setenv(quiet.TICKET_ENV, str(outer.path))
+    gate = quiet.Gate("check", round_name=ROUND, stage="B1")
+    update.start()
+    gate.look()
+    gate.enter()
+    assert quiet.live_tickets() == [outer] and quiet.ticket_name() == str(outer.path)
+    gate.leave()
+    assert quiet.live_tickets() == [outer] and quiet.ticket_name() == str(outer.path)
+    quiet.remove(outer.path)
+
+
+def test_a_verb_that_starts_again_has_let_go_of_all_it_held_first(update, tmp_path):
+    from moxi import files
+
+    update.locks = [tmp_path / "held.lock"]
+
+    @quiet.restarts
+    def verb(*, env=None):
+        with files.lock(update.locks[0]):
+            gate = quiet.Gate("check")
+            update.start()
+            gate.look()
+
+    with pytest.raises(quiet.Restarted) as raised:
+        verb()
+    assert raised.value.code == update.code and update.was_met()
+
+
 # -- check: gated from its slot ------------------------------------------------------------
 
 
@@ -244,6 +315,34 @@ def test_check_gives_back_its_slot_waits_and_restarts_on_a_live_pending(
     # Its slot is free again: a fresh check runs.
     declare("print('ok')")
     assert checking.check(ROUND, "B1", by="coder").passed
+
+
+def test_a_check_asks_for_no_place_while_an_update_is_pending(build, declare, update,
+                                                             monkeypatch):
+    declare("print('ok')")
+    monkeypatch.setattr(check_line, "slot",
+                        lambda *_args, **_options: pytest.fail("a place was asked for"))
+    update.start()
+    with pytest.raises(quiet.Restarted) as raised:
+        checking.check(ROUND, "B1", by="coder")
+    assert raised.value.code == update.code and update.was_met()
+
+
+def test_a_check_given_its_place_as_an_update_comes_lets_it_go_and_runs_nothing(
+        build, declare, update, monkeypatch, tmp_path):
+    marker = tmp_path / "ran.txt"
+    declare(f"from pathlib import Path; Path({str(marker)!r}).write_text('ran')")
+    now_held = checking._now_held
+
+    def as_it_comes(held):
+        update.start()
+        now_held(held)
+
+    monkeypatch.setattr(checking, "_now_held", as_it_comes)
+    with pytest.raises(quiet.Restarted) as raised:
+        checking.check(ROUND, "B1", by="coder")
+    assert raised.value.code == update.code and update.was_met()
+    assert not marker.exists()
 
 
 def test_check_gives_back_its_slot_and_restarts_on_a_changed_record(

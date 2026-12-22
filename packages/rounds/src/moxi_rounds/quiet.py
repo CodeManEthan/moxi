@@ -31,9 +31,10 @@ other:
   more than that far ahead of now. Neither `announce` nor `wait_clear` waits for such a
   record; a process that works on with one says so once, in one line on stderr naming
   the record's file, its `since` and its age.
-- A gated process that only waits, as a check does for a cloud session, holds no ticket
-  meanwhile, so no update waits for it. It looks at the gate between its reads (`look`),
-  and starts again fresh as above once an update is pending or was made.
+- A gated process that only waits, as a check does in a line or for a cloud session, holds
+  no ticket meanwhile, so no update waits for it. It looks at the gate before it asks for
+  a place and at each poll of the wait (`look`), and once an update is pending or was made
+  it lets go of all it holds and starts again fresh as above (`Gate`, `restarts`).
 - `moxi rounds quiet` takes `quiet.lock`, waits up to `--patience-minutes` (default 30)
   while any live ticket stands without writing `pending.json` (holding nobody back),
   checking every `POLL_S` (5 seconds). Once patience passes or no live ticket stands, it
@@ -50,14 +51,15 @@ process or a pid reused by another process is never treated as live.
 from __future__ import annotations
 
 import calendar
+import functools
 import json
 import math
 import os
 import subprocess
 import sys
 import time
-from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -106,7 +108,8 @@ class Blocked(Exception):
     """A gated process found a live pending or a changed record and must start again.
 
     Its ticket is already removed; the caller gives back what it holds (a check gives
-    back its slot), calls `wait_clear`, then `restart`."""
+    back its slot), calls `wait_clear`, then `restart`. A verb under `restarts` lets this
+    pass through everything it holds, and the two follow there."""
 
 
 class Restarted(Exception):
@@ -209,6 +212,26 @@ def restart(argv: Sequence[str] | None = None, *,
         return _run_child(words, whole)
     _exec(words, whole)
     raise Restarted(0)
+
+
+def restarts(verb: Callable) -> Callable:
+    """Decorate `verb`: where `Blocked` comes out of it, wait until the update is through
+    (`wait_clear`, with the `env` the verb was given by name) and start this process again
+    fresh (`restart`), raising `Restarted` where a child ran in its place.
+
+    Every block of the verb has ended by then, so each lock, ticket and session it held is
+    let go before the wait. That must hold: on Windows the fresh start is a child of this
+    process, which would wait for a lock this one still held, and this one for it."""
+    @functools.wraps(verb)
+    def gated(*args, **options):
+        try:
+            return verb(*args, **options)
+        except Blocked:
+            pass
+        wait_clear(env=options.get("env"))
+        raise Restarted(restart())
+
+    return gated
 
 #: Sentinel `RecordStamp.state` when `moxi.source.read` raised `SourceError`.
 _UNREADABLE_STATE = "unreadable"
@@ -662,6 +685,56 @@ def wait_clear(*, env: Mapping[str, str] | None = None,
     or is a stalled update (`stalled_update`) with no live pending."""
     while live_pending(env=env) is not None or _record_updating(prefix=prefix):
         _sleep(poll_s)
+
+
+class Gate:
+    """The gate as one process that takes and gives back its place meets it, more than once
+    where it has more than one run or is sent back to waiting: `verb`, `round_name` and
+    `stage` name its ticket, and the install's record it compares is read as this is made,
+    so make it at the process's start.
+
+    While it waits it holds no ticket and calls `look` before it asks for a place and at
+    each poll of the wait. It calls `enter` once it is given a place and `leave` once the
+    place is let go, after what ran there is on record. `look` and `enter` raise
+    `Blocked` where an update is pending or was made."""
+
+    def __init__(self, verb: str, *, round_name: str | None = None,
+                 stage: str | None = None, env: Mapping[str, str] | None = None) -> None:
+        self.verb, self.round_name, self.stage, self.env = verb, round_name, stage, env
+        self.stamp = record_stamp()
+        self.ticket: Ticket | None = None
+        self._passed = ExitStack()
+
+    def look(self) -> None:
+        """Raise `Blocked` where `enter` would now, with no ticket written."""
+        look(self.stamp, env=self.env)
+
+    def enter(self) -> None:
+        """Take the ticket and pass it to the commands this process runs. Does nothing
+        while this gate's ticket stands, or inside another's live one."""
+        if self.ticket is not None:
+            return
+        self.ticket = enter(self.verb, self.stamp, round_name=self.round_name,
+                            stage=self.stage, env=self.env)
+        if self.ticket is not None:
+            self._passed.enter_context(passing(self.ticket))
+
+    def leave(self) -> None:
+        """Give the ticket back, where one stands."""
+        if self.ticket is None:
+            return
+        self._passed.close()
+        ticket, self.ticket = self.ticket, None
+        remove(ticket.path)
+
+    @contextmanager
+    def at_work(self) -> Iterator[None]:
+        """Hold the ticket for the block."""
+        self.enter()
+        try:
+            yield
+        finally:
+            self.leave()
 
 
 # -- `moxi rounds quiet` -----------------------------------------------------------------
