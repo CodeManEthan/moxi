@@ -368,13 +368,15 @@ rate, profile, plan epoch or reset record uses it, and nothing moves to another 
 A file is filed whole, so one begun before the span keeps its account, a session resumed
 after the change included. A read that names nobody (signed out, failed, or a harness
 with no sign-in command) opens and ends no span, and a changed sign-in never supplies a
-tier, a provider plan id or a plan epoch. This has two limits. A span is as wide as the
+tier, a provider plan id or a plan epoch. This has three limits. A span is as wide as the
 reads around it, so right readings lose their account too: those from up to one read
 interval (an hour) before the folder changed, and those from after it was put right until
 the next read. They are kept without an account, and rates and resets see a gap there.
 And the digest is of whoever the first read names, so a folder already signed in to
 another account by then is not seen as changed; when two accounts of one harness have the
-same digest, both are named as signed in to one account, which opens no span.
+same digest, both are named as signed in to one account, which opens no span. And the
+name is the email alone, so a change between two organizations that share one email is
+never seen.
 Readings from before the change was seen are not repaired.
 
 `moxi usage accounts`, `moxi usage limits` and `moxi doctor usage` (as a warning) say a
@@ -394,6 +396,11 @@ change, what follows from it, and the ways out with what to type:
   that is the account), then in its `[[usage_account]]` plan row and in each queue entry whose
   `usage_account` is the old id. Don't add a second row for the same folder: two accounts
   of one harness may not share one, and the whole list is refused.
+
+  The next pass files the folder's older session files under the new id too, those from
+  before the change included, so that account's burn can read high until
+  `points.burn_hours` have passed. No rate counts them: a rate reads only between the new
+  account's own limits readings.
 
 With no row for the harness, the account's folder is the one the harness's own variable
 names where the command runs (`CLAUDE_CONFIG_DIR` for Claude), else the default one. The
