@@ -573,17 +573,24 @@ def _dropped(db, ids) -> dict:
 
 
 def _waiting(db, ids) -> set:
-    """The page's messages a recipient's queue still holds, waiting to be handed over."""
+    """The page's messages a recipient's queue still holds, waiting to be handed over,
+    and those sent into a terminal that hasn't shown them (an open hand)."""
     mids = [int(i) for i in ids if str(i).isdigit()]
     if not mids:
         return set()
     marks = ", ".join("?" * len(mids))
     try:
-        return {str(row[0]) for row in db.execute(
+        waiting = {str(row[0]) for row in db.execute(
             f"SELECT DISTINCT message_id FROM queue WHERE state = ? "
             f"AND message_id IN ({marks})", [books.WAITING, *mids])}
     except sqlite3.Error:
         return set()
+    try:
+        return waiting | {str(row[0]) for row in db.execute(
+            f"SELECT DISTINCT message_id FROM hands WHERE ended_at IS NULL "
+            f"AND message_id IN ({marks})", mids)}
+    except sqlite3.Error:
+        return waiting
 
 
 def _audience(ml, effective: dict) -> str:
