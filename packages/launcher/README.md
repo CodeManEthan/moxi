@@ -4147,7 +4147,9 @@ a project preset picked before (a seat stays), and Home opens with none. A prese
 names a place, `Scratch` among them, moves the line there. The chip in the box sets the
 harness, the model and the effort; it, and each harness in its menu, is led by ui's
 harness mark. The button names where the launch runs, and its caret
-opens the choices: each slot with its state, your terminal, or headless. While a project
+opens the choices: each slot with its state, your terminal, headless, or the `Sessions
+page`, a launch on turns' ACP host (the `acp` target), offered while the form names a
+command for the harness there, or while it is picked. While a project
 preset without a fixed `identity` is applied and comms is installed, Home suppresses
 earlier or default comms name fill and labels the button with the preset's next free comms
 name from `/api/agent-names` (`Launch <name>`), and a Names line under the box lists the
@@ -4188,7 +4190,7 @@ empty box the command carries `--plain`, so it resumes the same way when you run
 slot or headless launch is
 previewed and handed to a detached job, and a line under the box says
 where it started, or why it failed or was refused. A terminal launch is not run: its
-command is copied for you to paste.
+command is copied for you to paste. A `Sessions page` launch is handed to a job too.
 
 An address opens the same box on one thing and applies no preset, unless it names a
 seat's comms name.
@@ -4242,7 +4244,12 @@ still give.
 
 `Options` beside the chip opens a panel with the form's other rows, in groups, with a
 find field. Each row you change there is named on a `Changed` line under the box, with
-`Reset`. A value that can do harm (skipping permission checks, no sandbox) is drawn in
+`Reset`. The rows are those the catalog gives for the harness and the launch target the
+button has (`/api/catalog` sends each target's answer where it differs), built again when
+that target changes: a row the target doesn't take is not drawn and sends nothing, and a
+value set in it is let go, unless the button moved to `Cloud`, which keeps it for the next
+launch. The preset sheet, the palettes and a recent's card draw each row some target of
+the harness takes, and `/api/form` fills those rows. A value that can do harm (skipping permission checks, no sandbox) is drawn in
 the theme's warning colour wherever it shows, and picked by hand it is set only after
 `Turn on`, for the one launch that starts with it. The panel also shows the session's
 name, with an editor for its template that saves `name.template` or `name.templates`
