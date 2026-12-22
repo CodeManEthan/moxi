@@ -1,0 +1,83 @@
+{
+ "tip": "bff846be9a3f5493f862368b64a1a1f3b3852031",
+ "base": "f2588ee6f03c6c32cb49a02d2140dbdeb0f410ea",
+ "command": "MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=1800 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base f2588ee6f03c6c32cb49a02d2140dbdeb0f410ea",
+ "exit": 1,
+ "packages": {
+  "moxi-dev": "passed",
+  "repo": "failed",
+  "notes": "passed"
+ },
+ "failed_ids": [],
+ "flaky": [],
+ "environment_failures": [
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo fell back to hooks-folder scripts ('hooks run from scripts in its hooks folder' / .local chain) instead of git-config hooks",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo fell back to hooks-folder scripts ('hooks run from scripts in its hooks folder' / .local chain) instead of git-config hooks",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo fell back to hooks-folder scripts ('hooks run from scripts in its hooks folder' / .local chain) instead of git-config hooks",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo fell back to hooks-folder scripts ('hooks run from scripts in its hooks folder' / .local chain) instead of git-config hooks",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo fell back to hooks-folder scripts ('hooks run from scripts in its hooks folder' / .local chain) instead of git-config hooks",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo fell back to hooks-folder scripts ('hooks run from scripts in its hooks folder' / .local chain) instead of git-config hooks",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo fell back to hooks-folder scripts ('hooks run from scripts in its hooks folder' / .local chain) instead of git-config hooks",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo fell back to hooks-folder scripts ('hooks run from scripts in its hooks folder' / .local chain) instead of git-config hooks",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo fell back to hooks-folder scripts ('hooks run from scripts in its hooks folder' / .local chain) instead of git-config hooks",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo fell back to hooks-folder scripts ('hooks run from scripts in its hooks folder' / .local chain) instead of git-config hooks",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_committer_index.py::test_the_pieces_run_on_a_committer_commit",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo in fallback mode runs pieces via .git/hooks scripts, which the test's own post-commit hook replaces, so demo/watch never runs",
+   "rerun": "failed"
+  }
+ ],
+ "duration_s": 699,
+ "notes": "git 2.43.0 (git-core PPA blocked by proxy); all 11 repo failures are old-git fallback and failed again alone (browser tests rerun with -m browser). All static steps passed; browser tests ran (Playwright chromium 1248 symlinked to preinstalled 1243). npm ci ok."
+}
