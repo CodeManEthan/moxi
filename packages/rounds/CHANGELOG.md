@@ -22,9 +22,11 @@
   and removes it after; else in an empty folder, where a line that exits other than 0 is
   said not to be tried, in place of a warning that a working lane is broken. The answer
   gains `preflight_where`; an older doctor or far side reads as before.
-- A signal that comes while a change to the check line takes or lets go its lock is
-  raised once the change is over, so `moxi rounds line --hold` sent one then still exits
-  128 plus its number and leaves no ticket.
+- A signal that comes while a change to the check line takes or lets go its lock, a
+  Ctrl-C included, is raised once the change is over, in every command that waits in the
+  line. A Ctrl-C at that moment could leave the lock taken, and the command then waited
+  for ever, its place still held. `moxi rounds line --hold` sent a signal then still
+  exits 128 plus its number and leaves no ticket.
 - A project with no shot runner of its own can set `render.command` to `moxi ui shots`
   (moxi-ui), whose index `moxi rounds render` takes as any command's. The README's "The
   render index" points to the line to copy.

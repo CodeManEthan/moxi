@@ -16,8 +16,8 @@ began, the file rewritten only when the reason changes (`_note_waiting`); neithe
 the holder record, nor stays on a ticket placed on a lane and restored, nor moves the
 stall clock. Every change to the line is made under `check.line.lock` beside it, held
 only while files are listed, written or removed (`changing`). A signal that would end the
-main thread during a change is held back until the change has let that lock go, so it
-never leaves the lock taken; a wait for the lock still ends on one (`held_back`).
+main thread during a change, a Ctrl-C included, is held back until the change has let that
+lock go, so it never leaves the lock taken; a wait for the lock still ends on one.
 
 Each poll (`LINE_POLL_S`) a waiter removes every dead ticket (no live process has its
 `pid` and `created`, as `moxi.proc.alive` reads it on every system) and touches its own
@@ -260,6 +260,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import sys
 import threading
 import time
@@ -337,11 +338,14 @@ LAST_TICKET = "last_ticket"
 #: change instead of being refused as a second taker of the file.
 _LINE_GATE = threading.Lock()
 _line_thread: int | None = None
-#: Whether the main thread is inside `changing` and not in one of its waits, so a signal
-#: that would raise there is held back (`held_back`); and what raises each one held
-#: back, called once the main thread has left (`_let_signals_go`).
+#: The signals a change to the line keeps from their handlers in the main thread
+#: (`_hold_signals`); one this system doesn't have is passed over.
+HELD_SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK")
+#: Whether the main thread is inside `changing` and not in one of its waits, so a signal is
+#: kept from its handler (`_Waits`); and each one kept, as its handler and what the
+#: handler gets once the main thread has left (`_let_signals_go`).
 _holding_signals = False
-_held_signals: list[Callable[[], None]] = []
+_held_signals: list[tuple[Callable, int, object]] = []
 #: The clock and the sleep this module's waiting and retry loops use. A test that fakes
 #: them patches these, never the `time` module every thread in the process shares.
 _monotonic = time.monotonic
@@ -462,8 +466,9 @@ def changing(lock_path: Path) -> Iterator[None]:
     """Hold the line's own lock for a change to it. Threads of one process wait for each
     other; a thread that already holds it gets `RuntimeError` at once.
 
-    In the main thread a signal whose handler asks first (`held_back`) is held back from
-    the moment the change begins until it has let everything go, and is raised then: its
+    In the main thread a signal with a handler in Python (`HELD_SIGNALS`), whoever set it,
+    is held back from the moment the change begins until it has let everything go, and
+    its handler gets it then: its
     mark (`_line_thread`), `_LINE_GATE` and the lock file, whose core lock keeps a mark of
     its own. So a signal that comes as the lock is taken or let go, or as the context
     manager enters or exits, leaves nothing held, and `leave` works right after it. The
@@ -498,40 +503,61 @@ def changing(lock_path: Path) -> Iterator[None]:
             _let_signals_go()
 
 
-def held_back(raise_later: Callable[[], None]) -> bool:
-    """For a signal handler, which runs in the main thread, before it raises: whether the
-    main thread is inside `changing` and not in one of its waits, so the raise must wait.
-    Then `raise_later` is kept and called once the thread has let the line's lock go,
-    after everything it held is free, or at the next of its waits; else False, and the
-    handler raises now."""
-    if not _holding_signals or threading.current_thread() is not threading.main_thread():
-        return False
-    _held_signals.append(raise_later)
-    return True
+class _Waits:
+    """The handler `changing` puts before a signal's own, `handler`: during a change the
+    signal is kept (`_held_signals`), else `handler` gets it at once. So one left standing
+    by a signal that came as the handlers were put back changes nothing."""
+
+    def __init__(self, handler: Callable):
+        self.handler = handler
+
+    def __call__(self, signum: int, frame) -> None:
+        if _holding_signals:
+            _held_signals.append((self.handler, signum, frame))
+        else:
+            self.handler(signum, frame)
 
 
 def _hold_signals() -> bool:
-    """In the main thread, hold back the signals that ask (`held_back`); whether it did."""
+    """In the main thread, keep each of `HELD_SIGNALS` that has a handler in Python from
+    it, Python's own for Ctrl-C included; whether this is the main thread. A signal with
+    no such handler stays as it is: ignored, or it ends the process and every lock with
+    it."""
     global _holding_signals
     if threading.current_thread() is not threading.main_thread():
         return False
+    for name in HELD_SIGNALS:
+        signum = getattr(signal, name, None)
+        handler = None if signum is None else signal.getsignal(signum)
+        if callable(handler) and not isinstance(handler, _Waits):
+            signal.signal(signum, _Waits(handler))
     _holding_signals = True
     return True
 
 
 def _let_signals_go() -> None:
-    """Stop holding signals back, and raise what was held back (`held_back`)."""
+    """Put the signals' own handlers back, and give them what was kept, in order. Once one
+    raises, the rest is dropped: the thread is on its way out, and a later one would cut
+    short what it still removes."""
     global _holding_signals
     _holding_signals = False
-    while _held_signals:
-        _held_signals.pop(0)()
+    try:
+        for name in HELD_SIGNALS:
+            signum = getattr(signal, name, None)
+            handler = None if signum is None else signal.getsignal(signum)
+            if isinstance(handler, _Waits):
+                signal.signal(signum, handler.handler)
+        while _held_signals:
+            handler, signum, frame = _held_signals.pop(0)
+            handler(signum, frame)
+    finally:
+        _held_signals.clear()
 
 
 def _let_signals_through(wait: Callable[[], object]) -> None:
-    """Run `wait` with the main thread's signals let through: what was held back is
-    raised first, and a signal that comes during `wait` raises in it. Anywhere else
-    `wait` just runs."""
-    global _holding_signals
+    """Run `wait` with the main thread's signals let through: what was kept is given to
+    its handler first, and a signal that comes during `wait` goes to its own at once.
+    Anywhere else `wait` just runs."""
     if threading.current_thread() is not threading.main_thread():
         wait()
         return
@@ -539,7 +565,7 @@ def _let_signals_through(wait: Callable[[], object]) -> None:
         _let_signals_go()
         wait()
     finally:
-        _holding_signals = True
+        _hold_signals()
 
 
 def _ticket(path: Path, n: int) -> Ticket:
@@ -3345,7 +3371,7 @@ __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FIL
            "PASSABLE", "WAITING_ON", "WAITING_SINCE", "held_expect_mib", "growth_mib", "disk_reader", "decide", "Front", "front",
            "memory_words", "workers_words", "pressure_words", "alone_words", "disk_words", "gate_words", "window_words", "Taken",
            "NotFree", "FiguresSaid", "slot", "coordinated_place", "gib",
-           "changing", "held_back", "above_all", "tickets", "away_tickets", "records", "ticket_at", "lane_names",
+           "changing", "above_all", "tickets", "away_tickets", "records", "ticket_at", "lane_names",
            "lane_owners", "write_lane_owners", "lane_heads", "own_lanes", "release_lanes",
            "place_away", "restore", "take", "prioritize", "remove", "leave", "remove_dead",
            "write_holder", "update_holder", "name_first", "remove_holder", "holder", "lock_pid",

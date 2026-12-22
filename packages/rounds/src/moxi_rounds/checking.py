@@ -2308,8 +2308,7 @@ class _Signalled(BaseException):
 class _Signals:
     """The signals that end a block (`_signals_raised`): the first raises `_Signalled`, at
     once or, held back (`hold_back`), when it is let go (`let_go`); a later one does
-    nothing. One that would raise while the main thread is inside a change to the check
-    line is raised once that change has let the line's lock go (`check_line.held_back`)."""
+    nothing."""
 
     def __init__(self):
         self._held = self._raised = False
@@ -2318,20 +2317,15 @@ class _Signals:
     def on_signal(self, signum: int, _frame) -> None:
         if self._came is None:
             self._came = signum
-            self._raise_now()
+            if not self._held:
+                self._raise()
 
     def hold_back(self) -> None:
         self._held = True
 
     def let_go(self) -> None:
         self._held = False
-        self._raise_now()
-
-    def _raise_now(self) -> None:
-        """Raise what came, unless it is held back here, raised already, or held back by
-        a change to the check line, which calls this again once it has left."""
-        if (self._came is not None and not self._held and not self._raised
-                and not check_line.held_back(self._raise_now)):
+        if self._came is not None and not self._raised:
             self._raise()
 
     def _raise(self) -> None:

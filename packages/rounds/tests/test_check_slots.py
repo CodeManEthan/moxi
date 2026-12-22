@@ -14,6 +14,7 @@ import textwrap
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -2680,12 +2681,32 @@ def test_a_refused_waiting_write_does_not_end_the_wait(fenced, monkeypatch):
 
 # -- a signal while the line's lock is taken or let go -------------------------------------
 
-def test_a_signal_at_any_line_of_a_change_leaves_the_lines_lock_free():
-    """A SIGTERM turned into an exception as `checking._signals_raised` turns it, its
-    handler run at the n-th line run in `changing` (its context manager's entry and exit
-    and the core lock it takes included), for every n: it is raised, once, and the line's
-    lock is left free, so a second change in the same thread works and `leave` removes a
-    ticket."""
+@contextmanager
+def handled(signum: int, handler):
+    """`handler` as the handler of `signum` while the block runs."""
+    before = signal.signal(signum, handler)
+    try:
+        yield
+    finally:
+        signal.signal(signum, signal.SIG_DFL if before is None else before)
+
+
+class Asked(BaseException):
+    """What a handler of the test's own raises."""
+
+
+def raises_asked(_signum, _frame):
+    raise Asked
+
+
+@pytest.mark.parametrize("signum, handler, ends", [
+    (signal.SIGINT, signal.default_int_handler, KeyboardInterrupt),
+    (signal.SIGTERM, raises_asked, Asked)], ids=["a plain Ctrl-C", "a handler of its own"])
+def test_a_signal_at_any_line_of_a_change_leaves_the_lines_lock_free(signum, handler, ends):
+    """The signal is sent at the n-th line run in `changing` (its context manager's entry
+    and exit and the core lock it takes included), for every n: it is raised, once, and
+    the line's lock is left free, so a second change in the same thread works, puts the
+    handler back, and `leave` removes a ticket."""
     import contextlib
 
     from moxi import files
@@ -2698,38 +2719,62 @@ def test_a_signal_at_any_line_of_a_change_leaves_the_lines_lock_free():
     while True:
         n += 1
         fired: list = []
-        raised: list = []
-        with checking._signals_raised() as signals:
+        raised = 0
 
-            def local(frame, event, _arg, signals=signals, fired=fired, n=n):
-                if event == "line" and not fired:
-                    local.seen += 1
-                    if local.seen == n:
-                        fired.append((frame.f_code.co_name, frame.f_lineno))
-                        signals.on_signal(signal.SIGTERM, frame)
-                return local
+        def local(frame, event, _arg, fired=fired, n=n):
+            if event == "line" and not fired:
+                local.seen += 1
+                if local.seen == n:
+                    fired.append((frame.f_code.co_name, frame.f_lineno))
+                    signal.raise_signal(signum)
+            return local
 
-            local.seen = 0
+        local.seen = 0
 
-            def tracer(frame, _event, _arg, local=local):
-                name = os.path.normcase(os.path.abspath(frame.f_code.co_filename))
-                return local if name in watched else None
+        def tracer(frame, _event, _arg, local=local):
+            name = os.path.normcase(os.path.abspath(frame.f_code.co_filename))
+            return local if name in watched else None
 
+        with handled(signum, handler):
             sys.settrace(tracer)
             try:
                 with check_line.changing(path):
                     pass
-            except checking._Signalled as exc:
-                raised.append(exc.signum)
+            except ends:
+                raised += 1
             finally:
                 sys.settrace(None)
-        assert raised == ([signal.SIGTERM] if fired else []), (n, fired)
-        assert check_line._line_thread is None and not check_line._LINE_GATE.locked(), \
-            (n, fired)
-        with check_line.changing(path):
-            pass
+            assert raised == len(fired), (n, fired)
+            assert check_line._line_thread is None and \
+                not check_line._LINE_GATE.locked(), (n, fired)
+            with check_line.changing(path):
+                pass
+            assert signal.getsignal(signum) is handler, (n, fired)
         if not fired:
             break
     assert n > 10
     check_line.leave(path, ticket)
+    assert not ticket.exists()
+
+
+def test_a_signal_ends_a_wait_for_the_lines_lock_and_a_second_one_is_dropped(monkeypatch):
+    """Two that come while the gate is tried: the first ends the wait, and the change that
+    cleans up after it isn't cut short by the other."""
+    path = lock()
+    ticket = check_line.take(path, fields())
+    gate = check_line._LINE_GATE
+
+    class Taken:
+        def acquire(self, timeout):
+            signal.raise_signal(signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)
+            return False
+
+    with handled(signal.SIGINT, signal.default_int_handler):
+        monkeypatch.setattr(check_line, "_LINE_GATE", Taken())
+        with pytest.raises(KeyboardInterrupt):
+            check_line.leave(path, ticket)
+        assert ticket.exists()
+        monkeypatch.setattr(check_line, "_LINE_GATE", gate)
+        check_line.leave(path, ticket)
     assert not ticket.exists()
