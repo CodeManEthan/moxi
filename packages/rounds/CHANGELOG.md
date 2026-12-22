@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The rounds notice pass lists the stages that read ready with nobody on them. A stage
+  of an open round whose commission reads ready, with no build, recorded start, open
+  queue job or hold, keeps a `ready` row in `stalls.jsonl`; once it has read ready for
+  `defaults.ready_notice_days` (new, 7, 0 through 90, project-overridable; 0 sends no
+  list), the queue owner and the round's lead are told it once, in a list sent at most
+  once a day to each. `moxi rounds list` shows each such stage on its round's line, and
+  its JSON row has `ready_stages`. `moxi-rounds-notices --ready-list` prints what a pass
+  would send, and to whom, and writes nothing. `notices.tell_stalls` switches it too.
 - The rounds notice pass tells work that started and then sat free, once it has been
   untouched for `defaults.stall_notice_minutes`. A stage nobody has taken up is not a
   stall. The queue owner gets every stall of a pass in one message, and each round's

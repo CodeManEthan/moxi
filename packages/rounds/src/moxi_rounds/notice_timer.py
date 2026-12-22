@@ -1,7 +1,8 @@
 """One timer pass: close the install steps this environment carries, retry the lander
 notices of each repo that has one owed (`_owed`) and the Landed lines, start the stages
 the self-start finds ready, then, while `notices.tell_stalls` is true, record and tell
-work that has started and then sat free.
+work that has started and then sat free, and list the stages that read ready with
+nobody on them.
 
 A stall is work that started (an open build, a recorded start whose commission is
 ready, a round's own step that was claimed or whose design is frozen, or a switch the
@@ -19,16 +20,32 @@ round and stage the install lacks and how to update it. Where comms offers the h
 (`telling.HEADS_UP_INTERFACE`), that tell carries `subject`: `<round> <stage> stuck at
 <step>`, or `N stages stuck` for several, so comms sends one heads-up when the lead's
 session is cold.
+
+A stage that reads ready is not a stall. A stage of an open round's plan whose
+commission reads ready (`steps.one`), with no build, no recorded start, no open queue
+job and no hold (`on_hold.of`), keeps a `ready` row from the pass that first finds it
+so until one finds it not so; a commission of it after the row's time, dropped since,
+starts the row over, and a gap with no pass does not. Once it has read ready for
+`defaults.ready_notice_days` (0: never), the queue owner is sent every such stage in one
+list, each line naming its round's lead, and each lead the stages of its own rounds
+that the owner has been told; a lead who is the owner gets the owner's list alone. A
+stage is named to each recipient once for good, and each recipient gets at most one
+list in `notices.READY_LIST_S`. The list's told rows are written and sent with the
+stalls', under `["stalls", "ready", <told id>]`, with no heads-up.
+
+`moxi-rounds-notices --ready-list` (`ready_list`) prints the list a pass would send now
+and to whom, or else the next one and when it would go out, and writes nothing.
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 import secrets
 import sys
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from moxi import accounts, modules, times
 
@@ -799,21 +816,29 @@ class _Told:
         return self.owner_told(free_id) and self.lead_told(free_id, lead)
 
 
-def _stall_messages(ready, *, comms, told: _Told) -> list[dict]:
-    """The told rows of this pass's stalls, not yet written. The queue owner gets every
-    stall it has not been told; each lead gets its own rounds' stalls it has not been
-    told, unless that lead is the owner."""
-    if not ready or comms is None:
-        return []
+def _owner_of(comms, what: str) -> str:
+    """The queue owner, or empty, said on stderr, when none is set or it can't be read;
+    `what` names what is then not told."""
     try:
         owner = str(comms.queue_owner() or "")
     except UnfencedTest:
         raise
     except Exception as exc:
         _say(f"the queue owner can't be read ({exc})")
-        return []
+        return ""
     if not owner:
-        _say("no queue owner is set, so no stall is told")
+        _say(f"no queue owner is set, so no {what} is told")
+    return owner
+
+
+def _stall_messages(ready, *, comms, told: _Told) -> list[dict]:
+    """The told rows of this pass's stalls, not yet written. The queue owner gets every
+    stall it has not been told; each lead gets its own rounds' stalls it has not been
+    told, unless that lead is the owner."""
+    if not ready or comms is None:
+        return []
+    owner = _owner_of(comms, "stall")
+    if not owner:
         return []
     lines = []
     for row, piece, group in ready:
@@ -931,6 +956,282 @@ def _send_all(messages: list[dict], *, comms, interface: int, env,
     return written + sent
 
 
+# -- the stages that read ready with nobody on them --------------------------------------
+
+@dataclass
+class _Ready:
+    """A stage that reads ready with nobody on it: its round (`name`), its id
+    (`scope`), the round's lead, since when (its `ready` row's time, or the pass's for
+    a stage with none yet) and that row's id."""
+
+    name: str
+    scope: str
+    lead: str | None
+    since: str
+    row: str | None = None
+
+
+@dataclass
+class _ReadyFound:
+    """What a pass reads of the ready stages: each stage found ready with nobody on it,
+    by round and stage; the rounds read, with their folded logs; why each round whose
+    log or project log can't be read was not, `failed` naming the ones the stall part
+    does not name itself; and the rounds that ended."""
+
+    stages: dict[tuple[str, str], _Ready] = field(default_factory=dict)
+    read: dict[str, states.State] = field(default_factory=dict)
+    blind: dict[str, str] = field(default_factory=dict)
+    failed: set[str] = field(default_factory=set)
+    ended: set[str] = field(default_factory=set)
+
+
+def _ready_in(shown, state, jobs, *, settings, stamp: str) -> list[_Ready]:
+    """The stages of one open round's plan that read ready with nobody on them: none
+    with a build that counts, a recorded start, a hold (`on_hold.of`) or an open queue
+    job (`_job_of`). A stage that stands for a child round has no commission here, so
+    `steps.one` never reads it ready."""
+    lead = _lead_name(state, shown)
+    register = getattr(shown, "register", None)
+    on_closed = getattr(shown, "on_closed", None)
+    found = []
+    for stage in stages.in_plan(state):
+        if (stages.build_of(state, stage.id) is not None
+                or starting.given(state, stage.id) is not None
+                or on_hold.of(state, register, stage.id) is not None):
+            continue
+        if jobs:
+            piece = _Piece(shown.name, stage.id, "build", lead, stage.repo, stage.branch,
+                           _places_for(settings, None, stage.repo, stage.branch))
+            if any(_job_of(job, piece) and _open_job(job) for job in jobs):
+                continue
+        commission = steps.one(state, steps.COMMISSION, stage.id, name=shown.name,
+                               register=register, on_closed=on_closed)
+        if commission is None or commission.state != steps.READY:
+            continue
+        found.append(_Ready(shown.name, stage.id, lead, stamp))
+    return found
+
+
+def _ready_found(loaded, jobs, *, settings, now: float) -> _ReadyFound:
+    """The ready stages of the loaded rounds. A round whose own log, or its project's,
+    can't be read is blind: nothing of it is begun, told or ended."""
+    found = _ReadyFound()
+    stamp = log.stamp(now)
+    for shown in loaded:
+        name = getattr(shown, "name", "")
+        state = getattr(shown, "state", None)
+        if not isinstance(state, states.State) or getattr(shown, "unreadable", None):
+            found.blind[name] = "its log can't be read"
+            continue
+        if ending.how(state) is not None or state.status != states.OPEN:
+            found.ended.add(name)
+            continue
+        if getattr(shown, "register_unreadable", None) is not None:
+            found.blind[name] = "its project's log can't be read"
+            continue
+        try:
+            ready = _ready_in(shown, state, jobs, settings=settings, stamp=stamp)
+        except UnfencedTest:
+            raise
+        except Exception as exc:
+            found.blind[name] = f"its log can't be read ({exc})"
+            found.failed.add(name)
+            continue
+        found.read[name] = state
+        found.stages.update(((one.name, one.scope), one) for one in ready)
+    return found
+
+
+def _taken_up(state, stage_id: str, since: str) -> bool:
+    """Whether the round's log has a commission of the stage after `since`."""
+    return any(event.get("type") == "build.commissioned" and event.get("stage") == stage_id
+               and _later(str(event.get("at") or ""), since) for event in state.history)
+
+
+@dataclass
+class _ReadyPlan:
+    """What a pass does with the ready rows: the stages to begin a row for, the rows to
+    end, and every stage that reads ready after the pass, each with its wait."""
+
+    begin: list[_Ready] = field(default_factory=list)
+    end: list[str] = field(default_factory=list)
+    kept: list[_Ready] = field(default_factory=list)
+
+
+def _ready_plan(found: _ReadyFound, folded: notices.Book, *, gone) -> _ReadyPlan:
+    """Each open ready row goes on while its stage still reads ready; it ends when the
+    stage no longer does, when its round ended or is no longer listed (`gone`), or when
+    the stage was commissioned after the row's time, and a new row then begins. A row
+    of a blind round, or of one not read, stays as it is."""
+    plan = _ReadyPlan()
+    kept: set[tuple[str, str]] = set()
+    for row in sorted(folded.ready.values(), key=lambda one: (one.at, one.id)):
+        key = (row.name, row.scope)
+        if row.name in found.blind:
+            continue
+        if row.name in found.ended or gone(row.name):
+            plan.end.append(row.id)
+            continue
+        if row.name not in found.read:
+            continue
+        one = found.stages.get(key)
+        if one is None or key in kept or _taken_up(found.read[row.name], row.scope, row.at):
+            plan.end.append(row.id)
+            continue
+        kept.add(key)
+        plan.kept.append(_Ready(one.name, one.scope, one.lead, row.at, row.id))
+    for key, one in found.stages.items():
+        if key not in kept:
+            plan.begin.append(one)
+            plan.kept.append(one)
+    plan.kept.sort(key=lambda one: (one.since, one.name, one.scope))
+    return plan
+
+
+@dataclass
+class _ReadyTold:
+    """Who has been told each stage, by round and stage, in the ready lists: `owner`
+    the stages the queue owner has, `to` each stage's recipients, and `last` when each
+    recipient was last sent a list, in seconds since the epoch."""
+
+    owner: set[tuple[str, str]]
+    to: dict[tuple[str, str], set[str]]
+    last: dict[str, float]
+
+    @classmethod
+    def of(cls, folded: notices.Book) -> _ReadyTold:
+        told = cls(set(), {}, {})
+        for one in folded.told.values():
+            if one.ready:
+                told.add(one.recipient, one.ready, is_owner=one.owner,
+                         at=notices._instant(one.at))
+        return told
+
+    def add(self, recipient: str, stages_told, *, is_owner: bool,
+            at: float | None) -> None:
+        for one in stages_told:
+            key = (one["name"], one["scope"])
+            self.to.setdefault(key, set()).add(recipient)
+            if is_owner:
+                self.owner.add(key)
+        if at is not None:
+            self.last[recipient] = max(self.last.get(recipient, at), at)
+
+    def open_to(self, recipient: str, now: float) -> bool:
+        last = self.last.get(recipient)
+        return last is None or now - last >= notices.READY_LIST_S
+
+    def copy(self) -> _ReadyTold:
+        return _ReadyTold(set(self.owner), {key: set(names) for key, names in self.to.items()},
+                          dict(self.last))
+
+
+def _ready_days(settings, project: str) -> int:
+    return int(own.round_setting(settings, project, "ready_notice_days"))
+
+
+def _due_at(one: _Ready, settings) -> float | None:
+    """When the stage comes due for the list, or None while its project's days are 0."""
+    days = _ready_days(settings, one.name.split("/", 1)[0])
+    start = notices._instant(one.since)
+    if days <= 0 or start is None:
+        return None
+    return start + days * 86400
+
+
+def _ready_words(items: list[_Ready], now: float) -> str:
+    count = len(items)
+    lines = ["1 stage is ready and nobody has started it." if count == 1
+             else f"{count} stages are ready and nobody has started them."]
+    for one in items:
+        days = int(notices.elapsed(one.since, now) // 86400)
+        lead = f"lead {one.lead}" if one.lead else "no lead"
+        lines.append(f"- {one.name} {one.scope}: ready since {times.moment(one.since)} "
+                     f"({days} {'day' if days == 1 else 'days'}), {lead}. Next: moxi "
+                     f"rounds commission {one.name} {one.scope} --builder NAME")
+    lines.append("If one waits on purpose: moxi rounds mark ROUND STAGE --hold --record PTR")
+    return "\n".join(lines)
+
+
+def _ready_told(recipient: str, items: list[_Ready], *, is_owner: bool,
+                now: float) -> dict:
+    told_id = secrets.token_hex(8)
+    return {"event": notices.TOLD, "id": told_id, "recipient": recipient,
+            "owner": is_owner, "text": _ready_words(items, now), "stalls": [],
+            "ready": [{"name": one.name, "scope": one.scope, "row": one.row,
+                       "since": one.since} for one in items],
+            "key": ["stalls", "ready", told_id], "heads_up": None}
+
+
+def _ready_untold(kept: list[_Ready], told: _ReadyTold, *, settings,
+                  now: float) -> list[_Ready]:
+    """The stages due by `now` that the owner, or their lead, has not been told."""
+    found = []
+    for one in kept:
+        due = _due_at(one, settings)
+        if due is None or now < due:
+            continue
+        key = (one.name, one.scope)
+        if key not in told.owner or (one.lead and one.lead not in told.to.get(key, ())):
+            found.append(one)
+    return found
+
+
+def _ready_messages(kept: list[_Ready], told: _ReadyTold, *, owner: str, settings,
+                    now: float) -> list[dict]:
+    """The told rows of the ready lists due by `now`, not yet written. The owner gets
+    every due stage it has not been told; each lead gets the due stages of its rounds
+    that the owner has been told, in this list or before, and it has not, unless that
+    lead is the owner. A recipient sent a list less than `notices.READY_LIST_S` ago gets
+    none."""
+    due = _ready_untold(kept, told, settings=settings, now=now)
+    if not due:
+        return []
+    found = []
+    owner_told = set(told.owner)
+    theirs = [one for one in due if (one.name, one.scope) not in told.owner]
+    if theirs and told.open_to(owner, now):
+        found.append(_ready_told(owner, theirs, is_owner=True, now=now))
+        owner_told.update((one.name, one.scope) for one in theirs)
+    by_lead: dict[str, list[_Ready]] = {}
+    for one in due:
+        key = (one.name, one.scope)
+        if (one.lead and one.lead != owner and key in owner_told
+                and one.lead not in told.to.get(key, ())):
+            by_lead.setdefault(one.lead, []).append(one)
+    for lead, items in by_lead.items():
+        if told.open_to(lead, now):
+            found.append(_ready_told(lead, items, is_owner=False, now=now))
+    return found
+
+
+def _tell_ready(loaded, jobs, folded: notices.Book, *, gone, settings, env, comms,
+                now: float) -> tuple[list[dict], list[dict]]:
+    """Begin and end this pass's ready rows, and give the told rows of the lists due
+    now, not yet written. With no comms or no queue owner the rows stay and nothing is
+    told."""
+    found = _ready_found(loaded, jobs, settings=settings, now=now)
+    for name in sorted(found.failed):
+        _say(f"{name}: {found.blind[name]}")
+    plan = _ready_plan(found, folded, gone=gone)
+    written = [_end(one, env=env, now=now) for one in plan.end]
+    for one in plan.begin:
+        begun = notices.append({"event": notices.READY, "id": "ready-" + secrets.token_hex(8),
+                                "name": one.name, "scope": one.scope}, env=env, now=now)
+        one.row, one.since = begun["id"], begun["at"]
+        written.append(begun)
+    if comms is None:
+        return written, []
+    told = _ReadyTold.of(folded)
+    if not _ready_untold(plan.kept, told, settings=settings, now=now):
+        return written, []
+    owner = _owner_of(comms, "ready stage")
+    if not owner:
+        return written, []
+    return written, _ready_messages(plan.kept, told, owner=owner, settings=settings,
+                                    now=now)
+
+
 class _BuildsOnce:
     """Each repo's open builds, read once in a pass (`open_builds.read`), and given by
     round as `next` would read them for itself."""
@@ -961,8 +1262,8 @@ class _BuildsOnce:
 def _tell_free(loaded, *, settings, env, comms, interface: int, now: float,
                folded: notices.Book | None = None,
                listed: dict[str, set[str]] | None = None) -> list[dict]:
-    """Judge the loaded rounds and tell the stalls that have waited, and the installs
-    that are behind. A source that can't be read leaves the rows that depend on it,
+    """Judge the loaded rounds and tell the stalls that have waited, the installs that
+    are behind and the stages that have read ready for the set days. A source that can't be read leaves the rows that depend on it,
     and is named on stderr. `folded` is the record as the pass read it, read now when
     left out; `listed` is each project's rounds as `_load_rounds` listed them, so the
     rows of a round no longer listed end."""
@@ -1168,8 +1469,12 @@ def _tell_free(loaded, *, settings, env, comms, interface: int, now: float,
         name in switches_read or name in ended_rounds or gone(name)),
         settings=settings, env=env, now=now)
     written.extend(behind_rows)
+    ready_rows, ready_messages = _tell_ready(loaded, jobs, folded, gone=gone,
+                                             settings=settings, env=env, comms=comms,
+                                             now=now)
+    written.extend(ready_rows)
     messages = _stall_messages(ready, comms=comms, told=told) + (
-        install_messages if comms is not None else [])
+        install_messages if comms is not None else []) + ready_messages
     written.extend(_send_all(messages, comms=comms, interface=interface, env=env, now=now))
     unconfirmed = sorted(one for one in open_rows if one not in confirmed_now)
     written.append(notices.append({"event": notices.PASS, "unconfirmed": unconfirmed},
@@ -1210,9 +1515,10 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
          interface: int = telling.HEADS_UP_INTERFACE, clock=time.time) -> list[dict]:
     """Run one pass: close the install steps this environment carries, retry lander
     notices, start the stages the self-start finds ready, then record stalls and tell
-    the ones that have been free for the set time. Return the notice events this pass
-    appended. While `notices.tell_stalls` is false it reads no round for stalls and
-    records none. `comms` is comms' API at `interface` (None for none), `LOAD` to load
+    the ones that have been free for the set time, and the stages that have read ready
+    with nobody on them for the set days. Return the notice events this pass appended.
+    While `notices.tell_stalls` is false it reads no round for stalls and records
+    none. `comms` is comms' API at `interface` (None for none), `LOAD` to load
     it. The whole pass reads each needed round's log once while it is unchanged, and
     folds the stall record once."""
     with needs.reading():
@@ -1249,9 +1555,149 @@ def _scan(*, settings, env, comms, interface: int, clock) -> list[dict]:
     return written
 
 
-def main() -> int:
-    """Run one timer pass."""
+def ready_list(*, settings=None, env=None, comms=telling.LOAD, clock=time.time,
+               say=print) -> int:
+    """Print, through `say`, each ready list a pass would send now: its recipient, then
+    its whole text. Where none is due, print the next lists instead, each as it would
+    read at the moment it would go out if nothing changes, the first in full and any
+    later ones in one line with their count; a stage with no `ready` row counts as
+    found now. Write nothing: no row, no message, no index, no started stage and no
+    closed install step. Return 0, or 1 when the launcher can't be read. What can't be
+    read is named on stderr, as a pass names it."""
+    with needs.reading():
+        return _ready_list(settings=settings, env=env, comms=comms, clock=clock, say=say)
+
+
+def _ready_list(*, settings, env, comms, clock, say) -> int:
+    """`ready_list`, inside its block."""
+    settings = own.load() if settings is None else settings
+    now = clock()
+    if not settings["notices.tell_stalls"]:
+        say("notices.tell_stalls is false: no stage is listed, told or shown as ready.")
+        return 0
+    if not settings["notices.timer"]:
+        say("notices.timer is false: no pass runs, so nothing is sent until it is true.")
+    loaded, problems, listed = _load_rounds(settings)
+    for line in problems:
+        _say(line)
+    folded = notices.book(env=env)
     try:
+        jobs, _launches = _read_launcher(_ended_since(folded, now))
+    except UnfencedTest:
+        raise
+    except Exception as exc:
+        text = str(exc)
+        _say(text if text.startswith("the launcher") else f"the launcher can't be read ({text})")
+        return 1
+    found = _ready_found(loaded, jobs, settings=settings, now=now)
+    for name, why in sorted(found.blind.items()):
+        _say(f"{name}: {why}")
+
+    def gone(name: str) -> bool:
+        project = name.split("/", 1)[0]
+        return project in listed and name not in listed[project]
+
+    plan = _ready_plan(found, folded, gone=gone)
+    for project in sorted({one.name.split("/", 1)[0] for one in plan.kept}):
+        if _ready_days(settings, project) <= 0:
+            say(f"{project}: ready_notice_days is 0, so no list names its stages.")
+    api, _interface = _comms(comms, telling.HEADS_UP_INTERFACE)
+    owner = ""
+    if api is None:
+        say("comms is not available, so nothing would be sent. The queue owner's list "
+            "would read:")
+    else:
+        try:
+            owner = str(api.queue_owner() or "")
+        except UnfencedTest:
+            raise
+        except Exception as exc:
+            _say(f"the queue owner can't be read ({exc})")
+        if not owner:
+            say("no queue owner is set, so nothing would be sent. The queue owner's list "
+                "would read:")
+    told = _ReadyTold.of(folded)
+
+    def lists_at(at: float, told_now: _ReadyTold) -> list[dict]:
+        found_now = _ready_messages(plan.kept, told_now, owner=owner, settings=settings,
+                                    now=at)
+        return found_now if owner else [one for one in found_now if one["owner"]]
+
+    due = lists_at(now, told)
+    if due:
+        if owner:
+            say("A pass now would send:")
+        _say_lists(due, owner=owner, say=say)
+        return 0
+    later = _later_lists(plan.kept, told, settings=settings, now=now, lists_at=lists_at)
+    if not later:
+        say("Nothing is due now, and no stage that reads ready now would come due.")
+        return 0
+    first_at, first = later[0]
+    say(f"Nothing is due now. The next list would go out at the first pass from "
+        f"{times.moment(log.stamp(first_at))}, if nothing changes:")
+    _say_lists(first, owner=owner, say=say)
+    if len(later) > 1:
+        count = len(later) - 1
+        say(f"{count} later {'list' if count == 1 else 'lists'} would follow.")
+    return 0
+
+
+def _later_lists(kept: list[_Ready], told: _ReadyTold, *, settings, now: float,
+                 lists_at) -> list[tuple[float, list[dict]]]:
+    """Each later moment a list would go out if nothing changes, with its told rows:
+    the moments a stage comes due or a recipient's day runs out, each list counted as
+    told before the next is looked for."""
+    told = told.copy()
+    found: list[tuple[float, list[dict]]] = []
+    at = now
+    for _round in range(2 * len(kept) + 2):
+        dues = (_due_at(one, settings) for one in kept)
+        moments = sorted({*(due for due in dues if due is not None),
+                          *(last + notices.READY_LIST_S for last in told.last.values())})
+        nxt = None
+        for moment in (one for one in moments if one > at):
+            sent = lists_at(moment, told)
+            if sent:
+                nxt = (moment, sent)
+                break
+        if nxt is None:
+            break
+        found.append(nxt)
+        at = nxt[0]
+        for one in nxt[1]:
+            told.add(one["recipient"], one["ready"], is_owner=one["owner"], at=at)
+    return found
+
+
+def _say_lists(messages: list[dict], *, owner: str, say) -> None:
+    for one in messages:
+        if not one["owner"]:
+            who = one["recipient"]
+        elif owner:
+            who = f"{owner}, the queue owner"
+        else:
+            who = "the queue owner"
+        say(f"To {who}:")
+        say(one["text"])
+        say("")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run one timer pass; with `--ready-list`, print the ready list a pass would send
+    and write nothing (`ready_list`). `argv` is the arguments, `sys.argv` when left
+    out; any other argument is a usage error, exit 2."""
+    parser = argparse.ArgumentParser(
+        prog="moxi-rounds-notices", allow_abbrev=False,
+        description="Run one round notice pass: retry notices, start ready stages and "
+                    "tell stalls and the stages ready with nobody on them.")
+    parser.add_argument("--ready-list", action="store_true",
+                        help="print the ready list a pass would send now, and to whom, "
+                             "or the next one and when it would go out; write nothing")
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        if args.ready_list:
+            return ready_list()
         scan()
     except UnfencedTest:
         raise
@@ -1265,4 +1711,4 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-__all__ = ["main", "scan", "subject"]
+__all__ = ["main", "ready_list", "scan", "subject"]

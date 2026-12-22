@@ -35,6 +35,7 @@ def test_an_empty_config_gives_a_round_the_defaults():
         "flow": "full", "dir": "rounds", "ratify": "majors", "trace": False,
         "idle_days": 14, "dormant_days": 30, "slice_minutes": 45, "sitting_at": 10,
         "stall_notice_minutes": 60, "stage_files": 0, "stage_packages": 0,
+        "ready_notice_days": 7,
         "start_when_ready": False}
 
 
@@ -134,6 +135,19 @@ def test_a_project_stall_notice_accepts_each_boundary(minutes):
 def test_a_project_stall_notice_refuses_a_value_outside_the_range(minutes):
     error = refusal(project(f"stall_notice_minutes = {minutes}"))
     assert "10 through 1440" in error.problem
+
+
+@pytest.mark.parametrize("days", [0, 7, 90])
+def test_a_project_ready_notice_takes_each_whole_number_from_0_through_90(days):
+    assert settings.check_text(project(f"ready_notice_days = {days}")) is None
+
+
+@pytest.mark.parametrize("value", ["-1", "91", "true", '"7"'])
+def test_a_project_ready_notice_refuses_any_other_value(value):
+    error = refusal(project(f"ready_notice_days = {value}"))
+    assert error.key == "projects.proj-a.ready_notice_days"
+    if value.lstrip("-").isdigit():
+        assert "from 0 through 90" in error.problem
 
 
 def test_a_round_reads_its_home_project_and_a_build_its_repo(write_config):
