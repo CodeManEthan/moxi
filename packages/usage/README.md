@@ -404,7 +404,10 @@ change, what follows from it, and the ways out with what to type:
 
 With no row for the harness, the account's folder is the one the harness's own variable
 names where the command runs (`CLAUDE_CONFIG_DIR` for Claude), else the default one. The
-sign-in is read there, and the printed ways out name that folder.
+sign-in is read there, and the printed ways out name that folder. If your shells set that
+variable and the timer doesn't, the two read different folders. When those are signed in to
+different accounts, each switch reads as a change of account and the figures lose readings
+to it, so give both folders a row in the core `accounts` list.
 
 What follows depends on the list. A listed account keeps only its own readings, so a
 queue entry with limit marks finds its last one too old after `limits.max_age_s` and has
