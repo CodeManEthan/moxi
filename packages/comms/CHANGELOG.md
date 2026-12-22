@@ -12,7 +12,7 @@
   does one whose wrapper sent no launch, or whose launch the log doesn't have or can't
   read. `agents`' `seat_mark`, `api.Agent.seat_mark`, `api.RosterRow.seat_mark` and
   `--json` carry the mark. `moxi comms agents` prints `not launched as seat NAME: REASON`
-  after the adapter, and `moxi comms doctor` warns once for each marked binding. A bind of
+  after the adapter, and `moxi doctor comms` warns once for each marked binding. A bind of
   kind `connector` and an auto-named one aren't asked. With no launcher, an older one, or
   presets that can't be read, the bind goes on as before.
 - The connector's `startup` line counts each of the name's unread messages once, from

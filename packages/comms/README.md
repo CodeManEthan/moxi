@@ -160,7 +160,7 @@ Start the seat with: moxi launcher run --seat planner`. A session started outsid
 launcher, like the two above, binds a seat's name while no session holds it. So does one
 whose wrapper sent no launch, or whose launch the launch log doesn't have or can't read.
 `moxi comms agents` then ends its row with `not launched as seat planner: started outside
-the launcher` (or the other reason), and `moxi comms doctor` warns once for each such
+the launcher` (or the other reason), and `moxi doctor comms` warns once for each such
 binding. With no launcher or no seat presets, nothing changes.
 
 The lower-level `moxi comms claude` and `moxi comms pi` wrappers pass everything after

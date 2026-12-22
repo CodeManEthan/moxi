@@ -28,7 +28,7 @@ installed; every other row's `via` is null. The Comms page shows it after the na
 A live row whose name is a seat's, where the bind showed no launch of that seat, carries
 `seat_mark`, `{"seat": ..., "reason": ...}`; every other row's is null. `moxi comms
 agents` prints it after the adapter, as in `planner  standing  adapter claude-shim, not
-launched as seat planner: started outside the launcher`, and `moxi comms doctor` gives a
+launched as seat planner: started outside the launcher`, and `moxi doctor comms` gives a
 warning row for it. The other reasons are `its wrapper sent no launch; relaunch it`, `its
 launch is not in the launch log` and `its launch log could not be read`.
 
