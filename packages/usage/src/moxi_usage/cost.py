@@ -347,6 +347,12 @@ def _count(value: Any) -> int | None:
     return value if _number(value) else None
 
 
+def reports_tokens(records: Iterable[Any]) -> bool:
+    """Whether any of the request rows reports any token class, 0 included."""
+    return any(_count(_field(record, name)) is not None
+               for record in records for name in TOKEN_CLASSES)
+
+
 def price_records(records: Iterable[Any], table: Table) -> list[RecordGroup]:
     """Price request rows kept outside the index, as `reports.grouped` prices the
     index's (see the module's text).

@@ -405,14 +405,16 @@ widened by the reading's quantum. A climb with no local flow shows that somethin
 elsewhere spent the plan, and counts only in the pooled rate. When no complete climb has
 local flow, the window keeps collecting. When the newest three complete intervals don't
 overlap the earlier ones, the window is `changed`: its costs, burn and fill are unknown
-while its used and left points stay. An incomplete plan or one whose configured and
-detected facts disagree has no rate either.
+while its used and left points stay. A climb with no local flow among those three counts
+as above any rate. An incomplete plan or one whose configured and detected facts
+disagree has no rate either.
 
 Unknown is never 0. A request that left a token class out makes its group partial: its
 reported classes are weighed, and the result is an `estimate` that names the absent
-classes. Where a provider bills a cache write as input, an unknown write count is priced
-as the tracker prices it, the rule is named, and the request is not partial. Tokens of a
-model the table can't price have an unknown size: a job's cost, a work profile holding
+classes. A job none of whose requests reported any class has no recorded tokens, and its
+cost is unknown. Where a provider bills a cache write as input, an unknown write count is
+priced as the tracker prices it, the rule is named, and the request is not partial.
+Tokens of a model the table can't price have an unknown size: a job's cost, a work profile holding
 such a job, an interval (left out and counted) and an account's burn are unknown, and the
 text names the model once, with the fix: its published price goes into the model table
 (`moxi usage prices update`, or a `[[model]]` row in usage's config).

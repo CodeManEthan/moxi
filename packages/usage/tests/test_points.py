@@ -439,6 +439,23 @@ def test_a_changed_model_table_refits_with_no_new_epoch(priced):
     assert "configured" not in before.provenance_labels
 
 
+@pytest.mark.parametrize(("deltas", "flow", "state"), [
+    ((3,) * 8, (1, 1, 1, 1, 1, 0, .1, .1), "changed"),     # one of the newest from elsewhere
+    ((3,) * 8, (1, 1, 1, 1, 1, 0, 0, 0), "changed"),       # all three from elsewhere
+    ((3,) * 8, (1, 1, 1, 1, 1, 0, 1, .1), "ready"),        # one still at the earlier rate
+    ((3,) * 8, (1, 1, 1, 1, 1, 0, 10, 10), "ready"),       # on both sides
+    ((3,) * 9, (1, 1, 0, 1, 1, 1, 10, 10, 10), "changed"),  # an earlier one from elsewhere
+    ((3,) * 9, (1, 1, 0, 1, 1, 1, .85, .85, .85), "ready"),  # inside the pooled rate
+    ((3,) * 8, (0,) * 5 + (1,) * 3, "ready"),              # no earlier rate to compare
+])
+def test_a_climb_from_elsewhere_doesnt_turn_the_changed_check_off(deltas, flow, state):
+    flow = tuple(round(amount * 20) for amount in flow)    # whole tokens in every class
+    now = ready_account(deltas=deltas, flow=flow)
+    window = window_of(points.usage_points(fresh=False, pull=False, now=now))
+    assert window.calibration.state == state
+    assert window.usage_points_used.value == sum(deltas)
+
+
 # --- a model with no price ------------------------------------------------------------
 
 def test_a_job_on_an_unpriced_model_has_no_cost_until_a_price_is_added(priced):
@@ -513,6 +530,41 @@ def test_a_partial_job_is_an_estimate_naming_its_absent_classes():
     assert "estimate" in typical.provenance_labels
     # its reported classes are weighed: $0.003 of the $0.004
     assert typical.value == pytest.approx(3.0 * 3 / 4)
+
+
+NOTHING = dict.fromkeys(cost.TOKEN_CLASSES)
+
+
+@pytest.mark.parametrize("model", ["example-model-a", "example-model-w", UNPRICED])
+def test_a_job_whose_rows_report_no_class_has_an_unknown_cost_never_zero(model):
+    now = ready_account()
+    silent = unit(now, model=model, **NOTHING)
+    job = cost_on(points.job_usage_points(rows=job_rows(silent, silent), now=now))
+    assert job.points.typical.value is None and job.points.conservative.value is None
+    assert job.reason == points.NO_TOKENS
+    # a class reported as 0 is a count, and beside a full row the job stays an estimate
+    zero = {**silent, "model": "example-model-a", "output": 0}
+    assert cost_on(points.job_usage_points(
+        rows=job_rows(zero), now=now)).points.typical.value == 0
+    both = cost_on(points.job_usage_points(rows=job_rows(
+        unit(now), unit(now, **NOTHING)), now=now)).points.typical
+    assert both.value == pytest.approx(3.0) and both.absent_classes == tuple(
+        sorted(cost.TOKEN_CLASSES))
+
+
+def test_a_run_whose_rows_report_no_class_has_no_recorded_tokens(clock):
+    now = ready_account()
+    clock["now"] = now
+    add_run("ok", ended=now - 500, tokens=[stored()])
+    add_run("silent", ended=now - 400, tokens=[stored(**NOTHING)])
+    add_run("launch", ended=now - 300, outcome="launch-failed", tokens=[stored(**NOTHING)])
+    result = points.usage_point_jobs()
+    [profile] = result.profiles
+    assert (profile.jobs, profile.no_token_jobs, profile.left_out_runs) == (2, 1, 1)
+    assert profile.reason == "1 job has no recorded tokens"
+    assert all(item.typical.typical.value is None for item in profile.costs)
+    assert {run["run_id"]: len(run["source_observations"])
+            for run in result.observations} == {"ok": 1, "silent": 1, "launch": 1}
 
 
 def test_a_provider_rule_for_an_unknown_write_is_named_and_not_partial():

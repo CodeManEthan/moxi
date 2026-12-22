@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A window's rate still turns `changed` when one of its climbs had no use on this machine:
+  such a climb among the newest three counts as above any rate. A job whose requests
+  reported no token count at all has no recorded tokens, so its cost is unknown, not 0.
 - `moxi usage points` counts in points: a point is 1% of one usage account's window. A
   job's, a burn's and a profile's figure is its cost at the model table's prices, turned
   into points by the window's rate, the percent the provider moved per cost. The rate

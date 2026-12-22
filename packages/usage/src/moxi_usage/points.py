@@ -707,7 +707,8 @@ def _fit(intervals: Sequence[_Interval]) -> _Rate:
 
 def _rate_changed(intervals: Sequence[_Interval]) -> bool:
     """Whether the newest three complete intervals all sit on one side of the earlier
-    ones' rates."""
+    ones' rates: the pooled one and each flowing interval's own, as `_fit` counts them. A
+    newest interval with no local flow moved the percent for no size, so it sits above."""
     if len(intervals) < MIN_INTERVALS + 3:
         return False
     active = intervals[:-3]
@@ -715,13 +716,14 @@ def _rate_changed(intervals: Sequence[_Interval]) -> bool:
     if len(active) < MIN_INTERVALS or sum(item.percent_delta for item in active) < MIN_QUANTA:
         return False
 
-    def rates(items: Sequence[_Interval]) -> list[float]:
-        return [item.percent_delta / item.size.value for item in items
-                if item.size.value and item.percent_delta > 0]
-
-    active_rates, newest_rates = rates(active), rates(newest)
-    if len(active_rates) != len(active) or len(newest_rates) != len(newest):
+    size = sum(item.size.value or 0.0 for item in active)
+    if not size:
         return False
+    active_rates = [sum(item.percent_delta for item in active) / size,
+                    *(item.percent_delta / item.size.value for item in active
+                      if item.size.value)]
+    newest_rates = [item.percent_delta / item.size.value if item.size.value else math.inf
+                    for item in newest]
     return (max(newest_rates) < min(active_rates)
             or min(newest_rates) > max(active_rates))
 
@@ -992,7 +994,8 @@ def job_usage_points(*, rows: Iterable[Mapping[str, Any]], usage_account: str | 
     at = _clock() if now is None else float(now)
     records = list(rows)
     table = _table(env)
-    size = _groups_size(cost.price_records(records, table))
+    size = _groups_size(cost.price_records(records, table)
+                        if cost.reports_tokens(records) else [])
     frames = _rate_frames(usage_account, at, env, table)
     costs = []
     for frame in frames:
@@ -1084,7 +1087,8 @@ def work_profiles(conn: sqlite3.Connection, *, now: float, since: float | None =
     look-back: the last `PROFILE_DAYS` days, or from `since` to `now`. A run that ended
     `launch-failed` or `synthetic-error` started no turn and is no job, unless a model's
     tokens were recorded for it (rows of the harness's stand-in model, `<synthetic>`,
-    are no model's). Any other ended run is a job, one with no recorded tokens included.
+    are no model's). Any other ended run is a job, one with no recorded tokens included:
+    one with no rows, or whose rows report no token class at all.
     A run with no end recorded that started in the look-back is counted beside the
     profile. The typical, low and high sizes stand only when every job has a size. The
     runs come back too, as JSON-ready audit records with no size."""
@@ -1128,6 +1132,8 @@ def work_profiles(conn: sqlite3.Connection, *, now: float, since: float | None =
         label = head["work"] or "unknown"
         tokens = run["tokens"]
         recorded = [row for row in tokens if row["model"] != SYNTHETIC]
+        if not cost.reports_tokens(recorded):
+            recorded = []
         of_a_model = [row for row in recorded if row["model"]]
         size: _Size | None = None
         if head["ended_at"] is None:
