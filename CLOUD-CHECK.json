@@ -1,0 +1,26 @@
+{
+  "tip": "c3a8fa07af1fa34cec54e76dee019ed41970f27e",
+  "base": "9d93acdc606f27279f0780107da40695e95cdb55",
+  "command": "uv run --locked moxi-dev check --base 9d93acdc606f27279f0780107da40695e95cdb55",
+  "exit": 1,
+  "packages": {
+    "turns": "passed",
+    "moxi-dev": "passed",
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_browser_home_name.py::test_an_edited_template_renders_unsaved_is_refused_then_saved_and_the_next_read_names_it[12-hour]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 19,
+    "moxi-dev": 16,
+    "launcher": 1
+  },
+  "duration_s": 2027,
+  "failure_text": {
+    "packages/launcher/tests/test_browser_home_name.py::test_an_edited_template_renders_unsaved_is_refused_then_saved_and_the_next_read_names_it[12-hour]": "            return await cb()\n        except Exception as error:\n>           raise rewrite_error(error, f\"{parsed_st['apiName']}: {error}\") from None\nE           playwright._impl._errors.TimeoutError: Locator.wait_for: Timeout 20000ms exceeded.\nE           Call log:\nE             - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").locator(\".go:not([disabled])\") to be visible"
+  },
+  "notes": "All static steps and suites passed except one launcher browser test (open_home wait_for timeout after save), which passed alone on rerun. git 2.43.0 (PPA blocked); Chromium 1243 symlinked as 1248; memory not capped (no systemd user manager)."
+}
