@@ -19,7 +19,18 @@ import pytest
 from moxi import config, files, modules, proc, units
 from moxi.paths import Layout
 
-from moxi_launcher import catalog, doctor, module, outside, store, tick, tick_stamp, waits, watch
+from moxi_launcher import (
+    catalog,
+    doctor,
+    live,
+    module,
+    outside,
+    store,
+    tick,
+    tick_stamp,
+    waits,
+    watch,
+)
 
 #: The time every pass here runs at.
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc).timestamp()
@@ -99,7 +110,7 @@ class FakeTeller:
     def told_records(self, module_name, *, key=None, prefix=None):
         return tuple(Said(kept) for kept in self._keys if kept == tuple(key))
 
-    def retry_told(self, module_name, prefix=None):
+    def retry_told(self, module_name, prefix=None, recheck=None):
         self.retried.append(tuple(prefix or ()))
         return ()
 
@@ -1263,7 +1274,8 @@ def test_with_an_older_comms_and_no_recipient_nobody_is_told():
 
 
 class KeptTeller(FakeTeller):
-    """A teller that keeps its first try of each key unsent; `retry_told` sends it."""
+    """A teller that keeps its first try of each key unsent; `retry_told` sends it, or
+    drops it for good when `recheck` says why it is no longer owed."""
 
     def __init__(self):
         super().__init__()
@@ -1276,19 +1288,21 @@ class KeptTeller(FakeTeller):
             self.kept[key] = (module_name, name, list(to), text, options)
         return Said(key, state="trying")
 
-    def retry_told(self, module_name, prefix=None):
+    def retry_told(self, module_name, prefix=None, recheck=None):
         self.retried.append(tuple(prefix or ()))
         for key in [k for k in self.kept if k[:len(prefix or ())] == tuple(prefix or ())]:
             module_name, name, to, text, options = self.kept.pop(key)
+            if recheck is not None and recheck(SimpleNamespace(key=key, text=text), {}):
+                continue
             self.tells.append(SimpleNamespace(module=module_name, name=name, key=key,
                                               to=to, text=text, options=options))
         return ()
 
 
-def real_or_kept_teller(monkeypatch):
-    """comms' own teller with a send that fails once and then goes, when comms is
-    installed beside the launcher; else `KeptTeller`. Gives the `Comms` and a function
-    that lists who each send went to."""
+def real_or_kept_teller(monkeypatch, unsent=1):
+    """comms' own teller whose first `unsent` sends fail and whose later ones go, when
+    comms is installed beside the launcher; else `KeptTeller`. Gives the `Comms` and a
+    function that lists who each send went to."""
     if not modules.available("comms"):
         comms = watch.Comms(KeptTeller(), watch.OPERATOR_INTERFACE)
         return comms, lambda: [tuple(t.to) for t in comms.api.tells]
@@ -1297,7 +1311,7 @@ def real_or_kept_teller(monkeypatch):
     loaded = modules.load("comms", interface=watch.OPERATOR_INTERFACE)
     assert loaded.ok
     sending = loaded.api._sending
-    sends, outcomes = [], ["cache-unread", "sent"]
+    sends, outcomes = [], ["cache-unread"] * unsent + ["sent"]
 
     def send_as(module_name, name, to, text, *, expires, interrupt):
         word = outcomes.pop(0) if len(outcomes) > 1 else outcomes[0]
@@ -1327,6 +1341,81 @@ def test_a_kept_unsent_tell_goes_out_on_a_later_pass(broken, monkeypatch):
     assert sent() == [("director",)]
     unknown_pass(comms, usage, now=NOW + 600)
     assert sent() == [("director",)]
+    assert len(usage.asked) == 3  # once a pass, the retry's look included
+
+
+def test_a_kept_tell_is_never_sent_once_the_model_s_prices_came_in(monkeypatch):
+    launch(keep_warm="off")
+    comms, sent = real_or_kept_teller(monkeypatch)
+    usage = FakeUsage({SID: ["claude-opus-5-6"]})
+    unknown_pass(comms, usage)
+    usage.told[SID] = []
+    unknown_pass(comms, usage, now=NOW + 300)
+    unknown_pass(comms, usage, now=NOW + 600)
+    usage.told[SID] = ["claude-opus-5-6"]
+    unknown_pass(comms, usage, now=NOW + 900)
+    assert sent() == []
+    assert len(usage.asked) == 4
+
+
+def raising(words):
+    def call(*args, **kw):
+        raise OSError(words)
+    return call
+
+
+@pytest.mark.parametrize("unknown", ["no-usage", "older-usage", "read-raises", "ended",
+                                     "other-session", "log-unread"])
+def test_a_kept_tell_goes_out_when_its_prices_can_t_be_known(unknown, monkeypatch):
+    launch(keep_warm="off")
+    comms, sent = real_or_kept_teller(monkeypatch)
+    usage = FakeUsage({SID: ["claude-opus-5-6"]})
+    unknown_pass(comms, usage)
+    assert sent() == []
+    usage.told[SID] = []  # a read that did answer would end the tell
+    with monkeypatch.context() as patched:
+        if unknown == "no-usage":
+            usage = None
+        elif unknown == "older-usage":
+            available, load, usage = modules.available, modules.load, watch.LOOK
+            patched.setattr(modules, "available",
+                            lambda name: name == "usage" or available(name))
+            patched.setattr(modules, "load", lambda name, *, interface=None: (
+                SimpleNamespace(ok=False, api=None, reason="older", state="older")
+                if name == "usage" else load(name, interface=interface)))
+        elif unknown == "read-raises":
+            usage.raises.add(SID)
+        elif unknown == "log-unread":
+            patched.setattr(live, "live", raising("the launch log is locked"))
+        else:
+            conn = store.connect()
+            try:
+                if unknown == "ended":
+                    conn.execute("UPDATE launches SET state = 'failed'")
+                    conn.commit()
+                else:
+                    store.learn_session(conn, "r1", SID2, "clear")
+            finally:
+                conn.close()
+        unknown_pass(comms, usage, now=NOW + 300)
+    assert sent() == [("director",)]
+    unknown_pass(comms, FakeUsage(), now=NOW + 600)
+    assert sent() == [("director",)]
+
+
+def test_a_launch_that_can_t_be_read_leaves_the_other_kept_tells_alone(monkeypatch):
+    sid3 = "7b8c9d0e-1f2a-4b3c-8d4e-5f6a7b8c9d0e"
+    launch(keep_warm="off", directors=("one",))
+    launch(keep_warm="off", directors=("two",), request_id="r2", session_id=SID2)
+    launch(keep_warm="off", directors=("three",), request_id="r3", session_id=sid3)
+    comms, sent = real_or_kept_teller(monkeypatch, unsent=3)
+    usage = FakeUsage({sid: ["claude-opus-5-6"] for sid in (SID, SID2, sid3)})
+    unknown_pass(comms, usage)
+    assert sent() == []
+    usage.raises.add(SID)
+    usage.told[SID2] = []
+    unknown_pass(comms, usage, now=NOW + 300)
+    assert sorted(sent()) == [("one",), ("three",)]
 
 
 @pytest.mark.parametrize("broken", [False, True], ids=["watch-off", "config-unread"])

@@ -88,11 +88,12 @@ for it or not. Each such model is told once per launch and model, under
 none of them, to the operator's comms copy without a ring (interface 7; with an older
 comms, to nobody). A model the table prices by the time of the pass is not told, and nor
 is a session usage records no estimate for. Each pass that isn't a dry run first retries
-the kept `unknown-model` tells (`retry_told`), whatever the settings. Without comms a pass
-tells and keeps nothing, so the tell goes out once comms is there; without usage at
-interface 18 nothing is read. A launch that can't be read is one line of the pass's
-output; it changes neither the exit nor the record. A dry run says each tell comms'
-teller doesn't already hold.
+the kept `unknown-model` tells (`retry_told`), whatever the settings; one whose model
+usage no longer lists for the session it names is ended unsent and never told, and one
+usage can't be asked about is sent. Without comms a pass tells and keeps nothing, so the
+tell goes out once comms is there; without usage at interface 18 nothing is read. A launch
+that can't be read is one line of the pass's output; it changes neither the exit nor the
+record. A dry run says each tell comms' teller doesn't already hold.
 
 comms is looked up once a pass, at the newest of its interfaces 7 through 4, whatever the
 watch's settings, and handed to each check.
@@ -971,12 +972,15 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
     told: list[Told] = []
     _keep_warm(current, now=now, env=env, comms=notice_comms, cache=cache,
                dry_run=dry_run, told=told, say=say)
+    estimates = _Estimates(usage, env)
     if found_comms is not None and not dry_run:
         try:
-            found_comms.api.retry_told(MODULE, prefix=(UNKNOWN_KEY,))
+            found_comms.api.retry_told(
+                MODULE, prefix=(UNKNOWN_KEY,),
+                recheck=lambda kept, _fields: _numbers_came_in(estimates, kept))
         except Exception:  # noqa: BLE001 -- the teller's record unread: next pass
             pass
-    _unknown_models(current, env=env, comms=found_comms, usage=usage, dry_run=dry_run,
+    _unknown_models(current, comms=found_comms, estimates=estimates, dry_run=dry_run,
                     told=told, say=say)
     if not settings_driven:
         return Watched(enabled=False, source=None, stop=record.stop, cold=record.cold,
@@ -1079,45 +1083,98 @@ def unknown_text(row: Any, session_id: str, model: str, words: str) -> str:
             f"{model}, which usage's price table lacks. Its context marks are {words}.")
 
 
-def _unknown_models(current: Settings, *, env: Mapping[str, str] | None,
-                    comms: Comms | None, usage: Any, dry_run: bool, told: list[Told],
-                    say: Callable[[str], None]) -> None:
+class _Estimates:
+    """The live launches and the models usage gives estimated marks for in each one's
+    newest session, as one pass reads them: each on its first use, a launch's models at
+    most once, a read that failed included."""
+
+    def __init__(self, usage: Any, env: Mapping[str, str] | None) -> None:
+        self._usage, self._env = usage, env
+        self._rows: list[Any] | None = None
+        self._read: dict[str, tuple[list[Any], Exception | None]] = {}
+
+    def usage(self) -> Any | None:
+        """usage's API at the interface with `session_estimates`, or None without it."""
+        if self._usage is LOOK:
+            self._usage = _optional("usage", USAGE_INTERFACE)
+        return self._usage
+
+    def rows(self) -> list[Any]:
+        """The live launches, none without a launch log. Raises when they can't be read."""
+        from . import live, store
+
+        if self._rows is None:
+            try:
+                conn = store.connect(create=False, env=self._env)
+            except store.NoLaunchLog:
+                self._rows = []
+                return self._rows
+            try:
+                self._rows = live.live(conn)
+            finally:
+                conn.close()
+        return self._rows
+
+    def of(self, row: Any) -> list[Any]:
+        """usage's estimates for `row`'s newest session, read under the launch's own
+        environment and harness. Raises what the read raised."""
+        from . import api
+
+        if row.request_id not in self._read:
+            try:
+                self._read[row.request_id] = (list(self.usage().session_estimates(
+                    row.newest_session_id, harness=row.harness,
+                    env=api.launch_env(row))), None)
+            except Exception as exc:  # noqa: BLE001 -- kept, and raised to each caller
+                self._read[row.request_id] = ([], exc)
+        found, failed = self._read[row.request_id]
+        if failed is not None:
+            raise failed
+        return found
+
+
+def _numbers_came_in(estimates: _Estimates, kept: Any) -> str | None:
+    """comms' recheck of a kept unknown-model tell: why it is no longer owed when usage no
+    longer lists its model for the session it names, else None, which sends it. What
+    can't be known sends it too: no usage, a launch not live or on another session now,
+    a read that raises. Raises nothing, so the other kept tells are tried."""
+    try:
+        _head, request_id, model = kept.key
+        if estimates.usage() is None:
+            return None
+        row = next((r for r in estimates.rows() if r.request_id == request_id), None)
+        if (row is None or not row.newest_session_id
+                or f"(session {row.newest_session_id})" not in kept.text
+                or any(str(each.model) == model for each in estimates.of(row))):
+            return None
+    except Exception:  # noqa: BLE001 -- not known: a late tell is better than none
+        return None
+    return f"usage no longer estimates the marks of {model}"
+
+
+def _unknown_models(current: Settings, *, comms: Comms | None, estimates: _Estimates,
+                    dry_run: bool, told: list[Told], say: Callable[[str], None]) -> None:
     """Tell, once per launch and model, the models with estimated marks that usage told
     each live launch's newest session of: to keep-warm's recipients of the launch, else
     the operator's comms copy without a ring. Without comms a live pass tells and keeps
     nothing. A dry run says each tell comms' teller doesn't hold and adds it to `told`."""
-    found_usage = _optional("usage", USAGE_INTERFACE) if usage is LOOK else usage
-    if found_usage is None:
-        return
-    unread = "launcher watch: the launches' estimated models can't be read"
-    try:
-        from . import api, keepwarm, live, store
-    except Exception as exc:  # noqa: BLE001 -- the pass's other checks still run
-        say(f"{unread} ({_words(exc)})")
+    if estimates.usage() is None:
         return
     try:
-        conn = store.connect(create=False, env=env)
-    except store.NoLaunchLog:
-        return
+        from . import keepwarm
+
+        rows = estimates.rows()
     except Exception as exc:  # noqa: BLE001 -- the pass's other checks still run
-        say(f"{unread} ({_words(exc)})")
+        say(f"launcher watch: the launches' estimated models can't be read ({_words(exc)})")
         return
     settings = {"relaunch.fallback": current.relaunch_fallback}
     notice_api = None if comms is None else comms.api
-    try:
-        rows = live.live(conn)
-    except Exception as exc:  # noqa: BLE001 -- the pass's other checks still run
-        say(f"{unread} ({_words(exc)})")
-        rows = []
-    finally:
-        conn.close()
     for row in rows:
         session_id = row.newest_session_id
         if not session_id:
             continue
         try:
-            found = found_usage.session_estimates(session_id, harness=row.harness,
-                                                  env=api.launch_env(row))
+            found = estimates.of(row)
             recipients = tuple(keepwarm.unread_recipients(row, notice_api, settings)) \
                 if found else ()
         except Exception as exc:  # noqa: BLE001 -- one unread launch leaves the rest

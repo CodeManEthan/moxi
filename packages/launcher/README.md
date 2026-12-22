@@ -4130,11 +4130,12 @@ nobody). A relaunch is a new launch and is told again; a resume is not. A model 
 prices came in by the time of the pass is not told, and nor is a session usage marks no
 estimate for (a harness usage doesn't mark, a launch with no mark). Each pass first retries
 the kept `unknown-model` tells comms couldn't send, with `watch.enabled` on or off and with
-a config it can't read. Without comms nothing is told or kept, so the tell goes out on the
-first pass with comms. A launch whose models can't be read is one line of the pass's
-output, and the other launches and checks go on; it changes neither the pass's exit nor
-`watch.json`. A dry run says each tell comms doesn't already hold, with the names it
-would go to or "the operator".
+a config it can't read; one whose model's prices came in meanwhile is dropped for good, and
+one usage can't be asked about (the launch has ended, its session changed, the read fails)
+is sent. Without comms nothing is told or kept, so the tell goes out on the first pass with
+comms. A launch whose models can't be read is one line of the pass's output, and the other
+launches and checks go on; it changes neither the pass's exit nor `watch.json`. A dry run
+says each tell comms doesn't already hold, with the names it would go to or "the operator".
 
 ## In the UI shell
 
