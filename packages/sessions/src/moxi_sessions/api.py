@@ -46,8 +46,9 @@ Interface 16 is interface 15 plus uploads (`upload_files`, `uploads`, `remove_up
 Interface 17 is interface 16 plus how a cut list's entries check out now
 (`check_cut_list`, `CutListCheck`).
 This version doesn't offer interface 18. Interface 19 is interface 17 plus the end of a
-Claude Code subagent as a hook reads it (`ended_tasks`, `ended_subagent`) and whether a
-plugin started a subagent (`Subagent.plugin_steered`).
+Claude Code subagent as a hook reads it (`ended_tasks`, `ended_subagent`), whether a
+plugin started a subagent (`Subagent.plugin_steered`), and a copy of a cut session the
+harness can resume (`copy_cut_session`).
 A caller loads sessions with the newest interface whose names it uses, or whose readers
 it relies on.
 
@@ -127,6 +128,11 @@ The cut list (interface 12; `moxi_sessions.cutlist` says what it holds):
   check out now, as a read through it checks them (`CutListCheck`: the entries, those
   changed, gone or in an archive folder that doesn't answer, and the sessions with an
   entry changed or gone).
+* `copy_cut_session(cut_list, session, *, work_dir)` (interface 19): copy a session's
+  entries of the cut list at `cut_list`, each up to its byte, into the harness's live home
+  under a new id, where the harness looks for the sessions of `work_dir`, and return the
+  new id. Refused (ValueError) for a session the list holds no entry for or an entry
+  changed or gone since the cut, with nothing written.
 
 The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how a call
 is read), with `exceptions`, `strict` and the two other calls in interface 14:
@@ -280,7 +286,8 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("named_under",), "readguard"),
     **dict.fromkeys(("changed_env",), "strictread"),
     **dict.fromkeys(("make_cut_list", "CutListMade", "find_markers", "MarkerHits",
-                     "MarkerHit", "check_cut_list", "CutListCheck"), "cutlist"),
+                     "MarkerHit", "check_cut_list", "CutListCheck", "copy_cut_session"),
+                    "cutlist"),
     **dict.fromkeys(("Unreadable",), "errors"),
     **dict.fromkeys(("Source", "Header", "root", "root_origin", "roots", "HarnessRoot",
                      "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN"),

@@ -777,6 +777,22 @@ memory's read guard reads every call of Claude Code and Pi; on another harness t
 and its preview say in one warning line which calls it doesn't read. memory's snapshots,
 and so its seats, run on Linux, macOS and Windows.
 
+`--memory-snapshot-session ID` (the `memory_snapshot_session` row, beside it; needs
+`memory_snapshot`, and sessions at interface 19) starts the seat's main session as a
+resumed copy of session ID as the snapshot's cut list holds it, so a fork forks a real
+lead-up; empty, the main session starts fresh. The launch has sessions copy the session's
+entries, each up to its byte, into the live harness home under a new id, where the
+harness looks for the sessions of the seat's folder in the run's clone, then resumes the
+copy there; the row records the copy's id as the launch's session, which memory's start
+listener records as the run's. A preview copies nothing and shows the resume of ID, with a
+line saying the copy is made at launch. Before anything is written the launch is refused,
+with its fix, when the cut list holds no entry of the launch's harness for ID, a file of
+it changed or is gone since the snapshot, the launcher can't resume a session of that
+harness here (its composer refuses the resume, as a Codex launch without turns' host
+does), or sessions is missing or doesn't publish the copy. A fork child and a child
+preset's launch drop the row and start as they always do, and a resume of the launch makes
+no new copy.
+
 ### The session's name
 
 Every launch has a name. `--name TEXT` (or `name` in a preset) sets it; a launch that
@@ -4568,7 +4584,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache on Home's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | neither row is offered; no session reads as kept warm |
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
-| memory | the `memory_snapshot` row: a launch on a memory snapshot (see "On a memory snapshot") | the row is not offered |
+| memory | the `memory_snapshot` and `memory_snapshot_session` rows: a launch on a memory snapshot (see "On a memory snapshot") | the rows are not offered |
 | usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
 | ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the Modules page, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page; with interface 7, a yes quoted with `--said` looked for in the session | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list; a quoted yes is recorded `unchecked` |

@@ -95,6 +95,18 @@ group = "config"
 sub = "Roots"
 label = "Memory snapshot"
 
+[memory_snapshot_session]
+type = "string"
+default = ""
+requires = "memory"
+condition = "memory-snapshot"
+offered_with = "memory_snapshot"
+doc = "A session the memory snapshot's cut list holds, whose copy, cut where the snapshot cut it and made under a new id in the live harness home, the seat's main session resumes; empty starts it fresh."
+fork = "drop"
+group = "config"
+sub = "Roots"
+label = "Memory snapshot session"
+
 [identity]
 type = "string"
 default = ""

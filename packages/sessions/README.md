@@ -885,6 +885,43 @@ before its first marker.
 
 Both read transcript, account and archive files read only, and write nothing but the list.
 
+### A copy to resume
+
+`copy_cut_session(cut_list, session, *, work_dir)` copies one session's entries of the cut
+list at `cut_list`, each up to its byte, into the harness's live home under a new session
+id, where the harness looks for the sessions of `work_dir`, and returns the new id. A
+harness resumed with that id in `work_dir` starts from the session as the list holds it.
+
+- Claude Code: `<projects root>/<project>/<new id>.jsonl`, the project folder named from
+  `work_dir` as Claude Code names it (each character but an ASCII letter or digit made
+  `-`, cut at 200 characters with a hash after it), and the session's subagents and saved
+  tool output under `<new id>/`, at the places they have under the session's folder.
+- Codex: `<sessions root>/YYYY/MM/DD/rollout-<time>-<new id>.jsonl`, the date and time the
+  rollout's name gives. A thread Codex spawned is a session of its own in the list, and is
+  not copied with it.
+- Pi: `<time>_<new id>.jsonl` in the folder Pi looks in when it runs in `work_dir`: the
+  session folder `PI_CODING_AGENT_SESSION_DIR` or Pi's `sessionDir` setting names, else
+  `--<work_dir>--` under its agent folder's `sessions`.
+
+The roots are each harness's own rule over the calling process's environment, not
+sessions' `claude.projects`, `codex.sessions` or `pi.root`. The new id has the old one's
+shape: time-ordered (UUID version 7) for a version 7 id, random (version 4) otherwise. In
+each record every value that is exactly the old session id, or a copied rollout's thread
+id, becomes the new one, and a working folder (a line's `cwd`, a Codex line's
+`payload.cwd`) at or under the one the session's first record names moves to `work_dir`.
+A line that changes is written again as compact JSON; every other line keeps its bytes,
+and saved tool output is copied as it is. Text inside a record that names the old folder
+or id, such as a path in a tool's output, is left as it is.
+
+Every entry is read from its live file or else its archive copy and checked against its
+hash before anything is written. The files go into a staging folder under the harness's
+root (`.moxi-copy-<new id>`) and are moved into place one by one, the session's main file
+last; a copy that fails takes back what it placed, so the copy is there whole or not at
+all, and no file that is there is ever written over. A session the list holds no entry
+for, or an entry changed or gone since the cut, is refused (`CopyRefused`, a
+`ValueError`) naming the session or the file, with nothing written. The source files are
+only read.
+
 ## The transcript-read guard
 
 With turns installed (the `turns` extra), sessions offers turns a guard,
@@ -1797,7 +1834,9 @@ the later of two about one id decides, and an id is a `<task-id>`, never a
 result that isn't a background start's acknowledgement (`async_launched`), else None.
 Both read Claude Code's forms alone, in the one decoding the subagents' ends of a
 transcript are read by, and never raise; whether a task id is a subagent's is found in
-`subagents()`; a module that calls them loads sessions with `interface=19`.
+`subagents()`. Interface 19 also has `copy_cut_session` (see [A copy to
+resume](#a-copy-to-resume)). A module that calls them loads sessions with
+`interface=19`.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at
