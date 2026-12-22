@@ -1,6 +1,6 @@
 """Launch a Codex session behind a turns endpoint.
 
-``launch`` owns one app-server, one thread, its hook socket, and an optional Codex
+``launch`` owns one app-server, one thread, its hook server, and an optional Codex
 window. The app-server link reconnects and resumes the same thread after a connection
 or child failure. Calls into the endpoint settle every submitted delivery and every
 steer.
@@ -96,7 +96,8 @@ only when that table covers Codex, with a matcher built from its Codex patterns
 ping it matches the call against its table (``guards.run.decide``): a data-only guard or a
 stand-in refuses at once, judge guards are judged in this process, and the answer goes
 back in Codex's hook output form. The host sets ``codex_hooks.HOST_ENV`` on its
-app-server, naming its hook socket, so the guards hook turns places in the user's Codex
+app-server, naming its hook address (its socket, or its pipe on Windows), so the guards
+hook turns places in the user's Codex
 config asks it (``answers_for``) whether it holds the call's thread and its matcher names
 the call's tool, and leaves those calls to it. The command also carries the cover rule of each entry
 that refuses when the host doesn't answer (``codex_hooks``): with no window, the removal,
@@ -410,7 +411,10 @@ class CodexHarness(Harness):
         self.thread_active = False
         self.ws = None
         self.app_server = None
-        self.hook_server: codex_hooks.HookServer | None = None
+        self.hook_server: codex_hooks.HookServer | codex_hooks.IpcHookServer | None = None
+        #: The hook address the commands, `HOST_ENV` and the hook server share: the
+        #: socket's path, or the pipe's address on Windows. None before `attach`.
+        self.hook_address: str | None = None
         self.window_session = None
         self.generation: Generation | None = None
         self.app_socket: Path | None = None
@@ -490,7 +494,11 @@ class CodexHarness(Harness):
         super().attach(endpoint)
         self.app_socket = Path(protocol.endpoint_socket(endpoint.dir,
                                                         protocol.CODEX_APP_SOCK))
-        hook_socket = codex_hooks.hooks_socket(endpoint.dir)
+        over_ipc = codex_hooks.answers_over_ipc()
+        # One address for the commands, `HOST_ENV` and the server: a pipe's on Windows.
+        self.hook_address = (
+            protocol.address(codex_hooks.hooks_name(endpoint.name)) if over_ipc
+            else str(codex_hooks.hooks_socket(endpoint.dir)))
         ping = self.ping
         if ping is None:
             ping = [str(script("moxi-turns-ping"))]
@@ -515,7 +523,7 @@ class CodexHarness(Harness):
                   if not self.guards.watched or not e.id.startswith(STAND_IN_PREFIX)]
         self.pre_matcher = pre_matcher
         flags, self.hook_keys = codex_hooks.session_flags(
-            list(ping), hook_socket, hold_wait_s=endpoint.stop_bound_s,
+            list(ping), self.hook_address, hold_wait_s=endpoint.stop_bound_s,
             listen_wait_s=endpoint.listen_wait_s, prompt_wait_s=endpoint.prompt_wait_s,
             pre_matcher=pre_matcher, guard_wait_s=self._guard_wait_ms / 1000,
             refuse=codex_hooks.refuse_table(refuse),
@@ -534,8 +542,8 @@ class CodexHarness(Harness):
         argv = listen_argv(self.app_socket, self.binary, flags)
         factory = self._app_server_factory or AppServer
         # Every hook Codex runs for this session reads the app-server's environment, so
-        # the user-level guards hook finds this host's socket there.
-        app_env = {**self.env, codex_hooks.HOST_ENV: str(hook_socket)}
+        # the user-level guards hook finds this host's hook address there.
+        app_env = {**self.env, codex_hooks.HOST_ENV: self.hook_address}
         app_env.pop(codex_hooks.IPC_HOST_ENV, None)
         if removal_on:
             why = codex_tty.why_unjudged(
@@ -549,7 +557,9 @@ class CodexHarness(Harness):
         self.app_server = factory(
             self.app_socket, env=app_env, cwd=self.cwd, argv=argv,
         )
-        self.hook_server = codex_hooks.HookServer(self, hook_socket)
+        self.hook_server = (
+            codex_hooks.IpcHookServer(self, codex_hooks.hooks_name(endpoint.name))
+            if over_ipc else codex_hooks.HookServer(self, self.hook_address))
 
     def _say_unjudged(self) -> None:
         with contextlib.suppress(OSError, ValueError):
