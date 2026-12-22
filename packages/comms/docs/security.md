@@ -238,11 +238,13 @@ from the internet through the connector, behind its sign-in.
   nothing. Nothing new is reachable from outside: each listed name is reached through
   the same connector and its sign-in, and every listed name's mail is open to every
   signed-in chat.
-- The connector's `startup` tool, which a new chat calls first, carries one line from
-  comms: the name the chat's identifier picks, how many messages wait for it, how old
-  the oldest is and who sent them. It holds no message text and no id, marks nothing read, and passes through
+- The connector's `startup` tool, which a new chat calls first, carries up to two lines
+  from comms: the name the chat's identifier picks, how many of its unread messages wait,
+  how old the oldest is and who sent them, and, while late replies or urgent mail wait
+  for it, how many of each. They hold no message text and no id, mark nothing read and
+  release nothing held back, and each passes through
   secrets' chat redaction first, which the `connector` extra brings; while that
-  redaction can't run, comms gives no line.
+  redaction can't run, comms gives no line and doesn't ask its daemon.
 - With the connector 0.1.2, comms keeps the session id a chat passes to `startup` as that
   chat's address, and rings it: on a verified agent's mail it runs the machine's
   `claude -p --cloud` under your claude.ai sign-in, which puts the agents' framed,
