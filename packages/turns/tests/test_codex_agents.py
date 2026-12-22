@@ -4,7 +4,6 @@ rebuilt from the thread's history at a resumed load, and background terminals li
 
 from __future__ import annotations
 
-import sys
 import threading
 import time
 
@@ -18,7 +17,6 @@ from conftest import end_endpoint
 from test_codex_commands import CompactClient
 from test_codex_host import _host
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="no pipe server yet")
 
 
 def collab(receivers, states=None, *, sender="thread-1", tool="spawnAgent",

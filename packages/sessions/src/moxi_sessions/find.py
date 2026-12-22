@@ -1311,11 +1311,17 @@ class Subagent:
     `source` is what to read, and a read of this entry stops at `size` (None for an
     OpenCode child session). The labels: `agent_type`, `description`, `tool_use_id` (the
     parent's call that spawned it), `spawn_depth`, `parent_agent_id` (the subagent that
-    spawned it, None under the main session) and `workflow_id` (a Claude workflow's
-    `wf_<id>`). A Claude or OpenCode label is None where the harness did not say; a Codex
-    label is `UNKNOWN` where Codex wrote nothing for it, and None where it wrote a null.
-    An Antigravity label is `UNKNOWN`, since its tracking files are not read, but for
-    `parent_agent_id` when the parent is itself a subagent's entry.
+    spawned it, None under the main session), `workflow_id` (a Claude workflow's
+    `wf_<id>`) and `plugin_steered`. A Claude or OpenCode label is None where the
+    harness did not say; a Codex label is `UNKNOWN` where Codex wrote nothing for it, and
+    None where it wrote a null. An Antigravity label is `UNKNOWN`, since its tracking
+    files are not read, but for `parent_agent_id` when the parent is itself a subagent's
+    entry.
+
+    `plugin_steered` is Claude Code's alone: True for a subagent a plugin started, as its
+    sidecar's `pluginSteered` says, False where the sidecar says `false`. An entry where
+    it is None or False is one the session's own agent started, as far as anybody knows.
+    Every other harness's entry, and a Cowork audit log's, has None.
     """
 
     agent_id: str
@@ -1327,6 +1333,7 @@ class Subagent:
     spawn_depth: Any = None
     parent_agent_id: Any = None
     workflow_id: Any = None
+    plugin_steered: Any = None
 
     def as_dict(self) -> dict[str, Any]:
         """The entry as JSON-ready data: an unknown label left out and named in
@@ -1335,7 +1342,7 @@ class Subagent:
                                "session_id": self.source.session_id, "size": self.size}
         unknown = []
         for name in ("agent_type", "description", "tool_use_id", "spawn_depth",
-                     "parent_agent_id", "workflow_id"):
+                     "parent_agent_id", "workflow_id", "plugin_steered"):
             value = getattr(self, name)
             if value is UNKNOWN:
                 unknown.append(name)

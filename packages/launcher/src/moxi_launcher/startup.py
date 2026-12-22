@@ -21,7 +21,10 @@ the watch at once, with nothing pressed: the launch fails `screen-not-answered` 
 relaunch is flagged instead; see `targets`), naming the setting that would answer it, or
 what a person does to get past a screen with none.** A screen that never shows, or that
 leaves on its own (a person attached and answered it) before the watch reads it, is not a
-finding. The session is never stopped: it stays in its slot for a person.
+finding. The watch never stops the session. In a launch the run queue did not make it
+stays in its slot for a person. A launch the queue made has failed its job by then, so
+`targets` ends its session when the launch fails at a screen on the list, which frees the
+slot; the words here say only what showed and what gets the next launch past it.
 
 `watch` is the loop. After the slot's session starts, every `INTERVAL_S` until the session
 is ready or `startup.wait_s` has passed (without turns it runs to the bound), it reads the
@@ -128,16 +131,20 @@ FIRST_RUN_HINT = ("Claude Code's first-run setup is not done for this config fol
                   "`claude` once in a terminal with the same `CLAUDE_CONFIG_DIR` and "
                   "finish it")
 
+#: What agy's folder-trust screen showing says, and where to look.
+AGY_TRUST_HINT = ("agy's folder-trust screen showed although the launch trusted this "
+                  "folder for agy, so the installed agy did not take the launcher's "
+                  "--settings word: run moxi doctor to check catalog.antigravity against "
+                  "agy --help")
+
 #: What gets a slot launch past each screen, for the line of a launch held on it.
 HINTS = {
     "AGY_FILE_ACCESS":
         "attach to the slot and answer it, or end the job with moxi launcher queue "
         "remove --end <job>",
     "AGY_TRUST_DIR":
-        "agy's folder-trust screen showed although the launch trusted this folder for "
-        "agy, so the installed agy did not take the launcher's --settings word: run "
-        "moxi doctor to check catalog.antigravity against agy --help, then attach to "
-        "the slot and answer it, or end the launch with moxi launcher exit-session",
+        AGY_TRUST_HINT + ", then attach to the slot and answer it, or end the launch "
+        "with moxi launcher exit-session",
     "CLAUDE_TRUST_DIR":
         "to let slot launches past it, run: moxi config set launcher startup.trust_dialog "
         "true",
@@ -157,6 +164,11 @@ HINTS = {
         "not asked again",
 }
 
+#: The hints that differ for a launch the run queue made, whose session no person answers.
+QUEUED_HINTS = {
+    "AGY_TRUST_DIR": AGY_TRUST_HINT,
+}
+
 
 # -- the screens loop -------------------------------------------------------------------
 
@@ -168,8 +180,9 @@ class Watched:
     `ended` is `ready` (the session said it is ready), `bound` (`startup.wait_s` passed),
     `stopped` (slots could not be read, or answered in a word the loop does not know; the
     ready wait decides), or `failed`, with `reason` (`exited`, `screen-mismatch` or
-    `screen-not-answered`), `why`, slots' `capture` of a screen it could not answer, and,
-    for `screen-not-answered`, the `screen`'s name and the `rows` of the read that saw it.
+    `screen-not-answered`), `why`, slots' `capture` of a screen it could not answer, the
+    `screen`'s name for the two screen reasons, and, for `screen-not-answered`, the `rows`
+    of the read that saw it.
     `answered` lists each answer's screen and its outcome: slots' word, or
     `not-settled`."""
 
@@ -232,7 +245,7 @@ def held(harness: str, api: Any) -> list[Any]:
 def watch(conn: sqlite3.Connection, request_id: str, slot: Any,
           screens: Sequence[Listed], *, api: Any,
           ready: Callable[[float], Any] | None = None, wait_s: float | None = None,
-          notes: Mapping[str, Mapping[str, Any]] | None = None,
+          notes: Mapping[str, Mapping[str, Any]] | None = None, queued: bool = False,
           interval: float = INTERVAL_S, clock: Callable[[], float] = time.monotonic,
           sleep: Callable[[float], None] = time.sleep) -> Watched:
     """Watch slot `slot` for the startup list's `screens` until the session is ready or
@@ -241,7 +254,8 @@ def watch(conn: sqlite3.Connection, request_id: str, slot: Any,
 
     `ready(timeout)` asks whether the session is ready, waiting at most `timeout`: truthy
     when it is, falsy or raising (`TimeoutError`) when not. None (no turns) runs the loop
-    to its bound. `notes` adds to each screen's events, by the screen's name. Writes a
+    to its bound. `notes` adds to each screen's events, by the screen's name. `queued`
+    says the run queue made the launch, for the words of a screen not answered. Writes a
     `startup-screen` event per answer and per screen not answered; never writes the row's
     state, which the caller writes from what this returns."""
     if wait_s is None:
@@ -266,7 +280,7 @@ def watch(conn: sqlite3.Connection, request_id: str, slot: Any,
             return _stopped(conn, request_id, exc, done)
         if seen.dead:
             return done("failed", reason=EXITED, why=_exited(api, slot))
-        entry = _named(seen.screen, screens)
+        entry = named(seen.screen, screens)
         if entry is not None and not entry.answer:
             rows = tuple(seen.rows or ())
             store.add_event(conn, EVENT, {"screen": entry.name, "outcome": NOT_ANSWERED,
@@ -274,7 +288,8 @@ def watch(conn: sqlite3.Connection, request_id: str, slot: Any,
                                           **notes.get(entry.name, {})},
                             request_id=request_id)
             return done("failed", reason=SCREEN_NOT_ANSWERED,
-                        why=held_words(entry, slot), screen=entry.name, rows=rows)
+                        why=held_words(entry, slot, queued=queued), screen=entry.name,
+                        rows=rows)
         if entry is not None:
             name, screen = entry.name, entry.screen
             left = deadline - clock()
@@ -315,11 +330,11 @@ def watch(conn: sqlite3.Connection, request_id: str, slot: Any,
                     return _stopped(conn, request_id, exc, done)
                 if again.dead:
                     return done("failed", reason=EXITED, why=_exited(api, slot))
-                if getattr(_named(again.screen, screens), "name", None) == name:
+                if getattr(named(again.screen, screens), "name", None) == name:
                     return done("failed", reason=SCREEN_MISMATCH,
                                 why=f"the {name} screen showed and slots could not answer "
                                     "it" + (f": {why}" if why else ""),
-                                capture=capture)
+                                capture=capture, screen=name)
             # Not settled yet, or the screen left after a mismatch: the loop reads again
             # after one interval, and answers a screen that shows while the bound has time.
         step = min(interval, max(deadline - clock(), 0))
@@ -348,7 +363,7 @@ def _dead(seen: Any) -> bool:
     return seen is not None and bool(seen.dead)
 
 
-def _named(shown: Any, screens: Sequence[Listed]) -> Listed | None:
+def named(shown: Any, screens: Sequence[Listed]) -> Listed | None:
     """The screen on the list that slots' read matched, or None."""
     if shown is None:
         return None
@@ -358,16 +373,27 @@ def _named(shown: Any, screens: Sequence[Listed]) -> Listed | None:
     return None
 
 
-def held_words(entry: Listed, slot: Any) -> str:
+def held_words(entry: Listed, slot: Any, *, queued: bool = False) -> str:
     """Why a launch held on `entry`'s screen did not go on: the screen, the setting that is
     off (or that the launcher never answers it), the slot the session waits in, and what
-    gets a launch past it."""
+    gets a launch past it. For a launch the run queue made (`queued`) they name the slot
+    the screen showed in and say nothing of the session, which is ended after they are
+    stored. Such a launch may also fail at a screen whose setting is on, not answered by
+    the end of its ready wait."""
+    if queued and entry.answer:
+        return (f"the {entry.name} screen still showed in slot {slot} when the ready wait "
+                "ran out, and slots could not answer it in time (a longer startup.wait_s "
+                "leaves more time to answer it)")
     if entry.setting is None:
         hint = HINTS.get(entry.name, "a person answers it")
         held = "the launcher never answers it"
     else:
         hint = HINTS.get(entry.name, f"turn on {entry.setting}")
         held = f"{entry.setting} is off"
+    if queued:
+        hint = QUEUED_HINTS.get(entry.name, hint)
+        return (f"the {entry.name} screen showed in slot {slot} and {held}, so the "
+                f"launcher pressed nothing ({hint})")
     return (f"the {entry.name} screen showed and {held}, so the launcher pressed nothing; "
             f"the session waits in slot {slot} for a person ({hint})")
 
@@ -402,7 +428,8 @@ def _setting(current: Mapping[str, Any] | None, key: str) -> bool:
     return bool(current[key])
 
 
-__all__ = ["ANSWER_WAIT_S", "EVENT", "EXITED", "FIRST_RUN_HINT", "GO_ON", "HELD", "HINTS", "INTERVAL_S",
-           "Listed", "MIN_ANSWER_S", "MISMATCH", "NOT_ANSWERED", "NOT_SETTLED", "PANE_ENDED",
-           "SCREENS", "SCREEN_MISMATCH", "SCREEN_NOT_ANSWERED", "Watched", "held", "held_words",
-           "listed", "watch"]
+__all__ = ["AGY_TRUST_HINT", "ANSWER_WAIT_S", "EVENT", "EXITED", "FIRST_RUN_HINT", "GO_ON",
+           "HELD", "HINTS", "INTERVAL_S", "Listed", "MIN_ANSWER_S", "MISMATCH",
+           "NOT_ANSWERED", "NOT_SETTLED", "PANE_ENDED", "QUEUED_HINTS", "SCREENS",
+           "SCREEN_MISMATCH", "SCREEN_NOT_ANSWERED", "Watched", "held", "held_words",
+           "listed", "named", "watch"]

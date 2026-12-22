@@ -17,7 +17,7 @@ import pytest
 
 from moxi import modules, paths as core_paths
 from moxi.config import Schema
-from moxi_cache import api, claude, clock, module, opencode, records, timer
+from moxi_cache import api, claude, clock, codex, module, opencode, records, timer
 from moxi_sessions import api as sessions_api
 
 from conftest import claude_config, write_cache_config
@@ -59,7 +59,7 @@ def test_interface_2_adds_lifetime_and_uncovered():
     assert {"lifetime_s", "uncovered", "uncovered_fix", "claude_dir_words"} <= set(api.__all__)
 
 
-@pytest.mark.parametrize("public_module", [api, opencode])
+@pytest.mark.parametrize("public_module", [api, codex, opencode])
 def test_touched_export_lists_are_sorted_one_entry_per_line(public_module):
     source = Path(public_module.__file__).read_text(encoding="utf-8")
     match = re.search(r"^__all__ = \[\n(?P<body>.*?)^\]$", source, re.MULTILINE | re.DOTALL)
@@ -249,6 +249,17 @@ def test_cache_publishes_the_harnesses_its_watcher_times():
     assert api.TIMED_HARNESSES == ("claude", "opencode")
     assert set(api.TIMED_HARNESSES) <= set(api.HARNESSES)
     assert "TIMED_HARNESSES" in api.__all__
+
+
+def test_cache_publishes_the_headless_harnesses_its_watcher_times_apart():
+    """A launcher that knows only `TIMED_HARNESSES` offers no cache setting on Codex; one
+    that knows the second name offers them only where it refuses them in a window."""
+    assert api.TIMED_HEADLESS_HARNESSES == ("codex",)
+    assert api.TIMED_HARNESSES == ("claude", "opencode")
+    assert set(api.TIMED_HEADLESS_HARNESSES) <= set(api.HARNESSES)
+    assert not set(api.TIMED_HARNESSES) & set(api.TIMED_HEADLESS_HARNESSES)
+    assert "TIMED_HEADLESS_HARNESSES" in api.__all__
+    assert module.INTERFACES == frozenset({1, 2}), "the name takes no interface number"
 
 
 # --- uncovered --------------------------------------------------------------------------------

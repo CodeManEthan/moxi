@@ -920,9 +920,12 @@ ACT_WORDS: dict[str, str] = {
     "ruling.recorded": "ruling recorded", "ruling.shown": "rulings shown",
     "ruling.tagged": "ruling tagged",
     "build.commissioned": "commissioned", "build.claimed": "claimed",
+    "build.level": "level set",
     "step.claimed": "step claimed", "step.worker": "step worker set",
     "act.agent": "worker's agent settled", "check.ran": "check ran",
     "check.requested": "check asked of a cloud session", "ci.read": "CI read",
+    "check.sending": "check being sent to a cloud session",
+    "check.sent": "send to a cloud session ended",
     "check.unfinished": "check in a cloud session not finished",
     "precheck.ran": "pre-check part recorded",
     "precheck.started": "pre-check part started",
@@ -1053,9 +1056,12 @@ EVENT_STEPS: dict[str, str | None] = {
     "hold.marked": steps.COMMISSION,
     "build.commissioned": steps.COMMISSION, "build.dropped": steps.COMMISSION,
     "build.claimed": None, "step.claimed": None, "step.worker": None,
+    "build.level": steps.COMMISSION,
     "act.agent": None,
     "ci.read": steps.CHECK, "finding.marked": steps.VERIFY_BUILD,
     "check.requested": steps.CHECK,
+    "check.sending": steps.CHECK,
+    "check.sent": steps.CHECK,
     "check.unfinished": steps.CHECK,
     "precheck.ran": steps.CHECK,
     "precheck.started": steps.CHECK,
@@ -1219,7 +1225,9 @@ def _findings(part_: Part, column: str, stage: str | None) -> dict | None:
     build = None if stage is None else builds.current(part_.state, stage)
     if column != steps.VERIFY_BUILD or build is None:
         return None
-    listed = [one.data() for one in findings.of_build(part_.state, build)]
+    # The page is given a finding without where it goes.
+    listed = [{key: value for key, value in one.data().items() if key != "goes"}
+              for one in findings.of_build(part_.state, build)]
     open_ = sorted((one for one in listed if one["state"] == report_block.OPEN),
                    key=lambda one: report_block.SEVERITIES.index(one["severity"])
                    if one["severity"] in report_block.SEVERITIES else 9)

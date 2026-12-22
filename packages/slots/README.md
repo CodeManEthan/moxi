@@ -244,7 +244,10 @@ had in 10 s, or the server isn't answering yet.
 - `read_screen(slot, screens)` says which of `AGY_CARD`, `AGY_FILE_ACCESS`, `AGY_QUOTA`, `AGY_TRUST_DIR`,
   `CLAUDE_TRUST_DIR`, `CLAUDE_DEV_CHANNELS`,
   `CLAUDE_BYPASS_WARNING`, `CLAUDE_EXIT_DIALOG`, `CLAUDE_THEME_PICKER`, `CLAUDE_WELCOME`
-  and `CLAUDE_CHROME_DIALOG` the run pane shows. `AGY_TRUST_DIR` reads Antigravity CLI's
+  and `CLAUDE_CHROME_DIALOG` the run pane shows. `CLAUDE_TRUST_DIR` reads Claude Code's
+  folder trust screen in either wording, the older one headed "Accessing workspace:" and
+  2.1.353's headed "Trust this folder?"; a `Screen`'s `other_phrases` holds the second.
+  `AGY_TRUST_DIR` reads Antigravity CLI's
   folder-trust screen in panes 80 columns and wider; a phrase wrapped over two rows does
   not match. `AGY_QUOTA` reads a quota card at the transcript's foot, in either its
   1.5.x form or agy 1.6.0's form (each whole, never mixed), before

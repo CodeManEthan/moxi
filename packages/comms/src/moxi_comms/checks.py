@@ -43,13 +43,14 @@ def doctor_rows(env=None) -> list:
     comms 0.2's files and what it left, the reserved names (which also revokes a granted
     sender whose claim has ended), comms' tools, each session whose adapter is gone, then
     one `told: <module>` row per module the teller has a record for
-    (`teller.doctor_rows`)."""
-    from . import reserved, teller
+    (`teller.doctor_rows`), then a row for each message sent into a terminal that hasn't
+    shown it whose notice reached nobody (`unseen.doctor_rows`)."""
+    from . import reserved, teller, unseen
     from .store import upgrade_0_2
 
     return (queue_owner_rows(env) + ring_account_rows(env) + upgrade_0_2.doctor_rows(env)
             + reserved.doctor_rows(env) + mcp_rows(env=env) + adapter_rows(env=env)
-            + teller.doctor_rows(env, restart=restart))
+            + teller.doctor_rows(env, restart=restart) + unseen.doctor_rows(env))
 
 
 def ring_account_rows(env=None) -> list:

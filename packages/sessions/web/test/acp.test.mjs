@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  actVisibility, closedWords, hasUndrawableRequired, mergeChat, parseChat,
+  actVisibility, agentName, closedWords, hasUndrawableRequired, mergeChat, parseChat,
   parseInteraction, parseLiveSessions, parseOptions, planEntries, questionErrors,
-  questionFields, toolBlocks,
+  questionFields, requestAgentName, toolBlocks,
 } from "../src/acp-model.ts";
 
 const PERMISSION = {
@@ -47,7 +47,74 @@ test("live rows keep only sessions with an id, facts and capabilities", () => {
     { harness: "codex", session_id: "s-1", capabilities: ["chat", "cancel"], facts: { turn_open: true } },
     { harness: "codex", session_id: null, capabilities: [], facts: { turn_open: false } },
   ] });
-  assert.deepEqual(parsed, [{ harness: "codex", session_id: "s-1", capabilities: ["chat", "cancel"], turn_open: true }]);
+  assert.deepEqual(parsed, [{ harness: "codex", session_id: "s-1", capabilities: ["chat", "cancel"], turn_open: true,
+                              agents: [] }]);
+});
+
+test("chat items keep the subagent's id and Moxi's event, both null for the main agent", () => {
+  const parsed = parseChat({ session: "s-1", cursor: 3, items: [
+    item("main", 1, 1),
+    item("sub", 2, 2, { agent_id: "agent-7" }),
+    item("retry", 3, 3, { kind: "moxi", agent_id: "agent-7", event: "retry", text: "Retried" }),
+  ] });
+  assert.deepEqual(parsed.items.map((one) => [one.id, one.agent_id, one.event]),
+    [["main", null, null], ["sub", "agent-7", null], ["retry", "agent-7", "retry"]]);
+});
+
+const ROW = { harness: "codex", session_id: "s-1", capabilities: ["chat"], facts: { turn_open: false } };
+
+test("live rows read each agent's id and title, and a bad list or entry leaves the row readable", () => {
+  const parsed = parseLiveSessions({ sessions: [
+    { ...ROW, agents: { complete: true, entries: [
+      { id: "agent-1", kind: "subagent", state: "running", final: null, description: "Check the links", parent_id: null },
+      { id: "agent-2", kind: "subagent", state: "done", final: true, description: null, parent_id: null },
+      { id: 3, kind: "subagent", description: "No text id" },
+      "not an entry",
+      null,
+      { id: "agent-4", description: 12 },
+    ] } },
+    { ...ROW, session_id: "s-null", agents: null },
+    { ...ROW, session_id: "s-absent" },
+    { ...ROW, session_id: "s-text", agents: "many" },
+    { ...ROW, session_id: "s-entries", agents: { entries: { id: "agent-1" }, complete: true } },
+  ] });
+  assert.deepEqual(parsed.map((row) => [row.session_id, row.agents]), [
+    ["s-1", [{ id: "agent-1", title: "Check the links" }, { id: "agent-2", title: null },
+             { id: "agent-4", title: null }]],
+    ["s-null", []], ["s-absent", []], ["s-text", []], ["s-entries", []],
+  ]);
+});
+
+test("a subagent shows by its title, else by its id; the main agent shows by nothing", () => {
+  const agents = [{ id: "agent-1", title: "Check the links" }, { id: "agent-2", title: null },
+                  { id: "agent-3", title: "" }, { id: "agent-4", title: " \t\n" }];
+  assert.equal(agentName(agents, "agent-1"), "Check the links");
+  assert.equal(agentName(agents, "agent-2"), "agent-2");
+  assert.equal(agentName(agents, "agent-3"), "agent-3");
+  assert.equal(agentName(agents, "agent-4"), "agent-4");
+  assert.equal(agentName(agents, "agent-9"), "agent-9");
+  assert.equal(agentName([], "agent-1"), "agent-1");
+  assert.equal(agentName(agents, null), null);
+});
+
+test("a waiting request's subagent is named from its own session's row, else from the one row that holds it", () => {
+  const live = (session_id, agents) => ({ harness: "codex", session_id, capabilities: [], turn_open: false, agents });
+  const ask = (extra) => ({ ...PERMISSION, agent_id: "agent-1", ...extra });
+  const sessions = [
+    live("s-1", [{ id: "agent-1", title: "Check the links" }]),
+    live("s-2", [{ id: "agent-2", title: "Write the notes" }, { id: "agent-1", title: "Elsewhere" }]),
+    live("s-3", [{ id: "child-1", title: "Read the logs" }]),
+    live("s-4", [{ id: "child-2", title: "One" }]),
+    live("s-5", [{ id: "child-2", title: "Two" }]),
+  ];
+  assert.equal(requestAgentName(sessions, ask({})), "Check the links");
+  assert.equal(requestAgentName(sessions, ask({ agent_id: "agent-9" })), "agent-9");
+  assert.equal(requestAgentName(sessions, ask({ session_id: "child-1", agent_id: "child-1" })), "Read the logs");
+  assert.equal(requestAgentName(sessions, ask({ session_id: "child-2", agent_id: "child-2" })), "child-2");
+  assert.equal(requestAgentName(sessions, ask({ session_id: "child-9", agent_id: "child-9" })), "child-9");
+  assert.equal(requestAgentName(sessions, ask({ session_id: null, agent_id: "child-1" })), "Read the logs");
+  assert.equal(requestAgentName(sessions, ask({ agent_id: null })), null);
+  assert.equal(requestAgentName([], ask({})), "agent-1");
 });
 
 test("mode, model and thought options parse both ACP option shapes", () => {

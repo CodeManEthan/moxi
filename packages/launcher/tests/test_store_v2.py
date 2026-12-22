@@ -129,7 +129,7 @@ def test_a_version_3_log_moves_to_4_with_fork_of_and_keeps_its_park_entries(
 
 
 def test_a_fresh_log_is_made_at_version_13_with_queue_child_and_base_parts(conn):
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 13 == len(store.STEPS)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14 == len(store.STEPS)
     assert conn.execute("SELECT count(*) FROM queue_jobs").fetchone()[0] == 0
     assert conn.execute("SELECT count(*) FROM queue_bases").fetchone()[0] == 0
     columns = [r[1] for r in conn.execute("PRAGMA table_info(launches)")]
@@ -561,9 +561,9 @@ def test_no_launcher_code_reads_or_writes_pending_compacts_but_prune():
 
     package = Path(moxi_launcher.__file__).parent
     found = sorted(str(f.relative_to(package)) for f in package.rglob("*.py")
-                   if "pending_compacts" in f.read_text())
+                   if "pending_compacts" in f.read_text(encoding="utf-8"))
     assert found == ["store.py"]
-    text = (package / "store.py").read_text()
+    text = (package / "store.py").read_text(encoding="utf-8")
     body = text[text.index("def _retire_limit_compacts("):]
     body = body[:body.index("\ndef ", 1)]
     assert text.count("FROM pending_compacts") == body.count("FROM pending_compacts") == 2
@@ -580,7 +580,7 @@ def test_a_version_6_log_moves_to_13_with_no_child_launch(tmp_path, monkeypatch)
             conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
         assert snapshot(conn) == before
         assert set(conn.execute("SELECT child_of, child, lifetime FROM launches")) \
             == {(None, None, None)}
@@ -617,7 +617,7 @@ def test_a_version_7_log_moves_to_13_with_child_columns_and_rows_kept(
             conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13 == len(store.STEPS)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14 == len(store.STEPS)
         assert snapshot(conn) == before
         assert conn.execute("SELECT job_id, state FROM queue_jobs").fetchall() == [
             ("job-7", "waiting")]
@@ -652,7 +652,7 @@ def test_a_version_9_log_moves_to_13_keeping_every_build_and_its_ids(
             conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13 == len(store.STEPS)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14 == len(store.STEPS)
         columns = ("id, entry, work, common_dir, generation, oid, inputs_digest, "
                    "rows_digest, cause, state, why, job_seq, job_id, request_id, "
                    "session_id, started_at, ended_at")
@@ -682,9 +682,9 @@ def test_a_version_9_log_moves_to_13_keeping_every_build_and_its_ids(
         conn.close()
 
 
-def test_the_schema_stays_at_version_13(conn):
-    assert len(store.STEPS) == 13
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+def test_the_schema_stays_at_version_14(conn):
+    assert len(store.STEPS) == 14
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
 
 
 def test_a_version_4_log_moves_to_5_keeping_every_pick_and_allowing_taken(
@@ -760,7 +760,7 @@ def test_a_version_6_log_moves_to_13_keeping_every_row_with_an_empty_queue(
             conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
         assert snapshot(conn) == before
         for table in ("queue_jobs", "queue_events"):
             assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
@@ -797,7 +797,7 @@ def test_a_version_10_log_moves_to_13_with_every_row_and_reference_kept(
     before = _version_10(db, monkeypatch)
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13 == len(store.STEPS)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14 == len(store.STEPS)
         assert {t: rows(conn, t) for t in before} == before
         assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -840,7 +840,7 @@ def test_a_version_11_log_gives_existing_bases_and_demands_the_empty_model(
 
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13 == len(store.STEPS)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14 == len(store.STEPS)
         [base] = conn.execute(
             "SELECT entry, work, common_dir, model, base_file, state, job_id "
             "FROM queue_bases")
@@ -906,7 +906,7 @@ def test_a_version_11_log_moves_through_12_to_13_keeping_each_ask(
             conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13 == len(store.STEPS)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14 == len(store.STEPS)
         own = ("c1", "build", "/repo/.git", "", "")
         [ask] = queue_store.demands(conn)
         assert (ask.key, ask.cause, ask.job_id, ask.notify, ask.at) == (
@@ -960,7 +960,7 @@ def test_a_version_12_log_moves_to_13_keeping_models_and_older_launchers_refuse_
 
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13 == len(store.STEPS)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14 == len(store.STEPS)
         opus_own = ("c1", "check", "/repo/.git", "opus", "")
         plain_own = ("c1", "check", "/repo/.git", "", "")
         sonnet_own = ("c1", "check", "/repo/.git", "sonnet", "")

@@ -711,7 +711,7 @@ def test_queue_first_ranks_lists_and_shows_a_command_job(tmp_path):
     assert waiting[0]["moved_first"] is True
     shown = queue.show("moved-command")
     assert shown.data["position"] == 1 and shown.data["moved_first"] is True
-    assert any("moved first (rank" in line for line in shown.lines)
+    assert any("moved first (1st)" in line for line in shown.lines)
 
 
 def test_again_copies_a_command_argv_and_settings(tmp_path):

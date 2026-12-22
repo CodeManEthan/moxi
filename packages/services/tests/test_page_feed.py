@@ -21,7 +21,7 @@ import moxi.paths
 import pytest
 
 from moxi_dev.testing import PROC_WAIT_S
-from moxi_services import acts, pagehandlers
+from moxi_services import acts, approvals, pagehandlers
 
 from page_kit import Stream, send, served
 
@@ -47,7 +47,7 @@ def fresh_feed(monkeypatch, site, fake):
 
 
 def a_daemon(name: str = "web", **extra) -> None:
-    out = acts.add_written(name, [PY, "-m", "http.server"], **extra)
+    out = acts.add_written(name, [PY, "-m", "http.server"], caller=approvals.PAGE, **extra)
     assert out.ok, out
 
 

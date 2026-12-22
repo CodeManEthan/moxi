@@ -448,7 +448,7 @@ def test_it_asks_once_on_the_first_tick_at_or_past_at(tmp_path, exe):
     assert asks(t, live, T0 + TTL + 5000) == []
 
 
-def test_a_held_session_keeps_its_track_and_is_not_asked_about(tmp_path, exe):
+def test_a_held_session_is_asked_once_a_window_until_it_leaves_the_list(tmp_path, exe):
     """A session whose list the watcher could not read this tick is held: the timer asks
     nothing about it and, once it is live again, does not ask a second time in the same
     window."""

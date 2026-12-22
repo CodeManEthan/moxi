@@ -57,6 +57,31 @@ def test_the_check_takes_good_values():
                    'loadout_repo = "acme/loadout"\nenv = { A_1 = "x" }\ncli_wait_s = 5\n')
 
 
+#: The fix line every refusal of a `tasks` row ends with.
+TASK_FIX = ("copy the Fire URL of the task's API trigger on claude.ai/code/routines: "
+            "https://.../fire")
+
+
+@pytest.mark.parametrize(("url", "why"), [
+    (31415926, "is no text"),
+    ("https://example.invalid/v1/routines/r1 /fire", "holds a space"),
+    ("http://example.invalid/v1/routines/r1/fire", "is no https:// URL"),
+    ("https://[example.invalid/v1/routines/r1/fire", "is no https:// URL"),
+    ("https:///v1/routines/r1/fire", "is no https:// URL"),
+    ("https://example.invalid/v1/routines/r1/fire?run=1", "does not end in /fire"),
+    ("https://example.invalid/v1/routines/r1", "does not end in /fire"),
+])
+def test_a_task_s_refusal_names_the_task_and_the_reason_and_not_the_url(url, why):
+    parsed = config.check_text("cloud", settings.schema(), "")
+    given = config.Settings(parsed.module, parsed.file, parsed.schema,
+                            {**parsed.values, "tasks": {"nightly": url}}, parsed.sources)
+    found = settings.problem(given)
+    assert settings.fire_url_problem(url) == why
+    assert str(found) == (f"config: key 'tasks': gives the task 'nightly' a Fire URL "
+                          f"that {why}; fix: {TASK_FIX}")
+    assert str(url) not in str(found) and "example.invalid" not in str(found)
+
+
 @pytest.mark.parametrize(("url", "repo"), [
     ("https://github.com/acme/api.git", "acme/api"),
     ("https://user@github.com/acme/api", "acme/api"),

@@ -6,8 +6,8 @@ The first of these that holds gives its state:
 
 1. The command isn't found (`targets.locate`, with the catalog's search folders when
    `remote` is set): `not-installed`.
-2. The status command (`[catalog.signin] status`, after the found command) exits 0:
-   `signed-in`.
+2. The status command (`[catalog.signin] status`, after the found command) answers that
+   it is signed in: `signed-in`.
 3. On a system the catalog's `[catalog.signin.keychain]` names, `security
    find-generic-password -s <item>` (attributes only: it prints no secret and answers while
    the keychain is locked) exits 0: `signed-in-keychain`, the sign-in is there and a launch
@@ -15,8 +15,17 @@ The first of these that holds gives its state:
    goes on; any other answer is `unknown` with its line.
 4. The environment holds one of the catalog's `env` names: `unknown`, since the status
    command doesn't judge a sign-in through the environment.
-5. The status command exits 1: `signed-out`.
-6. Anything else, or the bound: `unknown`, with its last stderr line.
+5. The status command answers that it is not signed in: `signed-out`.
+6. Anything else, or the bound: `unknown`, with its last line.
+
+Where the core's harness table (`moxi.harnesses`) declares the status answer of this very
+command (its `signin_status`, whose arguments are the catalog's), the answer is the JSON
+object the command prints on stdout, read as usage reads it: its declared `signed_in`
+field, a boolean, says signed in or not, whatever the exit code. Where the answer can't
+be read so (no JSON object, no boolean in that field, no declaration), the exit code
+answers: 0 signed in, 1 not. For stdout that is JSON a reading's `why` names the field it
+missed and the exit code, or says what the answer said, never a value of the answer;
+other output is quoted by its last line.
 
 A harness whose table names a `model_flag` (Pi's `pi auth check`, which needs a provider
 or a model) runs its status command with `<model_flag> <model>`, the launch's model,
@@ -29,11 +38,12 @@ the user does; a step only the person can do starts "user required:".
 
 from __future__ import annotations
 
+import json
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from moxi import proc
+from moxi import harnesses as harness_table, proc
 
 from . import catalog, targets
 
@@ -109,12 +119,16 @@ def read(harness: str, env: Mapping[str, str], *, remote: bool = False,
                            f"{table.login}", found)
         asked += [table.model_flag, model]
     status = " ".join((program(harness), *asked))
-    code, said = _ask([found.path, *asked], run_env)
-    if code == 0:
+    code, said, out = _ask([found.path, *asked], run_env)
+    signed_in, plain = _answer(_declared_field(harness, asked), out, code)
+    if signed_in is None:
+        signed_in = {0: True, 1: False}.get(code)
+    if signed_in:
         return Reading(harness, SIGNED_IN, None, None, found, status)
     item = table.keychain.get(system or targets.SYSTEM)
     if item is not None:
-        key_code, key_said = _ask([SECURITY, "find-generic-password", "-s", item], run_env)
+        key_code, key_said, _out = _ask([SECURITY, "find-generic-password", "-s", item],
+                                        run_env)
         if key_code == 0:
             return Reading(harness, SIGNED_IN_KEYCHAIN, "in the login keychain", None,
                            found, status)
@@ -126,29 +140,60 @@ def read(harness: str, env: Mapping[str, str], *, remote: bool = False,
         return Reading(harness, UNKNOWN, f"signs in through its environment "
                        f"({named[0]}), which its status command doesn't judge", None,
                        found, status)
-    if code == 1:
-        return Reading(harness, SIGNED_OUT, f"{status} says {said}",
+    if signed_in is False:
+        return Reading(harness, SIGNED_OUT, f"{status} {plain or f'says {said}'}",
                        f"{USER_REQUIRED}: sign in to {harness} on {where}"
                        + (" as the user ssh reaches there" if remote else "")
                        + f": run {table.login}" + (" there" if remote else "")
                        + ", then launch again", found, status)
-    return Reading(harness, UNKNOWN, f"{status} answered {said}", None, found, status)
+    return Reading(harness, UNKNOWN, f"{status} {plain or f'answered {said}'}", None, found,
+                   status)
 
 
-def _ask(argv: list[str], env: Mapping[str, str]) -> tuple[int | None, str]:
-    """One command's exit status (None at the bound or when it can't start) and its last
-    line (stdout's, else stderr's), or why it gave none."""
+def _declared_field(harness: str, asked: list[str]) -> str | None:
+    """The field of the status answer that holds whether `harness` is signed in, where the
+    core's harness table declares the answer of the command run with `asked`; else
+    None."""
+    facts = harness_table.built_in().get(harness)
+    declared = facts.signin_status if facts is not None else None
+    if declared is None or tuple(asked) != tuple(declared.args):
+        return None
+    return declared.signed_in
+
+
+def _answer(field: str | None, out: str, code: int | None) -> tuple[bool | None, str | None]:
+    """What a declared status answer says: whether it is signed in (None when stdout holds
+    no JSON object with a boolean `field`), and, for stdout that is JSON at all, the plain
+    words a reading's `why` gives in place of its last line, which may hold a value of
+    the answer (an address, an organisation). With no `field`: None, None."""
+    if field is None:
+        return None, None
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return None, None
+    value = data.get(field) if isinstance(data, dict) else None
+    if isinstance(value, bool):
+        return value, "says it is signed in" if value else "says it is not signed in"
+    return None, f"exits {code} with no boolean {field} in its answer"
+
+
+def _ask(argv: list[str], env: Mapping[str, str]) -> tuple[int | None, str, str]:
+    """One command's exit status (None at the bound or when it can't start), its last line
+    (stdout's, else stderr's) or why it gave none, and its whole stdout ("" when it gave
+    none)."""
     try:
         done = proc.run(argv, timeout_s=BOUND_S, env=dict(env))
     except subprocess.TimeoutExpired:
-        return None, f"no answer in {BOUND_S:g} s"
+        return None, f"no answer in {BOUND_S:g} s", ""
     except OSError as exc:
-        return None, f"it could not start ({exc})"
-    for text in (done.stdout, done.stderr):
-        lines = [line.strip() for line in _text(text).splitlines() if line.strip()]
+        return None, f"it could not start ({exc})", ""
+    out = _text(done.stdout)
+    for text in (out, _text(done.stderr)):
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
         if lines:
-            return done.returncode, lines[-1]
-    return done.returncode, f"nothing, exit {done.returncode}"
+            return done.returncode, lines[-1], out
+    return done.returncode, f"nothing, exit {done.returncode}", out
 
 
 def _text(data) -> str:

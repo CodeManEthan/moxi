@@ -489,6 +489,116 @@ def test_the_queue_names_the_candidates_run_of_the_last_landing(stands_for, said
                                         lander_runs=False)
 
 
+# -- a run the lander cancelled, run again by hand ---------------------------------------
+
+def with_attempts(runs, monkeypatch, attempt: int | None) -> dict:
+    """The rows `runs` prints carry `attempt`, the holder's number, as gh's `attempt`
+    field; none while it is None, as a status command of the project's own prints."""
+    held = {"attempt": attempt}
+    read_runs = runs.read_runs
+
+    def attempted(found, **kwargs):
+        reading, rows = read_runs(found, **kwargs)
+        if held["attempt"] is None:
+            return reading, rows
+        return reading, tuple({**row, "attempt": held["attempt"]} for row in rows)
+
+    monkeypatch.setattr(ci, "read_runs", attempted)
+    return held
+
+
+def cancels_of(head: str) -> list[dict]:
+    return [one for one in queue().events
+            if one.get("event") == queue_file.CANCEL and one.get("head") == head]
+
+
+def past_the_bound(head: str) -> float:
+    """A time past the bound of the last cancel asked for at `head`."""
+    asked = cancels_of(head)[-1]
+    return float(asked["asked_s"]) + float(asked["bound_s"]) + 1.0
+
+
+def a_cancelled_head(repo, ready, fake, lander_pass, monkeypatch, attempt: int | None):
+    """A landed head whose full run is red with a job still going, so the lander asks
+    to cancel it; the run's rows print `attempt`."""
+    ready()
+    landed(lander_pass)
+    head = hand_commit(repo, "one.txt")
+    runs = read_through_queue_ci(fake, monkeypatch, main=True)
+    held = with_attempts(runs, monkeypatch, attempt)
+    runs.red_going()
+    lander_pass(0.0)
+    assert fake.cancels == [("101",)]
+    return head, runs, held
+
+
+def all_green(runs) -> None:
+    runs.status, runs.conclusion = "completed", "success"
+    runs.jobs = [{"name": name, "status": "completed", "conclusion": "success"}
+                 for name in ("linux", "web")]
+
+
+def test_a_cancelled_run_rerun_by_hand_is_not_cancelled_again_and_its_result_counts(
+        repo, ready, fake, lander_pass, with_ref, monkeypatch):
+    head, runs, held = a_cancelled_head(repo, ready, fake, lander_pass, monkeypatch, 1)
+    assert cancels_of(head)[-1]["attempts"] == {"101": 1}
+    held["attempt"] = 2
+    runs.restart()
+
+    lander_pass(past_the_bound(head))
+
+    assert fake.cancels == [("101",)]
+    read = [one for one in queue().head_runs if one.get("head") == head][-1]
+    assert (read["reading"], read.get("cancelling")) == (ci.PENDING, None)
+    all_green(runs)
+    lander_pass(past_the_bound(head) + 1.0)
+    assert queue().main_at(head)["event"] == queue_file.GREEN
+    assert fake.cancels == [("101",)] and fake.reruns == []
+
+
+def test_a_cancelled_run_still_going_at_its_attempt_is_asked_again_past_the_bound(
+        repo, ready, fake, lander_pass, with_ref, monkeypatch):
+    head, _runs, _held = a_cancelled_head(repo, ready, fake, lander_pass, monkeypatch, 1)
+
+    lander_pass(past_the_bound(head))
+
+    assert fake.cancels == [("101",), ("101",)]
+    assert [one["attempts"] for one in cancels_of(head)] == [{"101": 1}, {"101": 1}]
+
+
+@pytest.mark.parametrize("cancelled, rerun", [(None, None), (None, 2), (1, None)],
+                         ids=["no-attempt", "none-recorded", "none-read"])
+def test_with_no_attempt_on_either_side_a_rerun_is_asked_again_as_any(
+        repo, ready, fake, lander_pass, with_ref, monkeypatch, cancelled, rerun):
+    head, runs, held = a_cancelled_head(repo, ready, fake, lander_pass, monkeypatch,
+                                        cancelled)
+    assert ("attempts" in cancels_of(head)[-1]) is (cancelled is not None)
+    held["attempt"] = rerun
+    runs.red_going()
+
+    lander_pass(past_the_bound(head))
+
+    assert fake.cancels == [("101",), ("101",)]
+
+
+def test_the_landers_own_rerun_of_a_cancelled_run_is_cancelled_once_in_its_turn(
+        repo, ready, fake, lander_pass, with_ref, monkeypatch):
+    head, runs, held = a_cancelled_head(repo, ready, fake, lander_pass, monkeypatch, 1)
+    runs.finish()
+    lander_pass(1.0)
+    assert cancels_of(head)[-1]["state"] == "done"
+    lander_pass(2.0)
+    assert fake.reruns == [(("101",), True)]
+
+    held["attempt"] = 2
+    runs.red_going()
+    lander_pass(3.0)
+    assert fake.cancels == [("101",), ("101",)]
+    assert cancels_of(head)[-1]["attempts"] == {"101": 2}
+    lander_pass(4.0)
+    assert fake.cancels == [("101",), ("101",)]
+
+
 # -- red spells --------------------------------------------------------------------------
 
 def test_a_red_run_is_rerun_once_and_green_after_the_rerun_is_green(

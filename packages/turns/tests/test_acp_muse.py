@@ -125,6 +125,8 @@ def test_a_missing_ping_before_a_prompt_sends_no_prompt_and_ends_the_session(sta
     host._hook_ping = tmp_path / "gone-ping"  # noqa: SLF001 -- no real script is changed
     got = ended(endpoint, "hello")
     assert got.outcome == "error" and "hook ping" in got.error
+    # The turn ends before the session is let go: wait for the endpoint's own end.
+    assert endpoint.wait_closed(10) and "hook ping" in endpoint.gone_reason
     assert "session/prompt" not in asked and endpoint.is_gone
 
 
