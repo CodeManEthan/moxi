@@ -155,6 +155,26 @@ command or subagent that ends can make Grok begin a turn by itself; the turn ope
 words and ends on Grok's own notice. Over ACP Grok refuses a session with extra folders, and an
 answer that rejects a call once ends the whole turn.
 
+The host names itself to Grok as `moxi`, so a call you allow always in a Moxi session is saved
+apart from the ones you allow in Grok's own terminal; those saved before still apply. A new
+session, and the one a clear opens, takes the start context and the instructions as Grok's
+rules for the session, not in its first prompt. A resume carries them on its first prompt, as
+before: Grok keeps a session's rules and reads no new ones on a resume. An MCP server's
+question and Grok's request to approve its plan come to you as questions, judged at the ask
+step as Grok's own question is, and closed when Grok stops waiting for them. When a session
+opens in a folder Grok doesn't trust that has project configuration, Grok asks whether to trust
+it: the question names the folder and says that trusting it lets that project's MCP servers
+and hooks run. Nothing is chosen for you, and no policy, question mode or guard answers it.
+The session works while it waits; Grok keeps your answer, and Moxi writes no file of its own
+for it. A clear with `stop_shells` stops the old session's background tasks once the new
+session is open, then closes the old one.
+
+Two things are left out for Grok. The host neither pins its mode nor reads it back: in Grok
+1.0.116 a `false` on the wire doesn't undo a mode from a settings file, and no field shows the
+mode in force, so the check of those files below stays what keeps it. And there is no reopen
+without replay: Grok refuses a session with extra folders, and its sessions reopen by resume,
+which replays nothing.
+
 Grok takes its permission mode from its own config and from Claude Code's settings files when
 a session opens, and shows it nowhere over ACP. The profile's `off_posture` reads those
 settings files: your own, those of the folder and of each one above it to the repository's
@@ -172,6 +192,11 @@ active. `disable_bypass_permissions_mode = true` and `yolo = false` keep always-
 from a requirements file or MDM, as in Grok. This list comes from Grok 1.0.116's shipped
 configuration reference.
 `--off-posture` allows all of these.
+The launcher's `permission_mode` sets the mode as each session opens, on a new session, a
+resume and a clear: `default` sends nothing, `bypassPermissions` lets Grok write files and run
+shell commands with no request, and `auto` has Grok judge each shell command with a model call
+of its own and refuse one it finds unsafe, with no question to you. Your hooks and Moxi's
+guard hook are still asked about each call in both.
 
 On Grok Build, a file named with `@` in a message is still attached, including when an agent
 wrote the message. The plain-text command protection below does not stop that yet.
@@ -333,8 +358,10 @@ prompts because a covered call can still run unjudged when the hook is lost mid-
 Muse a ping program gone, failing or out of time lets it through, and a ping replaced by a
 broken file that is still there passes the check before a prompt; on Copilot a ping that
 prints nothing before Copilot's own time limit lets it run. Codex keeps its prompts for the
-same reason: a ping lost after the check before a prompt lets a covered call run. Grok's
-mode where nothing asks has no launcher row, and OpenCode has no pre-tool point.
+same reason: a ping lost after the check before a prompt lets a covered call run. Grok keeps
+its prompts in `auto` and `bypassPermissions` because a file named with `@` in a message is
+attached without a tool call, so no guard judges it; the host refuses `--needs-guards` in
+either. OpenCode has no pre-tool point.
 `moxi doctor turns` says, in its guard coverage row, which harnesses keep their prompts.
 
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
