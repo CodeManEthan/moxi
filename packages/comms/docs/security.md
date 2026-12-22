@@ -239,6 +239,13 @@ from the internet through the connector, behind its sign-in.
 - While the connector module is installed, only the connector binds its names: a session
   that asks for one is refused, and mail for it waits in comms until the connector binds
   it. The connector's status still names whoever holds a name.
+- With the launcher installed, a seat preset's name is bound by the session the launcher
+  started under that name. A session it started as another name, or with no comms name,
+  is refused. A session started outside the launcher binds the name while no session
+  holds it, and so does one whose wrapper sent no launch, or whose launch the launch log
+  doesn't have or can't read. `moxi comms agents` and `moxi comms doctor` mark such a
+  binding. The mark changes neither the tier nor the attribution of its messages. A bind
+  of kind `connector` and an auto-named one aren't asked about.
 - With `[connector] identities` listing names, the tools act for several names, and a
   call picks one by its Moxi identifier. A call reads only the mail of the name its
   identifier picks, and sends only as that name. The identifier is a selector, not a
