@@ -9,8 +9,9 @@ can start its run (`rejoin_count`) and when its wait ended, however it ended
 (`end_count_wait`). The launcher decides whether the job goes out of the count while it
 waits, by its own caps; rounds only asks and prints the words each answer gives.
 
-A check that waits on a cloud session (`cloud_send`) leaves the count at its first wait
-with words of its own (`leave`) and never rejoins it, since it runs nothing heavy here.
+A check that waits on a cloud session (`cloud_send`, `cloud_check`) leaves the count at its
+first wait with words of its own (`leave`) and never rejoins it, since it runs nothing
+heavy here.
 
 `found` gives a `Count` when the launcher loads at interface 8, the stamp is set and
 the check waits for the lock; otherwise None, and the check asks nothing. A `Count`

@@ -72,6 +72,8 @@ path, the round's lock held only to read and to append:
    git couldn't make (`ReadFailed`) is said once and made again at the next poll; the
    last one is refused when the time runs out. The quiet gate's ticket is held for each
    read and its record, not between them, so an update of the install waits for no wait.
+   A job of the launcher's queue leaves the queue's command count at the first of these
+   waits (`queue_count`) and never comes back.
 7. With `if_due`, given with `wait`, step 1 first looks, once, for a run of the check on
    record at the tip, of any result and wherever it ran, or for a finished build, as an
    `if_due` check here does (`checking.NotRun`): nothing is then asked or read. A newest
@@ -626,45 +628,56 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
     or worktree that changed during the read, and with a branch git can't read (with
     `wait`, still can't read when the time runs out), in which case nothing is
     recorded."""
+    from . import cloud_send, queue_count
+
     started = _monotonic()
     again_now = again
     look_first = if_due
     picked: set[tuple[str, str]] = set()
-    said_failed = False
+    said_failed = left_count = False
+    count = queue_count.found(env, wait=wait, say=say)
 
     def pause() -> None:
+        nonlocal left_count
+        if count is not None and not left_count:
+            count.leave(cloud_send.WAITS_ON)
+            left_count = True
         _sleep(POLL_S)
         if quiet_gate is not None:
             quiet_gate.look()
 
-    while True:
-        try:
-            with nullcontext() if quiet_gate is None else quiet_gate.at_work():
-                done = _once(name, stage, by=by, settings=settings, home=home, slug=slug,
-                             again=again_now, wait_s=wait_s, at=at, env=env, say=say,
-                             picked=picked, if_due=look_first)
-        except _ReadRefused as exc:
+    try:
+        while True:
+            try:
+                with nullcontext() if quiet_gate is None else quiet_gate.at_work():
+                    done = _once(name, stage, by=by, settings=settings, home=home, slug=slug,
+                                 again=again_now, wait_s=wait_s, at=at, env=env, say=say,
+                                 picked=picked, if_due=look_first)
+            except _ReadRefused as exc:
+                waited_s = _monotonic() - started
+                limit_s = float(own.cloud_check(settings, exc.repo)["wait_s"])
+                if not wait or waited_s + POLL_S > limit_s:
+                    raise
+                if say is not None and not said_failed:
+                    say(f"{exc.unmet[0].reason}; reading it again every {POLL_S:g} s until "
+                        f"{limit_s:g} s have passed")
+                said_failed = True
+                look_first = False
+                pause()
+                continue
+            again_now = look_first = False
             waited_s = _monotonic() - started
-            limit_s = float(own.cloud_check(settings, exc.repo)["wait_s"])
-            if not wait or waited_s + POLL_S > limit_s:
-                raise
-            if say is not None and not said_failed:
-                say(f"{exc.unmet[0].reason}; reading it again every {POLL_S:g} s until "
-                    f"{limit_s:g} s have passed")
-            said_failed = True
-            look_first = False
+            limit_s = float(own.cloud_check(settings, str(done.request["repo"]))["wait_s"])
+            if not wait or done.state not in (ASKED, PENDING) or waited_s + POLL_S > limit_s:
+                return dataclasses.replace(done, waited_s=waited_s)
+            if say is not None:
+                said = done.why[0] if done.why else PENDING
+                say(f"{said}; reading {done.branch} again in {POLL_S:g} s ({waited_s:.0f} s "
+                    f"of {limit_s:g} s waited)")
             pause()
-            continue
-        again_now = look_first = False
-        waited_s = _monotonic() - started
-        limit_s = float(own.cloud_check(settings, str(done.request["repo"]))["wait_s"])
-        if not wait or done.state not in (ASKED, PENDING) or waited_s + POLL_S > limit_s:
-            return dataclasses.replace(done, waited_s=waited_s)
-        if say is not None:
-            said = done.why[0] if done.why else PENDING
-            say(f"{said}; reading {done.branch} again in {POLL_S:g} s ({waited_s:.0f} s "
-                f"of {limit_s:g} s waited)")
-        pause()
+    finally:
+        if count is not None:
+            count.end()
 
 
 def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug: str,

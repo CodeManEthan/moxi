@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 from moxi import proc
 from quiet_kit import comes_with_the_place, update  # noqa: F401 -- a fixture
+from test_check_count import fake  # noqa: F401 -- a fixture
 
 from moxi_rounds import (check_line, checking, commissioning, errors, log, opening,
                          precheck_owed, prechecking, quiet, skips, write)
@@ -681,7 +682,7 @@ def test_a_part_lets_an_update_in_wherever_it_comes(build, kit, holder, update, 
     kit.plan("tests:a")
 
     def say(line: str) -> None:
-        if comes == "in the line" and line.startswith("waiting for the machine's check lock"):
+        if comes == "in the line" and line.startswith(LINE):
             assert quiet.live_tickets() == []
             update.start()
 
@@ -799,6 +800,54 @@ def test_a_precheck_inside_a_held_place_has_a_ticket_of_its_own(build, kit, upda
             (len(quiet.live_tickets()), len(events(path, prechecking.RAN)))), remove(at)))
         assert one_part().exit_code == prechecking.PASSED
     assert seen == [(1, 1)] and quiet.live_tickets() == []
+
+
+# -- the launcher's command count -----------------------------------------------------------
+
+LINE = "waiting for the machine's check lock"
+
+
+def test_a_part_leaves_the_queue_s_count_as_it_waits_and_is_back_before_it_runs(
+        build, kit, holder, fake, monkeypatch):
+    kit.plan("tests:a", "tests:b")
+    fake.on_leave = holder(checking.lock_file()).stdin.close
+    fake.rejoins = ["wait", "rejoined"]
+    run = prechecking.precheck
+
+    def precheck(*given, **options):
+        fake.calls.append(options["part"])
+        return run(*given, **options)
+
+    monkeypatch.setattr(prechecking, "precheck", precheck)
+    assert check().passed
+    # What finds its place free at once asks nothing.
+    assert fake.calls == ["leave", "rejoin:True", "rejoin:True", "tests:a", "tests:b"]
+
+
+def test_a_part_with_its_place_in_hand_lets_an_update_in_as_the_queue_holds_it_back(
+        build, kit, holder, fake, update):
+    kit.plan("tests:a")
+    fake.on_leave = holder(checking.lock_file()).stdin.close
+    fake.rejoins = ["wait"]
+    goes_first(update, check, say=lambda line: (
+        update.start() if "waits to rejoin" in line else None))
+    assert fake.calls == ["leave", "rejoin:True", "end"] and kit.ran() == []
+
+
+@pytest.mark.parametrize(("options", "asked"), [({}, ["leave", "end"]), ({"lane": "far"}, [])],
+                         ids=["here", "named lane"])
+def test_a_part_whose_wait_is_ended_leaves_no_mark_and_with_a_named_lane_asks_nothing(
+        build, kit, holder, fake, options, asked):
+    kit.plan("tests:a")
+    holder(checking.lock_file())
+
+    def say(line: str) -> None:
+        if line.startswith(LINE):
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        check(say=say, **options)
+    assert fake.calls == asked and kit.ran() == []
 
 
 # -- a plain precheck -----------------------------------------------------------------------

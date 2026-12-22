@@ -9,6 +9,7 @@ import json
 import shlex
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from moxi.config import ConfigError
@@ -18,7 +19,7 @@ from test_ci import bare_remote  # noqa: F401 -- used by the made fixture
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 
 from moxi_rounds import (checking, cloud_check, commission_block, log, prechecking,
-                         quiet, settings, showing, steps)
+                         queue_count, quiet, settings, showing, steps)
 from moxi_rounds import state as states
 from moxi_rounds.errors import BadArgument
 
@@ -1108,3 +1109,24 @@ def test_a_waiting_check_holds_a_ticket_for_each_read_and_its_record_alone(
     done = checking.check(ROUND, "B1", by="coder", wait_for_result=True)
     assert done.state == cloud_check.GREEN and quiet.live_tickets() == []
     assert seen == [("read", 1), ("let go", 0), ("sleep", 0), ("read", 1), ("let go", 1)]
+
+
+def test_a_waiting_check_leaves_the_queue_s_count_once_and_never_comes_back(
+        made, configure, update, clocked, monkeypatch):  # noqa: F811 -- fixtures
+    made()
+    calls: list[tuple] = []
+    count = SimpleNamespace(leave=lambda waits_on: calls.append(("leave", waits_on)),
+                            end=lambda: calls.append(("end",)))
+    monkeypatch.setattr(queue_count, "found",
+                        lambda *_args, wait=True, **_options: count if wait else None)
+
+    def on_sleep(n):
+        calls.append(("sleep",))
+        if n == 2:
+            update.start()
+
+    clocked(on_sleep)
+    ask()
+    assert calls == []
+    goes_first(update, wait_for_result=True)
+    assert calls == [("leave", "a cloud session"), ("sleep",), ("sleep",), ("end",)]

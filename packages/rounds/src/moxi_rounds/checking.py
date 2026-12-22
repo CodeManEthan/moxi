@@ -202,7 +202,8 @@ figures read last and says so once. A run's own
 
 **The queue's command count.** A check that waits and runs in a queued command job of
 the launcher (`queue_count.found`) tells the queue when it waits for the check lock and
-when it runs, so the launcher may count it outside `queue.commands_max` meanwhile. It
+when it runs, so the launcher may count it outside `queue.commands_max` meanwhile. Each
+part of its pre-check that runs first (`precheck_owed.run_owed`) does as the check does. It
 first tries for a place at once and asks nothing when it gets one. Otherwise it asks to
 leave the count (`queue_count.Count.leave`) before it waits: in `_check_lock`, and in
 `_choose` before the coordinated wait. Once it holds a local place it asks to rejoin
@@ -212,7 +213,9 @@ rejoin then (`queue_count.Count.rejoin_for_lane`); otherwise that lane's poll is
 and asked again after `LANE_RECONNECT_S`, the ticket kept. A run sent back to waiting
 after a granted rejoin (a lane's away record refused, or `sending.NotReady`) asks to
 leave again. However the check ends, it tells the queue its wait ended
-(`queue_count.Count.end`). A `--no-wait` run and a run sent with `--lane` ask nothing.
+(`queue_count.Count.end`), before it waits for an update of the install too. A `--no-wait`
+run and one sent with `--lane`, with the parts that run before it, ask nothing and stay in
+the count. A check in a cloud session leaves it at its first wait and stays out.
 
 **Lanes.** A project may send its check to lanes, machines of the machines record its
 `[projects.<key>.lanes.<name>]` tables name by the machine's name (`sending`). A lane
@@ -1416,6 +1419,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                 f"run {command} --again, then {command} --wait")
     standing: dict = {}
     where = write.Where(home.project, home.rounds_dir, slug)
+    count = queue_count.found(env, wait=wait and lane is None, say=say)
     if if_due and step is None:
         from . import precheck_owed
 
@@ -1425,13 +1429,16 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                 first=first, check_in_line=lane is None, wait_s=wait_s, at=at, env=env,
                 held=_Held(wait=wait, say=say, env=env, name=name,
                            again=f"moxi rounds check {name} {stage} --if-due",
-                           limits=LockLimits(settings), quiet_gate=gate),
+                           limits=LockLimits(settings), quiet_gate=gate, count=count),
                 look=lambda view: _look(
                     view, name=name, stage=stage, step=None, settings=settings,
                     again=f"moxi rounds check {name} {stage} --if-due", timeout_s=timeout_s,
                     by_ci_run=False, full=full, findings_wait=False))
         except _AlreadyChecked as exc:
             return exc.found
+        finally:
+            if count is not None:
+                count.end()
         if stopped is not None:
             return stopped
     if in_the_cloud and not local:
@@ -1502,7 +1509,6 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     def on_held() -> None:
         checked(write.look(where, wait_s=wait_s, env=env).state)
 
-    count = queue_count.found(env, wait=wait, say=say)
     held = _Held(wait=wait, say=say, again=again, env=env, name=name, step=run_as,
                  limits=LockLimits(settings), on_poll=alert,
                  on_held=on_held if if_due else None, standing=standing,
