@@ -197,7 +197,7 @@ def test_a_dry_run_names_what_would_go_and_changes_nothing(tmp_path, capsys):
     assert sorted(would) == ["empty.moxi-sweep", "hand-old (made by hand)", "old"]
     assert "; first seen now, not recorded (dry run) unread;" in line
     assert snapshot(work) == before
-    assert not (work / "moxi-sweep.seen.new").exists()
+    assert not list(work.glob("moxi-sweep.seen.*new"))
 
 
 def test_a_run_dir_marked_by_hand_is_named_made_by_hand(tmp_path, capsys):
