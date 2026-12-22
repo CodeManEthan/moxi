@@ -234,16 +234,21 @@ def test_an_ended_sessions_edit_is_committed_when_the_interval_ends(notes, monke
 
 
 def test_a_second_settler_exits_while_one_holds_the_lock(notes, monkeypatch):
-    monkeypatch.setattr(spec, "MINUTE", 1)
     configure(snapshot__interval_minutes=60)
     (notes / "a.md").write_text("alpha\n", encoding="utf-8")
-    snapshot.one_pass()
-    holder = snapshot.Real()
+    assert snapshot.one_pass()[0].status == "committed"
+    # The committer and the settler read this clock, which stands within the interval of
+    # the first commit, so how long the steps really take changes nothing.
+    committed = float(git("log", "-1", "--format=%ct", cwd=notes))
+    clock = [committed + 30]
+    monkeypatch.setattr("moxi_repo.committer._now", lambda: clock[0])
+    holder = snapshot.Real(now=lambda: clock[0])
     assert holder.try_lock()
     try:
         (notes / "b.md").write_text("beta\n", encoding="utf-8")
-        second = snapshot.Real()
-        settle.run(settle.settle(second), sleep=lambda s: pytest.fail("it waited"))
+        second = snapshot.Real(now=lambda: clock[0])
+        settle.run(settle.settle(second), now=second.now,
+                   sleep=lambda s: pytest.fail("it waited"))
         assert second.read()[1] == 1
     finally:
         holder.release()

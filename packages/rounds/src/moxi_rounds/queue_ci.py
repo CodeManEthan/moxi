@@ -315,7 +315,8 @@ class Read:
     gives it, the argvs that ran, the ids of every run not completed (`going`), and the
     subset that holds the reading at pending (`running`), the gating jobs still waited
     for (`waiting`), the run read by each workflow (`workflow_runs`), and the runs whose
-    recorded cancellation is still taking effect (`cancelling`)."""
+    recorded cancellation is still taking effect (`cancelling`). `attempts` pairs each
+    run read with its attempt, where the status command printed one (`attempt_of`)."""
 
     word: str
     runs: tuple[str, ...] = ()
@@ -328,6 +329,16 @@ class Read:
     waiting: tuple[str, ...] = ()
     workflow_runs: tuple[str | None, ...] = ()
     cancelling: tuple[str, ...] = ()
+    attempts: tuple[tuple[str, int], ...] = ()
+
+    def attempt_of(self, run: str) -> int | None:
+        """The attempt the run `run` was read at, or None where none was printed."""
+        return dict(self.attempts).get(str(run))
+
+
+def is_attempt(value) -> bool:
+    """Whether `value` is a run's attempt as gh prints it: a whole number from 1."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
 
 def _pending_names(workflows: Sequence[Mapping]) -> tuple[str, ...]:
@@ -624,7 +635,10 @@ class QueueCi:
                     reading.workflows, reading.status_argv, reading.ids_argv,
                     reading.jobs_argvs, running, going, waiting,
                     tuple(by_workflow.get(workflow.get("id"))
-                          for workflow in reading.workflows))
+                          for workflow in reading.workflows),
+                    attempts=tuple((str(run["databaseId"]), run["attempt"]) for run in runs
+                                   if run.get("databaseId") is not None
+                                   and is_attempt(run.get("attempt"))))
 
     def failures(self, place: Path, commit: str, read: Read, *,
                  timeout_s: float | None = None) -> list[dict]:
@@ -899,5 +913,6 @@ __all__ = [
     "RetestRun",
     "Said",
     "gh_repo",
+    "is_attempt",
     "without_cancelled",
 ]

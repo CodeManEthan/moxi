@@ -136,7 +136,7 @@ def _unverified(path, tree, repo, configure):
 def _a_finding_open(path, tree, repo, configure):
     verify(path, tree.rev(), name="second.md", findings=(
         '[[finding]]\nid = "L1"\nseverity = "minor"\nstate = "open"\n'
-        'text = "a name is unclear"\n'))
+        'text = "a name is unclear"\ngoes = "fix"\n'))
 
 
 def _asked(path, tree, repo, configure):

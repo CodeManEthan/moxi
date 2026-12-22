@@ -816,11 +816,11 @@ def test_the_lock_reads_the_gate_against_the_targets_head_then(building, repo,
     assert repo.rev("main") == base
 
 
-def test_the_lock_reads_gate_11_and_the_gates_number_eleven():
+def test_the_lock_reads_gate_11_and_the_gates_number_twelve():
     from moxi_rounds import finish_gates, finishing
 
     assert finish_gates.PRIVATE in finishing.UNDER_LOCK
-    assert sorted(finish_gates.GATES) == list(range(1, 12))
+    assert sorted(finish_gates.GATES) == list(range(1, 13))
     assert finish_gates.GATES[finish_gates.PRIVATE] == "private files"
 
 

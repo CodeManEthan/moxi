@@ -6,7 +6,10 @@ open waiting item of the round at once, keyed `B2.W1` outside the report: its st
 sentence, the report that declared it and who wrote that report. No later verb picks
 it up. The verdict's event is the whole of it.
 
-A waiting item does not hold a stage or the finish of a build. It holds the round's
+A waiting item does not hold a stage or the finish of a build, but for the fix a
+rejected decision owes, `B<n>.M<k>`, which finish's gate 2 holds the build for while
+the build is open (`finish_gates`). A checker's `wait` answer to a stage's done-when
+line is one more item, `B<n>.W<k>` (`done_when.fields`). It holds the round's
 close, and it is listed among what waits on the operator, until it is marked done with
 a pointer to the report, commit or message that shows it done:
 

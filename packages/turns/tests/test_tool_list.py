@@ -15,11 +15,22 @@ from moxi_turns.guards import GUARDS, Deny, Found, Loaded, On, ToolCall
 from moxi_turns.guards.run import GuardRunner
 
 LISTED = ["read", "search", "command:moxi memory search", "command:moxi sessions read"]
+#: Where Claude Code's bash is, as a person on Windows tells it: Claude Code has a shell
+#: part there only where it finds a bash, so the tests that need one say where it is.
+GIT_BASH = {"CLAUDE_CODE_GIT_BASH_PATH": os.path.join("Git", "bin", "bash.exe")}
+
+
+@pytest.fixture(autouse=True)
+def bash_is_named(monkeypatch):
+    """This process's environment, which a map read with no `env` goes by, names a bash."""
+    for name, value in GIT_BASH.items():
+        monkeypatch.setenv(name, value)
 
 
 def call(tool, tool_input=None, *, harness="claude", entries=LISTED, start_dir=None,
          cwd=None, stamp=None):
-    env = {tl.TOOLS_ENV: stamp if stamp is not None else tl.stamp(entries, start_dir)}
+    env = {**GIT_BASH,
+           tl.TOOLS_ENV: stamp if stamp is not None else tl.stamp(entries, start_dir)}
     return ToolCall(harness=harness, session_id="s1", agent_id=None, tool=tool,
                     input=tool_input or {}, cwd=cwd, env=env)
 
@@ -33,7 +44,7 @@ def parent_call(tool, tool_input=None, *, rules=None, refuse_stamp=None, admit=N
     rules = rules or [("recall", ["command:moxi memory search",
                                    "command:moxi sessions read",
                                    "tool:mcp__memory__search"])]
-    env = {tl.REFUSE_ENV: refuse_stamp if refuse_stamp is not None
+    env = {**GIT_BASH, tl.REFUSE_ENV: refuse_stamp if refuse_stamp is not None
            else tl.refuse_stamp(rules)}
     if admit is not None:
         env[tl.TOOLS_ENV] = tl.stamp(admit, None)
@@ -541,7 +552,8 @@ def test_a_fork_agent_keeps_the_calls_its_parent_reserves_for_it(tmp_path, fork_
     from moxi_turns.guards.run import decide
 
     found = Found(tl.GUARD_ID, GUARD, "module", module="turns")
-    env = {tl.REFUSE_ENV: tl.refuse_stamp([("recall", ["command:moxi memory search"])])}
+    env = {**GIT_BASH,
+           tl.REFUSE_ENV: tl.refuse_stamp([("recall", ["command:moxi memory search"])])}
     runner = _runner("claude", env, Loaded(on=(On(found, ("sessions",)),)))
     runner.seen_path = tmp_path / "seen.json"
     runner.set_fork_list("fork-1", fork_stamp)

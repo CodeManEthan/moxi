@@ -247,6 +247,27 @@ def test_announce_backs_off_when_record_changed_or_updating(tmp_path, monkeypatc
     assert quiet.live_tickets() == []
 
 
+def test_look_refuses_where_announce_would_and_writes_no_ticket(tmp_path, monkeypatch):
+    _write_source_record(tmp_path)
+    stamp = quiet.record_stamp(prefix=tmp_path)
+
+    quiet.look(stamp, prefix=tmp_path)
+    assert not quiet.holders_dir().exists()
+
+    pending = quiet.write_pending(["echo", "updating"])
+    with pytest.raises(quiet.Blocked):
+        quiet.look(stamp, prefix=tmp_path)
+    ticket = quiet.write_ticket("finish")
+    with quiet.passing(ticket):
+        quiet.look(stamp, prefix=tmp_path)  # the update waits for that ticket
+    quiet.remove(ticket.path)
+    quiet.remove(pending.path)
+
+    _write_source_record(tmp_path, commit="2" * 40)
+    with pytest.raises(quiet.Blocked):
+        quiet.look(stamp, prefix=tmp_path)
+
+
 def test_wait_clear_waits_out_live_pending_and_updating_record(tmp_path, monkeypatch):
     _clock_at(monkeypatch, "2026-12-12T10:06:00Z")
     _write_source_record(tmp_path, state=source.UPDATING)
