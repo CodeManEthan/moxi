@@ -16,7 +16,7 @@ from conftest import write_config
 from moxi_dev.testing import console_script
 
 from moxi import terminal, times, units
-from moxi_sessions import cloud, cloudpull, doctor
+from moxi_sessions import cloud, cloudpull, cloudstop, doctor
 
 KEY_A = "session_" + "A1" * 10
 KEY_B = "session_" + "B2" * 10
@@ -65,6 +65,7 @@ def bin_dir(tmp_path) -> Path:
     claude_dir = tmp_path / "claude-bin"
     claude_dir.mkdir()
     console_script(claude_dir, "claude", FAKE_CLAUDE)
+    console_script(claude_dir, "git")
     say_auth(claude_dir, SIGNED_IN)
     return claude_dir
 
@@ -279,6 +280,44 @@ def test_every_problem_is_named_in_one_row(ready, timer):
                  "failing"):
         assert said in row.detail
     assert doctor.SIGN_IN_FIX in row.fix and "moxi install sessions" in row.fix
+
+
+# --- the stop, git, and sessions set aside ----------------------------------------------
+
+@pytest.mark.parametrize("is_enabled", [True, False])
+def test_fail_with_the_words_and_the_command_while_pulls_are_stopped(own_config, timer,
+                                                                    is_enabled):
+    write_config(own_config, f"[cloud]\nenabled = {str(is_enabled).lower()}\n")
+    kept = cloudstop.keep(cloudstop.begin(KEY_A, now=NOW),
+                          cloudstop.Proof(free=False, why="made up", turns=1))
+    row = doctor.cloud_row()
+    assert (row.state, row.fix) == ("fail", cloudstop.ENABLE_COMMAND)
+    assert row.detail == cloudstop.words(kept)
+
+
+def test_warn_with_no_git_on_the_records_path(ready):
+    for path in ready.bin_dir.glob("git*"):
+        path.unlink()
+    row = doctor.cloud_row()
+    assert row.state == "warn" and cloudpull.NO_GIT in row.detail
+
+
+def test_warn_when_the_empty_repository_is_refused(ready):
+    add_pulled(KEY_A, cloud.NO_CHECKOUT, at=NOW)
+    row = doctor.cloud_row()
+    assert row.state == "warn"
+    assert "empty repository" in row.detail and KEY_A in row.detail
+    assert "moxi sessions cloud pull" in row.fix
+
+
+def test_sessions_set_aside_are_named(ready):
+    add_pulled(KEY_A, cloud.NOT_FOUND, at=NOW, times_over=cloud.IN_A_ROW)
+    row = doctor.cloud_row()
+    assert row.state == "ok" and f"no history of them: {KEY_A}" in row.detail
+    add_pulled(KEY_B, cloud.REFUSED, at=NOW, line="made-up words",
+               times_over=cloud.REFUSED_IN_A_ROW)
+    row = doctor.cloud_row()
+    assert row.state == "warn" and f"{KEY_B} (made-up words)" in row.detail
 
 
 # --- the unit's environment -------------------------------------------------------------

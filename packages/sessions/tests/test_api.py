@@ -30,7 +30,9 @@ def test_the_announcement_offers_interfaces_2_to_18():
     assert module.SETUP == "moxi_sessions.setup:setup"
     target, _, name = module.SETUP.partition(":")
     assert callable(getattr(importlib.import_module(target), name))
-    assert set(module.OPTIONAL) == {"ui", "secrets", "turns", "projects", "connector"}
+    assert set(module.OPTIONAL) == {"ui", "secrets", "turns", "projects", "connector",
+                                    "comms"}
+    assert module.RESERVED_NAMES == ["sessions"]
     assert module.GATED == {} and module.INTERNAL_ENV == {}
 
 
@@ -49,9 +51,12 @@ def test_the_announcement_declares_its_doctor_its_stores_and_the_cloud_timer():
                   "retention": "keep", "rebuildable": False, "lazy": True},
         "cloud-list": {"root": "state", "path": "cloud.json", "kind": "file",
                        "private": True, "retention": "keep", "rebuildable": False,
+                       "lazy": True},
+        "cloud-stop": {"root": "state", "path": "cloud-stop.json", "kind": "file",
+                       "private": True, "retention": "keep", "rebuildable": False,
                        "lazy": True}}
     assert module.TIMERS == {"cloud": {
-        "command": "moxi-sessions-cloud", "args": ["--due"], "every": "15m",
+        "command": "moxi-sessions-cloud", "args": ["--due"], "every": "5m",
         "switch": "cloud.enabled",
         "doc": "pull the transcripts of the due cloud Claude Code sessions into the store"}}
     assert metadata.entry_points(group="console_scripts", name="moxi-sessions-cloud")

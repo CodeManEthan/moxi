@@ -236,6 +236,17 @@ def may_hold_pull_copies(project_name: str) -> bool:
             or len(project_name) > _PROJECT_NAME_CHARS)
 
 
+def may_be_pull_project(project_name: str) -> bool:
+    """Whether a project folder of this name may be the pull folder's own: its name holds
+    the pull folder's, or it was shortened and the pull folder's path is long enough for
+    that. It tells for a transcript whose head names no folder."""
+    if _PULL_PROJECT_PART in project_name.casefold():
+        return True
+    return (len(project_name) > _PROJECT_NAME_CHARS
+            and max(len(str(pull_dir())), len(os.path.realpath(pull_dir())))
+            > _PROJECT_NAME_CHARS)
+
+
 def is_pull_cwd(cwd: str, env: Mapping[str, str] | None = None) -> bool:
     """True when the folder `cwd` is the pull folder."""
     return _same_place(cwd, pull_dir(env))
@@ -478,7 +489,7 @@ __all__ = ["CloudRefused", "FAILED", "FAILING", "FORM_RE", "HARNESS", "INTERVAL_
            "STORE_PROJECT", "UNPULLABLE", "after_pull", "by_store_id", "change",
            "cloud_add", "cloud_sessions", "entries", "entry_for", "forget", "head_cwd", "is_due",
            "is_pull_copy", "is_pull_cwd", "is_settled", "lacks", "lacks_of", "link", "list_path",
-           "may_hold_pull_copies", "new_entry",
+           "may_be_pull_project", "may_hold_pull_copies", "new_entry",
            "now_stamp", "parse", "pull_dir", "pull_lock_path", "read_list", "revive",
            "stamp_seconds", "state_dir", "store_dir", "store_id", "store_path",
            "store_root"]

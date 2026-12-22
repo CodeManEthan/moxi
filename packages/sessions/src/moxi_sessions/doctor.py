@@ -74,16 +74,22 @@ will use, never the doctor's own shell: the environment the `cloud` timer's unit
 with (`timer_env`) with the pull's rule applied (`cloudpull.pull_env`), so the `claude` on
 the `PATH` the terminal record holds and the record's `CLAUDE_CONFIG_DIR`:
 
+* `fail`: Moxi stopped pulls because one couldn't be shown to have used no model
+  (`moxi_sessions.cloudstop`), whether `cloud.enabled` is on or not. The detail is the
+  stop's own words and the fix the command that ends it.
 * `off`: `cloud.enabled` is false.
 * `warn`, with each reason: there is no terminal record, or it can't be read; no `claude`
-  is on the `PATH` the record holds; `claude auth status --json`, run with that `claude`
+  or no `git` is on the `PATH` the record holds; `claude auth status --json`, run with that `claude`
   and environment within `AUTH_WAIT_S`, doesn't say it is signed in with claude.ai (only
   its `loggedIn` and `authMethod` are read), or doesn't answer; the core reports the
   `cloud` timer not written; the newest pull answered `failed`; a session is `failing`;
+  Claude Code won't copy a session into the empty repository a pull runs in; a session is
+  set aside after refusals that name no reason sessions knows;
   the list's `leftover` names a pull's copy that is still there; or the config file
   cannot be read.
 * `ok`: none of these; the detail names the `claude` a pull runs, the sessions' counts by
-  state, the newest pull's time and answer, and the sessions with gaps.
+  state, the newest pull's time and answer, the sessions with gaps, and the ones set
+  aside because the cloud no longer has them.
 
 No check changes anything.
 """
@@ -515,6 +521,19 @@ def _pulls_said(doc: dict) -> tuple[list[tuple[str, str | None]], list[str]]:
     if failing:
         problems.append((f"failing, after {cloud.IN_A_ROW} failed pulls in a row: "
                          + ", ".join(failing), "moxi sessions cloud list"))
+    try_again = ("moxi sessions cloud pull SESSION to try one again, or moxi sessions "
+                 "cloud remove SESSION")
+    unwanted = [e["key"] for e in entries if e.get("last_answer") == cloud.NO_CHECKOUT]
+    if unwanted:
+        problems.append(("Claude Code won't copy these into the empty repository Moxi "
+                         "copies in, and Moxi never copies in a checkout of yours: "
+                         + ", ".join(unwanted), try_again))
+    aside = [e for e in entries if e.get("state") == cloud.UNPULLABLE]
+    refused = [e for e in aside if e.get("last_answer") == cloud.REFUSED]
+    if refused:
+        problems.append((f"set aside after {cloud.REFUSED_IN_A_ROW} refusals in a row: "
+                         + ", ".join(f"{e['key']} ({e.get('last_answer_line')})"
+                                     for e in refused), try_again))
     leftover = doc.get("leftover")
     if isinstance(leftover, str) and leftover and os.path.exists(leftover):
         problems.append((f"a pull's copy is still at {leftover}",
@@ -531,19 +550,27 @@ def _pulls_said(doc: dict) -> tuple[list[tuple[str, str | None]], list[str]]:
     gaps = [f"{e['key']} ({len(e['gaps'])})" for e in entries if e.get("gaps")]
     if gaps:
         said.append("gaps in " + ", ".join(gaps))
+    gone = [e["key"] for e in aside
+            if e.get("last_answer") in (cloud.NOT_FOUND, cloud.NO_HISTORY)]
+    if gone:
+        said.append("set aside, since the cloud has no history of them: " + ", ".join(gone))
     return problems, said
 
 
 def cloud_row(env=None, *, saved=None) -> Row:
-    """Whether a timed pull of a cloud session would work: `off` while `cloud.enabled` is
+    """Whether a timed pull of a cloud session would work: `fail` with the stop's words
+    while pulls are stopped, `off` while `cloud.enabled` is
     false, `warn` naming each problem, else `ok` with the sessions' counts (module
     docstring). `env` stands for this process's environment and `saved` for the user's
     saved variables on Windows (`timer_env`)."""
     from moxi import paths, terminal
 
-    from . import cloud, cloudpull
+    from . import cloud, cloudpull, cloudstop
     from .settings import current
 
+    stop = cloudstop.stopped()
+    if stop is not None:
+        return Row(MODULE, "cloud", "fail", cloudstop.words(stop), cloudstop.ENABLE_COMMAND)
     try:
         enabled = bool(current()["cloud.enabled"])
     except ConfigError as exc:
@@ -562,6 +589,10 @@ def cloud_row(env=None, *, saved=None) -> Row:
                          "folder", f"type {terminal.RECORD_COMMAND} in your own terminal"))
     else:
         pull_env = cloudpull.pull_env(timer_env(env, saved=saved), record=record)
+        if paths.which("git", pull_env) is None:
+            problems.append((f"{cloudpull.NO_GIT}, so every timed pull fails",
+                             f"install git, or type {terminal.RECORD_COMMAND} in the "
+                             "terminal that runs git"))
         found = paths.which("claude", pull_env)
         if found is None:
             problems.append((f"{cloudpull.NO_CLAUDE}, so every timed pull fails",

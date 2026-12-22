@@ -1,24 +1,12 @@
-"""A pull of a cloud Claude Code session, with a fake `claude`.
-
-The fake is a small Python program in a folder of its own that only the terminal record's
-`PATH` names (a `/bin/sh` script, or a `.cmd` shim on Windows, starts it). It answers
-`purge <folder> -y` by removing the copies whose head names that folder under
-`$CLAUDE_CONFIG_DIR/projects`, and `-p --teleport <id> ...` by writing a copy there built
-from the line shapes a real pull's copy holds (`build_copy`), all text made up. What it
-does is driven by `scenario.json` beside it; each call it saw (its argv, environment,
-working folder and whether its stdin was closed) is appended to `calls.jsonl`. No test
-teleports and no test runs a model.
+"""A pull of a cloud Claude Code session, with the fake `claude` of `cloud_kit`: the command,
+the environment, the folder, the copy, the answers, the list's side, the locks and the store.
+What stops pulls is test_cloud_proof.py's.
 """
 
 from __future__ import annotations
 
-import inspect
 import json
-import logging
 import os
-import re
-import shlex
-import shutil
 import subprocess
 import sys
 import threading
@@ -26,419 +14,15 @@ import time
 from pathlib import Path
 
 import pytest
+from cloud_kit import (ANSWER, CALLER, KEY, KEY_B, SHORT_WAIT_S, WAIT_S, WINDOWS, Fake, alive,
+                       build_copy, cloud_line, cloud_session, no_claude_path, project_name,
+                       pull, stored_lines, uuids)
 from conftest import write_config
+from moxi import config as core_config
 from moxi import modules, terminal
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
-from moxi_sessions import cli, cloud, cloudmerge, cloudpull
-
-WINDOWS = sys.platform == "win32"
-#: `cloud.pull_wait_s` for a test: small, and the fakes end well within it.
-WAIT_S = 5
-#: A bound a test means to reach.
-SHORT_WAIT_S = 2
-#: The calling Claude Code session a copy's `derived-from` record names.
-CALLER = "0b8f0e7e-1111-4222-8333-444455556666"
-KEY = "session_01AbCdEfGhIjKlMnOpQr"
-KEY_B = "session_01ZyXwVuTsRqPoNmLkJi"
-#: The pull's answer as Claude Code prints it with `--output-format json`.
-ANSWER = {"total_cost_usd": 0.0012, "is_error": False, "result": "ok"}
-
-
-# --- the copy's lines -------------------------------------------------------------------
-
-def cloud_line(uid: str, parent: str | None, *, kind: str = "user", minute: int = 0,
-               text: str = "made-up text") -> dict:
-    """One line the cloud session wrote, as the copy holds it before its `sessionId` and
-    `cwd` are added."""
-    line = {"parentUuid": parent, "isSidechain": False, "type": kind, "uuid": uid,
-            "timestamp": f"2026-12-01T10:{minute:02d}:00.000Z", "remoteSourced": True,
-            "entrypoint": "sdk-cli"}
-    if kind == "assistant":
-        line["message"] = {"role": "assistant", "model": "claude-model-x",
-                           "content": [{"type": "text", "text": text}]}
-    elif kind == "attachment":
-        line["attachment"] = {"type": "date", "content": text}
-    else:
-        line["message"] = {"role": "user", "content": text}
-    return line
-
-
-def cloud_session(prefix: str = "c", count: int = 4, *, start: int = 0,
-                  parent: str | None = None, summary: bool = True) -> list[dict]:
-    """`count` cloud lines, user and assistant in turn, uuids `<prefix>-<n>`, and, with
-    `summary`, the cloud's own `stop_hook_summary` after them (no `remoteSourced`, its
-    parent the last cloud line)."""
-    lines = []
-    for n in range(start, start + count):
-        uid = f"{prefix}-{n:03d}"
-        lines.append(cloud_line(uid, parent, kind="user" if n % 2 == 0 else "assistant",
-                                minute=n, text=f"cloud text {prefix} {n}"))
-        parent = uid
-    if summary:
-        lines.append({"parentUuid": parent, "isSidechain": False, "type": "system",
-                      "subtype": "stop_hook_summary", "uuid": f"{prefix}-stop-{start}",
-                      "timestamp": f"2026-12-01T10:{start + count:02d}:30.000Z",
-                      "hookCount": 0, "hookInfos": []})
-    return lines
-
-
-def compact_boundary(uid: str, logical_parent: str | None, *, minute: int = 30) -> dict:
-    """A cloud `compact_boundary` line whose `logicalParentUuid` is `logical_parent`."""
-    return {"parentUuid": None, "logicalParentUuid": logical_parent, "isSidechain": False,
-            "type": "system", "subtype": "compact_boundary", "uuid": uid,
-            "timestamp": f"2026-12-01T10:{minute:02d}:00.000Z", "remoteSourced": True,
-            "compactMetadata": {"trigger": "auto", "preTokens": 1000}}
-
-
-def build_copy(cloud_lines: list, *, cwd: str, local_id: str, caller: str,
-               own: bool = True, cut_last: bool = False) -> list:
-    """A pull's copy, line by line, in the shapes a real one holds: bookkeeping with no
-    uuid (`derived-from` naming `caller` among it), the cloud's lines with the copy's
-    `sessionId` and `cwd`, then, with `own`, the copy's own session's lines (an `isMeta`
-    user line, "Session resumed", the prompt, attachments, the turn's answer, its own
-    `stop_hook_summary`, more bookkeeping). With `cut_last` the copy ends in a cloud line
-    cut short. The fake runs this function's source too."""
-    import json
-
-    def dump(line):
-        return json.dumps(line, separators=(",", ":"))
-
-    def stamp(second):
-        return f"2026-12-08T12:00:{second:02d}.000Z"
-
-    head = [
-        {"type": "data-flow-incomplete", "sessionId": local_id},
-        {"type": "session-owner", "sessionId": local_id, "owner": "made-up"},
-        {"type": "tools-used", "sessionId": local_id, "tools": []},
-        {"type": "derived-from", "sessionId": local_id,
-         "derivedFrom": [{"type": "claude_code_session", "via": "subprocess",
-                          "sessionId": caller}]},
-        {"type": "api-request-route", "sessionId": local_id, "route": "made-up"},
-        {"type": "queue-operation", "operation": "enqueue", "sessionId": local_id},
-        {"type": "queue-operation", "operation": "dequeue", "sessionId": local_id},
-    ]
-    lines = [dump(line) for line in head]
-    lines += [dump({**line, "sessionId": local_id, "cwd": cwd}) for line in cloud_lines]
-    last = cloud_lines[-1]["uuid"] if cloud_lines else None
-    if own:
-        mine = [
-            {"type": "user", "isMeta": True, "uuid": f"{local_id}-meta", "parentUuid": last,
-             "message": {"role": "user", "content": "made-up: continued from elsewhere"}},
-            {"type": "system", "subtype": "informational", "content": "Session resumed",
-             "uuid": f"{local_id}-resumed", "parentUuid": last},
-            {"type": "user", "uuid": f"{local_id}-prompt", "parentUuid": f"{local_id}-resumed",
-             "message": {"role": "user", "content": "Reply with the single word ok."}},
-            {"type": "attachment", "uuid": f"{local_id}-env", "parentUuid": f"{local_id}-prompt",
-             "attachment": {"type": "environment"}},
-            {"type": "attachment", "uuid": f"{local_id}-model", "parentUuid": f"{local_id}-env",
-             "attachment": {"type": "model"}},
-            {"type": "attachment", "uuid": f"{local_id}-tokens", "parentUuid": f"{local_id}-model",
-             "attachment": {"type": "total_tokens_reminder"}},
-            {"type": "assistant", "uuid": f"{local_id}-thinking",
-             "parentUuid": f"{local_id}-tokens",
-             "message": {"role": "assistant", "content": [{"type": "thinking",
-                                                           "thinking": "made-up"}]}},
-            {"type": "assistant", "uuid": f"{local_id}-text", "parentUuid": f"{local_id}-thinking",
-             "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}},
-            {"type": "attachment", "uuid": f"{local_id}-change", "parentUuid": f"{local_id}-text",
-             "attachment": {"type": "remote_session_change", "url": "made-up"}},
-            {"type": "system", "subtype": "stop_hook_summary", "uuid": f"{local_id}-stop",
-             "parentUuid": f"{local_id}-text"},
-        ]
-        for second, line in enumerate(mine):
-            line.update({"sessionId": local_id, "cwd": cwd, "timestamp": stamp(second)})
-            lines.append(dump(line))
-        for kind in ("data-flow-records", "api-request-blob", "last-prompt", "cost-state"):
-            lines.append(dump({"type": kind, "sessionId": local_id, "content": "made-up"}))
-    if cut_last:
-        cut = {"parentUuid": last, "type": "assistant", "uuid": "cut-line",
-               "remoteSourced": True, "sessionId": local_id, "cwd": cwd,
-               "message": {"role": "assistant", "content": "made-up and cut"}}
-        lines.append(dump(cut)[:60])
-    return lines
-
-
-def project_name(cwd: str) -> str:
-    """The name of the project folder Claude Code writes a session run in `cwd` into: the
-    path with each character but a letter or a digit turned to `-`."""
-    return re.sub(r"[^A-Za-z0-9]", "-", cwd)
-
-
-FAKE_MAIN = r'''
-import json
-import os
-import re
-import subprocess
-import sys
-import time
-import uuid
-from pathlib import Path
-
-HERE = Path(__file__).resolve().parent
-
-
-def log(event, **fields):
-    try:
-        stdin_closed = os.path.samestat(os.fstat(0), os.stat(os.devnull))
-    except OSError:
-        stdin_closed = None
-    row = {"event": event, "argv": sys.argv[1:], "env": dict(os.environ),
-           "cwd": os.getcwd(), "stdin_closed": stdin_closed, "pid": os.getpid(),
-           "at": time.time(), **fields}
-    with open(HERE / "calls.jsonl", "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row) + "\n")
-
-
-def scenario(key=None):
-    path = HERE / "scenario.json"
-    doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    return {**doc, **doc.get("sessions", {}).get(key or "", {})}
-
-
-def config_dir():
-    given = os.environ.get("CLAUDE_CONFIG_DIR")
-    return Path(given) if given else Path.home() / ".claude"
-
-
-def head_cwd(path):
-    with open(path, encoding="utf-8") as fh:
-        for raw in fh:
-            try:
-                line = json.loads(raw)
-            except ValueError:
-                continue
-            if isinstance(line, dict) and isinstance(line.get("cwd"), str):
-                return line["cwd"]
-    return None
-
-
-def same(a, b):
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
-
-
-def purges_before():
-    path = HERE / "calls.jsonl"
-    if not path.exists():
-        return 0
-    return sum(1 for raw in path.read_text(encoding="utf-8").splitlines()
-               if json.loads(raw)["event"] == "purge")
-
-
-def purge(folder):
-    keeps = scenario().get("purge_keeps", False)
-    if keeps is not True:
-        keeps = purges_before() < keeps
-    log("purge")
-    removed = []
-    if not keeps:
-        for path in sorted((config_dir() / "projects").glob("*/*.jsonl")):
-            cwd = head_cwd(path)
-            if cwd is not None and same(cwd, folder):
-                path.unlink()
-                removed.append(str(path))
-    if not removed:
-        sys.stderr.write(f"No Claude Code project data found for {folder} under "
-                         f"{config_dir()}.\n")
-        return 1
-    print(f"Removed {len(removed)} transcripts.")
-    return 0
-
-
-def teleport(argv):
-    key = argv[argv.index("--teleport") + 1]
-    sc = scenario(key)
-    log("start", session=key)
-    if sc.get("child"):
-        pid_file = HERE / "child.pid"
-        subprocess.Popen([sys.executable, "-c",
-                          "import os, sys, time\n"
-                          "open(sys.argv[1], 'w').write(str(os.getpid()))\n"
-                          "time.sleep(120)\n", str(pid_file)])
-        deadline = time.monotonic() + 30
-        while not pid_file.exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
-    time.sleep(sc.get("sleep_before_s", 0))
-    written = []
-    for _ in range(sc.get("copies", 1)):
-        local_id = str(uuid.uuid4())
-        folder = config_dir() / "projects" / sc.get("project", project_name(os.getcwd()))
-        folder.mkdir(parents=True, exist_ok=True)
-        lines = build_copy(sc.get("cloud", []), cwd=os.getcwd(), local_id=local_id,
-                           caller=sc.get("caller", ""), own=sc.get("own", True),
-                           cut_last=sc.get("cut_last", False))
-        path = folder / f"{local_id}.jsonl"
-        end = "" if sc.get("cut_last") else "\n"
-        path.write_text("\n".join(lines) + end, encoding="utf-8")
-        written.append(str(path))
-    log("wrote", session=key, copies=written)
-    time.sleep(sc.get("sleep_after_s", 0))
-    if sc.get("stderr"):
-        sys.stderr.write(sc["stderr"])
-    answer = sc.get("answer", ANSWER)
-    if answer is not None:
-        print(json.dumps(answer))
-    log("end", session=key)
-    return sc.get("exit", 0)
-
-
-def main():
-    argv = sys.argv[1:]
-    if argv[:1] == ["purge"]:
-        return purge(argv[1])
-    if "--teleport" in argv:
-        return teleport(argv)
-    log("other")
-    return 2
-
-
-sys.exit(main())
-'''
-
-
-def fake_source() -> str:
-    """The fake's program: `ANSWER`, `build_copy`, `project_name` and its own main."""
-    return (f"ANSWER = {ANSWER!r}\n\n" + inspect.getsource(build_copy)
-            + inspect.getsource(project_name) + FAKE_MAIN)
-
-
-class Fake:
-    """The fake `claude` of one test, on the terminal record's `PATH` alone."""
-
-    def __init__(self, tmp_path: Path, write_record):
-        self.bin_dir = tmp_path / "terminal-bin"
-        self.bin_dir.mkdir()
-        #: The terminal record's `CLAUDE_CONFIG_DIR`, where the fake writes its copies.
-        self.config_dir = tmp_path / "terminal-claude"
-        self.program = self.bin_dir / "fake_claude.py"
-        self.program.write_text(fake_source(), encoding="utf-8")
-        if WINDOWS:
-            (self.bin_dir / "claude.cmd").write_text(
-                f'@"{sys.executable}" "%~dp0fake_claude.py" %*\r\n', encoding="utf-8")
-        else:
-            shim = self.bin_dir / "claude"
-            shim.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} "
-                            f"{shlex.quote(str(self.program))} \"$@\"\n", encoding="utf-8")
-            shim.chmod(0o755)
-        self._write_record = write_record
-
-    @property
-    def projects(self) -> Path:
-        return self.config_dir / "projects"
-
-    def record(self, **changes: str | None) -> dict:
-        """Write the terminal record: this environment with `PATH` the fake's folder and
-        `CLAUDE_CONFIG_DIR` the fake's config folder, then `changes` (None: unset)."""
-        env = dict(os.environ)
-        env["PATH"] = str(self.bin_dir)
-        env["CLAUDE_CONFIG_DIR"] = str(self.config_dir)
-        for name, value in changes.items():
-            if value is None:
-                env.pop(name, None)
-            else:
-                env[name] = value
-        self._write_record(env)
-        return terminal.of(env)
-
-    def scenario(self, **doc) -> None:
-        doc.setdefault("cloud", cloud_session())
-        doc.setdefault("caller", CALLER)
-        (self.bin_dir / "scenario.json").write_text(json.dumps(doc), encoding="utf-8")
-
-    def calls(self, event: str | None = None) -> list[dict]:
-        path = self.bin_dir / "calls.jsonl"
-        if not path.exists():
-            return []
-        rows = [json.loads(raw) for raw in path.read_text(encoding="utf-8").splitlines()]
-        return [row for row in rows if event is None or row["event"] == event]
-
-    def child_pid(self) -> int:
-        return int((self.bin_dir / "child.pid").read_text())
-
-
-def _no_claude_path(value: str) -> str:
-    """`value`, a `PATH`, without any folder holding a `claude`: no test may start the
-    real one."""
-    return os.pathsep.join(part for part in value.split(os.pathsep)
-                           if part and not shutil.which("claude", path=part))
-
-
-@pytest.fixture
-def fake(tmp_path, terminal_record, monkeypatch) -> Fake:
-    """A fake `claude` on the terminal record's `PATH`, never this process's; the record
-    written and a one-copy scenario of `cloud_session()`."""
-    monkeypatch.setenv("PATH", _no_claude_path(os.environ.get("PATH", "")))
-    made = Fake(tmp_path, terminal_record)
-    made.record()
-    made.scenario()
-    return made
-
-
-@pytest.fixture
-def enabled(own_config) -> Path:
-    """`cloud.enabled` on, with a short `cloud.pull_wait_s`."""
-    return write_config(own_config, f"[cloud]\nenabled = true\npull_wait_s = {WAIT_S}\n")
-
-
-@pytest.fixture(autouse=True)
-def _sessions_logger():
-    """Leave the `moxi.sessions` logger as the test found it (the timer's run sets it up)."""
-    logger = logging.getLogger("moxi.sessions")
-    kept = (list(logger.handlers), logger.level, logger.propagate)
-    yield
-    logger.handlers[:] = kept[0]
-    logger.setLevel(kept[1])
-    logger.propagate = kept[2]
-
-
-@pytest.fixture
-def logged() -> list[str]:
-    """Every line `moxi.sessions` logs during the test, at any level."""
-    lines: list[str] = []
-
-    class Keep(logging.Handler):
-        def emit(self, record):
-            lines.append(record.getMessage())
-
-    logger = logging.getLogger("moxi.sessions")
-    handler = Keep(logging.DEBUG)
-    logger.addHandler(handler)
-    logger.setLevel(logging.DEBUG)
-    yield lines
-    logger.removeHandler(handler)
-
-
-def stored_lines(key: str = KEY) -> list[dict]:
-    return cloudmerge.read_stored(cloud.store_path(cloud.store_id(key)))
-
-
-def uuids(lines) -> list[str]:
-    return [line["uuid"] for line in lines]
-
-
-def pull(key: str = KEY, *, wait_s: float = WAIT_S, add: bool = True) -> cloudpull.Pulled:
-    if add:
-        cloud.cloud_add(key, source="hand")
-    return cloudpull.pull(key, wait_s=wait_s)
-
-
-def alive(pid: int) -> bool:
-    """True while `pid` runs (a zombie counts as ended)."""
-    if WINDOWS:
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
-                             capture_output=True, text=True, check=False).stdout
-        return str(pid) in out
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return True
-    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+from moxi_sessions import cli, cloud, cloudpull, cloudrepo, cloudstop
 
 
 # --- the command ------------------------------------------------------------------------
@@ -492,7 +76,7 @@ def test_the_store_keeps_the_clouds_lines_with_the_store_id_and_no_cwd(fake):
 def test_the_fake_lies_only_on_the_records_path_and_the_copy_is_looked_for_there(
         fake, monkeypatch, tmp_path):
     unit_path = "C:\\Windows\\System32" if WINDOWS else "/usr/bin:/bin"
-    monkeypatch.setenv("PATH", _no_claude_path(unit_path))
+    monkeypatch.setenv("PATH", no_claude_path(unit_path))
     own_config = tmp_path / "own-claude"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(own_config))
     pulled = pull()
@@ -548,7 +132,8 @@ def test_pull_env_removes_every_moxi_name_and_sets_the_records_names(tmp_path):
                              {"PATH": "/term/bin", "HOME": "/home/you",
                               "MOXI_SESSIONS_HOME": "/record/s"}, "0.0.0")
     env = cloudpull.pull_env(base, record=record, is_windows=False)
-    assert env == {"PATH": "/term/bin", "HOME": "/home/you", "KEEP": "k"}
+    assert env == {"PATH": "/term/bin", "HOME": "/home/you", "KEEP": "k",
+                   "GIT_ALLOW_PROTOCOL": "none"}
 
 
 def test_pull_env_folds_case_on_windows(tmp_path):
@@ -560,7 +145,7 @@ def test_pull_env_folds_case_on_windows(tmp_path):
                              "0.0.0")
     env = cloudpull.pull_env(base, record=record, is_windows=True)
     assert env == {"PATH": "C:\\term", "CLAUDE_CONFIG_DIR": "C:\\term-claude",
-                   "SystemRoot": "C:\\Windows"}
+                   "SystemRoot": "C:\\Windows", "GIT_ALLOW_PROTOCOL": "none"}
 
 
 def test_pull_env_with_no_record_keeps_the_processs_own_values(tmp_path):
@@ -568,7 +153,7 @@ def test_pull_env_with_no_record_keeps_the_processs_own_values(tmp_path):
             "CLAUDECODE": "1", "XDG_DATA_HOME": "/own/data"}
     assert isinstance(terminal.read(), terminal.NoRecord)
     expected = {"PATH": "/own/bin", "CLAUDE_CONFIG_DIR": "/own/claude",
-                "XDG_DATA_HOME": "/own/data"}
+                "XDG_DATA_HOME": "/own/data", "GIT_ALLOW_PROTOCOL": "none"}
     assert cloudpull.pull_env(base, is_windows=False) == expected
     assert cloudpull.pull_env(base, record=None, use_record=False,
                               is_windows=False) == expected
@@ -584,6 +169,97 @@ def test_with_no_record_a_pull_uses_its_own_path_and_config_dir(
     call = fake.calls("start")[0]
     assert call["env"]["CLAUDE_CONFIG_DIR"] == str(own_config)
     assert Path(fake.calls("wrote")[0]["copies"][0]).parent.parent == own_config / "projects"
+
+
+# --- the folder -------------------------------------------------------------------------
+
+def test_every_pull_runs_in_an_empty_repository_of_its_own(fake):
+    pull_dir = cloud.pull_dir()
+    (pull_dir / "old" / "deep").mkdir(parents=True)
+    (pull_dir / "old" / "deep" / "left.txt").write_text("made up", encoding="utf-8")
+    assert pull().answer == cloud.OK
+    [call] = fake.calls("start")
+    assert (call["names"], call["origin"]) == ([".git"], "")
+
+
+def test_the_repository_claude_code_asks_for_is_kept_and_named_once_more(fake):
+    fake.scenario(wants="made-up-owner/made-up.repo")
+    assert pull().answer == cloud.OK
+    url = "https://github.com/made-up-owner/made-up.repo"
+    assert [call["origin"] for call in fake.calls("start")] == ["", url]
+    assert cloud.entry_for(KEY)["repo"] == "made-up-owner/made-up.repo"
+    assert pull(add=False).answer == cloud.OK
+    assert [call["origin"] for call in fake.calls("start")] == ["", url, url]
+    assert all(call["names"] == [".git"] for call in fake.calls("start"))
+
+
+def test_a_repository_that_is_refused_again_is_no_checkout_and_sets_the_session_aside(fake):
+    fake.refuse(f"Run claude --teleport {KEY} from a checkout of owner/repo.\n")
+    pulled = pull()
+    assert pulled.answer == cloud.NO_CHECKOUT and "owner/repo" in pulled.line
+    assert len(fake.calls("start")) == 2
+    for _ in range(cloud.IN_A_ROW - 1):
+        assert pull(add=False).answer == cloud.NO_CHECKOUT
+    assert len(fake.calls("start")) == cloud.IN_A_ROW + 1
+    assert cloud.entry_for(KEY)["state"] == cloud.UNPULLABLE
+    assert cloudstop.stopped() is None
+
+
+@pytest.mark.parametrize(("said", "repo", "url"), [
+    ("from a checkout of owner/repo.", "owner/repo", "https://github.com/owner/repo"),
+    ("from a checkout of git.example.com/team/sub/repo.", "git.example.com/team/sub/repo",
+     "https://git.example.com/team/sub/repo"),
+    ("from a checkout of owner/repo.js.", "owner/repo.js", "https://github.com/owner/repo.js"),
+    ("from a checkout of --upload-pack=x/y.", None, None),
+    ("from somewhere else", None, None),
+])
+def test_the_asked_repository_is_read_from_the_words(said, repo, url):
+    assert cloudrepo.asked_repo(f"Run claude --teleport x {said}\n") == repo
+    if repo is not None:
+        assert cloudrepo.remote_url(repo) == url
+
+
+def test_with_no_git_on_the_records_path_the_pull_fails_and_runs_nothing(fake):
+    for path in fake.bin_dir.glob("git*"):
+        path.unlink()
+    pulled = pull()
+    assert (pulled.answer, pulled.line) == (cloud.FAILED, cloudpull.NO_GIT)
+    assert fake.calls() == [] and cloudstop.stopped() is None
+
+
+@pytest.mark.skipif(WINDOWS, reason="a link needs a right most Windows accounts lack")
+def test_a_pull_dir_that_is_a_link_is_never_emptied(fake, tmp_path):
+    kept_dir = tmp_path / "kept"
+    kept_dir.mkdir()
+    (kept_dir / "work.txt").write_text("made up", encoding="utf-8")
+    cloud.pull_dir().parent.mkdir(parents=True, exist_ok=True)
+    cloud.pull_dir().symlink_to(kept_dir)
+    assert pull().answer == cloud.FAILED
+    assert (kept_dir / "work.txt").exists() and fake.calls() == []
+
+
+def test_a_pull_from_a_git_hook_never_touches_the_hooks_repository(fake, monkeypatch, tmp_path):
+    hook_dir = tmp_path / "hook-repo"
+    monkeypatch.setenv("GIT_DIR", str(hook_dir))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path))
+    fake.scenario(wants="owner/repo")
+    assert pull().answer == cloud.OK
+    assert not hook_dir.exists()
+    env = fake.calls("start")[0]["env"]
+    assert "GIT_DIR" not in env and "GIT_WORK_TREE" not in env
+    assert env["GIT_ALLOW_PROTOCOL"] == "none"
+
+
+# --- the account ------------------------------------------------------------------------
+
+def test_a_claude_account_row_gives_the_folder_whatever_the_record_says(fake, tmp_path):
+    named_dir = tmp_path / "named-claude"
+    named_dir.mkdir()
+    core_config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(named_dir)}],
+        by="test")
+    assert pull().answer == cloud.OK
+    assert fake.calls("start")[0]["env"]["CLAUDE_CONFIG_DIR"] == str(named_dir)
 
 
 # --- finding the copy -------------------------------------------------------------------
@@ -606,23 +282,19 @@ def test_a_copy_with_no_cloud_line_fails_the_pull(fake):
     assert (pulled.answer, pulled.line) == (cloud.FAILED, cloudpull.NO_CLOUD_LINE)
 
 
-def test_a_copy_whose_turn_answered_an_error_is_still_merged(fake, logged):
-    fake.scenario(answer={"total_cost_usd": 0.0007, "is_error": True,
-                          "result": "made-up usage limit text"}, exit=1,
-                  stderr="made-up: the turn failed\n")
+def test_a_copy_whose_answer_is_an_error_is_still_merged(fake):
+    fake.scenario(answer={**ANSWER, "is_error": True}, exit=1, stderr="made-up failure\n")
     pulled = pull()
-    assert (pulled.answer, pulled.new_lines, pulled.cost_usd) == (cloud.OK, 5, 0.0007)
-    assert any("answered an error" in line for line in logged)
-    assert not any("made-up usage limit text" in line for line in logged)
+    assert (pulled.answer, pulled.new_lines, pulled.stop) == (cloud.OK, 5, None)
 
 
 def test_the_answers_result_text_is_never_logged_or_kept(fake, enabled, logged, capsys):
     secret = "RESULT-TEXT-made-up-41"
-    fake.scenario(answer={"total_cost_usd": 0.001, "is_error": True, "result": secret})
+    fake.scenario(answer={**ANSWER, "is_error": True, "result": secret})
     assert cli.main(["cloud", "pull", KEY]) == 0
     assert cli.main(["cloud", "pull", KEY, "--json"]) == 0
     assert cli.main(["cloud", "list", "--json"]) == 0
-    fake.scenario(answer={"total_cost_usd": 0.001, "is_error": True, "result": secret},
+    fake.scenario(answer={**ANSWER, "is_error": True, "result": secret},
                   copies=0, stderr="made-up failure\n")
     assert cli.main(["cloud", "pull", KEY]) == 1
     out = capsys.readouterr()
@@ -641,19 +313,23 @@ def test_the_answers_result_text_is_never_logged_or_kept(fake, enabled, logged, 
     ("Error: Session not found\n", cloud.NOT_FOUND),
     ("Couldn't load the history of cloud session session_x: made up\n", cloud.NO_HISTORY),
     ("Error: invalid session ID\n", cloud.REFUSED),
+    ("made-up words of a later Claude Code\n", cloud.REFUSED),
+    ("You have uncommitted changes. Commit or stash them.\n", cloud.NO_CHECKOUT),
+    ("Cloud sessions need a claude.ai sign-in\n", cloud.FAILED),
 ])
 def test_claude_codes_errors_are_kept_as_their_answers(fake, stderr, answer):
-    fake.scenario(copies=0, stderr=stderr, exit=1, answer=None)
+    fake.refuse(stderr)
     pulled = pull()
     assert (pulled.answer, pulled.line) == (answer, stderr.strip())
+    assert pulled.stop is None and cloudstop.stopped() is None
     assert cloud.entry_for(KEY)["last_answer"] == answer
 
 
-def test_any_other_error_is_failed_with_its_first_line_cut_at_200_characters(fake):
+def test_an_error_is_kept_with_its_first_line_cut_at_200_characters(fake):
     long_line = "made-up failure " + "x" * 300
-    fake.scenario(copies=0, stderr=f"\n{long_line}\nsecond line\n", exit=1, answer=None)
+    fake.refuse(f"\n{long_line}\nsecond line\n")
     pulled = pull()
-    assert pulled.answer == cloud.FAILED
+    assert pulled.answer == cloud.REFUSED
     assert pulled.line == long_line[:200]
 
 
@@ -807,7 +483,7 @@ def test_the_timers_run_pulls_every_due_session(fake, enabled):
 def test_a_failed_pull_exits_1(fake, enabled, capsys):
     fake.scenario(copies=0, stderr="made-up failure\n", exit=1, answer=None)
     assert cli.main(["cloud", "pull", KEY]) == 1
-    assert "failed" in capsys.readouterr().out
+    assert "refused" in capsys.readouterr().out
     fake.scenario(copies=0, stderr="Session not found\n", exit=1, answer=None)
     assert cli.main(["cloud", "pull", KEY]) == 0
 

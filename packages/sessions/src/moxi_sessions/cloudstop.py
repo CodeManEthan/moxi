@@ -121,10 +121,11 @@ def _numbers(stdout: str) -> Proof:
 
 
 def proof_of(stdout: str, *, exit_code: int | None, was_ended: bool = False,
-             has_transcript: bool = False, wait_s: float = 0.0) -> Proof:
+             has_transcript: bool | None = False, wait_s: float = 0.0) -> Proof:
     """The proof one run of `claude --teleport` gives (module docstring). `exit_code` is
     None when the command never started; `was_ended` says it was stopped at its bound of
-    `wait_s`; `has_transcript` that it left a transcript for the pull folder."""
+    `wait_s`; `has_transcript` that it left a transcript for the pull folder, None that this
+    couldn't be told."""
     if was_ended:
         found = _numbers(stdout)
         return found if found.spent else Proof(
@@ -135,6 +136,9 @@ def proof_of(stdout: str, *, exit_code: int | None, was_ended: bool = False,
         return Proof(free=False, why="it left a transcript and no answer")
     if exit_code is None:
         return Proof(free=True, is_refusal=True)
+    if has_transcript is None:
+        return Proof(free=False, why="it gave no answer, and Claude Code's projects folder "
+                                     "couldn't be read to see whether it left a transcript")
     if exit_code == 0:
         return Proof(free=False, why="Claude Code gave no answer")
     if not 0 < exit_code <= REFUSAL_EXIT_MAX:
@@ -233,6 +237,11 @@ def end(stop: Mapping) -> bool:
         return True
 
 
+def as_dict(stop: Mapping | None) -> dict | None:
+    """The stop as `--json` prints it: its fields and its `words`; None for no stop."""
+    return None if stop is None else {**stop, "words": words(stop)}
+
+
 # --- the words and the notice --------------------------------------------------------
 
 def _cost(cost_usd) -> str:
@@ -291,5 +300,5 @@ def tell(stop: Mapping) -> None:
 
 
 __all__ = ["COMMS_INTERFACE", "ENABLE_COMMAND", "NEVER_CAME_BACK", "Proof", "STOP_NAME",
-           "Stopped", "begin", "clear", "end", "keep", "proof_of", "read_stop",
+           "Stopped", "as_dict", "begin", "clear", "end", "keep", "proof_of", "read_stop",
            "stop_path", "stopped", "tell", "words"]

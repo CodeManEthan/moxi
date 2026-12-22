@@ -1,5 +1,5 @@
 """Which lines of a pull's copy the store keeps, the merge, and how it is written. The
-copies are built in the shapes a real pull's copy holds (`test_cloud_pull.build_copy`),
+copies are built in the shapes a real pull's copy holds (`cloud_kit.build_copy`),
 all text made up."""
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ import os
 
 import pytest
 from moxi import files
-from test_cloud_pull import CALLER, build_copy, cloud_line, cloud_session, compact_boundary
+from cloud_kit import CALLER, build_copy, cloud_line, cloud_session, compact_boundary
 
 from moxi_sessions import cloud, cloudmerge
 

@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 import pytest
+from cloud_kit import _sessions_logger, enabled, fake, logged  # noqa: F401 -- fixtures
 
 
 @pytest.fixture
