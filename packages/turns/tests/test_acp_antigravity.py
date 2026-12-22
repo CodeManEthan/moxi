@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import sys
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -221,16 +222,49 @@ def test_two_steers_each_open_a_turn_in_order(turns_env, home, tmp_path):
         first = endpoint.deliver("work", by="page")
         until(lambda: host._pending is not None)  # noqa: SLF001
         one = endpoint.steer("more work", by="page")
-        until(lambda: host._pending is not None and not host._steer_requests)  # noqa: SLF001
+        endpoint.wait(one.id, "started", WAIT_S)
         two = endpoint.steer("finish", by="page")
         turns = [endpoint.wait(d.id, "ended", WAIT_S).turn_id for d in (first, one, two)]
         assert len(set(turns)) == 3
 
 
-def test_two_steers_sent_at_once_are_both_answered(turns_env, home, tmp_path):
-    # The second goes out before the first has its turn, so the agent's work on it can
-    # arrive while the first still waits. That work is the second's: neither is lost.
-    with hosted(tmp_path) as (host, endpoint, log):
+def test_two_steers_sent_at_once_are_both_answered(turns_env, home, tmp_path, monkeypatch):
+    # The agent has both steers before the first turn ends, and all its work on the second
+    # arrives while the first steer's turn is ending. That work is the second's: neither
+    # steer is lost.
+    with hosted(tmp_path) as (host, endpoint, _log):
+        sent, ending = {}, threading.Event()
+        prompt_done, submit, end_prompt, update = (
+            host._prompt_done, host.submit, host._end_prompt, host._update)  # noqa: SLF001
+
+        def both_sent():
+            sent.update(host._steer_requests)  # noqa: SLF001
+            return len(sent) == 2
+
+        def done_once_both_are_sent(future):
+            until(both_sent)
+            prompt_done(future)
+
+        def submit_once_answered(delivery):
+            if delivery.id in sent:
+                until(sent[delivery.id].done)
+            submit(delivery)
+
+        def end_once_the_work_is_in(*args, **kw):
+            if host._delivery_id in sent:  # noqa: SLF001
+                ending.set()
+                until(lambda: all(request.done() for request in sent.values()))
+            end_prompt(*args, **kw)
+
+        def update_once_it_ends(given, **kw):
+            if given.get("sessionUpdate") == "agent_message_chunk":
+                assert ending.wait(WAIT_S)
+            update(given, **kw)
+
+        monkeypatch.setattr(host, "_prompt_done", done_once_both_are_sent)
+        monkeypatch.setattr(host, "submit", submit_once_answered)
+        monkeypatch.setattr(host, "_end_prompt", end_once_the_work_is_in)
+        monkeypatch.setattr(host, "_update", update_once_it_ends)
         first = endpoint.deliver("work", by="page")
         until(lambda: host._pending is not None)  # noqa: SLF001
         one = endpoint.steer("more work", by="page")

@@ -2262,8 +2262,10 @@ class AcpHost(Harness):
         """The steer, its turn not open yet, that the agent works on now, or None while it
         works on the open turn's own prompt. The agent answers each prompt before it goes on
         to the next, so it is the first steer whose request is still open; a late piece that
-        comes after the last one's answer is that one's. Holds the lock."""
-        if self._turn_id is not None and (self._pending is None or not self._pending.done()):
+        comes after the last one's answer is that one's. A turn whose prompt has returned
+        (`_pending` None or done) is only ending: no new work is its own. Holds the lock."""
+        if self._turn_id is not None and self._pending is not None \
+                and not self._pending.done():
             return None
         for delivery_id, sent in self._steer_requests.items():
             if not sent.done():
