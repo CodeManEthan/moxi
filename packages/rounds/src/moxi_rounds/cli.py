@@ -2168,7 +2168,8 @@ def _declare_check(verbs) -> None:
             "(check_by = \"cloud\"), it runs nothing here: it asks for the check, "
             "recording the request and the branch its code and result go to, and exits "
             "1 while it is pending; once the result is on that branch it reads it and "
-            "records it, exiting 0 when it is green and 1 otherwise. For a stage that "
+            "records it, exiting 0 when it is green and 1 otherwise; one that says the check "
+            "didn't run to its end is recorded as unfinished, never as red. For a stage that "
             "names target systems, a check that finds the tip checked also prints the "
             "git commands that push the tip to its proof ref, <full_ref prefix><B12>-"
             "<branch>, and remove it; rounds pushes nothing. With --systems it runs no "
@@ -2835,6 +2836,18 @@ def _cloud_checked(ran, args, out) -> int:
         else:
             print(f"  next: {again} reads again, or {again} --wait waits for it",
                   file=out)
+    elif ran.state == cloud_check.UNFINISHED:
+        how = "recorded before" if ran.already else "recorded"
+        print(f"read: {cloud_check.RESULT_FILE} at "
+              f"{str(ran.ran.get('result_commit'))[:12]}, exit "
+              f"{ran.ran.get('result_exit')}; {how} as a check that didn't run to its end",
+              file=out)
+        for line in ran.why:
+            print(f"  why: {line}", file=out)
+        print(f"  next: {again} --again, then {again} --wait, for a fresh session",
+              file=out)
+        print(f"  or: {again} --local runs the build's scoped check here, and its pass "
+              "meets the check", file=out)
     else:
         recorded = ran.ran
         how = "recorded before" if ran.already else "recorded"

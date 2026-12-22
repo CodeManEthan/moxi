@@ -33,7 +33,7 @@ path, the round's lock held only to read and to append:
    else, its message holds `[skip ci]`, and the file is a JSON object whose `tip` and
    `base` are `T` and `B`; any other head is unusable, said with why, and nothing is
    recorded.
-4. **Record.** The result is the build's check: nothing after it runs what it
+4. **Judge and record.** The result is the build's check: nothing after it runs what it
    skipped. So it is green (`not_green` gives no reason) when its `exit` is 0 or 1,
    `failed_ids` is empty, `packages` names at least one package, and every environment
    failure passed its rerun alone (`rerun` is `"passed"`), whatever its kind; tests
@@ -43,15 +43,20 @@ path, the round's lock held only to read and to append:
    `"passed"`, so one that doesn't had a failure of another kind, and nothing in
    `flaky` or `environment_failures` makes it green. An environment failure that
    didn't pass its rerun is a test the cloud couldn't run (`not_run_there`): `moxi rounds check
-   --local` runs the build's scoped check here, whose pass meets the gate. Under the
-   lock again, with the tip still `T` and the
-   worktree still clean, it appends a `check.ran` under the step `check` with
+   --local` runs the build's scoped check here, whose pass meets the gate. A result that
+   isn't green is **unfinished** (`is_unfinished`), not red, when it says the check
+   didn't run to its end: an `exit` other than 0 and 1 with no failed test named, or an
+   `exit` of 0 or 1 with nothing named that failed. Under the lock again, with the tip
+   still `T` and the worktree still clean, it appends a `check.unfinished`
+   (`UNFINISHED_EVENT`: `T`, `B`, the `branch`, the `result_commit`, the file's own
+   `exit` and why in a line) for an unfinished one, which ends the request and is no run
+   of the check; for a green or red one it appends a `check.ran` under the step `check` with
    `by = "cloud"` (`checking.BY_CLOUD`): `T`, `B`, the exit code (0 green, 1 not), the
    `branch`, the `result_commit`, the file's own `exit` (`result_exit`), its
    `failed_ids`, `flaky` and `environment_failures`. A result already recorded is not
    recorded again: the check says what it holds.
-5. **Again.** After a result that is not green, or a request whose lane ended with no
-   result, `again` records a fresh request under the next `-r<n>` branch. A result
+5. **Again.** After a result that is not green, a check that didn't finish, or a request
+   whose lane ended with no result, `again` records a fresh request under the next `-r<n>` branch. A result
    counts for the gate only at the tip it was asked at.
 6. With `wait`, a pending read is made again every `POLL_S` seconds until the result is
    there or the project's `cloud_check.wait_s` have passed since the call began. A read
@@ -61,11 +66,13 @@ path, the round's lock held only to read and to append:
 **The gate** (`why_not`): the check step and join's gate 3 of such a build are met by
 the newest `check.ran` of the build recorded `by = "cloud"` at the tip with exit 0, read
 under the project's `check_by` as it is now. A passing scoped or `--full` run here meets
-them too, as for any queue project.
+them too, as for any queue project. A `check.unfinished` meets nothing and takes nothing
+away: where the gate is not met and the newest request at the tip ended so, `why_not`
+says it.
 
 **Open requests** (`open_requests`): for each open build, its newest request when no
-`check.ran` by the cloud has been recorded for that request's branch since. A request
-stays open until rounds reads its result, so a lane that finished still shows its
+`check.ran` by the cloud and no `check.unfinished` has been recorded for that request's
+branch since. A request stays open until rounds reads its result, so a lane that finished still shows its
 request until the next `moxi rounds check` of the build.
 """
 
@@ -90,6 +97,10 @@ from .gitreads import Git, GitError
 
 #: The record of a request for a check in the cloud.
 REQUESTED = "check.requested"
+#: The record of a result that says the check didn't run to its end.
+UNFINISHED_EVENT = "check.unfinished"
+#: The most characters of a session's notes a `check.unfinished` keeps.
+NOTES_CHARS = 600
 #: The file a cloud session writes its result to, at the root of the branch.
 RESULT_FILE = "CLOUD-CHECK.json"
 #: What a result commit's message must hold, so no CI runs on the branch.
@@ -110,10 +121,12 @@ POLL_S = 60.0
 PENDING = "pending"
 UNUSABLE = "unusable"
 RESULT = "result"
-#: What a check did besides a read: asked for a run, or read a result green or red.
+#: What a check did besides a read: asked for a run, or read a result green, red or
+#: unfinished.
 ASKED = "asked"
 GREEN = "green"
 RED = "red"
+UNFINISHED = "unfinished"
 #: The clock and the sleep `check` waits with; a test that fakes them patches these.
 _monotonic = time.monotonic
 _sleep = time.sleep
@@ -156,11 +169,33 @@ def asked_at(state: states.State, stage: str, *, tip: str, base: str) -> dict | 
     return found[-1] if found else None
 
 
+def recorded(state: states.State, stage: str) -> list[dict]:
+    """Every result of the stage's current build on record, oldest first: each
+    `check.ran` by the cloud (`results`) and each `check.unfinished`."""
+    build = builds.current(state, stage)
+    if build is None:
+        return []
+    return sorted([*results(state, stage),
+                   *(event for event in state.history
+                     if event["n"] > build.n and event["type"] == UNFINISHED_EVENT
+                     and event.get("stage") == stage)], key=lambda one: one["n"])
+
+
 def result_of(state: states.State, stage: str, request: Mapping) -> dict | None:
-    """The newest `check.ran` by the cloud recorded for `request`'s branch after it."""
-    found = [one for one in results(state, stage)
+    """What ended `request`: the newest `check.ran` by the cloud or `check.unfinished`
+    recorded for its branch after it; None while it is open."""
+    found = [one for one in recorded(state, stage)
              if one["n"] > request["n"] and one.get("branch") == request.get("branch")]
     return found[-1] if found else None
+
+
+def unfinished(state: states.State, stage: str, *, tip: str | None = None) -> dict | None:
+    """The `check.unfinished` that ended the newest request of the stage's current build,
+    or with `tip` the newest one at that tip; None when it is open or ended otherwise."""
+    asked = [one for one in requests(state, stage)
+             if tip is None or one.get("commit") == tip]
+    ended = result_of(state, stage, asked[-1]) if asked else None
+    return ended if ended is not None and ended["type"] == UNFINISHED_EVENT else None
 
 
 def open_request(state: states.State, stage: str) -> dict | None:
@@ -233,6 +268,14 @@ def why_not(state: states.State, stage: str, *, tip: str) -> str | None:
     """Why the stage's check in the cloud is not met at `tip`, in words; None when the
     newest `check.ran` by the cloud of its build is at `tip` and exited 0."""
     found = results(state, stage)
+    if found and found[-1].get("commit") == tip and found[-1].get("exit_code") == 0:
+        return None
+    cut = unfinished(state, stage, tip=tip)
+    if cut is not None:
+        return (f"the check asked at {tip[:12]} on {cut.get('branch')} didn't run to its "
+                f"end ({cut.get('why')}); moxi rounds check --again and then --wait asks "
+                "for a fresh session, and moxi rounds check --local runs the scoped check "
+                "here")
     if not found:
         asked = [one for one in requests(state, stage) if one.get("commit") == tip]
         if asked:
@@ -388,6 +431,36 @@ def not_green(data: Mapping) -> list[str]:
     return why
 
 
+def is_unfinished(data: Mapping) -> bool:
+    """Whether the result `data` says the check didn't run to its end: it isn't green
+    (`not_green`), names no failed test, and either its `exit` is neither 0 nor 1 (none
+    given included) or it names nothing else that failed, no environment failure short
+    of its rerun and no package that reads other than passed."""
+    failed = data.get("failed_ids")
+    if not not_green(data) or (isinstance(failed, list) and failed):
+        return False
+    code = data.get("exit")
+    if isinstance(code, bool) or code not in GREEN_EXITS:
+        return True
+    packages = data.get("packages")
+    if isinstance(packages, dict) and any(value != PACKAGE_PASSED
+                                          for value in packages.values()):
+        return False
+    return not not_run_there(data.get("environment_failures"))
+
+
+def why_unfinished(data: Mapping) -> str:
+    """Why the result `data` is no finished check, in one line: what keeps it from green,
+    and the session's own notes, at most `NOTES_CHARS` of them."""
+    notes = data.get("notes")
+    said = " ".join(notes.split()) if isinstance(notes, str) else ""
+    if len(said) > NOTES_CHARS:
+        said = said[:NOTES_CHARS].rstrip() + "..."
+    why = "; ".join(not_green({key: value for key, value in data.items()
+                               if key != "notes"}))
+    return why + (f"; the session's notes: {said}" if said else "")
+
+
 def not_run_there(failures) -> list[str]:
     """The tests the cloud couldn't run: the ids of the environment failures in
     `failures` (a result's `environment_failures`) that didn't pass their rerun."""
@@ -403,10 +476,10 @@ def not_run_there(failures) -> list[str]:
 class CloudChecked:
     """What a check in the cloud did: the round's `name`, the `stage`, the tip
     (`commit`) and its `merge_base`, the `branch` of the request it asked or read, and
-    `state`: `asked` (a request was recorded now), `pending`, `unusable`, `green` or
-    `red`. `request` is the request read or made, `ran` the `check.ran` by the cloud
-    for it (recorded now, or before when `already`), `read` what the branch held, `why`
-    what keeps it from green or makes it pending, `waited_s` how long a `wait` read for,
+    `state`: `asked` (a request was recorded now), `pending`, `unusable`, `green`, `red`
+    or `unfinished`. `request` is the request read or made, `ran` the `check.ran` by the
+    cloud or the `check.unfinished` for it (recorded now, or before when `already`),
+    `read` what the branch held, `why` what keeps it from green or makes it pending, `waited_s` how long a `wait` read for,
     and `failed` the after-append callbacks that raised."""
 
     name: str
@@ -538,12 +611,16 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         if read is None or read.state != RESULT:
             return None
         branch = found.request.get("branch")
-        found.recorded = next((one for one in results(view.state, stage)
+        found.recorded = next((one for one in recorded(view.state, stage)
                                if one.get("result_commit") == read.head
                                and one.get("branch") == branch), None)
         if found.recorded is not None:
             return None
         data = read.data or {}
+        if is_unfinished(data):
+            return write.Entry(UNFINISHED_EVENT, {
+                **fields, "branch": branch, "result_commit": read.head,
+                "result_exit": data.get("exit"), "why": why_unfinished(data)})
         return write.Entry(checking.RAN, {
             **fields, "step": checking.CHECK, "by": checking.BY_CLOUD,
             "exit_code": 1 if not_green(data) else 0, "branch": branch,
@@ -575,13 +652,19 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         return CloudChecked(**base, branch=branch, state=PENDING if read is None
                             else read.state, request=request, read=read,
                             why=() if read is None else read.why)
-    ran = next(one for one in written.events if one["type"] == checking.RAN)
+    ran = next(one for one in written.events
+               if one["type"] in (checking.RAN, UNFINISHED_EVENT))
     return _from_ran(base, branch, request, ran, read=read)
 
 
 def _from_ran(base: dict, branch: str, request: Mapping, ran: Mapping, *,
               already: bool = False, read: Read | None = None) -> CloudChecked:
-    """What a check did that found, or recorded, the result `ran` for its request."""
+    """What a check did that found, or recorded, the result `ran` for its request: a
+    `check.ran` by the cloud or a `check.unfinished`."""
+    if ran["type"] == UNFINISHED_EVENT:
+        return CloudChecked(**base, branch=branch, state=UNFINISHED, request=request,
+                            ran=ran, read=read, why=(str(ran.get("why")),),
+                            already=already)
     green = ran.get("exit_code") == 0
     why = () if green else tuple(not_green({
         "exit": ran.get("result_exit"), "failed_ids": ran.get("failed_ids") or [],
@@ -602,9 +685,11 @@ def refuse_elsewhere(*, urgent: bool, lane: str | None) -> None:
                           "--urgent or --lane", "leave them out")
 
 
-__all__ = ["REQUESTED", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
+__all__ = ["REQUESTED", "UNFINISHED_EVENT", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
            "FETCH_TIMEOUT_S", "POLL_S", "PENDING", "UNUSABLE", "RESULT", "ASKED", "GREEN",
-           "RED", "branch_of", "requests", "results", "asked_at", "result_of",
+           "RED", "UNFINISHED", "branch_of", "requests", "results", "asked_at",
+           "recorded", "result_of", "unfinished",
            "open_request", "open_requests", "every_open_request", "why_not", "Read",
-           "ReadFailed", "read_result", "not_green", "not_run_there", "CloudChecked",
+           "ReadFailed", "read_result", "not_green", "is_unfinished", "why_unfinished",
+           "not_run_there", "CloudChecked",
            "check", "refuse_elsewhere"]

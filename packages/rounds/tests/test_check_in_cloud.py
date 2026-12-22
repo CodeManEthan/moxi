@@ -168,6 +168,162 @@ def test_a_read_before_the_lane_or_the_session_pushed_is_pending(
     assert events(path, checking.RAN) == []
 
 
+# -- a check that didn't run to its end --------------------------------------------------------
+
+def rerun(said: str) -> list[dict]:
+    return [{"id": "t::bus", "kind": "no-system-bus", "why": "no bus", "rerun": said}]
+
+
+@pytest.mark.parametrize("fields, unfinished", [
+    ({"exit": 2, "notes": "tree mismatch"}, True),
+    ({"exit": 3, "packages": {}}, True),
+    ({"exit": 75, "packages": {"rounds": "not run"}}, True),
+    ({"exit": 124, "failed_ids": None}, True),
+    ({"exit": 124, "failed_ids": "t::broken"}, True),
+    ({"exit": 124, "environment_failures": rerun("failed")}, True),
+    ({"exit": 124, "failed_ids": ["t::broken"]}, False),
+    ({"exit": None}, True),
+    ({"exit": "0"}, True),
+    ({"exit": True}, True),
+    ({"exit": None, "failed_ids": ["t::broken"]}, False),
+    ({"exit": 0, "packages": {}}, True),
+    ({"exit": 0, "packages": {}, "failed_ids": ["t::broken"]}, False),
+    ({"exit": 1, "packages": None}, True),
+    ({"exit": 0, "packages": {"rounds": "failed"}}, False),
+    ({"exit": 0, "failed_ids": None}, True),
+    ({"exit": 1, "failed_ids": None, "packages": {"rounds": "failed"}}, False),
+    ({"exit": 1}, True),
+    ({"exit": 1, "packages": {"rounds": "not run"}}, False),
+    ({"exit": 1, "environment_failures": rerun("failed")}, False),
+    ({"exit": 1, "environment_failures": rerun("not run")}, False),
+    ({"exit": 1, "environment_failures": "none"}, True),
+    ({"exit": 1, "failed_ids": ["t::broken"]}, False),
+    ({"exit": 1, "environment_failures": rerun("passed")}, False),
+    ({"exit": 1, "flaky": ["t::flaky"]}, False),
+    ({}, False),
+])
+def test_a_result_that_names_nothing_that_failed_is_unfinished(fields, unfinished):
+    data = {"exit": 0, "packages": {"rounds": "passed"}, "failed_ids": [], "flaky": [],
+            "environment_failures": [], **fields}
+
+    assert cloud_check.is_unfinished(data) == unfinished
+    assert not (unfinished and cloud_check.not_green(data) == [])
+
+
+def test_a_result_with_no_exit_or_no_failed_list_at_all_is_unfinished():
+    assert cloud_check.is_unfinished({"packages": {"rounds": "passed"}, "failed_ids": []})
+    assert cloud_check.is_unfinished({"exit": 0, "packages": {"rounds": "passed"}})
+    assert cloud_check.is_unfinished({})
+
+
+def test_the_session_s_notes_are_kept_on_one_line_and_cut_at_their_bound():
+    data = {"exit": 124, "packages": {}, "failed_ids": [], "notes": "cut\n by  the bound"}
+
+    assert cloud_check.why_unfinished(data) == (
+        "the check exited 124; it names no package it checked; the session's notes: cut "
+        "by the bound")
+    said = cloud_check.why_unfinished({**data, "notes": "x" * 5000})
+    assert said.endswith("x...") and said.count("x") == cloud_check.NOTES_CHARS + 1
+
+
+def cut_result(tree, repo, tmp_path, bare, branch) -> str:  # noqa: F811
+    lane_push(tree, branch)
+    return session_push(repo, tmp_path, bare, branch, result(
+        tree, repo, exit=124, packages={}, notes="cut by the run's bound"))
+
+
+def test_an_unfinished_check_ends_its_request_and_leaves_the_step_owed(
+        made, configure, repo, tmp_path, capsys):  # noqa: F811 -- fixtures
+    from moxi_rounds import api, next_step
+    from moxi_rounds.cli import main
+
+    path, tree, bare = made()
+    branch = ask().branch
+    head = cut_result(tree, repo, tmp_path, bare, branch)
+    capsys.readouterr()
+
+    assert main(["check", ROUND, "B1"]) == 1
+
+    said = capsys.readouterr().out
+    assert "in a cloud session: unfinished" in said
+    assert "the session's notes: cut by the run's bound" in said
+    assert (f"next: moxi rounds check {ROUND} B1 --again, then moxi rounds check {ROUND} "
+            "B1 --wait") in said
+    assert f"or: moxi rounds check {ROUND} B1 --local" in said
+    assert events(path, checking.RAN) == []
+    [cut] = events(path, cloud_check.UNFINISHED_EVENT)
+    assert (cut["stage"], cut["commit"], cut["merge_base"], cut["branch"],
+            cut["result_commit"], cut["result_exit"]) == (
+        "B1", tree.rev(), repo.rev("main"), branch, head, 124)
+    assert "cut by the run's bound" in cut["why"]
+
+    state = states.fold(log.read_round(path))
+    assert cloud_check.open_request(state, "B1") is None
+    assert cloud_check.every_open_request()["requests"] == []
+    assert api.check_requests()["requests"] == []
+    step = check_step(path)
+    assert step.state == steps.READY
+    assert "didn't run to its end" in step.owes[0]
+    assert "--again and then --wait" in step.owes[0] and "--local" in step.owes[0]
+    group = next(one for one in next_step.read(ROUND)["groups"] if one["step"] == "check")
+    assert group["owes"] == list(step.owes)
+    assert "asks a cloud session" in group["then"][0]
+    shown = showing.show(ROUND, refresh=False)
+    [build] = showing.data(shown)["builds"]
+    assert (build["check"], build["check_request"]) == (None, None)
+    assert build["check_unfinished"]["result_exit"] == 124
+    assert "didn't run to its end" in showing.as_text(shown)
+
+    before = ask()
+    assert (before.state, before.already, before.passed) == (
+        cloud_check.UNFINISHED, True, False)
+    assert len(events(path, cloud_check.UNFINISHED_EVENT)) == 1
+
+
+def test_a_fresh_request_after_an_unfinished_check_is_open_and_can_pass(
+        made, configure, repo, tmp_path):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    first = ask().branch
+    cut_result(tree, repo, tmp_path, bare, first)
+    assert ask().state == cloud_check.UNFINISHED
+
+    fresh = checking.check(ROUND, "B1", by="coder", ask_again=True)
+
+    assert (fresh.state, fresh.branch) == (cloud_check.ASKED, f"{first}-r2")
+    [listed] = cloud_check.every_open_request()["requests"]
+    assert listed["branch"] == fresh.branch
+    assert "no result on record yet" in check_step(path).owes[0]
+    [build] = showing.data(showing.show(ROUND, refresh=False))["builds"]
+    assert build["check_unfinished"] is None
+    lane_push(tree, fresh.branch)
+    session_push(repo, tmp_path, bare, fresh.branch, result(tree, repo))
+    assert ask().state == cloud_check.GREEN
+    assert check_step(path).state == steps.DONE
+
+
+def test_an_unfinished_check_takes_no_green_away_and_a_local_pass_meets_the_step(
+        made, configure, repo, tmp_path):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    first = ask().branch
+    lane_push(tree, first)
+    session_push(repo, tmp_path, bare, first, result(tree, repo))
+    assert ask().state == cloud_check.GREEN
+    fresh = checking.check(ROUND, "B1", by="coder", ask_again=True)
+    cut_result(tree, repo, tmp_path, bare, fresh.branch)
+
+    assert ask().state == cloud_check.UNFINISHED
+    assert check_step(path).state == steps.DONE
+
+    tree.commit("more.txt", "more work")
+    cut_result(tree, repo, tmp_path, bare, ask().branch)
+    assert ask().state == cloud_check.UNFINISHED
+    assert check_step(path).state == steps.READY
+    assert checking.check(ROUND, "B1", by="coder", local=True).passed
+    assert check_step(path).state == steps.DONE
+    [build] = showing.data(showing.show(ROUND, refresh=False))["builds"]
+    assert build["check_unfinished"] is None
+
+
 # -- reading a result ------------------------------------------------------------------------
 
 @pytest.mark.parametrize("fields, state", [
@@ -185,8 +341,7 @@ def test_a_read_before_the_lane_or_the_session_pushed_is_pending(
     ({"exit": 1, "failed_ids": ["t::broken"]}, cloud_check.RED),
     ({"exit": 1, "environment_failures": [{"id": "t::odd", "why": "?", "rerun": "failed"}]},
      cloud_check.RED),
-    ({"exit": 2, "notes": "tree mismatch"}, cloud_check.RED),
-    ({"packages": {}}, cloud_check.RED),
+    ({"exit": 124, "failed_ids": ["t::broken"], "notes": "cut"}, cloud_check.RED),
     ({"exit": 1, "packages": {"rounds": "failed"}}, cloud_check.RED),
     ({"exit": 0, "packages": {"rounds": "failed"}}, cloud_check.RED),
 ])

@@ -37,8 +37,8 @@ ended, why (`workers`; another open round's claim can move a worker, so those ro
 logs are read when one of this round's claims has a known agent), the newest run of its
 repo's check, of each command step of the user's own and of the local part of a check by
 CI, its newest read of CI, its open request for a check in a cloud session
-(`check_request`), and, while it is open, its state as read from git now (`open_builds`):
-whether it is idle, the builds it shares commits with, or what kept it from being read;
+(`check_request`) or its check there that didn't finish (`check_unfinished`), and, while
+it is open, its state as read from git now (`open_builds`): whether it is idle, the builds it shares commits with, or what kept it from being read;
 and, once a report of it is recorded, how far the target moved under it since and
 whether that owes a re-check (`drift`). Each build lists what its finish left behind
 (`finish_actions.kept_of`): its worktree, scratch folder or branch, and a checkout of
@@ -549,6 +549,7 @@ def _builds(found: Shown) -> list:
                    if run is not None],
                "ci": ci_read(found.state, one),
                "check_request": None,
+               "check_unfinished": None,
                "verdict": build_verdict(found.state, one),
                "findings": [finding.data()
                             for finding in findings.of_build(found.state, one)],
@@ -561,6 +562,7 @@ def _builds(found: Shown) -> list:
             row["queue"] = None if standing is None else standing.line()
             row["urgent_by"] = queue_log.urgent_by(found.state, one.stage)
             row["check_request"] = check_request(found.state, one.stage)
+            row["check_unfinished"] = check_unfinished(found.state, one.stage)
         build_id = workers.build_id(found.state, one)
         row["started_in"] = known.started_in(found.name, build_id)
         row["workers"] = known.of(found.name, build_id)
@@ -702,6 +704,29 @@ def check_request(state: states.State, stage: str) -> dict | None:
     return {key: found.get(key) for key in ("n", "commit", "merge_base", "branch", "at")}
 
 
+def check_unfinished(state: states.State, stage: str) -> dict | None:
+    """The stage's check in a cloud session that didn't run to its end
+    (`cloud_check.unfinished`), as data: its line in the log, the tip (`commit`), the
+    branch, the result's commit and own exit code, why and when it was recorded; None
+    when the newest request ended otherwise or a run of the check is newer."""
+    from . import cloud_check
+
+    found = cloud_check.unfinished(state, stage)
+    run = checking.newest(state, stage, checking.CHECK)
+    if found is None or (run is not None and run["n"] > found["n"]):
+        return None
+    return {key: found.get(key) for key in ("n", "commit", "branch", "result_commit",
+                                            "result_exit", "why", "at")}
+
+
+def check_unfinished_line(one: dict) -> str:
+    """A check in the cloud that didn't finish, in words: `check in a cloud session
+    didn't run to its end at 81c7f5b on claude/cloud-check-a-b1-81c7f5b2: the check
+    exited 124`."""
+    return (f"check in a cloud session didn't run to its end at {str(one['commit'])[:7]} "
+            f"on {one['branch']}: {one['why']}")
+
+
 def check_request_line(asked: dict) -> str:
     """An open request in words: `check asked of a cloud session at 81c7f5b on
     claude/cloud-check-a-b1-81c7f5b2, its result not read yet`."""
@@ -820,6 +845,8 @@ def _build_lines(listed: list) -> list[str]:
                 lines.append(f"    {check_line(run)}, {_run_source(run)}")
         if one.get("check_request") is not None:
             lines.append(f"    {check_request_line(one['check_request'])}")
+        if one.get("check_unfinished") is not None:
+            lines.append(f"    {check_unfinished_line(one['check_unfinished'])}")
         if one.get("ci") is not None:
             lines.append(f"    {ci_line(one['ci'])}")
             lines += [f"      {flow['path']}: {flow['reading']}"
@@ -1472,5 +1499,6 @@ __all__ = ["ci_line", "Shown", "Section", "SECTIONS", "show", "data", "as_json",
            "finding_line", "drift_line", "step_lines", "version_lines", "thread_line",
            "verdict_lines", "history_of", "repair_of", "repair_line", "check_run",
            "check_request", "check_request_line",
+           "check_unfinished", "check_unfinished_line",
            "ci_read", "build_verdict", "command_steps", "finish_actions_of", "kept_of",
            "kept_line"]
