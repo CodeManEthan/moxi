@@ -4256,6 +4256,9 @@ rerun nor moved; an ended one's unfinished runs are cancelled as any ended batch
 and the target's full runs wait as **Main afterwards** says.
 The hold lifts at the first pass whose start finds no such member, or in the pass its
 alone batch lands; after it the waiting builds go on in level order.
+While the queue is paused the hold stays as it is: a member at a level you added that runs
+alone and doesn't land while paused still holds the other batches, though the lander can't
+take it until the pause ends. The shipped level that runs alone lands while paused.
 
 The shipped levels, in order: `critical` (runs alone through CI, first; lands while the
 queue is paused; asks the operator first), `priority`, `normal` (the plain level),
