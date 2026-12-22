@@ -42,6 +42,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from moxi import times
+
 from . import catalog, live, store
 
 #: The shipped template, which `name.template` holds until it is set.
@@ -200,8 +202,9 @@ def chosen(settings: Mapping[str, Any], project_key: str | None = None) -> Chose
 
 
 def now() -> datetime:
-    """The local time a launch made now is named with."""
-    return datetime.now().astimezone()
+    """The time a launch made now is named with, in the shown zone."""
+    zone = times.zone()
+    return datetime.now(zone) if zone is not None else datetime.now().astimezone()  # noqa: MX7 -- the setting names the machine zone
 
 
 def taken(conn: sqlite3.Connection) -> frozenset[str]:
@@ -218,15 +221,15 @@ def dir_name(cwd: str | None) -> str:
 
 def shown(row: store.LaunchRow) -> str:
     """What the launch `row` is called wherever it is listed: its name, else its comms
-    identity, else the name of the folder it runs in and the time it started, on this
-    machine's clock."""
+    identity, else the name of the folder it runs in and the time it started, in the
+    shown zone and clock."""
     name = row.values.get("name")
     if name:
         return str(name)
     if row.identity:
         return row.identity
-    started = store.parse_time(row.created_at).astimezone()
-    return f"{dir_name(row.cwd)} {started:%H:%M}"
+    started = store.parse_time(row.created_at)
+    return f"{dir_name(row.cwd)} {times.clock(started.timestamp())}"
 
 
 __all__ = ["DEFAULT", "EMPTY", "GLOBAL", "INSTANCES", "LIMIT", "PIECES", "PROJECT",

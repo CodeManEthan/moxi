@@ -14,8 +14,12 @@ cut to its first and last `OUTPUT_KEEP_CHARS` characters (put end to end),
 `output_cut_chars`, how many characters were cut from between them (0 for a whole output),
 and `withheld_why`, null, or why the output is not shown: its call's input names a secret
 path (`moxi_secrets.secret_path`), or its call is not among the records read, so the read
-can't tell. A withheld output's `output` is null. Without `outputs` no row carries output,
-which is how sessions' page and every other read have it.
+can't tell. Antigravity ties an output to its call by its place alone, and a call that left
+no output moves the ones after it. So one of its outputs is shown only when the nearest
+response before it made a call with its id, and no response before it that made a call with
+that id made one that names a secret path. A line that can't be read counts as a response,
+since it may have been one. A withheld output's `output` is null. Without `outputs` no row
+carries output, which is how sessions' page and every other read have it.
 
 **Redaction.** Given `redact`, a function from text to text, `view_row` passes each
 message's whole text, each tool call's name and whole argument, and each title through it
@@ -48,13 +52,14 @@ as a labelled rule, a request as its model and token counts.
 
 from __future__ import annotations
 
-import time
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from .shape import CODEX, UNKNOWN, Record, squeezed_first, tool_summary
+from moxi import times
+
+from .shape import ANTIGRAVITY, CODEX, UNKNOWN, Record, squeezed_first, tool_summary
 
 #: The most of one message's text a row carries, in UTF-8 bytes.
 TEXT_MAX = 65536
@@ -72,6 +77,12 @@ SecretPath = Callable[[Any], "str | None"]
 OUTPUT_KEEP_CHARS = 4000
 #: Why an output is withheld: its call's input names a secret path.
 WITHHELD_SECRET = "output withheld: the call read a secret path"
+#: Why an Antigravity output is withheld: another call of its response names a secret path.
+WITHHELD_RESPONSE = ("output withheld: a call made beside this one read a secret path, and "
+                     "the record can't say which output is whose")
+#: Why an Antigravity output is withheld: the nearest response before it has no call for it.
+WITHHELD_NOT_NEAREST = ("output withheld: the response just before it made no call with its "
+                        "id, so it may be a secret path's")
 #: Why an output is withheld: its call is not among the records read.
 WITHHELD_UNSEEN = "output withheld: its call is not in this read, so it may read a secret path"
 
@@ -97,15 +108,24 @@ FIELDS: Mapping[str, tuple[tuple[str, str], ...]] = {
     "hook": (("event", STRING), ("label", STRING), ("outcome", STRING)),
     "malformed": (("why", STRING), ("unterminated", BOOL)),
     "other": (("recognised", BOOL),),
+    "unmapped": (("linked", STRING),),
 }
 
 #: A marker's own fields the row carries, by the marker's name: (field, row key, type).
 MARKER_FIELDS: Mapping[str, tuple[tuple[str, str, str], ...]] = {
     "compaction": (("trigger", "trigger", STRING), ("pre_tokens", "pre_tokens", INT)),
-    "turn_end": (("duration_ms", "duration_ms", INT),),
+    "turn_end": (("duration_ms", "duration_ms", INT),
+                 ("input_tokens", "input_tokens", INT),
+                 ("cache_read_input_tokens", "cache_read_input_tokens", INT),
+                 ("cache_creation_input_tokens", "cache_creation_input_tokens", INT),
+                 ("output_tokens", "output_tokens", INT),
+                 ("reasoning_output_tokens", "reasoning_output_tokens", INT),
+                 ("cost_usd", "cost_usd", FLOAT), ("model_calls", "model_calls", INT),
+                 ("stop_reason", "stop_reason", STRING)),
     "title": (("title", "title", STRING), ("source", "title_source", STRING)),
     "settings": (("model", "model", STRING), ("provider", "provider", STRING),
                  ("service_tier", "service_tier", STRING)),
+    "fork": (("parent", "parent", STRING),),
 }
 
 #: The row keys a None cannot fill: those the row declares not nullable.
@@ -214,17 +234,38 @@ def cut_output(text: str) -> tuple[str, int]:
 class Outputs:
     """The tool output a read shows, for rows made in the session's order. `secret_path`
     is secrets' test of a call's input; `calls` holds, by call id, whether each tool call
-    seen so far names a secret path."""
+    seen so far names a secret path. For Antigravity, `response` is the place of the newest
+    response seen, `nearest` the ids of its calls and `names_secret` whether one of them
+    names a secret path; `beside_secret` holds the ids of the calls of every response that
+    made such a call."""
 
     secret_path: SecretPath
     calls: dict[str, bool] = field(default_factory=dict)
+    response: tuple[Any, Any] | None = None
+    nearest: set[str] = field(default_factory=set)
+    names_secret: bool = False
+    beside_secret: set[str] = field(default_factory=set)
 
     def note(self, record: Record) -> None:
-        """Remember a tool call's id and whether its input names a secret path."""
+        """Remember a tool call's id and whether its input names a secret path, and, for
+        Antigravity, which response the record came from."""
+        if record.harness == ANTIGRAVITY and _of_response(record):
+            place = (record.at.get("line"), record.at.get("offset"))
+            if place != self.response:
+                self.response, self.nearest, self.names_secret = place, set(), False
+        if record.kind != "tool_call":
+            return
+        secret = self.secret_path(record.input) is not None
         call_id = record.call_id
-        if isinstance(call_id, str) and call_id:
-            secret = self.secret_path(record.input) is not None
+        named = isinstance(call_id, str) and bool(call_id)
+        if named:
             self.calls[call_id] = self.calls.get(call_id, False) or secret
+        if record.harness == ANTIGRAVITY:
+            if named:
+                self.nearest.add(call_id)
+            self.names_secret = self.names_secret or secret
+            if self.names_secret:
+                self.beside_secret |= self.nearest
 
     def put(self, row: dict[str, Any], record: Record, redact: Redact | None) -> None:
         """Set a tool result row's `output`, `output_cut_chars` and `withheld_why`."""
@@ -234,17 +275,32 @@ class Outputs:
             row["output"], row["output_cut_chars"] = None, 0
             row["withheld_why"] = WITHHELD_UNSEEN if secret is None else WITHHELD_SECRET
             return
+        if record.harness == ANTIGRAVITY and (call_id in self.beside_secret
+                                              or call_id not in self.nearest):
+            row["output"], row["output_cut_chars"] = None, 0
+            row["withheld_why"] = (WITHHELD_RESPONSE if call_id in self.beside_secret
+                                   else WITHHELD_NOT_NEAREST)
+            return
         text = record.output if isinstance(record.output, str) else ""
         row["output"], row["output_cut_chars"] = cut_output(_redacted(text, redact))
         row["withheld_why"] = None
 
 
+def _of_response(record: Record) -> bool:
+    """Whether an Antigravity record came from a model's response, or from a line that
+    can't be read and so may have been one."""
+    return (record.kind in ("tool_call", "request", "malformed")
+            or record.kind == "message" and record.role == "assistant")
+
+
 def view_row(record: Record, *, redact: Redact | None = None,
              outputs: Outputs | None = None) -> dict[str, Any]:
     """One record as its view row, with its text redacted first when `redact` is given.
-    With `outputs`, a tool call is noted there and a tool result's row carries its
+    With `outputs`, the record is noted there and a tool result's row carries its
     output, as the module docstring says; rows must then be made in the session's
     order."""
+    if outputs is not None:
+        outputs.note(record)
     kind = record.kind
     row: dict[str, Any] = {"kind": kind, "raw_kind": record.raw_kind or "",
                            "at": _at(record.at)}
@@ -274,8 +330,9 @@ def view_row(record: Record, *, redact: Redact | None = None,
             put(row, unknown, key, value, typed)
     elif kind == "limits":
         row["windows"] = _windows(record.windows)
-    elif outputs is not None and kind == "tool_call":
-        outputs.note(record)
+    elif kind == "unmapped":
+        row["keys"] = list(record.keys)
+        row["meta"] = dict(record.meta)
     elif outputs is not None and kind == "tool_result":
         outputs.put(row, record, redact)
     row["unknown"] = unknown
@@ -506,13 +563,6 @@ def harness_label(name: str) -> str:
     return display_name(name)
 #: A synthetic message's first line is shown up to this many characters.
 SYNTHETIC_CUT = 200
-#: What a row with no time shows in the time's place.
-NO_TIME = "(no time)".ljust(20)
-
-
-def stamp(epoch: float) -> str:
-    """Epoch seconds as UTC `YYYY-MM-DDTHH:MM:SSZ`, the form `--around` takes back."""
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
 
 
 def _count(n: int | float) -> str:
@@ -578,14 +628,18 @@ def marker_line(row: Mapping[str, Any]) -> str:
         return f"Title ({source}): {title}" if source else f"Title: {title}"
     if marker == "session_meta":
         return "Session started"
+    if marker == "fork":
+        parent = row.get("parent")
+        return f"Forked from {parent}" if isinstance(parent, str) else "Forked"
     return f"Marker {marker or row.get('raw_kind')}"
 
 
 def hook_lines(row: Mapping[str, Any], when: str = "") -> list[str]:
-    """A hook row's lines: what the hook did and its label, then its text below."""
+    """A hook row's lines: what the hook did and its label, then its text below. `when`
+    is the row's time as `lines` words it."""
     did = "Hook refused" if row.get("outcome") == "refused" else "Hook added"
     label = row.get("label") or row.get("event")
-    out = [f"{when}  {did}" + (f" ({label})" if isinstance(label, str) else "")]
+    out = [f"{when}  {did}" + (f" ({label})" if isinstance(label, str) else "")]  # noqa: MX7 -- when is lines' moxi.times text
     text = row.get("text") or ""
     out += [f"  {line}" for line in text.split("\n")] if text else []
     if row.get("truncated"):
@@ -630,7 +684,8 @@ def _output_lines(row: Mapping[str, Any]) -> list[str]:
 def lines(row: Mapping[str, Any]) -> list[str]:
     """The lines one row prints as: its time, then what it is, and for a message its text
     below, each line indented two spaces."""
-    when = stamp(row["time"]) if isinstance(row.get("time"), (int, float)) else NO_TIME
+    when = (times.moment(row["time"], show_seconds=True)
+            if isinstance(row.get("time"), (int, float)) else "(no time)")
     kind = row.get("kind")
     if kind == "message":
         text = row.get("text") or ""
@@ -677,5 +732,5 @@ __all__ = ["TEXT_MAX", "SETS", "OUTPUT_KEEP_CHARS", "WITHHELD_SECRET", "WITHHELD
            "Outputs", "Redact", "Redactor", "SecretPath", "Shown", "Turns", "around",
            "cut_message", "cut_output",
            "cut_text",
-           "header_row", "last", "lines", "redactor", "stamp", "summary", "turns_around",
+           "header_row", "last", "lines", "redactor", "summary", "turns_around",
            "turns_last", "view_row", "whole"]

@@ -8,9 +8,11 @@ is the reader beneath it.
 from __future__ import annotations
 
 import pytest
-from conftest import (HOUR, assistant_line, claude_config, stamp, transcript, user_line,
+from conftest import (HOUR, SPELLINGS, add_lines, deny_reading, spelled, assistant_line,
+                      blocked_turn, claude_config, made_up_stamps, stamp, transcript, user_line,
                       write_cache_config, write_sessions_config, write_transcript)
 
+from moxi import times
 from moxi_cache import api, claude, clock
 from moxi_sessions.api import Request
 
@@ -70,37 +72,36 @@ def test_new_session_with_an_id_reads_the_transcript(tmp_path):
 def test_an_id_from_someones_record_is_read_from_its_transcript(tmp_path, age, kind):
     """An id taken from a kind's evidence (a record of a session someone ran) is passed
     with `projects_root=None` and `turned=True`: read under the reader's root."""
-    write_sessions_config(tmp_path, f'[claude]\nprojects = "{tmp_path}"\n')
+    write_sessions_config(tmp_path, f"[claude]\nprojects = '{tmp_path}'\n")
     write_transcript(SESS_B, age, root=tmp_path)
     clock = api.read("claude", SESS_B, projects_root=None, turned=True)
     assert clock.kind == kind and clock.age_s >= age - 1
 
 
 def test_an_id_from_someones_record_with_no_transcript_is_unknown(tmp_path):
-    write_sessions_config(tmp_path, f'[claude]\nprojects = "{tmp_path}"\n')
+    write_sessions_config(tmp_path, f"[claude]\nprojects = '{tmp_path}'\n")
     clock = api.read("claude", SESS_B, projects_root=None, turned=True)
     assert (clock.kind, clock.code) == ("unknown", "no-record")
 
 
 @pytest.mark.parametrize("case", ["no root reported", "root missing", "root unreadable",
                                   "turned"])
-def test_no_transcript_without_the_sessions_own_evidence_is_unknown(tmp_path, case):
+def test_no_transcript_without_the_sessions_own_evidence_is_unknown(tmp_path, monkeypatch,
+                                                                     case):
     root = tmp_path / "projects"
     root.mkdir()
     kw = dict(projects_root=str(root), turned=False)
     if case == "no root reported":
-        write_sessions_config(tmp_path, f'[claude]\nprojects = "{root}"\n')
+        write_sessions_config(tmp_path, f"[claude]\nprojects = '{root}'\n")
         kw = dict(turned=False)
     elif case == "root missing":
         kw["projects_root"] = str(tmp_path / "nowhere")
-    elif case == "root unreadable":
-        root.chmod(0)
     elif case == "turned":
         kw["turned"] = True
-    try:
+    with monkeypatch.context() as fake:
+        if case == "root unreadable":
+            deny_reading(fake, root)
         clock = api.read("claude", SESS_B, **kw)
-    finally:
-        root.chmod(0o700)
     assert (clock.kind, clock.code) == ("unknown", "no-record"), case
     assert f"no transcript for session {SESS_B} under" in clock.reason
     assert "nothing shows it has made no request" in clock.reason
@@ -119,7 +120,7 @@ def test_a_session_that_stated_no_root_reads_under_sessions_root(tmp_path):
     assert api.read("claude", SESS_A).kind == "warm"
     other = tmp_path / "elsewhere"
     write_transcript(SESS_A, 2 * HOUR, root=other)
-    write_sessions_config(tmp_path, f'[claude]\nprojects = "{other}"\n')
+    write_sessions_config(tmp_path, f"[claude]\nprojects = '{other}'\n")
     assert api.read("claude", SESS_A).kind == "cold"
 
 
@@ -161,8 +162,123 @@ def test_a_read_that_ends_at_the_limit_is_unknown_never_fresh(tmp_path, monkeypa
     monkeypatch.setattr(clock, "CLOCK_SCAN_LIMIT", 2 * clock.CLOCK_BLOCK)
     got = read(SESS_A, tmp_path)
     assert (got.kind, got.code) == ("unknown", "scan-limit")
-    assert "no request found in the last" in got.reason
+    assert got.reason.startswith("no request in the last 128 KB of a ")
+    assert " KB transcript; older lines were not read" in got.reason
+    assert "no request found" not in got.reason
     assert claude.last_request(path).outcome == "limit"
+
+
+def both_reads(root, **kw):
+    """`read`'s answer and `last_requests`', which share the clock request's read."""
+    return (read(SESS_A, root, **kw),
+            api.last_requests("claude", SESS_A, projects_root=str(root), **kw))
+
+
+def test_a_flood_of_synthetic_requests_past_the_bound_reads_limit_blocked(tmp_path):
+    """A session a usage limit has stopped, over the real bound: a real request, then 64 MB
+    of turns whose only request Claude Code made up. The real request starts between one
+    and two blocks past the bound, so a read that took more than the bound and one block
+    would date the clock by it."""
+    t = transcript(SESS_A, root=tmp_path)
+    assistant_line(2 * HOUR)(t)
+    real = len(t.lines[0]) + 1
+    tail = transcript(SESS_A, root=tmp_path)
+    blocked_turn(tail)
+    cycle = len(tail.text())
+    for _ in range(clock.CLOCK_SCAN_LIMIT // cycle - 1):
+        blocked_turn(tail)
+    reach = clock.CLOCK_SCAN_LIMIT + clock.CLOCK_BLOCK * 3 // 2
+    filler = '{"type": "attachment", "pad": "%s"}'
+    t.add_raw(filler % ("x" * (reach - real - len(tail.text()) - len(filler % "") - 1)))
+    t.lines += tail.lines
+    path = t.write()
+    assert path.stat().st_size == reach
+    stamps = made_up_stamps(t, clock.CLOCK_SCAN_LIMIT)
+    now = stamps[0] + 60
+    for got in both_reads(tmp_path, now=now):
+        assert (got.kind, got.code) == ("unknown", "limit-blocked")
+        assert got.reason == (f"limit-blocked since {times.near(stamps[-1], now=now)}: the "
+                              "newest requests in the last 64 MB are all synthetic")
+    beyond = claude.last_request(path, limit=clock.CLOCK_SCAN_LIMIT + 2 * clock.CLOCK_BLOCK)
+    assert beyond.outcome == "clock", "the real request is just past what the read takes"
+
+
+def test_a_flood_past_a_lowered_bound_names_the_oldest_synthetic_it_passed(tmp_path,
+                                                                           monkeypatch):
+    monkeypatch.setattr(clock, "CLOCK_SCAN_LIMIT", 1024 * 1024)
+    t = transcript(SESS_A, root=tmp_path)
+    assistant_line(2 * HOUR)(t)
+    for _ in range(12):
+        blocked_turn(t)
+    path = t.write()
+    stamps = made_up_stamps(t, clock.CLOCK_SCAN_LIMIT)
+    assert 1 < len(stamps) < 12
+    found = claude.last_request(path)
+    assert (found.outcome, found.synthetic, found.since) == ("synthetic", len(stamps),
+                                                             stamps[-1])
+    for got in both_reads(tmp_path):
+        assert (got.kind, got.code) == ("unknown", "limit-blocked")
+        assert "in the last 1 MB are all synthetic" in got.reason
+
+
+def test_a_flood_with_no_readable_stamp_says_no_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(clock, "CLOCK_SCAN_LIMIT", 2 * clock.CLOCK_BLOCK)
+    made_up = assistant_line(10, message={"model": "<synthetic>", "usage": {}},
+                             timestamp="not a time")
+    pad = {"type": "attachment", "pad": "x" * 200_000}
+    write_transcript(SESS_A, root=tmp_path, lines=[pad, made_up])
+    got = read(SESS_A, tmp_path)
+    assert got.code == "limit-blocked"
+    assert got.reason.startswith("limit-blocked: the newest requests in the last 128 KB")
+
+
+def test_synthetic_requests_inside_the_bound_are_passed_over(tmp_path, monkeypatch):
+    """An interrupt leaves a synthetic request too, so a few of them with a real request
+    behind them never read as blocked: the clock is the real one's."""
+    monkeypatch.setattr(clock, "CLOCK_SCAN_LIMIT", 4 * clock.CLOCK_BLOCK)
+    t = transcript(SESS_A, root=tmp_path)
+    t.add({"type": "attachment", "pad": "x" * (8 * clock.CLOCK_BLOCK)})
+    add_lines(t, [user_line(), assistant_line(60)])
+    for _ in range(3):
+        t.user("hello")
+        t.synthetic()
+    t.write()
+    got, requests = both_reads(tmp_path)
+    assert got.kind == "warm" and 55 <= got.age_s <= 120
+    assert requests.kind == "read" and requests.main_at is not None
+
+
+def test_a_bound_with_no_request_of_any_kind_says_only_what_it_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(clock, "CLOCK_SCAN_LIMIT", 1024 * 1024)
+    blobs = [{"type": "api-request-blob", "blob": "b" * 306_000} for _ in range(10)]
+    write_transcript(SESS_A, root=tmp_path, lines=[assistant_line(60), *blobs])
+    for got in both_reads(tmp_path):
+        assert (got.kind, got.code) == ("unknown", "scan-limit")
+        assert got.reason == ("no request in the last 1 MB of a 3 MB transcript; older lines "
+                              "were not read")
+
+
+@pytest.mark.parametrize("bad,terminated,words", [
+    ('{"type": "assistant", "mess', False, "27 bytes, not JSON"),
+    ("z" * 300 * 1024, True, "300 KB, not JSON"),
+    ('["a", "list"]', True, "13 bytes, not a JSON object"),
+    ('{"type": "assistant", "message": "text"}', True, "40 bytes, assistant"),
+], ids=["cut mid-record", "a long line", "not an object", "a wrong shape"])
+@pytest.mark.parametrize("bounded", [False, True], ids=["to the start", "to the bound"])
+def test_an_unknown_read_names_the_newest_line_that_will_not_parse(
+        tmp_path, monkeypatch, bad, terminated, words, bounded):
+    """By its byte offset, with no line number: a backward read counts no lines."""
+    t = transcript(SESS_A, root=tmp_path)
+    add_lines(t, ["{ an older one", user_line()])
+    if bounded:
+        monkeypatch.setattr(clock, "CLOCK_SCAN_LIMIT", 8 * clock.CLOCK_BLOCK)
+        t.add({"type": "attachment", "pad": "x" * (16 * clock.CLOCK_BLOCK)})
+    number = t.add_raw(bad)
+    t.write(terminated=terminated)
+    for got in both_reads(tmp_path):
+        assert (got.kind, got.code) == ("unknown", "scan-limit" if bounded else "malformed")
+        assert got.reason.endswith(
+            f"; the line at byte {t.offset(number)} ({words}) will not parse")
 
 
 def test_a_read_to_the_start_with_no_request_is_fresh(tmp_path):
@@ -233,19 +349,17 @@ def test_a_session_id_that_cannot_be_looked_up_is_unknown(tmp_path, sid):
     assert reported.kind == "unknown", "and never fresh on the session's own word"
 
 
-def test_an_unreadable_file_is_unknown(tmp_path):
+def test_an_unreadable_file_is_unknown(tmp_path, monkeypatch):
     path = write_transcript(SESS_A, 30, root=tmp_path)
-    path.chmod(0)
-    try:
+    with monkeypatch.context() as fake:
+        deny_reading(fake, path)
         got = read(SESS_A, tmp_path)
-    finally:
-        path.chmod(0o600)
     assert (got.kind, got.code) == ("unknown", "unreadable")
     assert "could not be read" in got.reason
 
 
 def test_a_stamp_in_the_future_is_unknown(tmp_path):
-    write_transcript(SESS_A, -6, root=tmp_path)
+    write_transcript(SESS_A, -60, root=tmp_path)
     got = read(SESS_A, tmp_path)
     assert (got.kind, got.code) == ("unknown", "future-stamp")
     assert "stamped in the future" in got.reason
@@ -471,3 +585,11 @@ def test_the_read_never_raises(monkeypatch):
     got = api.read("claude", SESS_A, projects_root="/tmp", turned=False)
     assert (got.kind, got.code) == ("unknown", "read-failed")
     assert "ZeroDivisionError" in got.reason
+
+
+@pytest.mark.parametrize("form", SPELLINGS)
+def test_a_root_reads_the_same_in_each_spelling_of_its_path(tmp_path, form):
+    write_transcript(SESS_A, 60, root=tmp_path)
+    write_transcript(SESS_B, 2 * HOUR, root=tmp_path)
+    root = spelled(tmp_path, form)
+    assert (read(SESS_A, root).kind, read(SESS_B, root).kind) == ("warm", "cold")

@@ -1,13 +1,15 @@
 """The page root's `data-reading` mark in a browser, and the kit's press that waits for it.
 
-The test shell serves `ui` and the `fixture` module (tests/conftest.py). The fixture's page
-reads `api/summary` when its `Read` is clicked."""
+The test shell serves `ui` and the `fixture` module (tests/conftest.py), every other
+installed module left out. The fixture's page reads `api/summary` when its `Read` is
+clicked."""
 
 from __future__ import annotations
 
 import re
 
 import pytest
+from moxi import modules
 from moxi_dev.testing import wait_for
 from playwright.sync_api import expect
 
@@ -17,6 +19,17 @@ from moxi_ui.testing.browser import READING_MARK, settled
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(60, method="thread")]
 
 SUMMARY = re.compile(r"/m/fixture/api/summary(\?.*)?$")
+
+
+@pytest.fixture(scope="module")
+def ui_shell_options(fixture_site):
+    """The fixture's site, and every other installed module left out. The modules view
+    places each module's home block in turn, each script once that module's page server
+    has started, so on a full install its mark would count every other module's start
+    as well as the fixture's block."""
+    return {"site": [fixture_site],
+            "leave_out": [found.name for found in modules.scan() if found.name not in {"fixture", "ui"}]}
+
 
 # Holds the first `api/summary` fetch 1.5 s before sending it, and notes, at every click
 # in the document, the page root's mark and the summary line as they stood.

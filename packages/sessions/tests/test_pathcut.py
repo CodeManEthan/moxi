@@ -46,6 +46,19 @@ def test_a_root_is_cut_wherever_it_occurs_and_case_doesnt_matter():
     assert cut("/Etc/Passwd") == "Passwd"
 
 
+@pytest.mark.parametrize("text, expected", [
+    ("open C:\\Users\\someone\\work\\plan.md now", "open plan.md now"),
+    ("open c:/Users/someone/plan.md", "open plan.md"),
+    ('{"cwd": "D:\\\\proj\\\\app"}', '{"cwd": "app"}'),
+    ("Read(C:\\Users\\x\\a.md)", "Read(a.md)"),
+    ("C:\\", "C:"),
+    ("https://example.com/C:/x", "https://example.com/x"),
+    ("ABC:/x and 9:/y", "ABC:/x and 9:/y"),
+])
+def test_a_path_from_a_drive_s_root_is_cut_on_every_system(text, expected):
+    assert cut(text) == expected
+
+
 def test_a_path_outside_the_roots_is_left():
     assert cut("/data/other/x and a/b/c") == "/data/other/x and a/b/c"
 
@@ -76,6 +89,7 @@ def test_a_cwd_with_no_part_is_slash_and_an_empty_one_is_none():
     assert last_segment("/") == "/"
     assert last_segment("") is None and last_segment(None) is None
     assert last_segment("/data/x/") == "x"
+    assert last_segment("C:\\work\\app\\") == "app" and last_segment("\\") == "/"
 
 
 def test_a_placeholder_in_a_middle_segment_is_part_of_the_path():
@@ -107,6 +121,21 @@ def test_loopback_origins_become_local(text):
                                   "127.0.0.1a"])
 def test_loopback_is_matched_as_a_whole_token_only(text):
     assert cut(text) == text
+
+
+@pytest.mark.parametrize("text", [
+    "localhost", "LOCALHOST:8080", "http://localhost:8080/api?x=1", "127.0.0.1",
+    "https://127.12.0.3:9/x", "127.1", "0.0.0.0:80", "[::1]:3000", "::1",
+    "0:0:0:0:0:0:0:1", "ws://[0:0:0:0:0:0:0:1]/socket#top",
+])
+def test_find_loopback_gives_the_first_loopback_origin(text):
+    assert api.find_loopback(f"curl {text} -o out.txt; curl http://localhost:1") == text
+
+
+@pytest.mark.parametrize("text", ["mylocalhost", "localhost-dev", "x.localhost",
+                                  "127.0.0.1a", "no host here"])
+def test_find_loopback_finds_none_in_text_without_one(text):
+    assert api.find_loopback(text) is None
 
 
 def test_loopback_goes_before_paths():

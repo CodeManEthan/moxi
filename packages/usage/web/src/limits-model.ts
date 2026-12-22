@@ -51,7 +51,7 @@ export interface LimitRow {
 /** One harness's rows, those that fill early first. */
 export interface LimitGroup {
   harness: string;
-  /** `Claude`, `Codex`. */
+  /** `Claude`, `Codex`, `Grok`. */
   name: string;
   /** `read 19:08`: when the newest of its rows was read. */
   read: string | null;
@@ -80,8 +80,17 @@ export interface LimitsModel {
 const FIVE_HOUR = 300;
 const WEEK = 10_080;
 /** Each harness's main limit: its windows are labelled by their length alone. */
-const MAIN: Record<string, string> = { claude: "plan", codex: "codex" };
-const NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", opencode: "OpenCode" };
+const MAIN: Record<string, string> = {
+  claude: "plan", codex: "codex", muse: "allowance", grok: "credits", antigravity: "gemini",
+};
+const NAMES: Record<string, string> = {
+  claude: "Claude", codex: "Codex", opencode: "OpenCode", muse: "Muse", grok: "Grok", antigravity: "Antigravity",
+};
+/** The page's name for a limit that is not its harness's main one, by `<harness>/<limit_id>`;
+ * any other is its id with a capital. */
+const LIMIT_NAMES: Record<string, string> = {
+  "antigravity/3p": "Claude and GPT",
+};
 /** The order of groups in which no row fills early; any other harness follows. */
 const ORDER = LIMIT_HARNESSES;
 const NOT_REPORTED = "not reported since the last reading: newer readings of this limit name no such window";
@@ -103,7 +112,8 @@ export function isMain(row: Pick<Window, "harness" | "limit_id">): boolean {
 export function limitLabel(row: Pick<Window, "harness" | "limit_id" | "window_minutes" | "label">): string {
   const length = row.window_minutes === FIVE_HOUR ? "5-hour" : row.window_minutes === WEEK ? "Weekly" : null;
   if (length === null) return row.label;
-  return row.limit_id === MAIN[row.harness] ? length : `${length} ${capital(row.limit_id)}`;
+  if (row.limit_id === MAIN[row.harness]) return length;
+  return `${length} ${LIMIT_NAMES[`${row.harness}/${row.limit_id}`] ?? capital(row.limit_id)}`;
 }
 
 /** The route that opens a row. */
@@ -113,7 +123,13 @@ export function limitRoute(harness: string, limitId: string, minutes: number): s
 
 /** A share as a whole number, rounded down so the page never says more than is: 99.6
  * is 99, and only a share that reached 100 is 100. */
-const percent = (value: number): number => Math.floor(Math.min(100, Math.max(0, value)));
+export const percent = (value: number): number => Math.floor(Math.min(100, Math.max(0, value)));
+
+/** How far through its window the clock is, in percent and not clamped: null when the
+ * window's start or its reset is not known. */
+export function windowGone(opened: number | null, resets: number | null, now: number): number | null {
+  return opened !== null && resets !== null && resets > opened ? 100 * (now - opened) / (resets - opened) : null;
+}
 
 /** A share in words: `49%`, rounded down; `under 1%` for one above zero and below one,
  * never `0%`; `100%` only at 100 or over. */
@@ -145,8 +161,7 @@ function drawn(source: Window, place: number, now: number, today: string | null,
   const used = share === null ? null : `${percentWords(share)} used`;
   let meter: LimitMeter | null = null;
   if (share !== null) {
-    const gone = opened !== null && resets !== null && resets > opened
-      ? 100 * (now - opened) / (resets - opened) : null;
+    const gone = windowGone(opened, resets, now);
     meter = { fill: percent(share), tick: gone === null ? null : percent(gone),
               title: gone === null ? `${used}` : `${used}, ${percentWords(gone)} of the window gone` };
   }
@@ -228,7 +243,8 @@ function warning(early: Drawn[], today: string | null, clock: Clock): Warning | 
  * - A window that is `unavailable` has no row, and a harness with no row has no group.
  * - In a group the rows that fill early come first, the soonest first, then the others
  *   in the answer's order. The group that fills soonest is first; groups in which
- *   nothing fills early follow as Claude, then Codex.
+ *   nothing fills early follow as Claude, then Codex, then Muse, then Grok, then
+ *   Antigravity.
  * - Days are worded against the answer's `today`.
  */
 export function limitsModel(limits: Limits | null, now: number, clock: Clock ): LimitsModel {

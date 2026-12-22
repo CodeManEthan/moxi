@@ -17,6 +17,12 @@ KINDS = {"topic": ("a notes topic", lambda fields: None)}
 '''
 
 
+def rooted(path: str) -> str:
+    """`path`, written from the root, as an absolute path on this system: on Windows
+    the current drive first and its own separators, elsewhere `path` itself."""
+    return os.path.splitdrive(os.getcwd())[0] + path.replace("/", os.sep)
+
+
 def holds(sentence: str) -> str:
     return f'''
 INTERFACE = 1
@@ -60,6 +66,7 @@ def test_add_makes_a_relative_root_absolute(capsys, tmp_path, monkeypatch):
 
 def test_add_expands_the_home_dir(capsys, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     assert run(capsys, "add", "h", "--root", "~/h")[0] == 0
     assert api.get("h").root == str(tmp_path / "h")
 
@@ -67,8 +74,9 @@ def test_add_expands_the_home_dir(capsys, tmp_path, monkeypatch):
 def test_add_json_prints_the_read_api_fields(capsys, tmp_path):
     got = run_json(capsys, "add", "web", "--root", str(tmp_path), "--kind", "agent")
     assert set(got) == {"key", "root", "kind", "lead", "associated", "notes_root",
-                        "created", "agents"}
+                        "created", "agents", "dirs"}
     assert got["kind"] == "agent" and got["associated"] == [] and got["agents"] == []
+    assert got["dirs"] == {}
 
 
 def test_add_without_a_root_and_no_default_is_exit_2(capsys):
@@ -79,10 +87,10 @@ def test_add_without_a_root_and_no_default_is_exit_2(capsys):
 
 @pytest.mark.parametrize("argv, code", [
     (("add", "bad."), 3),
-    (("add", "con", "--root", "/srv/con"), 3),
-    (("add", "web", "--root", "/srv/web", "--kind", "nosuch"), 3),
-    (("add", "web", "--root", "/srv/web", "--notes-root", "/srv/notes"), 3),
-    (("add", "web", "--root", "/srv/web", "--lead", "two words"), 3),
+    (("add", "con", "--root", rooted("/srv/con")), 3),
+    (("add", "web", "--root", rooted("/srv/web"), "--kind", "nosuch"), 3),
+    (("add", "web", "--root", rooted("/srv/web"), "--notes-root", rooted("/srv/notes")), 3),
+    (("add", "web", "--root", rooted("/srv/web"), "--lead", "two words"), 3),
 ])
 def test_add_refusals_are_exit_3_and_print_the_fix(capsys, argv, code, site):
     got, out, err = run(capsys, *argv)
@@ -92,7 +100,7 @@ def test_add_refusals_are_exit_3_and_print_the_fix(capsys, argv, code, site):
 
 
 def test_add_of_a_taken_key_or_root_is_exit_3(capsys, golden_copy):
-    code, _out, err = run(capsys, "add", "ALPHA", "--root", "/srv/other")
+    code, _out, err = run(capsys, "add", "ALPHA", "--root", rooted("/srv/other"))
     assert code == 3 and "taken" in err and "moxi projects show alpha" in err
     code, _out, err = run(capsys, "add", "new", "--root", os.path.join(golden_copy, "alpha"))
     assert code == 3 and "alpha" in err
@@ -107,7 +115,7 @@ def test_a_usage_error_from_argparse_is_exit_2(capsys):
 
 @pytest.mark.parametrize("argv", [
     ("add", "web", "--root", ""),
-    ("add", "web", "--root", "/srv/web", "--notes-root", ""),
+    ("add", "web", "--root", rooted("/srv/web"), "--notes-root", ""),
     ("set", "gamma", "--root", ""),
     ("set", "gamma", "--notes-root", ""),
 ])
@@ -152,7 +160,7 @@ def test_set_of_an_unknown_key_is_exit_3(capsys, golden_copy):
 
 
 def test_set_refuses_a_notes_root_without_notes_and_clears_one(capsys, golden_copy, site):
-    code, _out, err = run(capsys, "set", "gamma", "--notes-root", "/srv/n")
+    code, _out, err = run(capsys, "set", "gamma", "--notes-root", rooted("/srv/n"))
     assert code == 3 and "moxi install notes" in err
     assert run_json(capsys, "set", "gamma", "--no-notes-root")["notes_root"] is None
 
@@ -241,23 +249,23 @@ def test_remove_past_an_entry_that_wont_load_is_exit_1(capsys, site, golden_copy
 def test_add_past_an_entry_that_wont_load_warns_on_one_line_and_writes_the_row(
         capsys, site, golden_copy):
     site.contribution("broken", "INTERFACE = 9\n")
-    code, out, err = run(capsys, "add", "new", "--root", "/srv/new")
+    code, out, err = run(capsys, "add", "new", "--root", rooted("/srv/new"))
     assert code == 0 and out.startswith("new\n")
     [line] = [line for line in err.splitlines() if line.startswith("warning: ")]
     assert line.startswith("warning: skipped broken, which won't load")
     assert "defaults and checks were not applied" in line
     assert "moxi uninstall broken" in line
-    assert api.get("new").root == "/srv/new"
+    assert api.get("new").root == rooted("/srv/new")
 
 
 def test_a_multi_line_load_failure_warns_and_refuses_on_one_line(capsys, site, golden_copy):
     site.contribution("broken", "raise ImportError('first line\\nsecond line')\n")
-    code, out, err = run(capsys, "add", "new", "--root", "/srv/new")
+    code, out, err = run(capsys, "add", "new", "--root", rooted("/srv/new"))
     assert code == 0 and out.startswith("new\n")
     assert all(line.startswith(("note: ", "warning: ")) for line in err.splitlines())
     [line] = [line for line in err.splitlines() if line.startswith("warning: ")]
     assert line.startswith("warning: skipped broken") and "first line second line" in line
-    assert api.get("new").root == "/srv/new"
+    assert api.get("new").root == rooted("/srv/new")
     code, _out, err = run(capsys, "remove", "gamma")
     assert code == 1 and "first line second line" in err
 
@@ -265,7 +273,7 @@ def test_a_multi_line_load_failure_warns_and_refuses_on_one_line(capsys, site, g
 def test_add_json_past_an_entry_that_wont_load_carries_the_warning(capsys, site,
                                                                    golden_copy):
     site.contribution("broken", "INTERFACE = 9\n")
-    code, out, err = run(capsys, "add", "new", "--root", "/srv/new", "--json")
+    code, out, err = run(capsys, "add", "new", "--root", rooted("/srv/new"), "--json")
     assert code == 0 and "warning: skipped broken" in err
     body = json.loads(out)
     assert {k: v for k, v in body.items() if k != "warnings"} == api.get("new").as_dict()
@@ -274,14 +282,14 @@ def test_add_json_past_an_entry_that_wont_load_carries_the_warning(capsys, site,
 
 
 def test_add_json_that_skips_nothing_is_the_project_alone(capsys, golden_copy):
-    body = run_json(capsys, "add", "new", "--root", "/srv/new")
+    body = run_json(capsys, "add", "new", "--root", rooted("/srv/new"))
     assert body == api.get("new").as_dict()
 
 
 def test_add_or_set_of_an_unknown_kind_past_an_entry_that_wont_load_is_exit_1(
         capsys, site, golden_copy):
     site.contribution("broken", "INTERFACE = 9\n")
-    code, _out, err = run(capsys, "add", "new", "--root", "/srv/new", "--kind", "topic")
+    code, _out, err = run(capsys, "add", "new", "--root", rooted("/srv/new"), "--kind", "topic")
     assert code == 1 and "broken" in err and "moxi uninstall broken" in err
     with pytest.raises(api.NotFound):
         api.get("new")
@@ -422,15 +430,37 @@ def _set_user_version(path, version: int) -> None:
         conn.close()
 
 
+def _refuse_loose(monkeypatch) -> None:
+    """This process is loose code, and the test fence does not own the store."""
+    import importlib
+
+    claim = importlib.import_module("moxi._store_claim")
+    monkeypatch.setattr(claim, "source", lambda: claim.Source("loose"))
+    monkeypatch.setattr(claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(claim, "_checkout_store_upgrade", False)
+
+
 @pytest.mark.parametrize("argv", [("list",), ("show", "alpha"), ("find", "/"),
                                   ("set", "gamma", "--kind", "agent"),
                                   ("agents", "add", "gamma", "x"),
-                                  ("add", "new", "--root", "/srv/new")])
+                                  ("add", "new", "--root", rooted("/srv/new"))])
 def test_a_newer_store_is_exit_3_on_a_read_and_a_write(capsys, golden_copy, store_path,
                                                        argv):
     _set_user_version(store_path, api._VERSION + 1)
     code, _out, err = run(capsys, *argv)
     assert code == 3 and "moxi install projects" in err
+
+
+def test_a_refused_migration_is_exit_3_with_the_words_once(capsys, golden_copy, store_path,
+                                                          monkeypatch):
+    _set_user_version(store_path, api._VERSION - 1)
+    _refuse_loose(monkeypatch)
+    code, _out, err = run(capsys, "agents", "add", "gamma", "x")
+    assert code == 3
+    assert err.count("Nothing was changed") == 1
+    assert "MOXI_CHECKOUT_STORE_UPGRADE=1" in err
+    assert "moxi install projects" not in err
+    assert "  fix:" not in err
 
 
 def test_a_store_locked_past_the_wait_is_exit_75(capsys, golden_copy, store_path,
@@ -448,3 +478,62 @@ def test_a_store_locked_past_the_wait_is_exit_75(capsys, golden_copy, store_path
 
 def test_the_parser_is_built_once():
     assert cli._parser("moxi projects") is cli._parser("moxi projects")
+
+
+# --- --dir and --no-dir ------------------------------------------------------------------
+
+def test_add_and_set_store_and_clear_named_dirs(capsys, tmp_path, monkeypatch, site):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    data_dir = str(tmp_path / "data" / "web")
+    code, out, err = run(capsys, "add", "web", "--root", str(tmp_path / "code" / "web"),
+                         "--dir", "media=~/other/web", "--dir", f"datasets={data_dir}")
+    assert code == 0, err
+    assert f"dir media" in out and str(tmp_path / "other" / "web") in out
+    assert f"dir datasets" in out and data_dir in out
+    got = run_json(capsys, "show", "web")
+    assert got["dirs"] == {"datasets": data_dir, "media": str(tmp_path / "other" / "web")}
+    moved = str(tmp_path / "moved" / "web")
+    updated = run_json(capsys, "set", "web", "--dir", f"media={moved}", "--no-dir",
+                       "datasets")
+    assert updated["dirs"] == {"media": moved}
+    cleared = run_json(capsys, "set", "web", "--no-dir", "media", "--no-dir", "absent")
+    assert cleared["dirs"] == {}
+
+
+@pytest.mark.parametrize("argv, code", [
+    (("add", "web", "--root", rooted("/srv/web"), "--dir", "notes=/srv/n"), 3),
+    (("add", "web", "--root", rooted("/srv/web"), "--dir", "BAD=/srv/x"), 3),
+    (("add", "web", "--root", rooted("/srv/web"), "--dir", "media=relative/path"), 3),
+    (("add", "web", "--root", rooted("/srv/web"), "--dir", "noequals"), 2),
+    (("add", "web", "--root", rooted("/srv/web"), "--dir", "=/srv/x"), 2),
+    (("add", "web", "--root", rooted("/srv/web"), "--dir", "media="), 2),
+    (("add", "web", "--root", rooted("/srv/web"), "--dir", f"media={rooted('/srv/a')}",
+      "--dir", f"media={rooted('/srv/b')}"), 2),
+])
+def test_add_dir_refusals_and_usage_errors(capsys, site, argv, code):
+    got, out, err = run(capsys, *argv)
+    assert got == code and out == "" and err
+    assert api.list_projects() == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drives are Windows'")
+@pytest.mark.parametrize("path", ["\\srv\\web", "/srv/web"])
+def test_a_rooted_dir_with_no_drive_is_refused(capsys, site, path):
+    got, out, err = run(capsys, "add", "web", "--root", rooted("/srv/web"),
+                        "--dir", f"media={path}")
+    assert got == 3 and out == "" and "not an absolute path" in err
+    assert api.list_projects() == []
+
+
+@pytest.mark.parametrize("argv, code", [
+    (("set", "gamma", "--dir", "notes=/srv/n"), 3),
+    (("set", "gamma", "--no-dir", "notes"), 3),
+    (("set", "gamma", "--no-dir", "BAD"), 3),
+    (("set", "gamma", "--dir", "media=relative/path"), 3),
+    (("set", "gamma", "--dir", f"media={rooted('/srv/a')}", "--no-dir", "media"), 2),
+    (("set", "gamma", "--no-dir", ""), 2),
+])
+def test_set_dir_refusals_and_usage_errors(capsys, golden_copy, site, argv, code):
+    got, out, err = run(capsys, *argv)
+    assert got == code and out == "" and err

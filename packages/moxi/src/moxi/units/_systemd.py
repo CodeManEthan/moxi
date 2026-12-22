@@ -68,17 +68,22 @@ from ._backend import (
     listen_address, socket_name, socket_place, socket_state)
 from ._fence import Fence, Ran
 from ._home import unit_env, home_tag
-from ._types import Acted, PathSource, SearchPath, UnitChange, UnitState, Wrapped
+from ._types import (
+    Acted, Definition, PathSource, SearchPath, UnitChange, UnitState, Wrapped)
 
 MARK = "# moxi unit: "
 DISABLED = "# moxi: enabled = false"
 WRAP_MARK = "# moxi wrap: "
+HOLD_MARK = "# moxi hold: "
+#: The line of a hold drop-in whose `.d` directory the hold made.
+HOLD_MADE_DIR = "# moxi: made this directory"
 _WRAP_LINE = re.compile(r"# moxi: timer = (?P<ref>\S+), if = (?P<switch>\S+)")
 _DROPIN = re.compile(r"50-moxi-(?P<module>[^/]+)\.conf")
+HOLD_DROPIN = "80-moxi-hold.conf"
 _SUFFIXES = (".service", ".timer", ".socket")
 _DAY_NAMES = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri",
               "sat": "Sat", "sun": "Sun"}
-#: The oldest systemd whose services take `ExecCondition=`, which a wrap needs.
+#: The oldest systemd whose services take `ExecCondition=`, which a wrap and hold need.
 WRAP_VERSION = 243
 #: The service types a wrap takes: one main process, whose exit `$EXIT_STATUS` gives.
 WRAP_TYPES = ("oneshot", "simple", "exec")
@@ -86,6 +91,18 @@ WRAP_TYPES = ("oneshot", "simple", "exec")
 STATUS_PROPERTIES = ("Id,LoadState,ActiveState,SubState,MainPID,"
                      "ActiveEnterTimestampMonotonic,Result,ExecMainStatus,NRestarts,"
                      "ControlGroup,UnitFileState,Triggers,DropInPaths,InvocationID")
+
+#: A timer's properties `definition` keeps: what it triggers and when.
+TIMER_FIELDS = ("Triggers", "TimersCalendar", "TimersMonotonic", "OnClockChange",
+                "OnTimezoneChange", "Persistent", "AccuracyUSec", "RandomizedDelayUSec",
+                "FixedRandomDelay", "WakeSystem", "NeedDaemonReload")
+#: A service's command properties `definition` keeps, each read in its `Ex` form (with
+#: the command's prefix flags) where the manager has one.
+EXEC_FIELDS = ("ExecCondition", "ExecStartPre", "ExecStart", "ExecStartPost", "ExecStop",
+               "ExecStopPost")
+#: A service's properties `definition` keeps: its commands, directory and environment.
+SERVICE_FIELDS = (*EXEC_FIELDS, "WorkingDirectory", "Environment", "EnvironmentFiles",
+                  "PassEnvironment", "UnsetEnvironment", "NeedDaemonReload")
 
 LINGER = (
     "The daemon now starts when you log in and stops when your last session ends. To keep "
@@ -733,8 +750,9 @@ class SystemdBackend:
         except ValueError as exc:
             return SearchPath(None, "the unit file", f"its PATH line can't be read: {exc}")
         if value is not None:
+            from . import write_fix
             return SearchPath(value, "the unit file, from your terminal record", None,
-                              f"moxi install {module}")
+                              write_fix(module))
         fix = self._path_fix(module, kind)
         ran = fence.run("show-environment")
         if not ran.ok:
@@ -749,6 +767,7 @@ class SystemdBackend:
 
     def _path_fix(self, module: str, kind: str) -> str:
         from ..terminal._lines import RECORD_COMMAND
+        from . import write_fix
         source = self.path_source()
         if source is not None and source.problem is None:
             fix = (f"add the folder to {source.file} (PATH=<folder>:$PATH), then run "
@@ -759,8 +778,8 @@ class SystemdBackend:
         if source is not None:
             return f"make {source.file} readable"
         if _path.recorded_path().value is not None:
-            return f"moxi install {module}"
-        return f"type {RECORD_COMMAND} in your own terminal, then moxi install {module}"
+            return write_fix(module)
+        return f"type {RECORD_COMMAND} in your own terminal, then {write_fix(module)}"
 
     def _stem(self, module: str, name: str) -> str:
         """`moxi-<module>-<name>`, or `moxi-<tag>-<module>-<name>` for a tagged home."""
@@ -803,6 +822,8 @@ class SystemdBackend:
                 service.append(f"MemoryHigh={spec.memory_high}")
             if spec.memory_swap_max:
                 service.append(f"MemorySwapMax={spec.memory_swap_max}")
+            if spec.slice_name:
+                service.append(f"Slice={spec.slice_name}")
             if not sockets or spec.socket.start == "login":
                 # Under "connection" a daemon with sockets has no install section: they
                 # start it, a login doesn't.
@@ -1009,8 +1030,9 @@ class SystemdBackend:
         """Disable and stop a removed unit (a timer's run in progress too; every unit of
         a socket set; a service with no install section only stopped); False, with the
         files left in place, when the supervisor refuses."""
-        remedy = (f"the unit is left in place; fix the cause and run `moxi install "
-                  f"{change.module}` again")
+        from . import write_fix
+        remedy = (f"the unit is left in place; fix the cause and run "
+                  f"`{write_fix(change.module)}`")
         if change.kind == "socket":
             units = [path.name for path in change.paths]
         else:
@@ -1034,6 +1056,7 @@ class SystemdBackend:
         """Disable and stop each socket unit a set drops; the ones the supervisor let go,
         whose files are then deleted. One it refuses keeps its file, so the next plan
         drops it again."""
+        from . import write_fix
         out = []
         for path in change.dropped:
             ran = io.fence.run("disable", "--now", path.name)
@@ -1041,7 +1064,7 @@ class SystemdBackend:
                 out.append(path)
             else:
                 io.fail(change, ran, f"{path.name} is left in place; fix the cause and run "
-                                     f"`moxi install {change.module}` again")
+                                     f"`{write_fix(change.module)}`")
         return tuple(out)
 
     def _unlink_login(self, io: ApplyIO, change: UnitChange) -> None:
@@ -1293,13 +1316,16 @@ class SystemdBackend:
             last = {"result": _one(service, "Result"),
                     "status": _one(service, "ExecMainStatus")}
         wrapped = None
+        held = None
         if unit.kind == "timer" and not unit.marked and service is not head:
             wrapped = self._wrapped(unit.ids[0], _one(service, "DropInPaths").split())
+        elif unit.kind == "daemon" and not unit.marked:
+            held = self._held(unit.name, _one(head, "DropInPaths").split())
         # The unit the `.timer` names, from its own block: a timer names one.
         named = _one(head, "Triggers").split() if unit.kind == "timer" else []
         return UnitState(unit.module, unit.name, unit.kind, self.name, state, pid=pid,
                          since=since, last=last, detail=detail, log=self.log(unit),
-                         enabled=enabled, wrapped=wrapped,
+                         enabled=enabled, held=held, wrapped=wrapped,
                          triggers=named[0] if named else None)
 
     def log(self, unit: UnitRef) -> str | None:
@@ -1311,6 +1337,58 @@ class SystemdBackend:
         return f"journalctl --user -u {target}"
 
     # -- a foreign timer's wrap ----------------------------------------------------------------
+
+    def definition(self, ref: str, fence: Fence) -> Definition:
+        """`ref`'s definition as the manager has it loaded, from `show`: for a `.timer`
+        its `TIMER_FIELDS`, then the `SERVICE_FIELDS` of each service its `Triggers`
+        names; for a `.service` its own. `NeedDaemonReload` is kept, so a unit file
+        changed and not yet reloaded reads as a change. What a wrap of the timer adds to
+        its service (the gate's `ExecCondition=` and `ExecStopPost=`) is left out."""
+        def no(problem: str) -> Definition:
+            return Definition(ref, self.name, problem=problem)
+
+        if not ref.endswith((".timer", ".service")):
+            return no(f"{ref} is not a .timer or a .service")
+        fields: list[tuple[str, str, str]] = []
+        services = [ref]
+        if ref.endswith(".timer"):
+            ran = fence.run("show", "--property=Id,LoadState," + ",".join(TIMER_FIELDS), ref)
+            if not ran.ok:
+                return no(ran.failure())
+            timer = _by_id(ran, [ref]).get(ref, {})
+            if _one(timer, "LoadState") != "loaded":
+                return no(f"{ref} is not loaded ({_one(timer, 'LoadState') or 'not found'})")
+            fields += [(ref, name, _unscheduled(value)) for name in TIMER_FIELDS
+                       for value in timer.get(name, [])]
+            services = [u for u in _one(timer, "Triggers").split() if u.endswith(".service")]
+        if not services:
+            return Definition(ref, self.name, tuple(fields))
+        names = ["Id", "LoadState", "DropInPaths", *SERVICE_FIELDS,
+                 *(f"{name}Ex" for name in EXEC_FIELDS)]
+        ran = fence.run("show", "--property=" + ",".join(names), *services)
+        if not ran.ok:
+            return no(ran.failure())
+        shown = _by_id(ran, services)
+        for service in services:
+            block = shown.get(service, {})
+            if _one(block, "LoadState") != "loaded":
+                return no(f"{service} is not loaded "
+                          f"({_one(block, 'LoadState') or 'not found'})")
+            paths = _one(block, "DropInPaths").split()
+            wrapped = self._wrapped(ref, paths) if ref.endswith(".timer") else None
+            held = self._held(ref, paths) if ref.endswith(".service") else False
+            for name in SERVICE_FIELDS:
+                if name not in EXEC_FIELDS:
+                    fields += [(service, name, value) for value in block.get(name, [])]
+                    continue
+                skipped_hold = False
+                for value in block.get(f"{name}Ex", block.get(name, [])):
+                    value = _unrun(value)
+                    if held and not skipped_hold and _hold_form(name, value):
+                        skipped_hold = True
+                    elif not (wrapped and _wrap_form(name, value, wrapped)):
+                        fields.append((service, name, value))
+        return Definition(ref, self.name, tuple(fields))
 
     def _dropin(self, service: str, module: str) -> Path:
         return self.root / f"{service}.d" / dropin_name(module)
@@ -1324,6 +1402,76 @@ class SystemdBackend:
                 module, _, key, name = mark
                 return Wrapped(module, key, name)
         return None
+
+    # -- holding a foreign daemon -----------------------------------------------------------
+
+    def _hold_dropin(self, ref: str) -> Path:
+        return self.root / f"{ref}.d" / hold_dropin_name()
+
+    @staticmethod
+    def _held(ref: str, paths: Sequence[str]) -> bool:
+        return any(_read_hold(Path(path)) == ref for path in paths)
+
+    def hold(self, ref: str, fence: Fence) -> Acted:
+        """Write a failing `ExecCondition` in its own marked drop-in, then reload. The
+        drop-in says whether its `.d` directory was made for it."""
+        from .. import files
+
+        def no(line: str) -> Acted:
+            return Acted(None, ref, "hold", ok=False, lines=(line,))
+
+        if self.own(ref) or not ref.endswith(".service"):
+            return no(f"{ref} is not a foreign .service daemon; not held")
+        ran = fence.run("show", "--property=Version")
+        if not ran.ok:
+            return no(ran.failure())
+        version = _version(_one(next(iter(_blocks(ran.stdout)), {}), "Version"))
+        if version is None:
+            return no(f"the systemd version could not be read ({ran.stdout.strip()!r}); "
+                      "not held")
+        if version < WRAP_VERSION:
+            return no(f"systemd {version} has no ExecCondition= (it needs {WRAP_VERSION}); "
+                      "not held")
+        ran = fence.run("show", "--property=Id,LoadState", ref)
+        if not ran.ok:
+            return no(ran.failure())
+        shown = _by_id(ran, [ref]).get(ref, {})
+        if _one(shown, "LoadState") != "loaded":
+            return no(f"{ref} is not loaded ({_one(shown, 'LoadState') or 'not found'}); "
+                      "not held")
+        path = self._hold_dropin(ref)
+        if path.exists() or path.is_symlink():
+            marked = _read_hold(path)
+            if marked != ref:
+                return no(f"{path} exists and was not written as {ref}'s moxi hold; "
+                          "not changed")
+        made_dir = _hold_made_dir(path) or not path.parent.exists()
+        path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        files.atomic_write(path, _text([
+            f"{HOLD_MARK}{ref}", *([HOLD_MADE_DIR] if made_dir else []), "[Service]",
+            "ExecCondition=false"]), mode=0o644)
+        ran = fence.run("daemon-reload")
+        if not ran.ok:
+            return no(ran.failure() + f"; {path} is written, and applies at the next "
+                      "daemon-reload")
+        return Acted(None, ref, "hold", ok=True,
+                     lines=(f"{ref}: its next start is held",))
+
+    def release(self, ref: str, fence: Fence) -> Acted:
+        """Remove this backend's hold drop-in, and its `.d` directory when the hold made it
+        and nothing else is in it, then reload, without starting the unit."""
+        path = self._hold_dropin(ref)
+        if not (path.exists() or path.is_symlink()):
+            return Acted(None, ref, "release", ok=True,
+                         lines=(f"{ref} is not held",))
+        if _read_hold(path) != ref:
+            return Acted(None, ref, "release", ok=False, lines=(
+                f"{path} was not written as {ref}'s moxi hold; not removed",))
+        _delete(path, remove_dir=_hold_made_dir(path))
+        ran = fence.run("daemon-reload")
+        lines = () if ran.ok else (ran.failure() + f"; {path} is removed, and applies at "
+                                   "the next daemon-reload",)
+        return Acted(None, ref, "release", ran.ok, lines)
 
     def wrap(self, ref: str, *, module: str, key: str, name: str, fence: Fence) -> Acted:
         """Put the foreign timer `ref`'s runs behind `module`'s switch `key`, recorded as
@@ -1468,11 +1616,63 @@ class SystemdBackend:
         return [Acted(None, mark[1], "unwrap", ran.ok, lines) for _, mark in found]
 
 
+def _unrun(value: str) -> str:
+    """A command property's value without its last run (`start_time` to `status`)."""
+    head, sep, _ = value.rpartition(" ; start_time=[")
+    return f"{head} }}" if sep else value
+
+
+def _unscheduled(value: str) -> str:
+    """A timer's `TimersCalendar` or `TimersMonotonic` value without its `next_elapse`."""
+    head, sep, _ = value.rpartition(" ; next_elapse=")
+    return f"{head} }}" if sep else value
+
+
+_COMMAND = re.compile(r"\{ path=(\S+) ; argv\[\]=(.*) ; (?:flags|ignore_errors)=[^;]* \}")
+
+
+def _wrap_form(name: str, value: str, wrapped: Wrapped) -> bool:
+    """Whether the command `value` of property `name` is one a wrap's drop-in adds:
+    the `moxi` gate's `run`, with or without `--home`, in its condition form as
+    `ExecCondition` or its result form as `ExecStopPost`, for `wrapped`'s switch and
+    record."""
+    record = f"{wrapped.module}/{wrapped.name}"
+    tail = {"ExecCondition": ["--if", f"{wrapped.module}.{wrapped.key}", "--record", record,
+                              "--condition"],
+            "ExecStopPost": ["--record", record, "--result"]}.get(name)
+    match = _COMMAND.fullmatch(value)
+    if tail is None or match is None:
+        return False
+    words = match[2].split(" ")
+    if words[0] != match[1] or os.path.basename(match[1]) != "moxi" or words[1:2] != ["run"]:
+        return False
+    rest = words[2:]
+    if rest[:1] == ["--home"]:
+        rest = rest[2:]
+    return rest == tail
+
+
+def _hold_form(name: str, value: str) -> bool:
+    """Whether `value` is the failing condition the hold drop-in adds."""
+    match = _COMMAND.fullmatch(value)
+    if name != "ExecCondition" or match is None:
+        return False
+    words = match[2].split(" ")
+    return len(words) == 1 and os.path.basename(match[1]) == "false" \
+        and os.path.basename(words[0]) == "false"
+
+
 def dropin_name(module: str) -> str:
     """The file name of `module`'s wrap drop-in: `50-moxi-<module>.conf`, or
     `50-moxi-<tag>-<module>.conf` for a tagged home."""
     tag = home_tag()
     return f"50-moxi-{module}.conf" if tag is None else f"50-moxi-{tag}-{module}.conf"
+
+
+def hold_dropin_name() -> str:
+    """This home's hold drop-in name, distinct from every wrap's name."""
+    tag = home_tag()
+    return HOLD_DROPIN if tag is None else f"80-moxi-{tag}-hold.conf"
 
 
 def _env(spec: Spec) -> list[str]:
@@ -1495,6 +1695,26 @@ def _read_wrap(path: Path) -> tuple[str, str, str, str] | None:
     if not sep or not match or not match["switch"].startswith(module + "."):
         return None
     return module, match["ref"], match["switch"][len(module) + 1:], name
+
+
+def _read_hold(path: Path) -> str | None:
+    """The daemon ref in this backend's hold mark, or None."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            first = fh.readline().rstrip("\n")
+    except OSError:
+        return None
+    ref = first.removeprefix(HOLD_MARK)
+    return ref if first.startswith(HOLD_MARK) and ref.endswith(".service") else None
+
+
+def _hold_made_dir(path: Path) -> bool:
+    """Whether the hold drop-in at `path` says its `.d` directory was made for it."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return HOLD_MADE_DIR in text.splitlines()
 
 
 class SocketStarts:
@@ -1823,12 +2043,15 @@ def _keeps(change: UnitChange) -> bool:
     return change.kind == "daemon" and change.entry.get("upgrade") == "keep"
 
 
-def _delete(path: Path) -> None:
-    """Delete a drop-in, and its `.d` folder when that leaves it empty."""
+def _delete(path: Path, *, remove_dir: bool = True) -> None:
+    """Delete a drop-in, and, with `remove_dir`, its `.d` folder when that leaves it
+    empty."""
     try:
         os.unlink(path)
     except FileNotFoundError:
         pass
+    if not remove_dir:
+        return
     try:
         path.parent.rmdir()
     except OSError:

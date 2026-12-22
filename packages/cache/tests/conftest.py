@@ -12,15 +12,27 @@ the shipped one.
 
 from __future__ import annotations
 
+import builtins
+import errno
+import io
 import json
 import os
+import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from moxi_cache import table, timer
 from moxi_sessions.api import testing
+
+#: The mark of a test that takes a read, a write or the execute bit away with `os.chmod`,
+#: which on Windows sets only the read-only flag.
+POSIX_MODES = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows: os.chmod sets only the read-only flag there, so a test can't take a "
+           "read, a write or the execute bit away with it")
 
 HOUR = 3600
 
@@ -55,14 +67,14 @@ def installed_modules() -> None:
 def no_module_subscriptions(request, monkeypatch) -> None:
     """No module installed beside cache declares a timer subscription here, so what the
     watcher, `timers` and `doctor` find is the test's own config. A test that reads
-    modules' subscriptions hands `from_modules` its entry points, or asks for
+    modules' subscriptions hands `from_modules` its entries, or asks for
     `installed_modules` to read the real scan."""
     if "installed_modules" in request.fixturenames:
         return
     real = timer.from_modules
 
-    def from_modules(entry_points=None, find=None):
-        return real([] if entry_points is None else entry_points, find)
+    def from_modules(entries=None, find=None, *, scripts=None):
+        return real([] if entries is None else entries, find, scripts=scripts)
 
     monkeypatch.setattr(timer, "from_modules", from_modules)
 
@@ -176,9 +188,96 @@ def write_transcript(session_id: str, age: float | None = 0, *, root: Path,
     return t.write(terminated=newline_at_end)
 
 
+def blocked_turn(t: ClaudeTranscript) -> None:
+    """Add one turn of a session a usage limit has stopped: the prompt, the request's two
+    dumps (about 37 KB and 306 KB) around its record, the reply Claude Code makes up
+    itself, and the turn's end. Every value is made up here; only the kinds, the sizes and
+    the order follow what Claude Code writes."""
+    t.user("hello")
+    t.add({"type": "queue-operation", "operation": "dequeue", "timestamp": stamp(t.clock)})
+    t.add({"type": "api-request-blob", "blob": "a" * 37_000})
+    t.add({"type": "api-request-blob", "blob": "b" * 306_000})
+    t.add({"type": "api-request", "timestamp": stamp(t.clock), "body": "c" * 1_700})
+    t.synthetic("You've hit your weekly limit")
+    t.turn_duration()
+
+
+def made_up_stamps(t: ClaudeTranscript, limit: int) -> list[float]:
+    """The times of the synthetic requests whose whole line is in the last `limit` bytes
+    of `t`'s file, newest first."""
+    found, end = [], 0
+    for line in reversed(t.lines):
+        end += len(line.encode("utf-8")) + 1
+        if end > limit:
+            break
+        if '"<synthetic>"' in line:
+            at = json.loads(line)["timestamp"]
+            found.append(datetime.fromisoformat(at).timestamp())
+    return found
+
+
 # --- Codex rollouts -------------------------------------------------------------------
 #
 # Rollouts come from sessions' `CodexRollout`, one builder per rollout file.
 
 CodexRollout = testing.CodexRollout
 token_usage = testing.token_usage
+
+
+def deny_reading(monkeypatch, path) -> None:
+    """Make `path` unreadable to this process, as a mode of 0 does on POSIX, by a failure
+    fake that works on every system: opening it, listing it, or asking for read access to
+    it is refused with the error the system gives."""
+    target = os.path.normcase(os.path.abspath(path))
+    real_open, real_scandir, real_access = builtins.open, os.scandir, os.access
+
+    def denied(name) -> bool:
+        if isinstance(name, int):
+            return False
+        return os.path.normcase(os.path.abspath(os.fspath(name))) == target
+
+    def refuse(name):
+        raise PermissionError(errno.EACCES, "Permission denied", os.fspath(name))
+
+    def fake_open(file, *args, **kwargs):
+        if denied(file):
+            refuse(file)
+        return real_open(file, *args, **kwargs)
+
+    def fake_scandir(name="."):
+        if denied(name):
+            refuse(name)
+        return real_scandir(name)
+
+    def fake_access(name, mode, *args, **kwargs):
+        return False if denied(name) else real_access(name, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+    monkeypatch.setattr(io, "open", fake_open)
+    monkeypatch.setattr(os, "scandir", fake_scandir)
+    monkeypatch.setattr(os, "access", fake_access)
+
+
+#: The spellings of one path a reader must take as the same place: as given everywhere,
+#: and on Windows with forward slashes, with both separators, in the extended-length
+#: form and through the drive's UNC administrative share.
+SPELLINGS = ["as given"] + (["forward", "mixed", "extended", "unc"] if os.name == "nt" else [])
+
+
+def spelled(path, form: str) -> str:
+    """`path` (absolute) in the spelling `form` from SPELLINGS."""
+    plain = str(path)
+    if form == "as given":
+        return plain
+    drive, rest = os.path.splitdrive(plain)
+    parts = rest.strip("\\").split("\\")
+    if form == "forward":
+        return plain.replace("\\", "/")
+    if form == "mixed":
+        return drive + "\\" + "/".join(parts[:-1]) + "\\" + parts[-1]
+    if form == "extended":
+        return "\\\\?\\" + plain
+    unc = f"\\\\localhost\\{drive[0]}$" + rest
+    if not os.path.exists(unc):
+        pytest.skip("this machine does not open its drive's administrative share")
+    return unc

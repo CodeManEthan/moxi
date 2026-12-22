@@ -17,8 +17,8 @@ that says so, before the start's layer one and roster or the prompt's deltas, wh
 gets as any session does. When no new adapter can be started, or its bind is refused,
 the line says that mail has stopped and why. The daemon replaces a gone adapter first,
 at once (`adapters.respawn`), and that adapter leaves the line in a one-shot note in the
-session's runtime directory; the next start or prompt prints it in the same place, once
-(`take_note`), unless the event started a new adapter itself and has a line of its own.
+session's runtime directory. A refusal note is printed once before the next event's own
+line; an ordinary note is printed only when the event has no line (`take_note`).
 
 **comms' tools.** A session whose launch carries comms' MCP entry (the wrapper stamped
 the token and the URL, `moxi_comms.mcp.additions.carries`) gets layer one's tools form at
@@ -48,11 +48,20 @@ way to read the setting, so the bound is fixed, and `docs/configuration.md` asks
 
 from __future__ import annotations
 
-from .constants import NAME_ENV
-
+from collections import deque
+from collections.abc import Mapping
 import os
+import threading
 import time
-from pathlib import Path
+import tomllib
+from types import SimpleNamespace
+from urllib.parse import quote
+
+from .constants import CLAIM_SOCKET_ENV, GLOBAL_ENV, NAME_ENV, SCOPE_ENV
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from pathlib import Path
 
 #: The harnesses this listener answers for.
 HARNESSES = ("claude",)
@@ -61,6 +70,20 @@ HARNESSES = ("claude",)
 QUERY_TIMEOUT = 1.5
 #: The session's roster memory, beside its claim socket.
 MEMORY = "roster.json"
+#: The browser UI shell's default loopback port when ui's config names none.
+DEFAULT_UI_PORT = 8460
+#: The harnesses the Sessions page opens a session of by address. Any other's notice
+#: names the page itself, whose list shows every request that waits.
+SESSION_VIEWS = ("antigravity", "claude", "codex", "grok", "muse", "opencode")
+#: The longest interaction title kept in a director notice, in characters.
+INTERACTION_TITLE_MAX_CHARS = 200
+#: How long one director notice send waits for comms, in seconds.
+INTERACTION_SEND_TIMEOUT_S = 5.0
+#: How many opened interaction ids this process remembers so each sends one notice.
+_SEEN_INTERACTIONS_CAP = 512
+
+_seen_lock = threading.Lock()
+_seen_interactions: deque[str] = deque(maxlen=_SEEN_INTERACTIONS_CAP)
 
 
 def memory_path(env) -> Path | None:
@@ -74,12 +97,13 @@ def session_dir_of(env) -> Path | None:
     """The session's runtime directory, or None when it has none of comms' own (a
     session directory the wrapper made, named for its claim socket's key).
 
-    The key is read from the socket's name, `claim-<key>.sock` in RUNTIME/comms, or,
+    The key is read from the socket's name, `claim-<key>.sock` in RUNTIME/comms (on
+    Windows the pipe `moxi.ipc.address` names `claim-<key>`), or,
     for a short path the core gave a socket whose path there was too long, from the
     claim file that records it (the Claude adapter's is keyed by the session id)."""
     from .adapters.session import sessions_dir
     from .claimhold import CLAIM_SOCKET_ENV, checked_socket, record_at
-    from .paths import OutsideRuntime, runtime_dir
+    from .paths import OutsideRuntime, own_pipe, runtime_dir
 
     value = env.get(CLAIM_SOCKET_ENV)
     if not value:
@@ -89,7 +113,10 @@ def session_dir_of(env) -> Path | None:
     except OutsideRuntime:
         return None
     name = sock.name
-    if os.path.realpath(sock.parent) == os.path.realpath(runtime_dir(env)):
+    pipe = own_pipe(value)
+    if pipe is not None:
+        key = pipe[len("claim-"):] if pipe.startswith("claim-") else None
+    elif os.path.realpath(sock.parent) == os.path.realpath(runtime_dir(env)):
         key = (name[len("claim-"):-len(".sock")]
                if name.startswith("claim-") and name.endswith(".sock") else None)
     else:
@@ -101,26 +128,42 @@ def session_dir_of(env) -> Path | None:
     return session_dir if session_dir.is_dir() else None
 
 
-def take_note(env) -> str | None:
-    """The line a new adapter the daemon started left for this session
-    (`respawn.NOTE`), taken once: the note is renamed away before it is read, so two
-    events at once print it once, and removed. None when there is none."""
+def take_file(session_dir: Path, name: str) -> str | None:
+    """Take `name` from `session_dir` once, before reading it.
+
+    The file is moved over this process's previous taken file, so a removal failure
+    cannot block the next take on Windows. None means no file was moved; an unreadable
+    or empty file that was moved answers "".
+    """
+    from moxi import files
+
+    taken = session_dir / f".{name}.taken.{os.getpid()}"
+    try:
+        files.replace(session_dir / name, taken)
+    except OSError:
+        return None
+    try:
+        return taken.read_text().strip()
+    except OSError:
+        return ""
+    finally:
+        try:
+            taken.unlink()
+        except OSError:
+            pass
+
+
+def take_note(env, name: str | None = None) -> str | None:
+    """The line in this session's respawn note `name` (`respawn.NOTE` by default),
+    taken once: the note is renamed away before it is read, so two events at once print
+    it once, and removed. None when there is none."""
     from .adapters.respawn import NOTE
 
     session_dir = session_dir_of(env)
     if session_dir is None:
         return None
-    taken = session_dir / f".{NOTE}.taken.{os.getpid()}"
-    try:
-        os.rename(session_dir / NOTE, taken)
-    except OSError:
-        return None
-    try:
-        return taken.read_text().strip() or None
-    except OSError:
-        return None
-    finally:
-        taken.unlink(missing_ok=True)
+    name = NOTE if name is None else name
+    return take_file(session_dir, name) or None
 
 
 def answer(event) -> str | None:
@@ -145,9 +188,16 @@ def answer(event) -> str | None:
     elif state is not None:
         text, _online = shim_roster.delta(socket_path, state, env=env,
                                           timeout=QUERY_TIMEOUT)
+    from .adapters import respawn
+
     line = respawn_gone_adapter(env, wait_s=max(0.0, deadline - time.monotonic()))
-    note = take_note(env)
-    if line is None:
+    refused = take_note(env, respawn.REFUSED_NOTE)
+    note = take_note(env, respawn.NOTE)
+    if refused is not None:
+        following = line if line is not None else note
+        line = (refused if following is None or following == refused
+                else f"{refused}\n{following}")
+    elif line is None:
         line = note
     if line is None:
         return text
@@ -163,8 +213,12 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
 
     The new adapter (`adapters.respawn`) binds the same name from the claim file. Its
     start and its word are waited for at most `wait_s` together, inside turns' bound;
-    one that comes later still binds. A respawn that can't run or whose bind fails leaves the claim file, so the
-    next start or prompt tries again and says the same."""
+    one that comes later still binds. A respawn that can't run or whose bind fails leaves
+    the claim file, so the next start or prompt tries again and says the same. A refusal
+    that comes after this wait is kept in a one-shot note and said at the next event. A
+    headless session's adapter is not replaced: the line says the session ends with it
+    (`headless_ended_line`). On Windows a start or prompt leaves an ask for the session's
+    wrapper (`session.Keeper`) and says that a new adapter is binding."""
     from . import claimfile
     from .adapters import respawn
     from .claimhold import CLAIM_SOCKET_ENV
@@ -176,8 +230,23 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
         if record.get("socket") != str(value) or not claimfile.adapter_gone(record):
             continue
         who = (record.get("claim") or {}).get("qualified") or "this session"
+        if respawn.WRAPPER_REPLACES:
+            try:
+                respawn.check_record(record)
+            except respawn.HeadlessEnded:
+                return headless_ended_line(who)
+            except respawn.CannotRespawn as exc:
+                return mail_stopped_line(who, f"a new one can't be started: {exc}")
+            # Imported here: turns imports this module at every start and prompt, and
+            # logging would weigh on each.
+            import logging
+
+            logging.getLogger("comms.listener").info(respawn.WRAPPER_REPLACES_LINE, key)
+            return respawn_line(who, None) if respawn.ask_wrapper(key, env) else None
         try:
             word = respawn.respawn_adapter(env, key, record, wait_s=wait_s)
+        except respawn.HeadlessEnded:
+            return headless_ended_line(who)
         except respawn.CannotRespawn as exc:
             return mail_stopped_line(who, f"a new one can't be started: {exc}")
         return respawn_line(who, word)
@@ -208,14 +277,167 @@ def respawn_line(who: str, word, *, stopped_at: float | None = None) -> str:
                                   f"{why or 'it ended before it bound'}")
 
 
-def mail_stopped_line(who: str, why: str) -> str:
-    """The line for a session whose adapter is gone and could not be replaced."""
+def headless_ended_line(who: str) -> str:
+    """The line for a headless session whose adapter is gone: it ends with it, and no
+    new one is started."""
+    return (f"comms: this headless session's comms adapter is gone, so the session ends "
+            f"with it and {who} is released; no new adapter is started for it.")
+
+
+#: How `mail_stopped_line` ends where the next prompt tries again.
+TRIES_AGAIN = ("the next prompt tries a new adapter again, or relaunch the session to "
+               "get its mail back")
+
+
+def mail_stopped_line(who: str, why: str, then: str = TRIES_AGAIN) -> str:
+    """The line for a session whose adapter is gone and could not be replaced. `then`
+    says what gets its mail back."""
     return (f"comms: mail has stopped for {who}. This session's comms adapter is gone, "
             f"and {why}. No message reaches this session and a send from it is refused; "
-            "the next prompt tries a new adapter again, or relaunch the session to get "
-            "its mail back.")
+            f"{then}.")
 
 
-__all__ = ["HARNESSES", "MEMORY", "QUERY_TIMEOUT", "answer", "mail_stopped_line",
-           "memory_path", "respawn_gone_adapter", "respawn_line", "session_dir_of",
-           "take_note"]
+def _ui_port(env) -> int:
+    """The browser UI shell's configured loopback port, or `DEFAULT_UI_PORT`."""
+    from moxi import paths as moxi_paths
+
+    config_file = moxi_paths.Layout("ui").config_dir(env) / "config.toml"
+    try:
+        data = tomllib.loads(config_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return DEFAULT_UI_PORT
+    port = data.get("port")
+    if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
+        return port
+    return DEFAULT_UI_PORT
+
+
+def sessions_page_url(harness: str | None, session_id: str | None, *, env=None) -> str:
+    """The Sessions page's address for one session, or the page's own where the session
+    has no id or the page has no view of its harness."""
+    port = _ui_port(env)
+    if harness in SESSION_VIEWS and isinstance(session_id, str) and session_id:
+        return (f"http://127.0.0.1:{port}/m/sessions/"
+                f"{quote(harness, safe='')}/{quote(session_id, safe='')}")
+    return f"http://127.0.0.1:{port}/m/sessions/"
+
+
+def _clean_title(value: object) -> str:
+    """One single-line interaction title, bounded and free of control characters."""
+    if not isinstance(value, str):
+        return ""
+    cleaned = " ".join("".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch
+                               for ch in value).split())
+    if len(cleaned) <= INTERACTION_TITLE_MAX_CHARS:
+        return cleaned
+    return cleaned[:INTERACTION_TITLE_MAX_CHARS - 3].rstrip() + "..."
+
+
+def interaction_notice_text(who: str, record: Mapping[str, object], *,
+                            harness: str | None, session_id: str | None,
+                            env=None) -> str:
+    """One director notice for an interaction that waits: who waits, on what, and the
+    Sessions page address. "On what" is the kind and the title the agent wrote, cut to
+    `INTERACTION_TITLE_MAX_CHARS`, which may be the command itself. The raw tool input and
+    the question's schema are never read."""
+    kind = record.get("kind")
+    kind_words = "question" if kind == "question" else "permission prompt"
+    detail = record.get("detail")
+    raw_title = (record.get("title")
+                 or (detail.get("title") if isinstance(detail, Mapping) else None))
+    title = _clean_title(raw_title)
+    agent_id = record.get("agent_id")
+    subject = (f"{who} (subagent {agent_id})"
+               if isinstance(agent_id, str) and agent_id else who)
+    what = f"{kind_words}: {title}" if title else kind_words
+    sid = (session_id if isinstance(session_id, str) and session_id
+           else (record.get("session_id")
+                 if isinstance(record.get("session_id"), str) else None))
+    url = sessions_page_url(harness, sid, env=env)
+    return f"{subject} is waiting on a {what}. Answer on the Sessions page: {url}"
+
+
+def on_interaction(event) -> None:
+    """Send one notice to the session's directors when an interaction waits for an answer
+    in a session that holds a comms identity and at least one director. turns tells an
+    open interaction only once its policy has left it open. Observe only: returns None."""
+    if getattr(event, "event", None) != "interaction":
+        return None
+    record = getattr(event, "interaction", None)
+    if not isinstance(record, Mapping):
+        return None
+    if record.get("closed_at") is not None or record.get("how") is not None:
+        return None
+    env = dict(event.env) if getattr(event, "env", None) else dict(os.environ)
+    name = env.get(NAME_ENV)
+    if not name or not env.get(CLAIM_SOCKET_ENV):
+        return None
+    from . import directors as directors_mod
+    from .scoping import GLOBAL, qualify
+
+    targets = directors_mod.from_env(env)
+    if not targets:
+        return None
+    interaction_id = record.get("interaction")
+    if isinstance(interaction_id, str) and interaction_id:
+        with _seen_lock:
+            if interaction_id in _seen_interactions:
+                return None
+            _seen_interactions.append(interaction_id)
+    scope = GLOBAL if env.get(GLOBAL_ENV) else (env.get(SCOPE_ENV) or GLOBAL)
+    who = qualify(name, scope)
+    text = interaction_notice_text(
+        who, record, harness=getattr(event, "harness", None),
+        session_id=getattr(event, "session_id", None), env=env)
+    for target in targets:
+        _send_notice(env, who, target, text)
+    return None
+
+
+def _send_notice(env, who: str, target: str, text: str) -> None:
+    """Send one `[no reply]` notice to one director, so a director that can't be sent to
+    costs the others nothing. Never raises."""
+    import logging
+
+    from . import machine_line, sending
+
+    log = logging.getLogger("comms.listener")
+    args = SimpleNamespace(
+        text=text, posture=machine_line.POSTURE_NONE, cap=None, no_cap=False,
+        audience=None, new=True, held=False, standing=False, new_name=True,
+        interrupt=False, expires=None, ask=[], asks=[], see=[], on=None,
+        check=False, reply_to=None, message_id=None)
+    ctx = sending.Context(env=env, deadline=INTERACTION_SEND_TIMEOUT_S)
+    try:
+        result = sending.run(ctx, args, tags=[target])
+        if result.outcome != sending.OUTCOME_SENT:
+            log.warning("the interaction notice for %s was not sent to %s (%s)", who,
+                        target, result.outcome)
+    except Exception as exc:  # noqa: BLE001 -- an observe-only listener never raises
+        log.warning("the interaction notice for %s to %s failed: %s", who, target, exc)
+    finally:
+        ctx.close()
+
+
+__all__ = [
+    "DEFAULT_UI_PORT",
+    "HARNESSES",
+    "INTERACTION_SEND_TIMEOUT_S",
+    "INTERACTION_TITLE_MAX_CHARS",
+    "MEMORY",
+    "QUERY_TIMEOUT",
+    "SESSION_VIEWS",
+    "TRIES_AGAIN",
+    "answer",
+    "headless_ended_line",
+    "interaction_notice_text",
+    "mail_stopped_line",
+    "memory_path",
+    "on_interaction",
+    "respawn_gone_adapter",
+    "respawn_line",
+    "session_dir_of",
+    "sessions_page_url",
+    "take_file",
+    "take_note",
+]

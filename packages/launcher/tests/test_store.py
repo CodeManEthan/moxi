@@ -9,6 +9,7 @@ import os
 import sqlite3
 import stat
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from moxi import store as core_store
@@ -17,6 +18,7 @@ from moxi.paths import Layout
 from moxi_launcher import store
 
 CLAUDE_ID = "0b6f4a52-6a1d-4d0e-9a51-0c7f6a3d2e11"
+OWNER_TABLE = "_moxi_store_owner"
 
 
 @pytest.fixture
@@ -52,18 +54,19 @@ def count(conn, table):
 # -- schema ------------------------------------------------------------------------------
 
 
-def test_a_new_store_is_version_nine_in_wal_and_private(tmp_path):
+def test_a_new_store_is_version_thirteen_in_wal_and_private(tmp_path):
     db = tmp_path / "state" / "launcher.db"
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         tables = {name for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
-        assert tables == {"launches", "session_ids", "events", "picks", "runs", "run_events",
-                          "pending_compacts", "warm_holds", "exits", "park_entries",
-                          "declarations", "queue_jobs", "queue_events", "queue_bases",
-                          "sqlite_sequence"}
+        assert tables - {OWNER_TABLE} == {
+            "launches", "session_ids", "events", "picks", "runs", "run_events",
+            "pending_compacts", "warm_holds", "exits", "park_entries", "declarations",
+            "queue_jobs", "queue_events", "queue_bases", "queue_base_demand",
+            "sqlite_sequence"}
         indexes = {name for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")}
         assert len(indexes) == 27
@@ -85,7 +88,7 @@ def test_opening_again_runs_no_step(tmp_path):
     store.connect(db).close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
     finally:
         conn.close()
 
@@ -99,6 +102,49 @@ def test_a_store_from_a_newer_launcher_is_refused(tmp_path):
     with pytest.raises(core_store.StoreTooNew) as caught:
         store.connect(db)
     assert caught.value.exit_code == 3
+
+
+def test_a_log_at_its_version_is_given_to_the_cores_claim_at_each_open(tmp_path,
+                                                                     monkeypatch):
+    # The core's `migrate` at the current version is its claim: an installed launcher
+    # takes the log, and writes it once (the core's own tests hold that).
+    db = tmp_path / "launcher.db"
+    store.connect(db).close()
+    seen = []
+    real = core_store.migrate
+
+    def migrate(conn, steps):
+        seen.append((conn.execute("PRAGMA user_version").fetchone()[0], tuple(steps)))
+        return real(conn, steps)
+    monkeypatch.setattr(core_store, "migrate", migrate)
+    for create in (True, False):
+        store.connect(db, create=create).close()
+    assert seen == [(len(store.STEPS), store.STEPS)] * 2
+
+
+def test_a_log_this_code_may_not_upgrade_is_refused_and_left_as_it_was(tmp_path,
+                                                                       monkeypatch):
+    db = tmp_path / "launcher.db"
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "STEPS", store.STEPS[:-1])
+        store.connect(db).close()
+    refused = core_store.StoreUpgradeRefused(str(db), len(store.STEPS) - 1,
+                                             len(store.STEPS), SimpleNamespace(kind="loose"),
+                                             None)
+
+    def refusing(conn, steps):
+        raise refused
+    monkeypatch.setattr(core_store, "migrate", refusing)
+    for create in (True, False):
+        with pytest.raises(core_store.StoreUpgradeRefused) as caught:
+            store.connect(db, create=create)
+        assert caught.value is refused and caught.value.exit_code == 3
+    check_conn = sqlite3.connect(db)
+    try:
+        assert check_conn.execute("PRAGMA user_version").fetchone()[0] == \
+            len(store.STEPS) - 1
+    finally:
+        check_conn.close()
 
 
 def test_an_empty_file_is_not_a_store_to_a_connect_that_may_not_create(tmp_path):
@@ -383,6 +429,15 @@ def test_a_claude_launch_resolves_by_its_minted_id(conn):
     row = store.resolve(conn, CLAUDE_ID)
     assert row.request_id == "r1"
     assert row.session_id == CLAUDE_ID and row.newest_session_id == CLAUDE_ID
+
+
+def test_a_pi_launch_needs_its_minted_id_and_resolves_by_it(conn):
+    with pytest.raises(ValueError, match="a pi launch needs the session id minted"):
+        claude(conn, harness="pi", session_id=None)
+    claude(conn, harness="pi", argv=["pi", "--session-id", CLAUDE_ID])
+    row = store.resolve(conn, CLAUDE_ID)
+    assert row.request_id == "r1" and row.harness == "pi"
+    assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted")]
 
 
 def test_a_cleared_session_resolves_from_either_id_to_the_newest(conn):

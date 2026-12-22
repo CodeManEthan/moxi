@@ -27,12 +27,14 @@
     GET  /api/requests  one row per request of a session's agent (`session=ID&agent=ID`)
     GET  /api/prices    the model table's rates: some models (`models=`) or a search (`q=`)
     GET  /api/status    the index: its lanes, held rows and last pass
+    GET  /api/skill-loads  each skill's loads in the last 30 days (`tz=ZONE`), and what
+                        the count did not read
     GET  /api/restart-point  one session's restart point, or one of its agents'
                         (`harness=&session=`, `agent=`): its 1x, 1.5x and 2x marks,
                         worked out live from its own calls in the index
     GET  /api/cost      today and the six days before it, by day and model
-    GET  /api/summary   Home's Usage row: the main plan windows of the harness read last,
-                        and today's cost; the one route the gateway reaches
+    GET  /api/summary   Home's Usage row: each harness's main plan windows, the one read
+                        last named, and today's cost; the one route the gateway reaches
     POST /api/pass      start a pass over the index, unless one is running
     POST /api/model-price  add one model's prices to usage's config
     GET  /api/events    the stream: topics `limits` and `index`
@@ -452,6 +454,7 @@ LANE = lb.Out("table", items={
     "root": _MAYBE_PATH,
     "listed": _MAYBE_INT,
     "compressed": _MAYBE_INT,
+    "other_root": _MAYBE_INT,
     "checked_at": _WHEN,
     "unreadable": lb.Out("list", items=lb.Out("table", items={
         "path": lb.Out("string", mark="path"), "reason": _SAYS})),
@@ -469,8 +472,7 @@ LANE = lb.Out("table", items={
 _FILE = {"lane": _TEXT, "path": lb.Out("string", mark="path"), "part": _TEXT}
 STATUS = {
     "today": _TEXT,
-    "harness_names": lb.Out("table", items={name: _TEXT for name in (
-        "claude", "codex", "opencode", "grok", "muse", "antigravity")}),
+    "harness_names": lb.Out("table", items={name: _TEXT for name in HARNESSES}),
     "lanes": lb.Out("list", items=LANE),
     "total": lb.Out("table", items={
         "files": _INT,
@@ -499,8 +501,16 @@ STATUS = {
 #: reading gave beside the window. The age of a reading is `now` minus `seen_at`, the
 #: last report of those figures, or `observed_at` when the reading was not reported
 #: again. `opened` is when the window started, null when the readings cannot say.
+#: `usage_account_id` and `usage_account_name` name the usage account the reading
+#: belongs to, null when the reading names none; two accounts of one harness give
+#: rows of the same harness and limit, told apart by the account id. `signin_state`
+#: is the account's latest stored sign-in state (`signed-in`, `signed-out`, `unknown`),
+#: null when none is stored.
 WINDOW = lb.Out("table", items={
     "harness": _TEXT,
+    "usage_account_id": _MAYBE,
+    "usage_account_name": _MAYBE_SAYS,
+    "signin_state": _MAYBE,
     "limit_id": _TEXT,
     "window_minutes": _MAYBE_INT,
     "label": _TEXT,
@@ -675,22 +685,28 @@ PERIODS = {
     "projected": _BOOL,
 }
 
-#: Home's Usage row. `limits` is the harness whose main 5-hour and 7-day windows were
-#: reported last. `seen_at` is that report's time and `observed_at` is the first read of
-#: the winning window, and each such window that is `fresh`: `window` is `5h` or `7d`,
-#: from its duration; null when no harness has one.
+#: One harness's main 5-hour and 7-day windows, as Home's Usage row reads them: `seen_at`
+#: is when its newest window's figures were last reported and `observed_at` when they
+#: were first read; each window is `fresh`, `window` is `5h` or `7d` from its duration,
+#: and `opened` is when it started, null when the readings cannot say.
+SUMMARY_PLAN = {
+    "harness": _TEXT,
+    "observed_at": _TEXT,
+    "seen_at": _TEXT,
+    "windows": lb.Out("list", items=lb.Out("table", items={
+        "window": _TEXT, "used_percent": _FLOAT, "resets_at": _TEXT,
+        "full_at": _MAYBE, "opened": _MAYBE}))}
+
+#: Home's Usage row. `limits` is the plan of the harness reported last, null when no
+#: harness has a main window read; `plans` is every harness's plan, in the order the
+#: limits list harnesses.
 #: `cost` is today's dollars summed over its models, `complete` false when one of them
 #: is unpriced; null when there is no request today or no index. Times are ISO 8601 UTC,
 #: as a limits row's are, but `now`.
 SUMMARY = {
     "now": _FLOAT,
-    "limits": lb.Out("table", nullable=True, items={
-        "harness": _TEXT,
-        "observed_at": _TEXT,
-        "seen_at": _TEXT,
-        "windows": lb.Out("list", items=lb.Out("table", items={
-            "window": _TEXT, "used_percent": _FLOAT, "resets_at": _TEXT,
-            "full_at": _MAYBE}))}),
+    "limits": lb.Out("table", nullable=True, items=SUMMARY_PLAN),
+    "plans": lb.Out("list", items=lb.Out("table", items=SUMMARY_PLAN)),
     "cost": lb.Out("table", nullable=True, items={
         "day": _TEXT, "dollars": _FLOAT, "complete": _BOOL}),
 }
@@ -706,6 +722,42 @@ RESTART_POINT = {"harness": _TEXT, "session": _TEXT, "model": _MAYBE,
                  "marks": lb.Out("list", items=lb.Out("table", items={
                      "mark": _TEXT, "tokens": _MAYBE_INT, "reason": _MAYBE_SAYS})),
                  "reason": _MAYBE_SAYS}
+
+#: The skill loads of the last 30 days (`reports.skills_answer`), and `running`, whether
+#: a pass this server started runs now. `harnesses` are those whose skill loads it counts,
+#: which a lane in `/api/status` doesn't say. `dir` is the folder the harness loaded the skill
+#: from, `\` as `/`, no trailing `/`, lower-cased after a drive letter, and carries the
+#: mark `path`; names, harnesses, counts, times, session ids and the `missing` codes carry none.
+SKILL_LOAD_ROW = lb.Out("table", items={
+    "harness": _TEXT,
+    "name": _MAYBE,
+    "dir": _MAYBE_PATH,
+    "via": _TEXT,
+    "counts": lb.Out("list", items=_INT),
+    "loads": _INT,
+    "last_at": _WHEN,
+    "in": lb.Out("list", items=_INT),
+})
+SKILL_LOADS = {
+    "tz": _TEXT,
+    "days": _WORDS,
+    "rows": lb.Out("list", items=SKILL_LOAD_ROW),
+    "sessions": lb.Out("list", items=lb.Out("table", items={
+        "harness": _TEXT, "session": _TEXT})),
+    "harnesses": _WORDS,
+    "complete": _BOOL,
+    "missing": lb.Out("list", items=lb.Out("table", items={
+        "code": _TEXT,
+        "harness": _MAYBE,
+        "count": _MAYBE_INT,
+        "date": _MAYBE,
+        "note": _MAYBE,
+        "name": _MAYBE,
+        "dir": _MAYBE_PATH,
+    })),
+    "last_pass": _WHEN,
+    "running": _BOOL,
+}
 
 #: The index topic: whether a pass started here runs now, the last pass, and its note.
 INDEX_TOPIC = {"running": _BOOL, "last_pass": _WHEN, "note": _MAYBE_SAYS}
@@ -776,6 +828,9 @@ PAGE = lb.Page(
                         "q": lb.Field("string", required=False, max=200)},
                  returns=PRICES),
         lb.Route("/api/status", "read", "moxi_usage.pagehandlers:status", returns=STATUS),
+        lb.Route("/api/skill-loads", "read", "moxi_usage.pagehandlers:skill_loads",
+                 query={"tz": lb.Field("string", required=False, max=64)},
+                 returns=SKILL_LOADS),
         lb.Route("/api/restart-point", "read", "moxi_usage.pagehandlers:restart_point",
                  query={"harness": lb.Field("enum", values=HARNESSES),
                         "session": lb.Field("string", max=512),
@@ -803,6 +858,6 @@ __all__ = ["AGENT_ROW", "CONTEXT", "COST", "DAILY", "FILTERS", "FIND_MAX_CHARS",
            "PER_PERCENT", "READINGS",
            "PERIOD_ROW", "PRICES", "PROJECTS", "PROJECT_ROW", "PROVENANCE", "RATE",
            "REQUESTS", "REQUEST_ROW", "RESTART_POINT", "RESUME", "ROW_SUMS", "SAVING", "SESSION", "SESSIONS",
-           "SESSION_REF", "SESSION_ROW", "SESSION_SORTS",
-           "SPLIT", "SUMMARY", "STATUS", "SUMS", "TERM", "TERMS", "TERMS_ROW", "TOP_DEFAULT", "TOP_MAX",
+           "SESSION_REF", "SESSION_ROW", "SESSION_SORTS", "SKILL_LOADS", "SKILL_LOAD_ROW",
+           "SPLIT", "SUMMARY", "SUMMARY_PLAN", "STATUS", "SUMS", "TERM", "TERMS", "TERMS_ROW", "TOP_DEFAULT", "TOP_MAX",
            "USED_MAX", "WINDOW"]

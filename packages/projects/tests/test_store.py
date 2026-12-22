@@ -12,7 +12,13 @@ import moxi.store
 import pytest
 
 from moxi_projects import api, store
-from moxi_projects.errors import Refused, Usage
+from moxi_projects.errors import Refused, UpgradeRefused, Usage
+
+
+def rooted(path: str) -> str:
+    """`path`, written from the root, as an absolute path on this system: on Windows
+    the current drive first and its own separators, elsewhere `path` itself."""
+    return os.path.splitdrive(os.getcwd())[0] + path.replace("/", os.sep)
 
 
 def _bytes(path) -> bytes:
@@ -36,18 +42,29 @@ def _set_user_version(path, version: int) -> None:
         conn.close()
 
 
+def _refuse_loose(monkeypatch) -> None:
+    """This process is loose code, and the test fence does not own the store."""
+    import importlib
+
+    claim = importlib.import_module("moxi._store_claim")
+    monkeypatch.setattr(claim, "source", lambda: claim.Source("loose"))
+    monkeypatch.setattr(claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(claim, "_checkout_store_upgrade", False)
+
+
 # --- where it lives, and the first write -------------------------------------------------
 
 def test_the_store_is_in_the_modules_data_dir(fence, store_path):
     import moxi.paths
 
     assert store_path == moxi.paths.Layout("projects").data_dir() / "projects.db"
-    assert str(store_path).startswith(str(fence.short))
+    # On Windows a module's folders are the fenced home's known folders.
+    assert store_path.is_relative_to(fence.home if os.name == "nt" else fence.short)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 def test_the_first_write_creates_a_private_wal_store_at_the_current_version(store_path):
-    store.write(lambda conn: store.insert(conn, key="one", root="/srv/one"))
+    store.write(lambda conn: store.insert(conn, key="one", root=rooted("/srv/one")))
     assert stat.S_IMODE(store_path.stat().st_mode) == 0o600
     conn = sqlite3.connect(store_path)
     try:
@@ -117,18 +134,38 @@ def test_a_version_1_store_still_reads_and_is_left_as_it_was(v1_copy, store_path
     before = _bytes(store_path)
     assert [p.key for p in api.list_projects()] == ["alpha", "Beta", "delta.web", "gamma"]
     assert api.get("alpha").associated == ("helper", "scout")
+    assert dict(api.get("alpha").dirs) == {}
     assert api.for_path(os.path.join(v1_copy, "work", "delta", "x")).key == "delta.web"
     assert store.remove_status("a" * 43) is None
     assert _bytes(store_path) == before
     assert _user_version(store_path) == 1
     assert "remove_status" not in _tables(store_path)
+    assert "project_dirs" not in _tables(store_path)
 
 
-def test_a_write_migrates_a_version_1_store_to_2(v1_copy, store_path):
+def test_a_write_migrates_a_version_1_store_to_3(v1_copy, store_path):
     store.write(lambda conn: store.add_agent(conn, "gamma", "new-agent"))
-    assert _user_version(store_path) == 2 == api._VERSION
-    assert "remove_status" in _tables(store_path)
+    assert _user_version(store_path) == 3 == api._VERSION
+    assert {"remove_status", "project_dirs"} <= _tables(store_path)
     assert api.get("gamma").associated == ("new-agent",)
+    assert [p.key for p in api.list_projects()] == ["alpha", "Beta", "delta.web", "gamma"]
+
+
+def test_a_version_2_store_still_reads_and_is_left_as_it_was(v2_copy, store_path):
+    before = _bytes(store_path)
+    assert [p.key for p in api.list_projects()] == ["alpha", "Beta", "delta.web", "gamma"]
+    assert dict(api.get("alpha").dirs) == {}
+    assert _bytes(store_path) == before
+    assert _user_version(store_path) == 2
+    assert "project_dirs" not in _tables(store_path)
+
+
+def test_a_write_or_setup_migrates_a_version_2_store_to_3(v2_copy, store_path):
+    assert store.setup() == 0
+    assert _user_version(store_path) == 3 == api._VERSION
+    assert "project_dirs" in _tables(store_path)
+    updated = store.write(lambda conn: store.update(conn, "gamma", dirs={"media": "code/gamma"}))
+    assert dict(updated.dirs) == {"media": os.path.normpath("code/gamma")}
     assert [p.key for p in api.list_projects()] == ["alpha", "Beta", "delta.web", "gamma"]
 
 
@@ -188,6 +225,24 @@ def test_a_newer_store_refuses_a_write_with_exit_3(golden_copy, store_path):
     assert _bytes(store_path) == before
 
 
+def test_a_migration_the_core_refuses_keeps_its_words(golden_copy, store_path, monkeypatch):
+    _set_user_version(store_path, api._VERSION - 1)
+    _refuse_loose(monkeypatch)
+    assert api.get("alpha").key == "alpha"
+    with pytest.raises(UpgradeRefused) as caught:
+        store.write(lambda conn: store.add_agent(conn, "gamma", "x"))
+    exc = caught.value
+    assert exc.reason == exc.fix == str(exc)
+    assert exc.exit_code == 3
+    assert isinstance(exc, api.Unreadable)
+    assert isinstance(exc, moxi.store.StoreUpgradeRefused)
+    assert not isinstance(exc, api.TooNew)
+    assert "Nothing was changed" in str(exc)
+    assert "MOXI_CHECKOUT_STORE_UPGRADE=1" in str(exc)
+    assert "moxi install projects" not in str(exc)
+    assert _user_version(store_path) == api._VERSION - 1
+
+
 def test_a_write_stops_when_another_release_migrated_past_it_under_the_lock(
         golden_copy, store_path, monkeypatch):
     migrate = moxi.store.migrate
@@ -214,7 +269,7 @@ def test_the_migration_runs_outside_the_writes_transaction(store_path, monkeypat
         return migrate(conn, steps)
 
     monkeypatch.setattr(moxi.store, "migrate", watched)
-    store.write(lambda conn: store.insert(conn, key="one", root="/srv/one"))
+    store.write(lambda conn: store.insert(conn, key="one", root=rooted("/srv/one")))
     assert seen == [False]
 
 
@@ -252,9 +307,9 @@ def test_busy_errors_map_to_busy():
 # --- the row writes ----------------------------------------------------------------------
 
 def test_insert_returns_the_row_with_a_utc_birth_time(store_path):
-    project = store.write(lambda conn: store.insert(conn, key="one", root="/srv/one/./x/..",
+    project = store.write(lambda conn: store.insert(conn, key="one", root=rooted("/srv/one/./x/.."),
                                                     lead="boss"))
-    assert project.key == "one" and project.root == "/srv/one" and project.kind == "project"
+    assert project.key == "one" and project.root == rooted("/srv/one") and project.kind == "project"
     assert project.lead == "boss" and project.associated == () and project.notes_root is None
     assert project.created.endswith("Z") and project.created[10] == "T"
     assert api.get("one") == project
@@ -283,8 +338,8 @@ def test_insert_applies_the_rules(store_path):
 
 def test_a_refused_write_leaves_nothing_behind(golden_copy, store_path):
     def two(conn):
-        store.insert(conn, key="first", root="/srv/first")
-        store.insert(conn, key="alpha", root="/srv/again")
+        store.insert(conn, key="first", root=rooted("/srv/first"))
+        store.insert(conn, key="alpha", root=rooted("/srv/again"))
 
     with pytest.raises(Refused):
         store.write(two)
@@ -292,6 +347,7 @@ def test_a_refused_write_leaves_nothing_behind(golden_copy, store_path):
         api.get("first")
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_update_changes_named_fields_and_rewrites_the_resolved_root(golden_copy, tmp_path):
     real = tmp_path / "real"
     real.mkdir()
@@ -368,3 +424,34 @@ def test_delete_removes_the_row_and_returns_it(golden_copy):
     assert gone.key == "gamma"
     with pytest.raises(api.NotFound):
         api.get("gamma")
+
+
+def test_dirs_are_stored_updated_cleared_and_deleted_with_the_project(store_path):
+    added = store.write(lambda conn: store.insert(
+        conn, key="one", root=rooted("/srv/one"),
+        dirs={"media": "code/one", "datasets": rooted("/srv/data/one")}))
+    assert dict(added.dirs) == {"datasets": rooted("/srv/data/one"),
+                                "media": os.path.normpath("code/one")}
+    assert api.get("ONE").dirs == added.dirs
+    updated = store.write(lambda conn: store.update(
+        conn, "one", dirs={"media": rooted("/srv/other/one"), "datasets": None,
+                           "absent": None}))
+    assert dict(updated.dirs) == {"media": rooted("/srv/other/one")}
+    with pytest.raises(Usage):
+        store.write(lambda conn: store.update(conn, "one", dirs={}))
+    gone = store.write(lambda conn: store.delete(conn, "one"))
+    assert dict(gone.dirs) == {"media": rooted("/srv/other/one")}
+    again = store.write(lambda conn: store.insert(conn, key="one", root=rooted("/srv/one")))
+    assert dict(again.dirs) == {}
+
+
+def test_insert_and_update_refuse_bad_dir_names_and_paths(store_path):
+    for bad in ({"notes": "code/x"}, {"BAD": "code/x"}, {"media": "../escape"},
+                {"media": "a/../b"}):
+        with pytest.raises(Refused):
+            store.write(lambda conn, bad=bad: store.insert(
+                conn, key="one", root=rooted("/srv/one"), dirs=bad))
+    store.write(lambda conn: store.insert(conn, key="one", root=rooted("/srv/one")))
+    for bad in ({"notes": None}, {"BAD": None}, {"media": "../escape"}):
+        with pytest.raises(Refused):
+            store.write(lambda conn, bad=bad: store.update(conn, "one", dirs=bad))

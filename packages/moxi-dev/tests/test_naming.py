@@ -387,6 +387,10 @@ def two():  # noqa: A002 -- an outside interface fixes the name
     pass
 def three():  # noqa: FBT001
     pass
+def four() -> Gone:  # noqa: F821
+    pass
+def five() -> Gone:  # noqa: F821 -- defined where ruff can't see
+    pass
 '''})
     hits = [hit for hit in naming.scan(root) if hit.part == "exception mark"]
-    assert len(hits) == 2 and {hit.line for hit in hits} == {2, 6}
+    assert len(hits) == 3 and {hit.line for hit in hits} == {2, 6, 8}

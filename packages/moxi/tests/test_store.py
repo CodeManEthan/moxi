@@ -43,6 +43,25 @@ def test_connect_creates_a_wal_store_with_the_house_pragmas(tmp_path):
         conn.close()
 
 
+def test_connect_read_only_never_creates_and_refuses_writes(tmp_path):
+    path = tmp_path / "record.db"
+    with pytest.raises(store.StoreError):
+        store.connect_read_only(path)
+    conn = store.connect(path)
+    conn.execute("CREATE TABLE facts (value TEXT)")
+    conn.execute("INSERT INTO facts VALUES ('kept')")
+    conn.close()
+    conn = store.connect_read_only(path, timeout_s=2.5)
+    try:
+        assert conn.execute("SELECT value FROM facts").fetchone()[0] == "kept"
+        assert pragma(conn, "query_only") == 1
+        assert pragma(conn, "busy_timeout") == 2500
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            conn.execute("INSERT INTO facts VALUES ('changed')")
+    finally:
+        conn.close()
+
+
 @POSIX
 def test_a_created_store_is_0600_in_a_private_parent(tmp_path):
     path = tmp_path / "s" / "record.db"
@@ -88,6 +107,7 @@ def test_a_store_in_an_existing_shared_dir_leaves_the_dir_as_it_is(tmp_path):
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_store_through_a_linked_dir_follows_the_link_and_changes_neither(tmp_path):
     real = tmp_path / "elsewhere"
     real.mkdir()
@@ -226,8 +246,8 @@ def test_on_windows_the_wal_and_shm_in_a_dir_connect_makes_grant_only_this_user(
     conn = _with_wal(path)
     try:
         user = _win._token_sid(_win._TOKEN_USER)
-        for side in ("-wal", "-shm"):
-            assert _win._only_user(Path(str(path) + side), user)
+        for side in ("-wal", "-shm"):  # SQLite's files take the directory's list
+            assert _win._only_user(Path(str(path) + side), user, inherited=True)
     finally:
         conn.close()
 
@@ -496,7 +516,7 @@ def test_migrate_accepts_a_last_statement_without_a_semicolon(tmp_path):
     conn = store.connect(tmp_path / "s.db")
     store.migrate(conn, ["CREATE TABLE a (x); CREATE TABLE b (y)"])
     names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
-    assert names == {"a", "b"}
+    assert names - {"_moxi_store_owner"} == {"a", "b"}
     conn.close()
 
 
@@ -507,7 +527,7 @@ def test_a_failing_step_keeps_the_steps_before_it_and_none_of_itself(tmp_path):
         store.migrate(conn, steps)
     assert pragma(conn, "user_version") == 1
     names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
-    assert names == {"a"}
+    assert names - {"_moxi_store_owner"} == {"a"}
     assert not conn.in_transaction
     conn.close()
 

@@ -25,6 +25,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
                                  reason="usage's page is checked in a browser on Linux; the "
                                         "Windows and macOS runs are owed")]
 
+ZONE = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed").ZONE
+
 TIME = r"\d{1,2}:\d\d(?: [AP]M)?"
 MONEY = r"(?:at least )?\$\d[\d,]*\.\d\d"
 SESSION_ROUTE = f"sessions/claude/{DEAREST}"
@@ -45,7 +47,7 @@ def page(shell, ui_contexts):
 def times_shell(ui_shells, ui_shell_options):
     """The same shell again, for the tests run in ui's time arrangements (`ui_times`),
     which set its zone and clock."""
-    return seed_shell(ui_shells, SESSIONS, **ui_shell_options)
+    return seed_shell(ui_shells, SESSIONS, zone=ZONE, **ui_shell_options)
 
 
 @pytest.fixture
@@ -76,7 +78,8 @@ def test_the_head_names_the_session_its_cost_and_its_span(times_page, ui_times):
     expect(tab).to_have_attribute("data-session", f"claude/{DEAREST}")
     expect(tab.get_by_role("heading", name="fix the tests")).to_be_visible()
     expect(tab.locator("[data-part=session-meta]")).to_have_text(re.compile(
-        rf"^proj-a · claude-sonnet-4-5, claude-haiku-4-5 · today {TIME} to {TIME} \(\d+ m\) · "
+        rf"^proj-a · claude-sonnet-4-5, claude-haiku-4-5 · "
+        rf"(?:today|yesterday) {TIME} to {TIME} \(\d+ m\) · "
         r"10 requests, 6 by the main agent$"))
     expect(tab.locator("[data-part=session-cost]")).to_have_text(re.compile(rf"^{MONEY}$"))
     expect(tab.get_by_role("button", name="Compare with…")).to_be_visible()
@@ -153,7 +156,8 @@ def test_compare_puts_both_sessions_side_by_side_with_their_charts(times_page, u
     expect(sides.nth(0).locator("h2")).to_have_text("fix the tests")
     expect(sides.nth(1).locator("h2")).to_have_text("tidy the notes")
     for side in (sides.nth(0), sides.nth(1)):
-        expect(side.locator(".meta")).to_have_text(re.compile(rf"^proj-a · today {TIME} to {TIME}$"))
+        expect(side.locator(".meta")).to_have_text(
+            re.compile(rf"^proj-a · (?:today|yesterday) {TIME} to {TIME}$"))
     # Only the side with subagents has a map, and its cells open nothing here.
     expect(sides.nth(0).locator("[data-part=agent-map]")).to_be_visible()
     expect(sides.nth(0).locator("[data-part=agent-map]").get_by_role("button")).to_have_count(0)

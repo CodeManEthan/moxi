@@ -3,12 +3,15 @@ import test from "node:test";
 
 import { fieldsFor, filledFields, launchBodyForPreview, NO_PRESET, parseCatalog, parseForm, parsePreview } from "../src/panel.ts";
 import {
-  briefFileOf, buttonWords, handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, copied, edited, FIRST_TURN, RESUMING, resumeSent, followed, following, HOME_REFUSALS, IDLE, inFlight, launched, LAUNCHED, launchRequest, nextAgentName, notesOf, NO_TARGETS,
+  briefFileOf, buttonWords, CLOUD_NO_FILE, CLOUD_NO_SCRATCH, CLOUD_PRESSED, CLOUD_SAYS, CLOUD_STARTING, cloudDim, cloudRequest,
+  cloudStarted, handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, copied, edited, FIRST_TURN, RESUMING, resumeSent, followed, following, HOME_REFUSALS, IDLE, inFlight, launched, LAUNCHED, launchRequest, nextAgentName, notesOf, NO_TARGETS,
   afterNoAnswer, aroundLaunches, parseAgentNames, parseTargets, PRESSED, UNREAD_TARGETS, previewed, relabelOf, runMenu, runOf, slotWords, startedWords, stopped,
   chipFace, chipMenu, firstOpen, folderFace, formValues, harnessName, hasEffort, HOME, openWhere, parsePlaces, pickOf, pickValues, placed,
   formUnread, NO_PLACE, notLaunched, placeTime, samePick, SCRATCH_PICK, takesInbox, takesScratch, tilde, typedFolder, valueOf, whereFace,
   withProjects,
 } from "../src/prompt-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
+const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
 import { setHarnessNames } from "../src/harness-names.ts";
 
 const place = (project_key, cwd, at = "2026-11-10T18:45:00Z") => ({ project_key, cwd, at });
@@ -262,15 +265,13 @@ test("two picks are the same place by key, or by folder however home is written"
 });
 
 test("a place's time is the time of day today and the day before that", () => {
-  const now = new Date(2026, 10, 10, 19, 0);
-  const hour = (at) => `h${at.getHours()}`;
-  const day = (at) => `d${at.getDate()}`;
-  assert.equal(placeTime(new Date(2026, 10, 10, 8, 20).toISOString(), now, hour, day), "h8");
-  assert.equal(placeTime(new Date(2026, 10, 9, 23, 59).toISOString(), now, hour, day), "d9");
-  assert.equal(placeTime(new Date(2025, 10, 10, 8, 20).toISOString(), now, hour, day), "d10");
-  assert.equal(placeTime("", now), "");
-  assert.equal(placeTime("not a time", now), "");
-  assert.match(placeTime(new Date(2026, 10, 10, 8, 20).toISOString(), now), /20/);
+  const now = Date.parse("2026-11-10T19:00:00Z") / 1000;
+  assert.equal(placeTime("2026-11-10T08:20:00Z", TIMES, now), "08:20");
+  assert.equal(placeTime("2026-11-09T23:59:00Z", TIMES, now), "Nov 9");
+  assert.equal(placeTime("2025-11-10T08:20:00Z", TIMES, now), "2025-11-10");
+  assert.equal(placeTime("", TIMES, now), "");
+  assert.equal(placeTime("not a time", TIMES, now), "");
+  assert.match(placeTime("2026-11-10T08:20:00Z", TIMES, now), /20/);
 });
 
 // --- the form's values ---------------------------------------------------------------------
@@ -390,7 +391,7 @@ const NONE_FREE = { ...TARGETS, default: { target: "slot", slot: null }, slots: 
 const NO_SLOTS = { state: "up", detail: null, slots: [], new_slot: false, default: { target: "terminal", slot: null } };
 const SLOT_2 = { target: "slot", slot: 2, named: false };
 const NEW_SLOT = { target: "slot", slot: null, named: false };
-const clock = () => "20:42";
+const clock = TIMES;
 
 test("the listing's default is the lowest free slot, a new slot with none free, the terminal without slots", () => {
   assert.deepEqual(parseTargets(TARGETS).default, SLOT_2);
@@ -445,7 +446,7 @@ test("the menu's rows say each slot's state, and only a free one can be picked",
   assert.deepEqual(menu.slots.map((row) => [row.lead, row.words, row.run !== null, row.current]), [
     ["Slot 1", "taken · planner", false, false],
     ["Slot 2", "free", true, true],
-    ["Slot 3", "held for reviewer until 20:42", false, false],
+    ["Slot 3", "held for reviewer until 17:46", false, false],
     ["Slot 4", "not running", false, false],
     ["Slot 5", "taken", false, false],
     ["Slot 6", "free", true, false],
@@ -857,12 +858,12 @@ test("a row that started ends the launch, says where and when, and empties the b
   const { flight } = launched(STARTED, SLOT_2, []);
   for (const state of LAUNCHED) {
     const done = followed(flight, status(launch(state, { slot: "3" })), clock);
-    assert.deepEqual([back(done), following(done), done.started, texts(done)], [true, false, true, ["Started in slot 3 · 20:42"]]);
+    assert.deepEqual([back(done), following(done), done.started, texts(done)], [true, false, true, ["Started in slot 3 · 19:06"]]);
   }
   const made = followed(flight, ok({ state: "up", detail: null, launches: [launch("started", { slot: "3" })],
                                      refused: null, slot_made: true }), clock);
-  assert.deepEqual(texts(made), ["Started in slot 3 · 20:42 · made slot 3: no slot was free"]);
-  assert.equal(startedWords(launch("started", { target: "headless", slot: null }), clock), "Started headless · 20:42");
+  assert.deepEqual(texts(made), ["Started in slot 3 · 19:06 · made slot 3: no slot was free"]);
+  assert.equal(startedWords(launch("started", { target: "headless", slot: null }), clock), "Started headless · 19:06");
   assert.equal(startedWords(launch("started", { created_at: "" }), clock), "Started in slot 2");
 });
 
@@ -915,7 +916,7 @@ test("a row that should have started gives the button back and is followed on to
   assert.deepEqual([late.phase, back(late), following(late), late.started, texts(late)],
                    ["late", true, true, false, ["Not started yet, and it should have been by now. Launches, below, lists it."]]);
   assert.equal(followed(late, status(launch("spawning", { stale: true }))), late);
-  assert.deepEqual(texts(followed(late, status(launch("started")), clock)), ["Started in slot 2 · 20:42"]);
+  assert.deepEqual(texts(followed(late, status(launch("started")), clock)), ["Started in slot 2 · 19:06"]);
   assert.deepEqual(texts(followed(late, status(launch("failed", { reason: "tmux is gone" })))), ["The launch failed: tmux is gone"]);
 });
 
@@ -946,7 +947,7 @@ test("a resume's 202 says Resuming and is followed to Resumed in its slot, the b
   assert.equal(copy, null);
   assert.deepEqual([flight.phase, inFlight(flight), following(flight), texts(flight)], ["starting", true, true, [RESUMING]]);
   const done = followed(flight, status(launch("ready", { slot: "4" })), clock);
-  assert.deepEqual([back(done), following(done), texts(done)], [true, false, ["Resumed in slot 4 · 20:42"]]);
+  assert.deepEqual([back(done), following(done), texts(done)], [true, false, ["Resumed in slot 4 · 19:06"]]);
 });
 
 test("a resume that fails, or meets a refusal on its path, says the resume failed", () => {
@@ -961,7 +962,7 @@ test("a resume that goes stale, or is watched to the end, has the launch's two l
   const late = followed(flight, status(launch("spawning", { stale: true })));
   assert.deepEqual([late.phase, back(late), texts(late)],
                    ["late", true, ["Not started yet, and it should have been by now. Launches, below, lists it."]]);
-  assert.deepEqual(texts(followed(late, status(launch("started", { slot: "3" })), clock)), ["Resumed in slot 3 · 20:42"]);
+  assert.deepEqual(texts(followed(late, status(launch("started", { slot: "3" })), clock)), ["Resumed in slot 3 · 19:06"]);
   assert.deepEqual(texts(stopped(flight)), ["Stopped watching this launch. Launches, below, lists it."]);
 });
 
@@ -1089,4 +1090,112 @@ test("a name filled in a scope is sent back and compared bare, as the ticket sig
   const base = { project_preset: "kestrel", values: { target: "slot" }, leave_out: ["identity"] };
   assert.equal(launchBodyForPreview(base, scoped).values.identity, "kestrel-lead");
   assert.equal(relabelOf("kestrel-lead", scoped, choice), null);
+});
+
+// --- a session started in the cloud -----------------------------------------------------------
+
+const CLOUD = { target: "cloud" };
+const SHOP = { kind: "project", key: "shop" };
+const WITH_CLOUD = { ...TARGETS, cloud_offered: true };
+
+test("the listing offers the cloud only where it says so, slots read or not", () => {
+  assert.equal(parseTargets(WITH_CLOUD).cloud, true);
+  assert.equal(parseTargets(TARGETS).cloud, false);
+  assert.equal(parseTargets({ ...TARGETS, cloud_offered: "yes" }).cloud, false);
+  assert.equal(parseTargets(null).cloud, false);
+  assert.equal(NO_TARGETS.cloud, false);
+  assert.deepEqual(parseTargets({ ...NO_SLOTS, unread: true, cloud_offered: true }), { ...UNREAD_TARGETS, cloud: true });
+  // The default is never the cloud.
+  assert.deepEqual(parseTargets(WITH_CLOUD).default, SLOT_2);
+});
+
+test("the menu has a Cloud row after Headless only while the listing offers it", () => {
+  assert.equal(runMenu(parseTargets(TARGETS), SLOT_2, clock).others.some((row) => row.lead === "Cloud"), false);
+  const menu = runMenu(parseTargets(WITH_CLOUD), SLOT_2, clock);
+  assert.deepEqual(menu.others.map((row) => row.lead), ["Your terminal", "Headless", "Cloud"]);
+  assert.deepEqual(menu.others[2], { lead: "Cloud", words: CLOUD_SAYS, run: CLOUD, current: false });
+  assert.equal(runMenu(parseTargets(WITH_CLOUD), CLOUD, clock).others[2].current, true);
+});
+
+test("the Cloud row is dim with its reason while Scratch is on the line or a brief file is set", () => {
+  assert.equal(cloudDim(SHOP, null), null);
+  assert.equal(cloudDim({ kind: "folder", path: "~/shop" }, ""), null);
+  assert.equal(cloudDim(SCRATCH_PICK, null), CLOUD_NO_SCRATCH);
+  assert.equal(cloudDim(SHOP, "/work/brief.md"), CLOUD_NO_FILE);
+  assert.equal(CLOUD_NO_SCRATCH, "needs a project or a folder in a git checkout");
+  assert.equal(CLOUD_NO_FILE, "starts from the text in the box; clear the brief file first");
+  for (const why of [CLOUD_NO_SCRATCH, CLOUD_NO_FILE]) {
+    const row = runMenu(parseTargets(WITH_CLOUD), SLOT_2, clock, why).others[2];
+    assert.deepEqual([row.lead, row.words, row.run], ["Cloud", why, null]);
+  }
+});
+
+test("a Cloud pick falls back to the default while it is dim or not offered, and comes back after", () => {
+  const targets = parseTargets(WITH_CLOUD);
+  assert.deepEqual(runOf(targets, CLOUD), CLOUD);
+  assert.deepEqual(runOf(targets, CLOUD, cloudDim(SCRATCH_PICK, null)), SLOT_2);
+  assert.deepEqual(runOf(targets, CLOUD, cloudDim(SHOP, "/work/brief.md")), SLOT_2);
+  // The pick is held: a project back on the line brings Cloud back.
+  assert.deepEqual(runOf(targets, CLOUD, cloudDim(SHOP, null)), CLOUD);
+  assert.deepEqual(runOf(parseTargets(TARGETS), CLOUD), SLOT_2);
+});
+
+test("the button says a cloud start", () => {
+  assert.equal(buttonWords(CLOUD), "Launch in the cloud");
+  // A cloud session takes no comms name, so a project preset's next name is not promised.
+  assert.equal(buttonWords(CLOUD, "kestrel-helper"), "Launch in the cloud");
+});
+
+test("a cloud start sends the place and the box's text, and nothing else", () => {
+  const set = { brief: "fix the cart", model: "opus", permission_mode: "plan", handoff: "/work/h.md" };
+  assert.deepEqual(cloudRequest(SHOP, set), { project: "shop", task: "fix the cart" });
+  assert.deepEqual(cloudRequest({ kind: "folder", path: "~/shop" }, set), { cwd: "~/shop", task: "fix the cart" });
+  assert.deepEqual(cloudRequest(SHOP, { brief: null }), { project: "shop" });
+  assert.deepEqual(cloudRequest(SHOP, { brief: "" }), { project: "shop" });
+  assert.deepEqual(cloudRequest(SCRATCH_PICK, {}), { scratch: true });
+});
+
+const cloudLine = (piece, state, text) => ({ piece, state, text });
+const LINES = [cloudLine("project", "done", "shop"), cloudLine("loadout", "warning", "not pushed since its last change"),
+               cloudLine("memory", "skipped", "not installed"), cloudLine("origin", "not-checked", "offline"),
+               cloudLine("", "done", "a line with no piece")];
+const LINK = "https://claude.ai/code/new?environment=env_1";
+
+test("a started cloud session draws every line in order by its state, then the link", () => {
+  assert.deepEqual(CLOUD_PRESSED.lines.map((line) => line.text), [CLOUD_STARTING]);
+  assert.equal(inFlight(CLOUD_PRESSED), true);
+  const flight = cloudStarted({ status: 200, data: { refused: null, lines: LINES, link: LINK, project: "shop" } });
+  assert.equal(inFlight(flight), false);
+  assert.equal(flight.started, false);
+  assert.deepEqual(flight.lines.map((line) => [line.name, line.tone, line.text]), [
+    ["cloud", "plain", "project: shop"],
+    ["cloud", "warning", "loadout: not pushed since its last change"],
+    ["cloud", "dim", "memory: not installed"],
+    ["cloud", "dim", "origin: offline"],
+    ["cloud", "plain", "a line with no piece"],
+    ["cloud-ready", "plain",
+     "Ready for shop. Open it to start the session on claude.ai, where you pick its mode and send the task."],
+  ]);
+  assert.equal(flight.lines[5].link, LINK);
+});
+
+test("a cloud refusal draws after the lines cloud gave, its problem alone with no hint", () => {
+  const refused = { code: "cloud-refused", row: null, problem: "origin: not on GitHub", hint: "" };
+  const flight = cloudStarted({ status: 200, data: { refused, lines: LINES.slice(0, 1), link: null, project: "shop" } });
+  assert.deepEqual(flight.lines.map((line) => [line.name, line.tone, line.text]), [
+    ["cloud", "plain", "project: shop"], ["refused", "problem", "origin: not on GitHub"]]);
+  assert.equal(flight.lines.some((line) => line.link !== undefined), false);
+  const own = { code: "no-cloud", row: null, problem: "cloud is not installed", hint: "moxi install cloud" };
+  assert.deepEqual(cloudStarted({ status: 200, data: { refused: own, lines: [], link: null, project: null } }).lines
+    .map((line) => line.text), ["cloud is not installed. moxi install cloud"]);
+});
+
+test("a cloud answer with no https link, or no answer, is a failure line", () => {
+  for (const link of [null, "javascript:alert(1)", "http://claude.ai/x"]) {
+    const flight = cloudStarted({ status: 200, data: { refused: null, lines: [], link, project: "shop" } });
+    assert.deepEqual(flight.lines.map((line) => [line.name, line.tone]), [["failed", "problem"]]);
+  }
+  assert.match(cloudStarted({ status: 0, data: null }).lines[0].text, /^The cloud start failed: no answer from the shell/);
+  const ready = cloudStarted({ status: 200, data: { refused: null, lines: [], link: LINK, project: null } });
+  assert.match(ready.lines[0].text, /^Ready\. Open it/);
 });

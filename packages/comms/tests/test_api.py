@@ -1,4 +1,4 @@
-"""comms' interfaces 2 through 5 (`moxi_comms.api`): the announcement, the pins, and
+"""comms' interfaces 2 through 8 (`moxi_comms.api`): the announcement, the pins, and
 the library's send against a live rig.
 
 The pins hold every public name and the send's signature, so a change to the interface
@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import wait_for_queue, wait_until, write_config
+from conftest import LAUNCHES, wait_for_queue, wait_until, write_config
 
 import bind_kit
 from moxi import modules
@@ -28,6 +28,7 @@ from moxi import exit as moxi_exit
 from moxi_comms import adapter, api, cli, module, sending
 from moxi_comms.api import tokens as api_tokens
 from moxi_comms.claimhold import ClaimServer
+from moxi_dev.testing import toml_string
 
 R_SCOPED = "reviewer@proj-a"
 
@@ -40,10 +41,10 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_through_5():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5})
+def test_the_announcement_offers_interfaces_2_through_8():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8})
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 5
+    assert api.INTERFACE == 8
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -56,6 +57,7 @@ def test_the_codex_wrapper_takes_a_resume():
     assert parsed.resume == "thread-old"
 
 
+@LAUNCHES
 @pytest.mark.parametrize("harness", bind_kit.HARNESSES)
 def test_the_set_of_wrappers_that_end_on_a_bind_timeout_is_what_they_do(
         harness, tmp_path):
@@ -67,18 +69,51 @@ def test_the_set_of_wrappers_that_end_on_a_bind_timeout_is_what_they_do(
         assert (ran.code, ran.execs) == (moxi_exit.TEMPFAIL, []), ran.err
     else:
         assert len(ran.execs) == 1, "a wrapper outside the set starts its harness anyway"
-    assert api.ENDS_ON_BIND_TIMEOUT == frozenset({"claude", "codex"})
+    assert api.ENDS_ON_BIND_TIMEOUT == frozenset({
+        "claude",
+        "codex",
+        "opencode",
+        "pi",
+    })
     assert isinstance(api.ENDS_ON_BIND_TIMEOUT, frozenset)
+
+
+def test_wrappers_names_the_hosted_wrappers_that_take_a_name_and_host_flags():
+    """The launcher composes a named launch only through the wrappers this API names."""
+    from moxi_comms.adapters import codex_wrapper, opencode_wrapper
+
+    assert api.WRAPPERS == frozenset({
+        "codex",
+        "opencode",
+    })
+    assert isinstance(api.WRAPPERS, frozenset)
+    codex = codex_wrapper.build_parser().parse_args(
+        ["--name", "w", "--model", "m", "--no-window"])
+    opencode = opencode_wrapper.build_parser().parse_args(
+        ["--name", "w", "--model", "p/m", "--no-window"])
+    assert (codex.name, codex.model, codex.no_window) == ("w", "m", True)
+    assert (opencode.name, opencode.model, opencode.no_window) == ("w", "p/m", True)
 
 
 def test_headless_names_the_wrappers_that_take_a_headless_launch():
     """The launcher lifts its refusal of a headless launch with an identity for the
     harnesses `HEADLESS` names, so it names only a wrapper that takes the flags."""
-    from moxi_comms.adapters import codex_wrapper
+    from moxi_comms.adapters import codex_wrapper, opencode_wrapper, session
 
-    assert api.HEADLESS == frozenset({"codex"})
+    assert api.HEADLESS == frozenset({
+        "claude",
+        "codex",
+        "opencode",
+        "pi",
+    })
     assert isinstance(api.HEADLESS, frozenset)
     args = codex_wrapper.build_parser().parse_args(
+        ["--name", "w", "--headless", "--exit", "after=2h", "--brief", "go"])
+    assert (args.headless, args.exit, args.brief) == (True, ["after=2h"], "go")
+    args = session.build_parser().parse_args(
+        ["--name", "w", "--headless", "--exit", "after=2h", "--brief", "go"])
+    assert (args.headless, args.exit, args.brief) == (True, ["after=2h"], "go")
+    args = opencode_wrapper.build_parser().parse_args(
         ["--name", "w", "--headless", "--exit", "after=2h", "--brief", "go"])
     assert (args.headless, args.exit, args.brief) == (True, ["after=2h"], "go")
 
@@ -93,10 +128,14 @@ def test_parse_exit_is_the_wrappers_parser():
         api.parse_exit(["idle=90"], harness="codex")
 
 
-def test_the_bind_wait_is_the_longer_wrappers_wait():
-    from moxi_comms.adapters import codex_wrapper, session
+def test_the_bind_wait_is_the_longest_wrappers_wait():
+    from moxi_comms.adapters import codex_wrapper, opencode_wrapper, session
 
-    assert api.BIND_WAIT == max(session.READY_WAIT, codex_wrapper.READY_WAIT)
+    assert api.BIND_WAIT == max(
+        session.READY_WAIT,
+        codex_wrapper.READY_WAIT,
+        opencode_wrapper.READY_WAIT,
+    )
     assert api.BIND_WAIT == 15.0
     assert isinstance(api.BIND_WAIT, float)
 
@@ -113,7 +152,15 @@ def test_load_finds_comms_and_its_api():
     modules.reset()
     assert modules.load("comms", interface=5).api is api
     modules.reset()
-    assert not modules.load("comms", interface=6).ok
+    assert modules.load("comms", interface=6).api is api
+    modules.reset()
+    found = modules.load("comms", interface=7)
+    assert found.api is api and callable(found.api.tell_operator)
+    modules.reset()
+    found = modules.load("comms", interface=8)
+    assert found.api is api and callable(found.api.operator_words)
+    modules.reset()
+    assert not modules.load("comms", interface=9).ok
     modules.reset()
     assert not modules.load("comms", interface=1).ok
 
@@ -127,7 +174,7 @@ def test_interface_2_holds_its_names():
         "DaemonError", "DaemonOffline", "delete", "DeleteResult",
         "identity_state", "IdentityState", "Holder", "IDENTITY_STATES", "send_as", "send_under",
         "session_of", "caller_identity", "roster_rows", "RosterRow", "CacheFact",
-        "CODEX_RESUME",
+        "CODEX_RESUME", "WRAPPERS",
         "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT", "HEADLESS", "parse_exit", "BACKEND_ENV", "CLAIM_SOCKET_ENV",
         "COMMAND_ENV", "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV",
         "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "queue_owner", "effective", "PROJECT_ENV", "SCOPE_ENV", "SECRET_PREFIX_ENV",
@@ -140,13 +187,24 @@ def test_interface_2_holds_its_names():
         "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
         "RINGING_STATES",
         "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
-        "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED"}
+        "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
+        "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
+        "operator_words", "OperatorWords"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
     assert api.GLOBAL == "global" and api.qualify("lead", "proj-a") == "lead@proj-a"
     assert api.split_tag("lead@proj-a") == ("lead", "proj-a")
     assert api.NAME_RE.match("lead") and not api.NAME_RE.match("a b")
+
+
+def test_interface_8_is_the_read_of_the_operators_words():
+    params = inspect.signature(api.operator_words).parameters
+    assert list(params) == ["message_id", "timeout_s"]
+    assert params["timeout_s"].default == api.READ_DEADLINE
+    assert list(api.OperatorWords.__dataclass_fields__) == [
+        "found", "senders", "author", "tier", "attribution", "timestamp", "said", "asked",
+        "why"]
 
 
 def test_interfaces_4_and_5_are_the_teller_and_owner_route():
@@ -158,7 +216,8 @@ def test_interfaces_4_and_5_are_the_teller_and_owner_route():
         "to_live_agents": False, "to_directors": False, "to_queue_owner": False,
         "split": False, "expires": None,
         "interrupt": False, "bound_s": 3600.0, "hold_s": 0.0, "retry_reserved": False,
-        "keep_days": 30, "fields": None, "why_nobody": "", "dry_run": False}
+        "keep_days": 30, "fields": None, "why_nobody": "", "heads_up": None,
+        "dry_run": False}
     params = inspect.signature(api.retry_told).parameters
     assert list(params) == ["module", "prefix", "recheck", "hold_s"]
     assert list(inspect.signature(api.told_records).parameters) == ["module", "key",
@@ -182,7 +241,7 @@ def test_the_send_and_check_signatures():
         assert list(params) == ["sender", "to", "text", "posture", "reply_to", "new",
                                 "audience", "held", "cap", "no_cap", "timeout_s",
                                 "standing", "new_name", "interrupt", "expires", "ask",
-                                "asks", "on"], fn
+                                "asks", "see", "on"], fn
         assert all(params[n].kind is inspect.Parameter.KEYWORD_ONLY
                    for n in list(params)[3:])
         assert params["posture"].default is inspect.Parameter.empty
@@ -190,7 +249,8 @@ def test_the_send_and_check_signatures():
         assert [params[n].default for n in ("reply_to", "new", "audience", "held", "cap",
                                             "no_cap", "standing", "new_name")] == [
             None, False, None, False, None, False, False, False]
-        assert [params[n].default for n in ("ask", "asks", "on")] == [(), (), None]
+        assert [params[n].default for n in ("ask", "asks", "see", "on")] == [
+            (), (), (), None]
 
 
 def test_the_outcomes_deliveries_and_exit_codes():
@@ -750,7 +810,7 @@ def test_the_paths(env, tmp_path):
 
     assert api.daemon_socket() == paths.daemon_socket()
     assert api.record_dir() == paths.comms_db().parent
-    write_config(None, f'[local]\nrecord = "{tmp_path / "r" / "record.db"}"\n')
+    write_config(None, f'[local]\nrecord = {toml_string(tmp_path / "r" / "record.db")}\n')
     assert api.record_dir() == tmp_path / "r"
     assert not hasattr(api, "replay")
 

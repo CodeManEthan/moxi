@@ -509,3 +509,68 @@ def test_a_skip_stopped_after_its_append_stands_and_is_refused_when_run_again(
     assert [(skip.id, skip.step, skip.stage) for skip in skips.live(found)] == [
         ("C1", step, stage)]
     assert held(path)["B2"] == ([] if step == "docket" else ["Q1"])
+
+
+# -- a skip of the pre-check's gate ------------------------------------------------------
+
+#: A flow with a command step of the user's own named `precheck`.
+PRECHECK_STEP = """\
+[flows.mine]
+steps = [
+  { step = "build", by = "coder" },
+  { step = "precheck", does = "command", before = "finish", by = "coder", argv = ["true"] },
+  { step = "finish", by = "coder" },
+]
+"""
+
+
+def test_a_skip_of_the_pre_check_stands_for_its_stage_and_is_taken_back(path):
+    made = rule("skip-precheck:B2")
+
+    found = folded(path)
+    assert skips.precheck_skipped(found, "B2").id == made.id
+    assert skips.precheck_skipped(found, "B2").record == "comms:12"
+    assert skips.precheck_skipped(found, "B1") is None
+
+    rule(f"revoke:{made.id}", record="comms:13")
+
+    assert skips.precheck_skipped(folded(path), "B2") is None
+
+
+def test_a_second_skip_of_the_pre_check_must_replace_the_first(path):
+    first = rule("skip-precheck:B2")
+
+    with pytest.raises(Refused, match=f"skipped already, by {first.id}"):
+        rule("skip-precheck:B2")
+    second = rule("skip-precheck:B2", record="comms:13", supersedes=first.id)
+
+    assert skips.precheck_skipped(folded(path), "B2").id == second.id
+
+
+@pytest.mark.parametrize("item, words", [
+    ("skip-precheck:B9", "B9 is not a stage of"),
+    ("skip-precheck:", "does not say which stage"),
+    ("skip-precheck:check", "does not say which stage")])
+def test_a_skip_of_the_pre_check_names_a_stage_of_the_round(path, item, words):
+    with pytest.raises((Refused, BadArgument), match=words):
+        rule(item)
+
+
+def test_a_skip_of_the_pre_check_is_no_skip_of_a_step(tmp_path, add_project, write_config,
+                                                       capsys):
+    write_config(PRECHECK_STEP)
+    add_project("proj-a", notes_root=tmp_path / "notes")
+    path = open_round(tmp_path, "mine", capsys)
+
+    rule("skip-precheck:B2")
+
+    found = folded(path)
+    assert skips.live(found) == () and skips.action_live(found) == ()
+    assert not skips.is_skipped(found, "precheck", "B2")
+    assert skips.parse("skip-precheck:B2") is None
+
+    rule("skip:precheck:B2", record="comms:13")
+
+    found = folded(path)
+    assert skips.is_skipped(found, "precheck", "B2")
+    assert skips.precheck_skipped(found, "B2").rules == "skip-precheck:B2"

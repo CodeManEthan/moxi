@@ -4,9 +4,12 @@ every harness, and nothing is noted when the question can't be answered."""
 
 from __future__ import annotations
 
+import itertools
+import os
+
 import pytest
 
-from moxi_rounds import flows, model_tiers, next_step, settings
+from moxi_rounds import flows, model_tiers, next_step, report_block, settings
 from moxi_rounds.model_tiers import BELOW_TIER
 
 STEP = "verify-design"
@@ -31,10 +34,15 @@ WEAKEST_FIRST = """\
 @pytest.fixture
 def models(write_config):
     """`models(text)`: the `models` table as the settings read it from a config file
-    whose text is `text`."""
+    whose text is `text`. Each write moves the file's time a second on: two texts of
+    one size written within one tick of the file clock (on Windows a few milliseconds)
+    read as one file to the settings' cache, which is keyed by size and time."""
+    later = itertools.count(1)
 
     def read(text: str):
-        write_config(text)
+        path = write_config(text)
+        when = path.stat().st_mtime_ns + next(later) * 1_000_000_000
+        os.utime(path, ns=(when, when))
         return settings.load()["models"]
 
     return read
@@ -285,3 +293,13 @@ def test_the_setting_s_own_text_names_both_forms_of_a_tier():
     doc = settings.schema().keys["models"].doc
     assert "per harness" in doc
     assert "one model" in doc
+
+
+def test_a_step_the_flow_has_unlisted_is_held_to_its_default_tiers():
+    built = [{"step": "build", "by": "builder"}, {"step": "finish", "by": "builder"}]
+    assert model_tiers.step_tier(built, "render", "model") == "second"
+    assert model_tiers.held_to(built, "render", report_block.FULL) == "second"
+    assert model_tiers.held_to(built, "render", "recheck") == "third"
+    assert model_tiers.step_tier([{"step": "design"}], "render", "model") is None
+    listed = [*built, {"step": "render", "by": "judge", "model": "first"}]
+    assert model_tiers.held_to(listed, "render", "recheck") == "first"

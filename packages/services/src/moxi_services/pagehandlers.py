@@ -53,7 +53,9 @@ status route gives its state, lines and fix.
   the reason and the fix, and a store locked past the wait (exit 75) is a 409, try again.
 - A store that can't be read, or that a newer services wrote, is a 422 with a fixed
   sentence that names no file: the gateway passes a refusal's text to the phone as it
-  is, and the store's reason carries its full path. The full text is logged once.
+  is, and the store's reason carries its full path. The full text is logged once. A
+  migration the core refuses is given with that refusal's own words: a 422 when the
+  handler answers it, and the job's line and fix when the act meets it.
 
 **The status route** reads the job's record; for a job this server holds no record of
 (after a restart, or one never sent) it answers `unknown`, "no record of this act; the
@@ -103,7 +105,7 @@ from moxi import modules, times
 
 from . import acts, jobs, rows, state, store, verdict
 from .cli import split_command
-from .errors import Busy, ServicesError, TooNew, Unreadable
+from .errors import Busy, ServicesError, TooNew, Unreadable, UpgradeRefused
 from .page import STATUS_ROUTE, TOPIC, lb
 from .rows import MODULE, ModuleRow, UserRow
 
@@ -194,13 +196,18 @@ def _log_once(err: BaseException, what: str) -> None:
 
 
 def _text(exc: ServicesError) -> str:
-    return f"{exc.reason}; fix: {exc.fix}" if exc.fix else exc.reason
+    if not exc.fix or exc.fix == exc.reason:
+        return exc.reason
+    return f"{exc.reason}; fix: {exc.fix}"
 
 
 def _answer(exc: ServicesError) -> Exception:
     """The page's answer to a refusal: 409 for a lock or store busy past the wait (exit
     75), else 422, with the reason and the fix. A store that can't be read or is too new
-    gets a fixed sentence naming no file, its full text logged once."""
+    gets a fixed sentence naming no file, its full text logged once. A migration the
+    core refuses is answered with that refusal's own words."""
+    if isinstance(exc, UpgradeRefused):
+        return lb.Refused(exc.reason)
     if isinstance(exc, Busy):
         return lb.Conflict(_text(exc))
     if isinstance(exc, Unreadable):
@@ -395,9 +402,10 @@ def _checked_at(view: verdict.View, at: str | None = None) -> str | None:
 # -- the reads -------------------------------------------------------------------------
 
 def every_row() -> tuple[list, list[tuple[str, str]]]:
-    """The user's rows, then every installed module's daemons and timers; and the
-    modules whose run-time declarations failed."""
-    user = store.read_rows()
+    """The user's rows (but one hidden by a services unit's name), then every installed
+    module's daemons and timers; and the modules whose run-time declarations failed."""
+    own = rows.own_units()
+    user = [r for r in store.read_rows() if r.name not in own]
     found, problems = rows.module_rows()
     return [*user, *found], problems
 
@@ -519,7 +527,9 @@ def unit(call: Any) -> dict[str, Any]:
     try:
         # On systemd the suffix decides; a kind that disagrees gets the page's sentence
         # below, never the command line's words about `--timer`.
-        kind = rows.check_ref(ref, backend, is_timer=asked == "timer" and backend != "systemd")
+        kind = rows.check_ref(ref, backend,
+                              is_timer=asked == "timer" and backend != "systemd",
+                              triggered=asked == "triggered")
     except ServicesError as exc:
         answer["refused"] = _text(exc)
         return answer
@@ -537,7 +547,7 @@ def unit(call: Any) -> dict[str, Any]:
     return answer
 
 
-_KIND_WORDS = {"daemon": "service", "timer": "timer"}
+_KIND_WORDS = {"daemon": "service", "timer": "timer", "triggered": "triggered service"}
 
 
 # -- what a stop of slots' server ends -------------------------------------------------
@@ -654,13 +664,18 @@ def projects(call: Any) -> dict[str, Any]:
 
 
 def status(call: Any) -> dict[str, Any]:
-    """`GET /api/status?job=ID`: the job's record, or `unknown` when there is none."""
+    """`GET /api/status?job=ID`: the job's record, or `unknown` when there is none. A
+    fix that repeats one of the record's lines is left out, since the page prints the
+    fix after the lines and would show that paragraph twice."""
     job = call.query["job"]
     found = JOBS.get(job)
     if found is None:
         return {"job": job, "act": None, "id": None, "state": "unknown", "code": None,
                 "lines": [UNKNOWN], "fix": None}
-    return found.as_dict()
+    record = found.as_dict()
+    if record["fix"] is not None and record["fix"] in record["lines"]:
+        record["fix"] = None
+    return record
 
 
 # -- the acts --------------------------------------------------------------------------
@@ -813,18 +828,30 @@ def add(call: Any) -> Any:
     `command` adds a written row, `unit` adopts one; the fields are checked here, and
     the name, the project and the unit by the act."""
     body = call.body
-    name, timer = body["name"], body["kind"] == "timer"
+    name, kind = body["name"], body["kind"]
+    timer, triggered = kind == "timer", kind == "triggered"
     command, unit = body.get("command"), body.get("unit")
-    if (command is None) == (unit is None):
+    if triggered:
+        if command is not None or unit is None:
+            raise lb.Refused("a triggered row adopts a unit; give the unit, not a command")
+        if body.get("enable") is not None:
+            raise lb.Refused("a triggered row stays on and takes no on or off")
+        if any(body.get(key) is not None for key in ("every", "at", "days")):
+            raise lb.Refused("a triggered row stays on and takes no schedule")
+        if body.get("health") is not None:
+            raise lb.Refused("a triggered row takes no health check: a health check runs only on a running daemon")
+        if body.get("launches_session"):
+            raise lb.Refused("a triggered row takes no spends-usage mark: only a timer's run asks before it spends usage")
+    elif (command is None) == (unit is None):
         raise lb.Refused("give a command line to run, or the unit to adopt, not both")
     health = None if body.get("health") is None else _split(body["health"],
                                                             "health command")
     common = dict(health=health, project=body.get("project"),
                   launches_session=bool(body.get("launches_session", False)),
                   doc=body.get("doc", ""))
-    fields = dict(name=name, kind="timer" if timer else "daemon", platform=sys.platform,
-                  every=body.get("every"), at=body.get("at"), days=body.get("days"),
-                  cwd=body.get("cwd"), **common)
+    fields = dict(name=name, kind=kind if triggered else "timer" if timer else "daemon",
+                  platform=sys.platform, every=body.get("every"), at=body.get("at"),
+                  days=body.get("days"), cwd=body.get("cwd"), **common)
     try:
         fields["at"] = rows.schedule_at(fields["at"])
     except ServicesError as exc:
@@ -844,8 +871,12 @@ def add(call: Any) -> Any:
         fields.update(form="adopted", unit=unit)
 
         def work() -> acts.Outcome:
+            if triggered:
+                return acts.add_adopted(name, unit, enable=None, triggered=True, by=BY,
+                                        **common)
             return acts.add_adopted(name, unit, enable=body.get("enable"), is_timer=timer,
-                                    by=BY, **common)
+                                    every=fields["every"], at=fields["at"],
+                                    days=fields["days"], by=BY, **common)
     try:
         rows.check_fields(fields)
     except ServicesError as exc:

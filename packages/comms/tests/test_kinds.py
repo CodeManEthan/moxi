@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from moxi import modules
 from moxi_comms import cache, kinds
 from moxi_comms.client import DaemonClient, DaemonError
 from moxi_comms.daemon import ADAPTER_KINDS
@@ -33,6 +34,11 @@ def test_comms_declares_its_own_kinds_in_the_group():
     assert declared == {"claude-shim": "moxi_comms.kinds:CLAUDE_SHIM",
                         "codex": "moxi_comms.kinds:CODEX",
                         "opencode": "moxi_comms.kinds:OPENCODE",
+                        "pi": "moxi_comms.kinds:PI",
+                        "copilot": "moxi_comms.kinds:COPILOT",
+                        "muse": "moxi_comms.kinds:MUSE",
+                        "antigravity": "moxi_comms.kinds:ANTIGRAVITY",
+                        "grok": "moxi_comms.kinds:GROK",
                         "connector": "moxi_comms.kinds:CONNECTOR",
                         "speech": "moxi_comms.kinds:SPEECH"}
     assert tuple(declared) == tuple(kinds.BUILT_IN) == ADAPTER_KINDS
@@ -51,6 +57,8 @@ def test_the_built_ins_are_known_with_no_metadata():
     assert got.names() == ADAPTER_KINDS
     assert [(k.cache, k.harness) for k in got.kinds] == [
         ("harness", "claude"), ("harness", "codex"), ("harness", "opencode"),
+        ("harness", "pi"), ("harness", "copilot"), ("harness", "muse"),
+        ("harness", "antigravity"), ("harness", "grok"),
         ("person", None), ("person", None)]
     assert all(k.built_in and k.evidence is None for k in got.kinds)
 
@@ -88,6 +96,25 @@ def test_a_declaration_that_does_not_hold_is_left_out_with_its_reason(entry, rea
     assert broken.name == entry.name and reason in broken.reason, broken
 
 
+def test_a_declaration_whose_module_is_missing_says_the_import_error():
+    missing = modules.Extension(module="ghost", name="ghost", target="moxi_no_such_kind:KIND",
+                                distribution="moxi-ghost")
+    got = kinds.load([missing])
+    assert got.names() == ADAPTER_KINDS
+    assert got.broken == (kinds.Broken("ghost", "its declaration does not load: "
+                                                "ModuleNotFoundError: No module named "
+                                                "'moxi_no_such_kind'"),)
+
+
+def test_an_injected_failure_is_said_as_raised():
+    try:
+        raise ValueError("bad table") from KeyError("inner")
+    except ValueError as exc:
+        fails = exc
+    (broken,) = kinds.load([Entry("broken", fails=fails)]).broken
+    assert broken.reason == "its declaration does not load: ValueError: bad table"
+
+
 def test_two_declarations_of_one_kind_are_both_left_out():
     got = kinds.load([Entry("person-kind", {"cache": "person"}),
                       Entry("person-kind", {"cache": "person"})])
@@ -107,7 +134,8 @@ def test_the_daemon_accepts_a_declared_kind_and_refuses_an_unknown_one(rig):
             client.bind(name="planner", scope="proj-a",
                             adapter="no-such-kind")
         assert "unknown adapter kind 'no-such-kind'" in str(e.value)
-        assert "claude-shim, codex, opencode, connector, speech, person-kind" in str(e.value)
+        assert ("claude-shim, codex, opencode, pi, copilot, muse, antigravity, grok, "
+                "connector, speech, person-kind") in str(e.value)
         answer = client.bind(name="planner", scope="proj-a",
                                  adapter="person-kind")
         assert answer["identity"]["qualified"] == "planner@proj-a"

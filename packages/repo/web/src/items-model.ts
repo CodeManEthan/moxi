@@ -137,7 +137,7 @@ function problemItem(ctx: Context, problem: ProblemRow): Item | null {
     const left = leftWords(ctx, problem);
     const why = left ?? "no installed module declares it";
     const dim = [refusing ? why : `${why}, so it doesn't run`];
-    if (record !== null) dim.push(broke === null ? "it broke" : `it broke at ${at(ctx, broke)}`);
+    if (record !== null) dim.push(broke === null ? "it broke" : `it broke at ${at(ctx, broke)}`); // noqa: MX7 -- whenWord calls times.near
     const title = refusing ? `${ctx.name} refuses every ${refuseWord(event)}: ${piece} has no module`
       : `${ctx.name}: ${piece} has no module`;
     // Left by a module that was uninstalled, the piece has had no module since then.
@@ -230,7 +230,7 @@ function pushItems(ctx: Context, spec: SpecRow): Item[] {
       dim.push(`${counted(gap.ahead, "commit")} on ${failed.branch} not pushed`);
     }
     const pushedAt = spec.pushed.find((row) => row.branch === failed.branch)?.at ?? null;
-    if (pushedAt !== null) dim.push(`last pushed ${at(ctx, pushedAt)}`);
+    if (pushedAt !== null) dim.push(`last pushed ${at(ctx, pushedAt)}`); // noqa: MX7 -- whenWord calls times.near
     const title = `Auto-commit ${spec.name} can't push${failed.error === null ? "" : `: ${failed.error}`}`;
     // `since` when the run of failed pushes began, else the latest failure, bare.
     const began = failed.since ?? null;

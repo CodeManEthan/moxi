@@ -14,6 +14,24 @@ Per row, `exports/<name>.json`:
 - `tip_dir`: the notes-repo folder, relative to the notes root, the clone's tip was last
   written from (set by a pass that committed or found the clone clean), or None.
 
+What landing keeps (`moxi_notes.land`):
+
+- `landed`: each session branch's name with the tip last landed from it;
+- `tips`: every tip landed from any branch, oldest first, where a branch's base is
+  looked for;
+- `skipped`: each branch's tip whose base was not from this export, not tried again
+  until the tip moves;
+- `waiting`: the waiting items, oldest first, each a dict with `kind` (`conflict`,
+  `moved` or `deleted`), `path` and `original` (notes-repo paths, `original` None for
+  `moved`), `session_path` (the path under the export's `notes/`), `branch`, `commit`,
+  `at` and `digest` (the sha256 of the bytes landing wrote at `path`, None for
+  `deleted`);
+- `temps`: the temporary files a landing is writing, notes-repo paths, removed by the
+  row's next landing when one was cut off;
+- `land_tried`: when landing last took the row's lock (seconds since the epoch), which
+  spaces the snapshot cycle's landings five minutes apart;
+- `land`: the last landing's `at`, `ok` and `line`.
+
 `catalogue.json` holds the judged catalogue the last export pass wrote into its marker.
 Nothing here holds a note's text.
 """
@@ -77,6 +95,24 @@ def read(name: str, env=None) -> dict:
             data[key] = None
     if not isinstance(data.get("history"), dict):
         data["history"] = None
+    for key in ("landed", "skipped"):
+        found = data.get(key)
+        data[key] = ({b: t for b, t in found.items()
+                      if isinstance(b, str) and isinstance(t, str)}
+                     if isinstance(found, dict) else {})
+    for key in ("tips", "temps"):
+        found = data.get(key)
+        data[key] = ([x for x in found if isinstance(x, str)]
+                     if isinstance(found, list) else [])
+    found = data.get("waiting")
+    data["waiting"] = ([item for item in found if isinstance(item, dict)
+                        and isinstance(item.get("path"), str)
+                        and item.get("kind") in ("conflict", "moved", "deleted")]
+                       if isinstance(found, list) else [])
+    if not isinstance(data.get("land_tried"), (int, float)):
+        data["land_tried"] = None
+    if not isinstance(data.get("land"), dict):
+        data["land"] = None
     return data
 
 

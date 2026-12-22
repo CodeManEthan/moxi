@@ -69,12 +69,14 @@ from pathlib import Path
 
 from ..log import LOG_FILE_ENV
 
+from . import _state
 from ._backend import (
     ApplyIO, ReadError, Rendered, RenderError, Spec, UnitRef, listen_address, socket_name)
 from ._fence import Fence, Ran
 from ._fence import argv as _argv
+from ._hold import place, settle_hold, take_off
 from ._home import home_tag
-from ._types import Acted, SearchPath, UnitChange, UnitState, Wrapped
+from ._types import Acted, Definition, SearchPath, UnitChange, UnitState, Wrapped
 
 #: The mark's comment, around `<module>/<name>`.
 MARK = "<!-- moxi unit: {} -->"
@@ -178,7 +180,7 @@ class LaunchdBackend:
     def search_path(self, module: str, name: str, kind: str, fence: Fence) -> SearchPath:
         """The PATH the written plist starts with, or launchd's default."""
         from ..terminal._lines import RECORD_COMMAND
-        from . import _path
+        from . import _path, write_fix
 
         path = self.files(module, name, kind)[0]
         if not path.exists():
@@ -186,8 +188,8 @@ class LaunchdBackend:
         body = _load(path)
         if body is None:
             return SearchPath(None, "the unit file", "it can't be read as a plist")
-        fix = (f"moxi install {module}" if _path.recorded_path().value is not None else
-               f"type {RECORD_COMMAND} in your own terminal, then moxi install {module}")
+        fix = (write_fix(module) if _path.recorded_path().value is not None else
+               f"type {RECORD_COMMAND} in your own terminal, then {write_fix(module)}")
         variables = body.get("EnvironmentVariables")
         if isinstance(variables, dict) and "PATH" in variables:
             return SearchPath(variables["PATH"],
@@ -322,6 +324,8 @@ class LaunchdBackend:
         `connection`), is handled as a `keep` change whatever `upgrade` says: a loaded
         job is rewritten and not booted out, and runs with its old keys until its next
         load. With `restart=True` it is restarted as an unchanged daemon is."""
+        from . import write_fix
+
         fence = io.fence
         removes = [c for c in changes if c.action == "remove"]
         writes = [c for c in changes if c.action in ("add", "change")]
@@ -340,7 +344,7 @@ class LaunchdBackend:
         for change in removes:
             if self._bootout(self._label_of(change), fence, io, change,
                              "the unit is left in place; fix the cause and run "
-                             f"`moxi install {change.module}` again"):
+                             f"`{write_fix(change.module)}`"):
                 io.delete(change)
         for change in writes:
             self._write(change, io, read, reload=id(change) in reloads,
@@ -356,6 +360,8 @@ class LaunchdBackend:
 
     def _write(self, change: UnitChange, io: ApplyIO, read, *, reload: bool,
                login_only: bool = False) -> None:
+        from . import write_fix
+
         fence = io.fence
         label = self._label_of(change)
         if change.action == "change" and (_keeps(change) or login_only) and not reload \
@@ -370,7 +376,7 @@ class LaunchdBackend:
             return
         if change.action == "change" and not self._bootout(
                 label, fence, io, change, "the unit is left as it was; fix the cause and "
-                                          f"run `moxi install {change.module}` again"):
+                                          f"run `{write_fix(change.module)}`"):
             return
         io.write(change)
         if not change.enabled:
@@ -524,9 +530,14 @@ class LaunchdBackend:
         One state per unit, in the order of `units`. `last` is launchd's own result only,
         `{"status": <last exit status>}` for a timer (None for a daemon and a socket); the
         core adds the gate's run line. A foreign label from `foreign(ref, None)` is read
-        in the same call."""
+        in the same call. A foreign daemon's `held` is the core's own record of a hold,
+        true while the label is also disabled; a label disabled with no record is not
+        held."""
         if not units:
             return []
+        from . import write_fix
+
+        holds = _state.holds()
         ran = fence.run("print", self.domain)
         services, disabled = _domain(ran.stdout) if ran.ok else ({}, {})
         out = []
@@ -541,7 +552,7 @@ class LaunchdBackend:
                 state, detail = "missing", f"no plist at {path}"
             elif unit.kind == "socket" and not (body and body.get("Sockets")):
                 state, detail = "missing", (f"the plist at {path} has no Sockets; "
-                                            f"`moxi install {unit.module}` writes them")
+                                            f"`{write_fix(unit.module)}` writes them")
             elif unit.kind == "socket":
                 state, detail = (("active", "loaded, listening") if label in services
                                  else ("inactive", "not loaded"))
@@ -563,15 +574,58 @@ class LaunchdBackend:
             else:
                 state, detail = "missing", f"no plist at {path}"
             enabled = None if state in ("missing", "unknown") else disabled.get(label, True)
+            held = (settle_hold(holds, _hold_key(label),
+                                enabled=_starts(label, disabled, body))
+                    if unit.module is None and unit.kind == "daemon"
+                    and enabled is not None else None)
             out.append(UnitState(unit.module, unit.name, unit.kind, self.name, state,
                                  pid=pid, since=since, last=last, detail=detail,
                                  log=None if state == "missing" else _log(body),
-                                 enabled=enabled))
+                                 enabled=enabled, held=held))
         return out
 
     def log(self, unit: UnitRef) -> str | None:
         """The plist's StandardOutPath (or StandardErrorPath), None when it has neither."""
         return _log(_load(unit.paths[0] if unit.paths else self.plist(unit.ids[0])))
+
+    def definition(self, ref: str, fence: Fence) -> Definition:
+        """`ref`'s plist, `~/Library/LaunchAgents/<label>.plist`: one field per top-level
+        key, in key order, its value as canonical JSON. No supervisor call."""
+        import json
+
+        path = self.plist(ref)
+        if not path.is_file():
+            return Definition(ref, self.name, problem=f"{ref} has no plist at {path}")
+        body = _load(path)
+        if body is None:
+            return Definition(ref, self.name,
+                              problem=f"the plist at {path} can't be read as a plist")
+        return Definition(ref, self.name, tuple(
+            (ref, key, json.dumps(body[key], sort_keys=True, ensure_ascii=False,
+                                  separators=(",", ":"), default=_plain))
+            for key in sorted(body)))
+
+    # -- holding a foreign daemon -----------------------------------------------------------
+
+    def hold(self, ref: str, fence: Fence) -> Acted:
+        """Set launchd's disabled override without unloading the running job, and record
+        the hold."""
+        path = self.plist(ref)
+        if not path.is_file():
+            return Acted(None, ref, "hold", ok=False,
+                         lines=(f"{ref} has no plist at {path}; not held",))
+        ran = fence.run("print", self.domain)
+        if not ran.ok:
+            return Acted(None, ref, "hold", ok=False,
+                         lines=(ran.failure() + "; not held",))
+        return place(ref, _hold_key(ref),
+                     enabled=_starts(ref, _domain(ran.stdout)[1], _load(path)),
+                     disable=lambda: fence.run("disable", self.target(ref)))
+
+    def release(self, ref: str, fence: Fence) -> Acted:
+        """Clear the disabled override a recorded hold set, without loading the job."""
+        return take_off(ref, _hold_key(ref),
+                        enable=lambda: fence.run("enable", self.target(ref)))
 
     # -- a foreign timer's wrap: systemd only --------------------------------------------------
 
@@ -719,6 +773,11 @@ def _prologue(text: str) -> str:
     return text.split("<plist", 1)[0]
 
 
+def _plain(value) -> str:
+    """A plist value JSON has no form for: data as hex, a date or a UID as its text."""
+    return value.hex() if isinstance(value, bytes) else str(value)
+
+
 def _load(path: Path) -> dict | None:
     """A plist file's top-level dict (XML or binary), or None, also for XML that doesn't
     parse."""
@@ -809,6 +868,17 @@ def _domain(text: str) -> tuple[dict[str, tuple[int | None, int | str | None]],
             if found and found["value"] in ("disabled", "enabled", "true", "false"):
                 disabled[found["label"]] = found["value"] in ("enabled", "false")
     return services, disabled
+
+
+def _hold_key(label: str) -> str:
+    """The key of `label`'s hold in the core's record."""
+    return f"launchd:{label}"
+
+
+def _starts(label: str, disabled: Mapping[str, bool], body: Mapping | None) -> bool:
+    """Whether launchd would load `label`: its override when the domain lists one, else
+    whatever the plist's own `Disabled` key says."""
+    return disabled.get(label, not (body and body.get("Disabled") is True))
 
 
 def _started(pid: int) -> float | None:

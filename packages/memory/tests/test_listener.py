@@ -107,12 +107,23 @@ def test_the_four_rows_in_order():
     assert listeners.LISTENERS == (
         (("start",), "moxi_memory.listener:start"),
         (("start",), "moxi_memory.listener:lists"),
-        (("prompt",), "moxi_memory.listener:prompt"),
+        (("prompt",), "moxi_memory.listener:prompt",
+         {"wait_ms": "moxi_memory.listeners:prompt_wait_ms"}),
         (("turn", "gone"), "moxi_memory.listener:fire"),
     )
-    for _events, target in listeners.LISTENERS:
+    for row in listeners.LISTENERS:
+        target = row[1]
         name = target.split(":")[1]
         assert callable(getattr(listener, name))
+
+
+def test_the_prompt_bound_is_kept_only_when_a_note_switch_is_set():
+    assert listeners.prompt_wait_ms({}) is None
+    write_config("[prompt_note]\nidentities = ['seat']\nwait_ms = 900\n")
+    assert listeners.prompt_wait_ms({}) == 1400
+    assert listeners.kept_prompt_wait_ms() == 1400
+    write_config("[prompt_note]\nidentities = []\n")
+    assert listeners.prompt_wait_ms({}) is None
 
 
 def test_the_registration_imports_only_the_standard_library():
@@ -172,6 +183,72 @@ def test_no_answer_opens_the_index(monkeypatch, shop, conn, no_comms):
     assert not cache.exists() or list(cache.iterdir()) == []
 
 
+# -- a session refused a command ---------------------------------------------------------
+
+LINE_SEARCH_ONLY = (
+    "memory: `moxi memory search \"<words>\"` searches past sessions in every project "
+    "(`--project shop` for this one). Search when the task needs something from an "
+    "earlier session.")
+LINE_READ_ONLY = (
+    "memory: `moxi sessions read <session>` shows part of one of the sessions listed "
+    "below.")
+
+
+def refusing(*entries):
+    """This process's environment, as a session's whose launch refuses `entries` for a
+    child `helper`: memory reads its config through the session's environment."""
+    return {**os.environ,
+            turns.REFUSE_ENV: turns.refuse_stamp([("helper", list(entries))])}
+
+
+def test_the_start_line_drops_the_sentences_of_each_refused_command(shop):
+    read_refused = refusing("command:moxi sessions read")
+    search_refused = refusing("command:moxi memory search")
+    assert listener.start(event(cwd=shop, env=read_refused)) == LINE_SEARCH_ONLY
+    assert listener.start(event(cwd=shop, env=search_refused)) == LINE_READ_ONLY
+    both = refusing("command:moxi memory", "command:moxi sessions read")
+    assert listener.start(event(cwd=shop, env=both)) is None
+
+
+def test_a_stamp_that_refuses_no_command_memory_names_keeps_every_text(shop):
+    env = refusing("tool:mcp__memory__search", "command:moxi notes")
+    assert listener.start(event(cwd=shop, env=env)) == LINE_WITH_LABEL
+    assert listener.prompt(event("prompt", env=env)) == REMINDER
+
+
+def test_a_refuse_stamp_that_does_not_read_keeps_every_text(shop):
+    env = {**os.environ, turns.REFUSE_ENV: "not json"}
+    assert listener.start(event(cwd=shop, env=env)) == LINE_WITH_LABEL
+    assert listener.prompt(event("prompt", env=env)) == REMINDER
+
+
+def test_without_turns_nothing_is_refused(monkeypatch, shop):
+    import sys
+
+    env = refusing("command:moxi memory search", "command:moxi sessions read")
+    monkeypatch.setitem(sys.modules, "moxi_turns", None)
+    assert listener.refused(event(env=env), listener.SEARCH_COMMAND) is False
+    assert listener.start(event(cwd=shop, env=env)) == LINE_WITH_LABEL
+
+
+def test_the_reminder_is_silent_only_when_memory_search_is_refused():
+    assert listener.prompt(event("prompt", env=refusing("command:moxi memory"))) is None
+    read_refused = refusing("command:moxi sessions read")
+    assert listener.prompt(event("prompt", env=read_refused)) == REMINDER
+
+
+def test_lists_are_silent_when_sessions_read_is_refused_and_the_row_is_still_written(
+        comms, conn, shop):
+    comms(FakeComms("planner@shop"))
+    listed(conn, "claude", "own1", identity="planner@shop", newest=2000.0)
+    env = refusing("command:moxi sessions read")
+    assert listener.lists(event(cwd=shop, sid="me", env=env)) is None
+    row = table.row(conn, "claude", "me")
+    assert row.label == "shop" and row.identity == "planner@shop"
+    search_refused = refusing("command:moxi memory search")
+    assert listener.lists(event(cwd=shop, sid="me", env=search_refused)) is not None
+
+
 # -- fire ---------------------------------------------------------------------------------
 
 def test_the_turn_row_only_starts_a_child(monkeypatch):
@@ -184,6 +261,90 @@ def test_the_turn_row_only_starts_a_child(monkeypatch):
     assert not state.path().exists()
     cache = settings.cache_dir()
     assert not cache.exists() or list(cache.iterdir()) == []
+
+
+# -- a snapshot seat -----------------------------------------------------------------------
+
+def seat_run(name="0123456789ab", launch_id="l1"):
+    """A seat's run folder where a snapshot keeps its runs, beside the live runs ledger."""
+    from moxi_memory import snapshot
+
+    run_dir = snapshot.snapshots_dir() / name / snapshot.RUNS_DIR / launch_id
+    run_dir.mkdir(parents=True)
+    return run_dir
+
+
+def seat_event(kind, run_dir, sid="s1", harness="claude"):
+    return event(kind, harness=harness, sid=sid, env={"MOXI_MEMORY_SNAPSHOT": str(run_dir)})
+
+
+def ledger_lines():
+    import json
+
+    from moxi_memory import snapshot
+
+    path = snapshot.ledger_path()
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_in_a_snapshot_seat_a_turn_starts_no_ingest_and_the_session_is_recorded(
+        monkeypatch):
+    from moxi_memory import snapshot
+
+    spawned = []
+    monkeypatch.setattr(start, "spawn", lambda args: spawned.append(args) or 4242)
+    run_dir = seat_run()
+    before = time.time()
+    assert listener.fire(seat_event("turn", run_dir)) is None
+    assert listener.fire(seat_event("gone", run_dir)) is None
+    assert spawned == []
+    [line] = ledger_lines()
+    assert line["session"] == "s1" and line["harness"] == "claude"
+    assert line["snapshot"] == "0123456789ab" and line["run"] == "l1"
+    assert before <= line["at"] <= time.time()
+    assert snapshot.ledger_sessions() == ("s1",)
+    assert snapshot.ledger_path().stat().st_mode & 0o777 == 0o600
+
+
+def test_a_seat_start_records_the_session_once_and_still_answers(monkeypatch, shop):
+    monkeypatch.setattr(start, "spawn", lambda args: 4242)
+    run_dir = seat_run()
+    started = event("start", sid="s1", cwd=shop,
+                    env={"MOXI_MEMORY_SNAPSHOT": str(run_dir)})
+    assert listener.start(started) == LINE_WITH_LABEL
+    assert listener.start(started) == LINE_WITH_LABEL
+    listener.fire(seat_event("turn", run_dir))
+    # A clear gives the seat a new session id, which is recorded too.
+    listener.start(seat_event("start", run_dir, sid="s2", harness="codex"))
+    assert [(line["session"], line["harness"]) for line in ledger_lines()] == [
+        ("s1", "claude"), ("s2", "codex")]
+
+
+def test_every_seat_of_every_snapshot_writes_the_one_ledger(monkeypatch):
+    monkeypatch.setattr(start, "spawn", lambda args: 4242)
+    listener.fire(seat_event("turn", seat_run("aaaaaaaaaaaa", "x"), sid="a"))
+    listener.fire(seat_event("turn", seat_run("bbbbbbbbbbbb", "y"), sid="b"))
+    assert [(line["snapshot"], line["run"]) for line in ledger_lines()] == [
+        ("aaaaaaaaaaaa", "x"), ("bbbbbbbbbbbb", "y")]
+
+
+def test_outside_a_seat_nothing_is_recorded(monkeypatch, shop):
+    spawned = []
+    monkeypatch.setattr(start, "spawn", lambda args: spawned.append(args) or 4242)
+    listener.start(event("start", cwd=shop))
+    listener.fire(event("turn", sid="s1"))
+    assert spawned == [["--turn", "claude", "s1"]]
+    assert ledger_lines() == []
+
+
+def test_a_seat_whose_run_dir_is_no_run_starts_no_ingest_and_breaks_nothing(
+        monkeypatch, tmp_path, caplog):
+    spawned = []
+    monkeypatch.setattr(start, "spawn", lambda args: spawned.append(args) or 4242)
+    with caplog.at_level("WARNING", logger="moxi.memory"):
+        assert listener.fire(seat_event("turn", tmp_path / "elsewhere")) is None
+    assert spawned == [] and ledger_lines() == []
+    assert "runs ledger" in caplog.text
 
 
 # -- the lists ------------------------------------------------------------------------------

@@ -146,7 +146,9 @@ def test_blob_ids_come_from_the_changes_and_no_path_goes_in_argv(root):
                   Change("M", "notes/clean.md", None, clean), Change("D", "notes/gone.md"))
     got = prepare.prepare(ctx)
     assert got == Prepared(drop=[("notes/plan.md", "credentials/github-pat line 1")])
-    assert [c[0] for c in ctx.calls] == ["rev-parse", "cat-file", "cat-file"]
+    assert [c[:2] for c in ctx.calls] == [
+        ("rev-parse", "--path-format=absolute"), ("--no-replace-objects", "cat-file"),
+        ("--no-replace-objects", "cat-file")]
     assert not any("notes/" in arg for call in ctx.calls for arg in call)
 
 

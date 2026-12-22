@@ -30,7 +30,8 @@ import pytest
 
 import moxi.modules
 from moxi import modules, paths
-from moxi_dev.testing import PROC_WAIT_S, wait_for
+from moxi_dev.testing import (PROC_WAIT_S, console_script, need_symlinks, timed_slack,
+                              wait_for)
 from moxi_projects import (acts, api, cli, page, pagecheck, pagehandlers, pagestat, rules,
                            store)
 
@@ -164,6 +165,16 @@ def _set_user_version(path, version: int) -> None:
         conn.close()
 
 
+def _refuse_loose(monkeypatch) -> None:
+    """This process is loose code, and the test fence does not own the store."""
+    import importlib
+
+    claim = importlib.import_module("moxi._store_claim")
+    monkeypatch.setattr(claim, "source", lambda: claim.Source("loose"))
+    monkeypatch.setattr(claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(claim, "_checkout_store_upgrade", False)
+
+
 def _status_rows(path) -> list[str]:
     conn = sqlite3.connect(path)
     try:
@@ -190,14 +201,18 @@ def test_the_page_declares_its_reads_and_acts_none_the_gateways():
 
 
 def _marks(shape: dict, at: str = "") -> dict[str, str]:
-    """Each marked value of an exported shape, by its dotted place (`[]` a list's item)."""
+    """Each marked value of an exported shape, by its dotted place (`[]` a list's item,
+    `.*` a table whose keys are data)."""
     found = {at: shape["mark"]} if shape.get("mark") else {}
     items = shape.get("items")
     if shape["type"] == "list":
         found.update(_marks(items, at + "[]"))
     elif shape["type"] == "table":
-        for key, sub in items.items():
-            found.update(_marks(sub, f"{at}.{key}"))
+        if isinstance(items, dict) and isinstance(items.get("type"), str):
+            found.update(_marks(items, at + ".*"))
+        else:
+            for key, sub in items.items():
+                found.update(_marks(sub, f"{at}.{key}"))
     return found
 
 
@@ -211,7 +226,7 @@ def test_every_root_is_marked_path_and_every_sentence_redact():
                               ("/api/add", "project"), ("/api/set", "project"),
                               ("/api/agents-add", "project"),
                               ("/api/agents-remove", "project"))
-             for field in ("root", "notes_root")}
+             for field in ("root", "notes_root", "dirs.*")}
     assert {k for k, v in marks.items() if v == "path"} == roots | {
         "/api/projects home", "/api/folder path", "/api/where store", "/api/where git"}
     assert {k for k, v in marks.items() if v == "redact"} == {
@@ -395,6 +410,7 @@ def test_a_hung_mount_holds_at_most_four_threads(tmp_path):
 
 def test_home_is_where_moxi_paths_places_it(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "the-home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "the-home"))
     assert read("/api/projects")["home"] == str(paths.home())
     assert read("/api/projects")["home"] == str(tmp_path / "the-home")
 
@@ -468,22 +484,22 @@ def test_how_the_path_stands_to_the_project_it_is_in(tmp_path, own_pool):
     assert at_path(sibling)["project"] is None
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks")
 def test_a_symlinked_spelling_of_a_root_is_that_root(tmp_path, own_pool):
+    need_symlinks()
     root = tmp_path / "real"
     root.mkdir()
     link = tmp_path / "link"
-    link.symlink_to(root)
+    link.symlink_to(root, target_is_directory=True)
     _register(("real", root))
     assert at_path(link)["how"] == "root"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks")
 def test_a_symlink_into_a_root_is_inside(tmp_path, own_pool):
+    need_symlinks()
     root = tmp_path / "real"
     (root / "src").mkdir(parents=True)
     link = tmp_path / "into"
-    link.symlink_to(root / "src")
+    link.symlink_to(root / "src", target_is_directory=True)
     _register(("real", root))
     assert pagehandlers._how(str(link), str(root)) == "inside"
     assert pagehandlers._how(str(link / "deeper"), str(root)) == "inside"
@@ -528,6 +544,7 @@ def test_a_tilde_path_is_taken_as_the_home(tmp_path, own_pool, monkeypatch):
     home = tmp_path / "home"
     (home / "code" / "finch").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     assert at_path("~/code/finch")["path"] == str(home / "code" / "finch")
     assert at_path("~/code/finch")["exists"] is True
     assert at_path("~")["path"] == str(home)
@@ -593,7 +610,10 @@ def test_a_path_stat_that_hangs_reads_null_inside_the_bound_and_is_not_asked_aga
         let_go.set()
 
 
-def test_a_typed_tree_whose_every_stat_hangs_is_never_looked_up(tmp_path, monkeypatch):
+def _read_a_typed_tree_on_a_hung_mount(tmp_path, monkeypatch) -> float:
+    """Read a typed path under a mount whose every stat hangs 30 s, and assert what the
+    read gives and that only the pool's two stats reached the mount. Gives the read's
+    seconds."""
     root = tmp_path / "mount" / "proj"
     (root / "src").mkdir(parents=True)
     _register(("proj", root))
@@ -617,13 +637,30 @@ def test_a_typed_tree_whose_every_stat_hangs_is_never_looked_up(tmp_path, monkey
         monkeypatch.setattr(os, "lstat", hanging(os.lstat))
         start = time.monotonic()
         body = at_path(root / "src")
-        assert time.monotonic() - start < 2
+        took = time.monotonic() - start
         assert (body["exists"], body["project"], body["how"]) == (None, None, None)
         assert (body["key"], body["taken"]) == ("src", False)
         # Only the pool's two stats reached the mount; nothing else waited on it.
         assert sorted(touched) == sorted([str(root / "src"), str(root / "src" / ".git")])
     finally:
         let_go.set()
+    return took
+
+
+def test_a_typed_tree_whose_every_stat_hangs_is_never_looked_up(tmp_path, monkeypatch):
+    took = _read_a_typed_tree_on_a_hung_mount(tmp_path, monkeypatch)
+    # Far under the 30 s a stat on the mount waits.
+    assert took < 10, took
+
+
+@pytest.mark.timed
+def test_a_typed_tree_whose_every_stat_hangs_is_never_looked_up_in_time(tmp_path,
+                                                                       monkeypatch,
+                                                                       timed_reading):
+    """As above, with the read within 2 s."""
+    took = _read_a_typed_tree_on_a_hung_mount(tmp_path, monkeypatch)
+    timed_reading(took, 2, "s")
+    assert took < 2 * timed_slack(), took
 
 
 def test_the_path_read_writes_nothing(golden_copy, store_path, tmp_path, own_pool):
@@ -714,10 +751,13 @@ def test_kinds_names_what_loaded_and_what_did_not(site):
 
 
 def test_where_names_the_store_file_and_the_git_found(tmp_path, monkeypatch):
-    monkeypatch.setenv("PATH", fake_git(tmp_path / "bin", "exit 0"))
+    (tmp_path / "bin").mkdir()
+    git = console_script(tmp_path / "bin", "git")
+    monkeypatch.setenv("PATH", str(git.parent))
     body = read("/api/where")
-    assert body == {"store": store.path(), "git": str(tmp_path / "bin" / "git"),
-                    "note": None}
+    found = body.pop("git")
+    assert body == {"store": store.path(), "note": None}
+    assert os.path.normcase(found) == os.path.normcase(str(git))
     empty = tmp_path / "nothing-here"
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
@@ -741,6 +781,16 @@ def test_a_newer_store_is_refused_with_the_upgrade(golden_copy, store_path):
                                               {"key": "gamma", "name": "scout"})):
         said = refused(answer)
         assert "newer than" in said and "fix: upgrade it with `moxi install projects`" in said
+
+
+def test_a_refused_migration_is_shown_once(golden_copy, store_path, monkeypatch):
+    _set_user_version(store_path, api._VERSION - 1)
+    _refuse_loose(monkeypatch)
+    said = refused(post("/api/agents-add", {"key": "gamma", "name": "scout"}))
+    assert said.count("Nothing was changed") == 1
+    assert "MOXI_CHECKOUT_STORE_UPGRADE=1" in said
+    assert "moxi install projects" not in said
+    assert "; fix:" not in said
 
 
 def test_an_unreadable_store_is_refused(store_path):
@@ -830,6 +880,7 @@ def home_dir(tmp_path, monkeypatch, terminal_record) -> str:
     home = tmp_path / "the-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     terminal_record()
     return str(home)
 
@@ -888,7 +939,8 @@ def test_a_tilde_root_is_refused_by_the_comparison_before_any_expansion(
 
 def test_a_home_that_differs_from_the_terminals_refuses_a_tilde_root(
         home_dir, terminal_record, store_path):
-    terminal_record(terminal(HOME=os.path.join(home_dir, "other")))
+    other = os.path.join(home_dir, "other")
+    terminal_record(terminal(HOME=other, USERPROFILE=other))
     said = refused(post("/api/add", {"key": "finch", "root": "~/code/finch"}))
     assert "the home folder" in said
     assert not store_path.exists()
@@ -1247,6 +1299,9 @@ WRITES = (
 WRITE_IDS = ["add", "add-create", "set", "agents-add", "agents-remove", "remove"]
 #: A folder no test makes, under the file system's root.
 ELSEWHERE = os.path.join(os.path.abspath(os.sep), "elsewhere")
+#: The step ui's line names to restart the page on a changed environment.
+UI_STEP = ("log out and back in" if sys.platform in ("darwin", "win32")
+           else "moxi ui stop")
 
 
 def terminal(**changes: str | None) -> dict[str, str]:
@@ -1276,7 +1331,7 @@ def no_record(terminal_record) -> str:
 def home_moved(terminal_record) -> str:
     """A terminal whose home folder is elsewhere, the projects store pinned in both."""
     assert os.environ.get("MOXI_PROJECTS_HOME")
-    terminal_record(terminal(HOME=ELSEWHERE))
+    terminal_record(terminal(HOME=ELSEWHERE, USERPROFILE=ELSEWHERE))
     return f"the home folder here is {paths.home()}, but the last run in a terminal used"
 
 
@@ -1338,7 +1393,7 @@ def test_the_line_names_the_variable_and_the_restart(golden_copy, terminal_recor
     store_moved(terminal_record)
     said = refused(post("/api/set", {"key": "gamma", "lead": "lead-b"}))
     assert f"Set MOXI_PROJECTS_DATA_HOME to {ELSEWHERE}" in said
-    assert "moxi ui stop" in said
+    assert UI_STEP in said
 
 
 def test_the_comparison_comes_before_a_removes_kept_row(golden_copy, terminal_record):

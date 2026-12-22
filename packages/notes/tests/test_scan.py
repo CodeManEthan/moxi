@@ -121,6 +121,7 @@ def test_under_redact_a_redacted_file_is_not_left_out_and_one_that_cant_be_is():
 
 
 @posix
+@pytest.mark.usefixtures("needs_symlinks")
 def test_under_redact_a_link_whose_target_holds_a_hit_is_left_out_as_the_snapshot_does():
     root = notes_repo()
     configure(action="redact")

@@ -356,15 +356,15 @@ def stem(where: chathandoffs.Place, filed: datetime, title: str) -> str | None:
     `SUFFIX_CHARS` characters within `chathandoffs.HANDOFF_PATH_CHARS`, or left out when
     no room is left or the redaction would change the path line with it in. None when
     even the name with no slug fails, so nothing can be filed. Raises `RedactionOff`."""
-    at = f"{filed:%Y-%m-%d-%H%M}Z"
+    at = f"{filed:%Y-%m-%d-%H%M}Z"  # noqa: MX7 -- a handoff file name
     base = len(where.rel) + 1 if where.rel else 0
     fixed = base + len(at) + SUFFIX_CHARS + len(".md")
     room = chathandoffs.HANDOFF_PATH_CHARS - fixed - 1             # the slug's `-`
     if room > 0:
         part = slug(title, room=room)
-        if part and _shows(where, f"{at}-{part}.md"):
-            return f"{at}-{part}"
-    if fixed <= chathandoffs.HANDOFF_PATH_CHARS and _shows(where, f"{at}.md"):
+        if part and _shows(where, f"{at}-{part}.md"):  # noqa: MX7 -- a handoff file name
+            return f"{at}-{part}"  # noqa: MX7 -- a handoff file name
+    if fixed <= chathandoffs.HANDOFF_PATH_CHARS and _shows(where, f"{at}.md"):  # noqa: MX7 -- a handoff file name
         return at
     return None
 
@@ -405,7 +405,7 @@ def header(red: dict, *, type_name: str, filed: datetime, by: str, digest: str) 
               f"projects: {_fm.render(projects)}",
               f"description: {_fm.render(red['title'])}",
               "tags: [handoff]",
-              f"updated: {filed:%Y-%m-%d}",
+              f"updated: {filed:%Y-%m-%d}",  # noqa: MX7 -- a date written to a file
               f"filed_at: {filed.strftime(chathandoffs.FILED_AT_FORMAT)}",
               f"filed_by: {_fm.render(one_line(by))}"]
     if red["request"]:
@@ -551,6 +551,8 @@ class Handoffs:
         except Refused as exc:
             if exc.code == "no-root":
                 return self.refused("no-root")
+            if isinstance(exc, chathandoffs.Misplaced):
+                fields.update(place_refused=exc.code, place_compared=list(exc.compared))
             return self.refused("write-failed", TEXTS["write-failed"].format(
                 why="the chat-handoffs folder is outside the notes folder or kept out of "
                     "the chat"))
@@ -569,8 +571,10 @@ class Handoffs:
                       by=by or FILED_BY_DEFAULT, digest=digest) + text_body
         counts = {key: len(red[key]) for key, _ in LISTS}
         fields["items"] = sum(counts.values())
-        if not self.lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
-            return self.refused("too-late")
+        # a timed acquire can return a little before its timeout on Windows
+        while not self.lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            if time.monotonic() >= deadline:
+                return self.refused("too-late")
         try:
             return self._file(where, name_stem, text, digest, deadline, counts, spans,
                               fields)

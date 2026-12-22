@@ -19,9 +19,10 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
-from conftest import FakeClock, wait_until
+from conftest import CHECKS_MODE_BITS, FakeClock, wait_until
 
 from moxi_dev.testing import time_settings
 from moxi_comms import claimfile, listener, paths
@@ -30,6 +31,15 @@ from moxi_comms.claimhold import CLAIM_SOCKET_ENV
 from moxi_comms.constants import NAME_ENV
 from moxi_comms.membership import DEFAULT_PROC, TREE
 from moxi_dev.testing import PROC_WAIT_S
+
+#: The mark of a test of the daemon's or the listener's respawn start: on Windows the
+#: session's wrapper replaces its adapter itself (`session.Keeper`, below), no respawn
+#: path reads another process's environment there, and the stand-in adapters here are
+#: Unix sockets.
+RESPAWNS = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows: the session's wrapper replaces its adapter, not the daemon or the "
+           "listener, and no process's environment is read there")
 
 KEY = "5e55a1d0-0000-4000-8000-0000000000c9"
 
@@ -65,6 +75,7 @@ def starts(monkeypatch) -> Starts:
 def respawner(starts, **kw) -> respawn.Respawner:
     kw.setdefault("gone_wait_s", 1.0)
     kw.setdefault("poll_s", 0.05)
+    kw.setdefault("wrapper_replaces", False)
     return respawn.Respawner(threading.Event(), systemd_run=None, start=starts, **kw)
 
 
@@ -93,6 +104,7 @@ def test_a_dropped_claude_adapter_whose_socket_answers_no_one_is_replaced(starts
     assert call["env"] == {"stand-in": "1"} and call["systemd_run"] is None
 
 
+@RESPAWNS
 def test_a_dying_adapter_that_still_answers_a_moment_is_waited_for(starts):
     """The connection's end can come before the dying adapter's claim socket closes:
     the drop reads the socket until it stops answering."""
@@ -105,6 +117,7 @@ def test_a_dying_adapter_that_still_answers_a_moment_is_waited_for(starts):
     assert len(starts.calls) == 1
 
 
+@RESPAWNS
 def test_an_adapter_that_keeps_answering_is_left_to_bind_again_itself(starts):
     held = Listening(paths.claim_socket(KEY))
     try:
@@ -171,12 +184,14 @@ def stand_in_claude():
     end(proc)
 
 
+@RESPAWNS
 def test_the_sessions_env_is_its_claudes_own(stand_in_claude):
     proc, env = stand_in_claude
     got = respawn.session_env(record_for(proc.pid))
     assert {k: got.get(k) for k in env} == env
 
 
+@RESPAWNS
 @pytest.mark.parametrize("change,says", [
     ({NAME_ENV: None}, "no comms identity stamp"),
     ({CLAIM_SOCKET_ENV: "/elsewhere/claim-x.sock"}, "another claim socket"),
@@ -245,7 +260,9 @@ def test_the_scope_unit_is_named_for_the_claim_key_and_unit_safe(key, unit):
      False),
     ("12:pids:/x\n0::/\n", False),
 ])
-def test_a_daemon_in_a_service_is_told_from_its_cgroup(tmp_path, cgroup, served):
+def test_a_daemon_in_a_service_is_told_from_its_cgroup(tmp_path, monkeypatch, cgroup,
+                                                      served):
+    monkeypatch.setattr(respawn.sys, "platform", "linux")
     path = tmp_path / "cgroup"
     path.write_text(cgroup)
     assert respawn.in_service(str(path)) is served
@@ -272,6 +289,7 @@ def test_the_scopes_env_reaches_the_user_manager(monkeypatch):
     assert respawn.with_user_manager(own)["XDG_RUNTIME_DIR"] == "/run/user/8"
 
 
+@RESPAWNS
 def test_a_scoped_respawn_runs_the_starter_under_systemd_run_with_the_session_env(
         monkeypatch, tmp_path):
     from types import SimpleNamespace
@@ -323,6 +341,7 @@ def stand_in_popen(monkeypatch, tmp_path, scope_argv):
     return seen
 
 
+@RESPAWNS
 def test_a_failed_systemd_run_is_logged_with_its_reason_and_the_starter_is_forked(
         monkeypatch, tmp_path, caplog):
     seen = stand_in_popen(monkeypatch, tmp_path, [
@@ -342,6 +361,7 @@ def test_a_failed_systemd_run_is_logged_with_its_reason_and_the_starter_is_forke
     assert "secret-token-value" not in caplog.text
 
 
+@RESPAWNS
 def test_a_systemd_runs_long_stderr_is_cut(monkeypatch, tmp_path, caplog):
     stand_in_popen(monkeypatch, tmp_path, [
         "sh", "-c", "head -c 5000 /dev/zero | tr '\\0' x >&2; exit 3"])
@@ -353,6 +373,7 @@ def test_a_systemd_runs_long_stderr_is_cut(monkeypatch, tmp_path, caplog):
     assert "x" * respawn.SYSTEMD_RUN_STDERR_CHARS not in line
 
 
+@RESPAWNS
 def test_a_systemd_run_that_cannot_be_run_falls_back_to_a_fork(
         monkeypatch, tmp_path, caplog):
     seen = stand_in_popen(monkeypatch, tmp_path, None)
@@ -364,6 +385,7 @@ def test_a_systemd_run_that_cannot_be_run_falls_back_to_a_fork(
     assert "(it could not be run: No such file or directory)" in caplog.text
 
 
+@RESPAWNS
 def test_a_scoped_starter_that_ran_is_not_forked_again(monkeypatch, tmp_path, caplog):
     """A starter that ran under the scope and said its word, or ended with a word
     unsaid but exit 0, is not a failed systemd-run."""
@@ -400,6 +422,7 @@ def test_at_most_three_respawns_per_claim_in_ten_minutes_and_one_line_past_it(
 
 # ------------------------------------------------------------------ the start sweep
 
+@RESPAWNS
 def test_the_start_sweep_replaces_each_gone_claude_adapter_once(starts):
     claimfile.write(KEY, record_for())
     claimfile.write("codex-1", record_for(kind="codex"))
@@ -444,30 +467,45 @@ def test_the_new_adapters_note_is_printed_once_at_the_next_event():
     line = (f"comms: this session's comms adapter had stopped at {at}. A new one has "
             "bound planner again, and its mail resumes.")
     assert (session_dir / respawn.NOTE).read_text() == line + "\n"
-    assert oct((session_dir / respawn.NOTE).stat().st_mode & 0o777) == "0o600"
+    if CHECKS_MODE_BITS:
+        assert oct((session_dir / respawn.NOTE).stat().st_mode & 0o777) == "0o600"
     assert listener.take_note(env) == line
     assert listener.take_note(env) is None, "once"
     assert list(session_dir.iterdir()) == []
 
 
-@pytest.mark.parametrize("said,starts_with", [
-    ((word.REFUSED, "planner is already bound"),
+@pytest.mark.parametrize("said,name,starts_with", [
+    ((word.REFUSED, "planner is already bound"), respawn.REFUSED_NOTE,
      "comms: mail has stopped for planner. This session's comms adapter is gone, and a "
      "new one could not bind it: planner is already bound"),
-    ((word.OFFLINE, ""), "comms: this session's comms adapter had stopped. A new one "
-                         "serves it and binds planner when the comms daemon is back."),
+    ((word.OFFLINE, ""), respawn.NOTE,
+     "comms: this session's comms adapter had stopped. A new one serves it and binds "
+     "planner when the comms daemon is back."),
 ])
-def test_a_note_says_the_not_bound_lines_the_listener_says(said, starts_with):
+def test_a_note_says_the_not_bound_lines_the_listener_says(said, name, starts_with):
     session_dir = respawn.session_dir(KEY, dict(os.environ))
     claimfile.write(KEY, record_for())
     respawn.note_writer(KEY, session_dir, "-")(*said)
-    assert listener.take_note(session_env_for(KEY)).startswith(starts_with)
+    assert listener.take_note(session_env_for(KEY), name).startswith(starts_with)
 
 
 def test_a_new_adapter_that_finds_another_starting_leaves_no_note():
     session_dir = respawn.session_dir(KEY, dict(os.environ))
     respawn.note_writer(KEY, session_dir, "-")(word.STARTING, "")
     assert not (session_dir / respawn.NOTE).exists()
+
+
+@pytest.mark.parametrize("said,name", [
+    ((word.REFUSED, "planner is already bound"), respawn.REFUSED_NOTE),
+    ((word.BOUND, ""), None),
+    ((word.OFFLINE, ""), None),
+    ((word.STARTING, ""), None),
+])
+def test_the_listeners_new_adapter_leaves_a_note_only_for_a_refusal(said, name):
+    session_dir = respawn.session_dir(KEY, dict(os.environ))
+    claimfile.write(KEY, record_for())
+    respawn.note_writer(KEY, session_dir, None)(*said)
+    assert [path.name for path in session_dir.iterdir()] == ([] if name is None else [name])
 
 
 def test_the_listener_prints_the_note_before_the_prompts_deltas(monkeypatch):
@@ -484,19 +522,60 @@ def test_the_listener_prints_the_note_before_the_prompts_deltas(monkeypatch):
     assert listener.answer(event) == "the deltas"
 
 
-def test_a_line_of_the_events_own_respawn_replaces_the_note(monkeypatch):
+@pytest.mark.parametrize("name,expected", [
+    (respawn.NOTE, "comms: this event's line"),
+    (respawn.REFUSED_NOTE, "comms: an old note\ncomms: this event's line"),
+])
+def test_a_line_of_the_events_own_respawn_replaces_a_plain_note_and_never_a_refusal(
+        monkeypatch, name, expected):
     from types import SimpleNamespace
 
     session_dir = respawn.session_dir(KEY, dict(os.environ))
-    respawn.write_note(session_dir, "comms: an old note")
+    respawn.write_note(session_dir, "comms: an old note", name=name)
     monkeypatch.setattr(listener, "respawn_gone_adapter",
                         lambda env, wait_s: "comms: this event's line")
     from moxi_comms.adapters import shim_roster
     monkeypatch.setattr(shim_roster, "delta", lambda *a, **k: (None, True))
     event = SimpleNamespace(event="prompt", harness="claude", session_id="s",
                             env=session_env_for(KEY))
+    assert listener.answer(event) == expected
     assert listener.answer(event) == "comms: this event's line"
-    assert not (session_dir / respawn.NOTE).exists()
+    assert not (session_dir / name).exists()
+
+
+def test_a_later_note_keeps_an_unshown_refusal(monkeypatch):
+    from types import SimpleNamespace
+
+    session_dir = respawn.session_dir(KEY, dict(os.environ))
+    claimfile.write(KEY, record_for())
+    respawn.note_writer(KEY, session_dir, "-")(
+        word.REFUSED, "planner is already bound")
+    respawn.note_writer(KEY, session_dir, "-")(word.BOUND, "")
+    monkeypatch.setattr(listener, "respawn_gone_adapter", lambda env, wait_s: None)
+    from moxi_comms.adapters import shim_roster
+    monkeypatch.setattr(shim_roster, "delta", lambda *a, **k: (None, True))
+    event = SimpleNamespace(event="prompt", harness="claude", session_id="s",
+                            env=session_env_for(KEY))
+    said = listener.answer(event)
+    assert said.startswith("comms: mail has stopped for planner. ")
+    assert "\ncomms: this session's comms adapter had stopped. " in said
+    assert "A new one has bound planner again" in said
+
+
+def test_a_refusal_said_in_time_is_printed_once(monkeypatch):
+    from types import SimpleNamespace
+
+    session_dir = respawn.session_dir(KEY, dict(os.environ))
+    claimfile.write(KEY, record_for())
+    on_word = respawn.note_writer(KEY, session_dir, None)
+    on_word(word.REFUSED, "planner is already bound")
+    line = listener.respawn_line("planner", (word.REFUSED, "planner is already bound"))
+    monkeypatch.setattr(listener, "respawn_gone_adapter", lambda env, wait_s: line)
+    from moxi_comms.adapters import shim_roster
+    monkeypatch.setattr(shim_roster, "delta", lambda *a, **k: (None, True))
+    event = SimpleNamespace(event="prompt", harness="claude", session_id="s",
+                            env=session_env_for(KEY))
+    assert listener.answer(event) == line
 
 
 # ------------------------------------------------------------------ the daemon's trigger
@@ -538,3 +617,215 @@ def test_a_stopping_daemons_drops_reach_no_respawner(rig):
     rig.daemon.stop()
     assert drops.keys == []
 
+
+
+# ------------------------------------------------------------------ each system
+
+def test_off_linux_no_daemon_is_in_a_service(tmp_path, monkeypatch):
+    """macOS forks the starter in a session of its own: no cgroup is read off Linux."""
+    path = tmp_path / "cgroup"
+    path.write_text("0::/user.slice/user@1000.service/app.slice/moxi-comms.service\n")
+    monkeypatch.setattr(respawn.sys, "platform", "darwin")
+    assert respawn.in_service(str(path)) is False
+
+
+def test_where_the_wrapper_replaces_the_daemon_starts_none_and_says_so(starts, caplog):
+    claimfile.write(KEY, record_for())
+    caplog.set_level(logging.INFO, logger="comms.claude.respawn")
+    r = respawner(starts, wrapper_replaces=True)
+    assert r.after_drop(KEY, "-") is None
+    r.sweep().join(10)
+    assert starts.calls == []
+    assert caplog.text.count("the session's wrapper replaces its adapter itself") == 2
+
+
+def test_where_the_wrapper_replaces_the_listener_asks_it_and_starts_none(
+        monkeypatch, caplog):
+    claimfile.write(KEY, record_for())
+    monkeypatch.setattr(respawn, "WRAPPER_REPLACES", True)
+    monkeypatch.setattr(respawn, "respawn_adapter", lambda *a, **k: pytest.fail("started"))
+    caplog.set_level(logging.INFO, logger="comms.listener")
+    env = session_env_for(KEY)
+    assert listener.respawn_gone_adapter(env) is None, "there is no session directory"
+    session_dir = respawn.session_dir(KEY, env)
+    assert listener.respawn_gone_adapter(env) == listener.respawn_line("planner", None)
+    ask = session_dir / respawn.ASK
+    assert ask.read_text() == "\n"
+    if CHECKS_MODE_BITS:
+        assert ask.stat().st_mode & 0o777 == 0o600
+    assert "the session's wrapper replaces its adapter itself" in caplog.text
+
+
+def test_where_the_wrapper_replaces_a_headless_or_other_kind_claim_leaves_no_ask(
+        monkeypatch):
+    monkeypatch.setattr(respawn, "WRAPPER_REPLACES", True)
+    env = session_env_for(KEY)
+    ask = respawn.session_dir(KEY, env) / respawn.ASK
+    for record, text in (
+            (record_for(kind="another"), "a new one can't be started"),
+            ({**record_for(), "claim": {"qualified": "planner", "headless": True}},
+             "this headless session's comms adapter is gone")):
+        claimfile.write(KEY, record)
+        assert text in (listener.respawn_gone_adapter(env) or "")
+        assert not ask.exists()
+
+
+def test_a_take_is_not_blocked_by_a_leftover_or_a_failed_removal(
+        tmp_path, monkeypatch):
+    taken = tmp_path / f".{respawn.ASK}.taken.{os.getpid()}"
+    taken.write_text("leftover")
+    ask = tmp_path / respawn.ASK
+    ask.write_text("first")
+    original_unlink = Path.unlink
+
+    def refuse_unlink(path, *args, **kwargs):
+        if path == taken:
+            raise PermissionError("held")
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refuse_unlink)
+    assert listener.take_file(tmp_path, respawn.ASK) == "first"
+    assert not ask.exists() and taken.exists()
+    ask.write_text("second")
+    monkeypatch.setattr(Path, "unlink", original_unlink)
+    assert listener.take_file(tmp_path, respawn.ASK) == "second"
+    assert not taken.exists()
+    assert listener.take_file(tmp_path, respawn.ASK) is None
+
+
+# ------------------------------------------------------------------ the Windows wrapper
+
+class EndedAdapter:
+    """An ended adapter whose stdout already holds its one word."""
+
+    def __init__(self, answer):
+        read_fd, write_fd = os.pipe()
+        self.stdout = os.fdopen(read_fd, "rb")
+        if answer is None:
+            os.close(write_fd)
+        else:
+            word.teller(write_fd)(*answer)
+
+
+class Adapters:
+    """A stand-in for the wrapper's start of a new adapter: records each `stopped_at`."""
+
+    def __init__(self, fail=None, answers=None):
+        self.calls: list = []
+        self.fail = fail
+        self.answers = list(answers or [])
+
+    def __call__(self, stopped_at):
+        if self.fail is not None:
+            raise self.fail
+        self.calls.append(stopped_at)
+        return EndedAdapter(self.answers.pop(0)) if self.answers else object()
+
+
+def keeper(tmp_path, start, clock=None):
+    from moxi_comms.adapters.session import Keeper
+
+    return Keeper(KEY, start, log_path=tmp_path / "claude.log",
+                  note_dir=tmp_path / "session", clock=clock or FakeClock(1000.0))
+
+
+def test_the_wrapper_replaces_a_lost_adapter_at_most_three_times_in_ten_minutes(
+        tmp_path):
+    """Past the cap the wrapper leaves the note that mail has stopped, once, and
+    replaces it no more."""
+    claimfile.write(KEY, record_for())
+    clock = FakeClock(1000.0)
+    start = Adapters()
+    k = keeper(tmp_path, start, clock)
+    for at in ("1", "2", "3"):
+        assert k.lost(at) is not None
+        clock.advance(60)
+    assert start.calls == ["1", "2", "3"]
+    original_say = k.say
+
+    def note_before_line(line):
+        if "mail has stopped" in line:
+            assert (tmp_path / "session" / respawn.REFUSED_NOTE).exists()
+        original_say(line)
+
+    k.say = note_before_line
+    assert k.lost("4") is None
+    clock.advance(respawn.RESPAWN_WINDOW_S)
+    assert k.lost("5") is None, "past the cap it replaces it no more"
+    assert start.calls == ["1", "2", "3"]
+    note = (tmp_path / "session" / respawn.REFUSED_NOTE).read_text()
+    assert note.startswith("comms: mail has stopped for planner.")
+    assert "replaced 3 times in 10 minutes" in note
+    assert "replaces it no more by itself" in note
+    assert note.rstrip().endswith(listener.TRIES_AGAIN + ".")
+    assert k.asked() is not None, "a prompt's ask starts one past the unattended cap"
+    assert start.calls == ["1", "2", "3", "-"]
+    log = (tmp_path / "claude.log").read_text()
+    assert log.count("this wrapper starts a new one") == 3
+    assert log.count("the session asked for a new comms adapter") == 1
+    assert log.count("mail has stopped") == 1
+
+
+def test_the_wrapper_starts_none_for_an_adapter_that_let_its_claim_go(tmp_path):
+    start = Adapters()
+    k = keeper(tmp_path, start)
+    assert k.lost("1") is None
+    claimfile.write(KEY, record_for())
+    assert k.lost("2") is None, "it replaces none once the claim was let go"
+    assert start.calls == []
+    assert not (tmp_path / "session" / respawn.NOTE).exists()
+    assert "let its claim go" in (tmp_path / "claude.log").read_text()
+
+
+def test_a_new_adapter_the_wrapper_cannot_start_stops_mail_and_says_why(tmp_path):
+    claimfile.write(KEY, record_for())
+    k = keeper(tmp_path, Adapters(fail=OSError("no interpreter")))
+    assert k.lost("1") is None
+    note = (tmp_path / "session" / respawn.REFUSED_NOTE).read_text()
+    assert "a new one can't be started: no interpreter" in note
+    assert note.rstrip().endswith(listener.TRIES_AGAIN + ".")
+
+
+@pytest.mark.parametrize("refusal", [word.REFUSED, word.TRY_AGAIN])
+def test_a_refused_new_adapter_starts_nothing_and_a_crash_still_does(
+        tmp_path, refusal):
+    claimfile.write(KEY, record_for())
+    start = Adapters(answers=[(refusal, "held"), (word.BOUND, ""), None, None])
+    k = keeper(tmp_path, start)
+
+    refused = k.lost("1")
+    assert refused is not None
+    assert k.lost("2", ended=refused) is None
+    assert start.calls == ["1"]
+    assert not k.done
+    assert not (tmp_path / "session" / respawn.REFUSED_NOTE).exists()
+
+    asked = k.asked()
+    assert asked is not None and start.calls == ["1", "-"]
+    crashed = k.lost("3", ended=asked)
+    assert crashed is not None and start.calls == ["1", "-", "3"]
+    assert k.lost("4", ended=crashed) is not None
+    assert start.calls == ["1", "-", "3", "4"]
+    log = (tmp_path / "claude.log").read_text()
+    assert "was refused its bind" in log
+
+
+def test_the_wrapper_starts_none_for_an_ask_after_its_claim_was_let_go(tmp_path):
+    ask = tmp_path / "session" / respawn.ASK
+    ask.parent.mkdir()
+    ask.write_text("\n")
+    start = Adapters()
+    k = keeper(tmp_path, start)
+    assert k.take_ask()
+    assert k.asked() is None
+    assert start.calls == []
+
+
+def test_an_asked_adapter_that_cant_start_stops_mail_and_says_the_next_prompt_tries_again(
+        tmp_path):
+    claimfile.write(KEY, record_for())
+    k = keeper(tmp_path, Adapters(fail=OSError("no interpreter")))
+    assert k.asked() is None
+    note = (tmp_path / "session" / respawn.REFUSED_NOTE).read_text()
+    assert "a new one can't be started: no interpreter" in note
+    assert note.rstrip().endswith(listener.TRIES_AGAIN + ".")

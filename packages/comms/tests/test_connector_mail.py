@@ -227,7 +227,7 @@ def test_the_section_counts_pending_mail_and_leaves_it_unread(rig, link):
         return got
 
     got = asyncio.run(go())
-    assert [m["id"] for m in got.structured["messages"]] == ids
+    assert [m["id"] for m in got.structured["messages"]] == list(reversed(ids))
 
 
 # --------------------------------------------------------------------------- the provider

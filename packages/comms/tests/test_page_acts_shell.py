@@ -11,12 +11,9 @@ from __future__ import annotations
 
 import http.client
 import json
-import sys
 
 import pytest
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="comms runs on Linux only")
 
 SEND = {"to": "main@proj-a", "text": "hello", "posture": "none", "held": False}
 #: Each act, the body the page sends it, and its answer with no operator to act as.

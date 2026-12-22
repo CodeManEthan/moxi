@@ -11,6 +11,7 @@ import os
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -282,9 +283,44 @@ def test_a_chats_dir_leading_out_of_the_root_is_write_failed(root, tool, tmp_pat
     elsewhere.mkdir()
     _chat_handoffs(root).parent.mkdir(parents=True)
     _chat_handoffs(root).symlink_to(elsewhere, target_is_directory=True)
-    result, _ = _file(tool)
+    result, logged = _file(tool)
     assert result.refusal == "write-failed"
     assert list(elsewhere.iterdir()) == []
+    assert logged["place_refused"] == "outside-root"
+    assert logged["place_compared"] == [os.path.realpath(elsewhere), os.path.realpath(root)]
+    assert str(elsewhere) not in result.text
+
+
+def _other_spelling(path: str, root: Path) -> str:
+    """Another spelling of the folder `path` under `root` that fails a plain prefix test
+    against the root: on Windows the `\\\\?\\` long form `os.path.realpath` can give for a
+    folder another call is making, elsewhere a doubled separator before the root's last
+    part."""
+    if os.name == "nt":
+        return "\\\\?\\" + path
+    head = os.path.dirname(os.path.realpath(root))
+    return head + os.sep + os.sep + path[len(head) + 1:]
+
+
+@pytest.mark.parametrize("made", [False, True], ids=["not made", "made"])
+def test_an_identifiers_path_read_back_in_another_spelling_is_still_under_the_root(
+        root, tool, monkeypatch, made):
+    keyed = _chat_handoffs(root)
+    if made:
+        keyed.mkdir(parents=True)
+    real = os.path.realpath
+
+    def spelled(path, **kwargs):
+        got = real(path, **kwargs)
+        if kwargs.get("strict") or os.path.basename(got) != keyed.name:
+            return got
+        return _other_spelling(got, root)
+
+    monkeypatch.setattr(chathandoffs.os.path, "realpath", spelled)
+    result, logged = _file(tool)
+    assert not result.is_error, (_refusal(result, root), logged)
+    assert result.structured["path"].startswith("chat-handoffs/by-identifier/id-alpha/")
+    assert len(_notes(root)) == 1
 
 
 def test_past_its_write_deadline_it_writes_nothing(root, tool, monkeypatch):
@@ -292,6 +328,29 @@ def test_past_its_write_deadline_it_writes_nothing(root, tool, monkeypatch):
     result, _ = _file(tool)
     assert result.refusal == "too-late"
     assert _notes(root) == [] and not any(_chat_handoffs(root).iterdir())
+
+
+def test_filing_waits_again_when_a_timed_acquire_returns_early(root, monkeypatch):
+    """Filing asks again for the time left when its first timed acquire gives up with half the
+    budget left. The clock is the test's own, so no sleep's precision decides it."""
+    now_s = [100.0]
+    timeouts = []
+
+    class EarlyGate:
+        def acquire(self, *, timeout):
+            timeouts.append(timeout)
+            now_s[0] += timeout / 2 if len(timeouts) == 1 else timeout
+            return False
+
+    notes, _ = build(API)
+    monkeypatch.setattr(handoff, "HANDOFF_WRITE_S", 0.2)
+    monkeypatch.setattr(handoff, "time", SimpleNamespace(monotonic=lambda: now_s[0]))
+    monkeypatch.setattr(notes.handoffs, "lock", EarlyGate())
+    result = notes.handoffs.handoff(BASIC, {}, 100.0)
+    assert result.refusal == "too-late"
+    assert timeouts == pytest.approx([0.2, 0.1])
+    assert now_s[0] == pytest.approx(100.2)
+    assert _notes(root) == []
 
 
 def test_a_call_the_limit_ends_answers_its_own_timeout_text(root, monkeypatch):
@@ -365,6 +424,13 @@ def test_no_temporary_file_is_left_behind(root, tool):
     assert [p.name for p in _chat_handoffs(root).iterdir()] == _notes(root)
 
 
+def _refusal(result, root: Path) -> str:
+    """A refused call's code and text, and every name in the chat-handoffs folder."""
+    found = sorted(p.name for p in _chat_handoffs(root).iterdir()) \
+        if _chat_handoffs(root).exists() else []
+    return f"refused {result.refusal}: {result.text} (the folder holds {found})"
+
+
 def test_two_calls_at_once_with_one_title_file_two_notes(root):
     _, provider = build(API)
     [tool] = [t for t in provider.tools if t.name == "handoff"]
@@ -374,7 +440,8 @@ def test_two_calls_at_once_with_one_title_file_two_notes(root):
                                     call_async(tool, {**BASIC, "done": ["other"]}))
 
     (first, _), (second, _) = asyncio.run(both())
-    assert not first.is_error and not second.is_error
+    assert not first.is_error, _refusal(first, root)
+    assert not second.is_error, _refusal(second, root)
     assert first.structured["path"] != second.structured["path"]
     assert len(_notes(root)) == 2
 
@@ -388,7 +455,9 @@ def test_two_calls_at_once_with_one_input_file_one_note(root):
                                     call_async(tool, dict(BASIC)))
 
     (first, _), (second, _) = asyncio.run(both())
-    assert first.structured["path"] == second.structured["path"]
+    assert not first.is_error, _refusal(first, root)
+    assert not second.is_error, _refusal(second, root)
+    assert first.structured["path"] == second.structured["path"], _notes(root)
     assert sorted([first.structured["already_filed"],
                    second.structured["already_filed"]]) == [False, True]
     assert len(_notes(root)) == 1

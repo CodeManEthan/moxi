@@ -7,11 +7,13 @@ import io
 import json
 import os
 import stat
+import sys
 
 import pytest
+from moxi.paths import link_target
 from moxi_sessions import api
 
-from moxi_memory import setup, start
+from moxi_memory import settings, setup, start
 
 T = api.testing
 
@@ -72,8 +74,9 @@ def test_setup_and_teardown_on_a_fresh_env_with_no_harness_roots(spawned,
                                                                        settings_file):
     code, said = run()
     assert code == 0
-    for name in ("Claude Code", "Codex", "OpenCode"):
+    for name in ("Claude Code", "Codex", "OpenCode", "Pi"):
         assert f"memory: {name}: no sessions found" in said
+    assert not any(name in said.lower() for name in ("grok", "muse", "antigravity"))
     assert "not started through turns" not in said
     assert "auto memory" not in said            # no Claude Code here: nothing to turn off
     assert f"start the first full ingest with: {setup.INGEST_LINE}" in said
@@ -123,6 +126,7 @@ def test_root_lines_name_harnesses_from_the_core_table():
     assert setup._harness_name("claude") == "Claude Code"
     assert setup._harness_name("codex") == "Codex"
     assert setup._harness_name("opencode") == "OpenCode"
+    assert setup._harness_name("pi") == "Pi"
     assert setup._harness_name("grok") == "Grok Build"
     assert setup._harness_name("copilot") == "Copilot CLI"
     assert setup._harness_name("unlisted") == "unlisted"
@@ -133,9 +137,20 @@ def test_root_lines_name_harnesses_from_the_core_table():
 def test_the_retention_lines_come_from_sessions(spawned, settings_file):
     write_settings(settings_file, {"cleanupPeriodDays": 90, "autoMemoryEnabled": False})
     code, said = run()
-    for item in api.retention():
+    harnesses = set(settings.read()["harnesses"]) - {"grok", "muse", "antigravity"}
+    # with no store here of those three
+    items = api.retention()
+    for item in items:
         for line in item.lines:
-            assert f"memory: {line}" in said
+            assert (f"memory: {line}" in said) == (item.harness in harnesses)
+    assert not any(name in said for name in ("Grok Build", "Muse Code", "Antigravity"))
+    made = T.GrokSession(api.root("grok"))
+    made.user("hello")
+    made.write()
+    _, said = run()
+    assert "memory: Grok Build: 1 session in " in said and "Muse Code" not in said
+    for item in items:
+        assert all(f"memory: {line}" in said for line in item.lines if item.harness == "grok")
     assert "cleanupPeriodDays is 90" in said
     assert "Setup changes no retention setting" in said
 
@@ -207,12 +222,14 @@ def test_a_yes_changes_only_auto_memory_and_keeps_the_mode(spawned, settings_fil
     assert code == 0
     written = json.load(open(settings_file))
     assert written == dict(data, autoMemoryEnabled=False)
-    assert stat.S_IMODE(os.stat(settings_file).st_mode) == 0o644
+    if sys.platform != "win32":  # Windows keeps no POSIX mode bits
+        assert stat.S_IMODE(os.stat(settings_file).st_mode) == 0o644
     assert "auto memory is off" in said
     # Setup said that the key order may change before it asked.
     assert "key order" in ask.said[0] and "auto memory" in ask.questions[0]
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_settings_file_that_is_a_link_stays_a_link_and_its_target_is_written(
         spawned, settings_file, tmp_path):
     target = tmp_path / "dotfiles" / "claude-settings.json"
@@ -221,9 +238,10 @@ def test_a_settings_file_that_is_a_link_stays_a_link_and_its_target_is_written(
     os.symlink(target, settings_file)
     code, said = run(Asker("y", "n"))
     assert os.path.islink(settings_file)
-    assert os.readlink(settings_file) == str(target)
+    assert link_target(settings_file) == str(target)
     assert json.load(open(target)) == {"theme": "dark", "autoMemoryEnabled": False}
-    assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
+    if sys.platform != "win32":  # Windows keeps no POSIX mode bits
+        assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
 
 
 def test_teardown_leaves_the_settings_file(spawned, settings_file):

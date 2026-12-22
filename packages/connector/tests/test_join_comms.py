@@ -51,6 +51,10 @@ if not modules.load("comms").ok or not (COMMS_TESTS / "conftest.py").is_file():
     pytest.skip("comms and its tests aren't beside this package; the joins run in the "
                 "workspace", allow_module_level=True)
 
+#: Every value a tool answers here, with the facilitate reminder added, is checked against
+#: the schema the door lists for it.
+pytestmark = pytest.mark.usefixtures("reminded_values")
+
 
 def _comms_rig():
     """comms' test kit, its `conftest.py`, as a module of its own name."""
@@ -64,10 +68,11 @@ def _comms_rig():
 
 RIG = _comms_rig()
 # comms' fixtures, for this module: the test's profile directory and its roots there, its
-# reserve step scoped, its socket unit read as unknown, every thread a test starts ended at
-# its teardown, the rig.
-profile, env, installs, unit_read, threads_end, rig = (
-    RIG.profile, RIG.env, RIG.installs, RIG.unit_read, RIG.threads_end, RIG.rig)
+# default operator name, its reserve step scoped, its socket unit read as unknown, every
+# thread a test starts ended at its teardown, the rig.
+profile, env, operator_name, installs, unit_read, threads_end, rig = (
+    RIG.profile, RIG.env, RIG.operator_name, RIG.installs, RIG.unit_read, RIG.threads_end,
+    RIG.rig)
 
 
 @pytest.fixture
@@ -137,8 +142,9 @@ def unread(rig) -> set[str]:
     return set() if b is None else {str(i) for i in b.delivered - b.handled}
 
 
-def post(rig, text, *, author="planner@proj-a"):
-    return str(rig.post_as(author, [ME], text).id)
+def post(rig, text, *, author="planner@proj-a", interrupt=False):
+    body = comms("machine_line").compose([ME], text, interrupt=interrupt)
+    return str(rig.record.post_as_identity(author, rig.names_channel, body).id)
 
 
 @pytest.fixture
@@ -146,7 +152,7 @@ def running(registry):
     """`with running as d`: a daemon on loopback over the installed providers, with the real
     sign-in and `mint_code` on its control socket."""
     host = Host(registry, calllog=MemoryLog())
-    oauth = OAuth(grants.Store(), host.calllog, redirect_uris=CALLBACKS)
+    oauth = OAuth(grants.Store(), host.calllog, callbacks={"claude": CALLBACKS})
     host.signin, host.redirect_uris = oauth, CALLBACKS
     return Running(host, ORIGIN, methods={"mint_code": mint_method(oauth, registry)})
 
@@ -159,7 +165,7 @@ def door(registry):
     async def make():
         host = Host(registry, calllog=MemoryLog())
         clock = Clock()
-        oauth = OAuth(grants.Store(), host.calllog, redirect_uris=CALLBACKS, clock=clock)
+        oauth = OAuth(grants.Store(), host.calllog, callbacks={"claude": CALLBACKS}, clock=clock)
         host.signin, host.redirect_uris = oauth, CALLBACKS
         app = build_app(ORIGIN, host)
         await app.start()
@@ -233,12 +239,83 @@ def verb(capsys, label="phone"):
 def test_the_registry_loads_comms_with_its_gate_from_the_entry_point(registry):
     entry = comms_entry(registry)
     assert entry.state == "started" and entry.distribution == "moxi-comms"
+    assert entry.provider.reply_key == "wake" and callable(entry.provider.reply_line)
+    assert comms("connector").COMMS.tools.tells_wake is False
     gates = dict(registry.gates())
     assert gates["comms"] is entry.provider.gate
     gate = comms("connector.gate")
     assert (gates["comms"].peer, gates["comms"].shell) == (gate.peer, gate.shell)
     assert [name for name, (module, _) in registry.tools().items()
             if module == "comms"] == NAMES
+
+
+def test_comms_reply_line_names_its_identity_and_no_other_call_chat(registry):
+    line = comms_entry(registry).provider.reply_line(None)
+    assert line is not None and f"startup identifier is {ME}" in line
+    assert comms_entry(registry).provider.reply_line("call-chat") is None
+
+
+@pytest.mark.parametrize("word", ["failing", "fell-back", "missing", "stale"])
+@pytest.mark.parametrize("length", [10, 64, 1000])
+def test_comms_line_reaches_an_answer_in_every_state_whatever_its_identitys_length(
+        rig, word, length):
+    """64 characters is the longest identifier `startup` takes, and is shown whole. The
+    config sets no limit, so a longer name is cut and the rest of the line still comes."""
+    from moxi_connector.provider import IDENTIFIER_MAX_CHARS, Provider
+    from moxi_connector.providers import Registry
+
+    address, config = comms("chat_address"), comms("config")
+    me = "a" * length
+    config.check_text(f'[connector]\nidentity = "{me}"\n')
+    first, second = "session_" + "d4" * 12, "session_" + "a1" * 12
+    if word != "missing":
+        address.record_session(me, first, names=(me,))
+
+    def change(doc):
+        if word == "fell-back":
+            address.ended(doc, first, address.ACCEPTED, 0)
+            doc = address.with_session(doc, me, second, 0)
+        address.ended(doc, doc["session"],
+                      address.BAD if word == "failing" else address.GONE, 0, "archived")
+        return doc
+
+    if word != "missing":
+        address.update(change, name=me, names=(me,))
+    assert address.wake_state(address.read(name=me, names=(me,)), me) == word
+    state, provider = comms("connector").build()
+    state.config, state.env = config.ConnectorConfig(identity=me), dict(os.environ)
+    asked = Registry.of({"comms": Provider(reply_key=provider.reply_key,
+                                           reply_line=provider.reply_line)})
+
+    async def main():
+        await asked.start({})
+        got = await asked.reply_lines(None)
+        await asked.stop()
+        return got
+
+    line = asyncio.run(main())["wake"]
+    before, _, after = address.wake_line(me, names=(me,)).partition(me)
+    assert line.startswith(before) and line.endswith(after)
+    shown = line[len(before):len(line) - len(after)]
+    if length <= IDENTIFIER_MAX_CHARS:
+        assert shown == me
+    else:
+        assert shown.endswith("a…") and me.startswith(shown[:-1])
+
+
+def test_new_comms_keeps_its_own_line_with_an_older_connector():
+    connector = comms("connector")
+    current = modules.load("connector", interface=9).api
+
+    class OldApi:
+        def __getattr__(self, name):
+            if name == "REPLY_LINE_MAX_CHARS":
+                raise AttributeError(name)
+            return getattr(current, name)
+
+    state, provider = connector.build(OldApi())
+    assert provider.reply_key is None and provider.reply_line is None
+    assert not connector.has_reply_line(state.api)
 
 
 @pytest.mark.parametrize("where", ["inside", "unplaced"])
@@ -425,12 +502,13 @@ def test_the_full_sign_in_then_comms_tools_reach_the_daemon(running, walk, regis
         wait_for(lambda: unread(rig) == set(ids))
         got = validate_result(mcp_over(d.port, access, call("check_messages", rid=5)),
                               schemas, "check_messages")
-        assert [m["id"] for m in got["structuredContent"]["messages"]] == ids
+        assert [m["id"] for m in got["structuredContent"]["messages"]] == ids[::-1]
         wait_for(lambda: not unread(rig))
         got = validate_result(mcp_over(d.port, access, call("check_messages", rid=6)),
                               schemas, "check_messages")
         assert got["structuredContent"]["messages"] == []
-        assert got["content"][0]["text"] == "No new messages."
+        wake = got["structuredContent"]["wake"]
+        assert got["content"][0]["text"] == f"No unread messages.\n\n{wake}"
     calls = [r for r in d.host.calllog.rows if r.get("kind") == "request"
              and r.get("route") == "mcp" and r.get("tool")]
     assert {r["tool"] for r in calls} == {"agents", "send", "check_messages"}
@@ -457,7 +535,7 @@ def test_a_failed_write_leaves_comms_messages_unread(door, registry, rig):
             await asyncio.sleep(0.01)
         got = await request(d.front, "POST", "/mcp", call("check_messages"), headers=access)
         result = validate_result(got.json()["result"], schemas, "check_messages")
-        assert [m["id"] for m in result["structuredContent"]["messages"]] == ids
+        assert [m["id"] for m in result["structuredContent"]["messages"]] == ids[::-1]
         await d.close()
 
     asyncio.run(main())
@@ -501,7 +579,7 @@ def test_a_caller_that_hangs_up_mid_wait_frees_the_slot_and_the_late_reply_stays
         wait_for(lambda: late in pending())
         got = validate_result(mcp_over(d.port, access, call("check_messages", rid=9)),
                               schemas, "check_messages")
-        shown = [m["id"] for m in got["structuredContent"]["messages"]]
+        shown = [m["id"] for m in got["structuredContent"]["front"]]
         assert late in shown
         wait_for(lambda: not unread(rig))
     [row] = tool_rows(d, "send_and_wait")
@@ -510,15 +588,20 @@ def test_a_caller_that_hangs_up_mid_wait_frees_the_slot_and_the_late_reply_stays
 
 @pytest.fixture
 def slow_link(monkeypatch):
-    """`slow_link(method)`: comms' link answers `method` 1.5 s late, from then on, and
-    the returned event is set when a late call has begun."""
+    """`slow_link(method, after=0)`: after `after` immediate calls, comms' link answers
+    `method` 1.5 s late from then on; the event is set when a late call has begun."""
     link = comms("connector").COMMS.link
 
-    def make(method: str) -> threading.Event:
+    def make(method: str, *, after: int = 0) -> threading.Event:
         began = threading.Event()
         real = getattr(link, method)
+        calls = 0
 
         def late(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls <= after:
+                return real(*args, **kwargs)
             began.set()
             time.sleep(1.5)
             return real(*args, **kwargs)
@@ -529,8 +612,8 @@ def slow_link(monkeypatch):
     return make
 
 
-def hang_up_on_check_messages(d, access, rig, began):
-    ids = [post(rig, f"m{i}") for i in range(2)]
+def hang_up_on_check_messages(d, access, rig, began, *, interrupt=False):
+    ids = [post(rig, f"m{i}", interrupt=interrupt) for i in range(2)]
     wait_for(lambda: pending() == ids)
     hang_up(d.port, call("check_messages", rid=8), token=access, until=began.is_set)
     wait_for(lambda: tool_rows(d, "check_messages"))
@@ -539,22 +622,22 @@ def hang_up_on_check_messages(d, access, rig, began):
 
 def test_a_caller_that_hangs_up_on_check_messages_leaves_its_messages_unread(
         running, walk, registry, rig, slow_link):
-    """The hang-up lands after comms opened the digest and registered its settle (while
-    it reads the count): the host settles False, and the messages wait again."""
+    """The hang-up lands after comms opened the front digest and registered its settle
+    while it reads the backlog: the host settles False, and the messages wait again."""
     bound(registry)
     walk("outside")
     with running as d:
         access = sign_in_over(d.port)
         schemas = schemas_over(d.port, access)
-        began = slow_link("read")
-        ids = hang_up_on_check_messages(d, access, rig, began)
+        began = slow_link("unread", after=1)
+        ids = hang_up_on_check_messages(d, access, rig, began, interrupt=True)
         [row] = tool_rows(d, "check_messages")
         assert row["dropped"] is True
         assert unread(rig) == set(ids)
         wait_for(lambda: pending() == ids)
         got = validate_result(mcp_over(d.port, access, call("check_messages", rid=9)),
                               schemas, "check_messages")
-        assert [m["id"] for m in got["structuredContent"]["messages"]] == ids
+        assert [m["id"] for m in got["structuredContent"]["front"]] == ids[::-1]
         wait_for(lambda: not unread(rig))
 
 
@@ -570,36 +653,39 @@ def test_a_caller_that_hangs_up_while_comms_opens_the_digest_leaves_its_messages
         time.sleep(2)                                   # the digest's open has landed
         got = validate_result(mcp_over(d.port, access, call("check_messages", rid=9)),
                               schemas, "check_messages")
-        assert [m["id"] for m in got["structuredContent"]["messages"]] == ids
+        assert [m["id"] for m in got["structuredContent"]["messages"]] == ids[::-1]
 
 
 def test_an_error_answer_after_comms_opened_the_digest_leaves_its_messages_unread(
         door, registry, rig, monkeypatch):
-    """comms opens the digest, registers its settle, then its count read fails and it
-    answers "Nothing was sent or read." The answer is written, and it is an error: the
-    host settles False, so the messages wait again."""
+    """comms opens the front digest and registers its settle, then its backlog read
+    fails and it answers "Nothing was sent or read." The answer is written, and it is
+    an error: the host settles False, so the messages wait again."""
     bound(registry)
-    ids = [post(rig, f"m{i}") for i in range(2)]
+    ids = [post(rig, f"m{i}", interrupt=True) for i in range(2)]
     wait_for(lambda: pending() == ids)
     link = comms("connector").COMMS.link
-    real = link.read
+    real = link.unread
+    reads = 0
 
-    def failing(method, *args, **kwargs):
-        if method == "agents":
+    def failing(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        if reads == 2:
             raise comms("client").DaemonOffline("the daemon went away")
-        return real(method, *args, **kwargs)
+        return real(*args, **kwargs)
 
     async def main():
         d = await door()
         _, tokens = await d.page_sign_in()
         access = [("authorization", f"Bearer {tokens['access_token']}")]
         schemas = await schemas_through(d, access)
-        monkeypatch.setattr(link, "read", failing)
+        monkeypatch.setattr(link, "unread", failing)
         got = await request(d.front, "POST", "/mcp", call("check_messages"), headers=access)
         result = validate_result(got.json()["result"], schemas, "check_messages")
         assert result["isError"] and "Nothing was sent or read." in \
             result["content"][0]["text"]
-        monkeypatch.setattr(link, "read", real)
+        monkeypatch.setattr(link, "unread", real)
         assert unread(rig) == set(ids)
         deadline = time.monotonic() + PROC_WAIT_S
         while pending() != ids:
@@ -607,7 +693,7 @@ def test_an_error_answer_after_comms_opened_the_digest_leaves_its_messages_unrea
             await asyncio.sleep(0.01)
         got = await request(d.front, "POST", "/mcp", call("check_messages"), headers=access)
         result = validate_result(got.json()["result"], schemas, "check_messages")
-        assert [m["id"] for m in result["structuredContent"]["messages"]] == ids
+        assert [m["id"] for m in result["structuredContent"]["front"]] == ids[::-1]
         await d.close()
 
     asyncio.run(main())
@@ -639,7 +725,9 @@ def test_arguments_outside_comms_schema_never_reach_comms(door, registry, rig):
             result = got.json()["result"]
             assert result["isError"], (name, args)
             assert result["structuredContent"]["refusal"] == "invalid-arguments", (name, args)
-            assert result["structuredContent"]["message"] == result["content"][0]["text"]
+            structured = result["structuredContent"]
+            assert result["content"][0]["text"] == \
+                f'{structured["message"]}\n\n{structured["wake"]}'
             jsonschema.validate(result["structuredContent"], schemas[name])
         await d.close()
         return d
@@ -673,7 +761,7 @@ def test_the_doctor_names_comms_provider_its_gate_and_its_identity(
 def test_startup_hands_the_id_to_comms_and_records_it(registry):
     """The real `startup` over comms' provider from the entry point: a link to the chat's
     session is checked, handed to comms within the wait and kept as the chat's address,
-    and the text carries comms' note and no session line."""
+    and the text carries comms' note and comms' word for the id, with nothing rung."""
     from moxi_connector import startup
 
     assert "comms" in dict(registry.takers())
@@ -684,5 +772,10 @@ def test_startup_hands_the_id_to_comms_and_records_it(registry):
         SimpleNamespace(log=logged.update)))
     assert logged["session"] == "recorded" and got.structured is None
     assert comms("connector").NOTE in got.text
-    assert not set(got.text.splitlines()) & set(startup.SESSION_LINES.values())
-    assert comms("chat_address").read()["session"] == session
+    connector_cfg = comms("config").load().connector
+    assert [line for line in got.text.splitlines()
+            if line in startup.SESSION_LINES.values()] == [startup.SESSION_NOT_TESTED]
+    assert logged["session_word"] == "not-tested" and session not in got.text
+    kept = comms("chat_address").read(name=connector_cfg.identity,
+                                       names=connector_cfg.names)
+    assert kept["session"] == session and (kept["seq"], kept["attempt"]) == (0, None)

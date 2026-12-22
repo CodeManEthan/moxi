@@ -1,0 +1,27 @@
+
+      ▄▀▀▄        Antigravity CLI 1.5.32
+     ▀▀▀▀▀▀       {account email} (Google AI Pro)
+    ▀▀▀▀▀▀▀▀      Gemini 4 Neon (High)
+   ▄▀▀    ▀▀▄     /scratch/green
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Brief from launcher, launched by {user}
+
+  When you stop before the work is done, write your hand-off to
+  /scratch/home-green/state/launcher/queue/b24-green/1.md
+  .
+  Its first line is `state: left`, `state: blocked: <why>`, or `state: done`.
+
+  Reply with the single word ready. Then stop and wait for the next
+  instruction. Do not write your hand-off yet.
+
+
+⚠ Individual quota reached. Please upgrade your subscription to increase your
+limits. Resets in 41h26m2s.
+Error ID: 00000000-0000-0000-0000-000000000000-1
+
+────────────────────────────────────────────────────────────────────────────────
+> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                      auto · Gemini 4 Neon · high

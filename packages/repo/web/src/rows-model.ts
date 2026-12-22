@@ -144,9 +144,9 @@ export function lastPushed(spec: Pick<SpecRow, "pushed">): number | null {
 export function specNews(spec: SpecRow, today: string | null, times: Times,
                          { join = ", " }: { join?: string } = {}): string | null {
   const at = (time: number): string => whenWord(time, today, times);
-  const commit = spec.last_commit_time === null ? null : `last commit ${at(spec.last_commit_time)}`;
+  const commit = spec.last_commit_time === null ? null : `last commit ${at(spec.last_commit_time)}`; // noqa: MX7 -- whenWord calls times.near
   const pushedAt = lastPushed(spec);
-  const pushed = pushedAt === null ? null : `last pushed ${at(pushedAt)}`;
+  const pushed = pushedAt === null ? null : `last pushed ${at(pushedAt)}`; // noqa: MX7 -- whenWord calls times.near
   const last = commit !== null && pushed !== null ? `${commit}${join}${pushed}` : commit ?? pushed;
   const head = `Auto-commit ${spec.name}: `;
   if (spec.refused_since !== null) return head + [`refused since ${at(spec.refused_since)}`, last].filter(Boolean).join(" · ");

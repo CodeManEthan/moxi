@@ -22,6 +22,8 @@ the request, so `response_s` is never shorter than the response, and a reader th
 it to `age_s` reads the cache's age from the request's start rather than its end. An
 input written among the request's own lines (a tool that ran while the response streamed)
 is not the one it answered and is passed over. None where the read finds no such input.
+An OpenCode clock with a lifetime carries 0.0: its stamp is already at or before the
+request's start.
 
 **One skew rule for every clock.** A last request stamped more than `SKEW_LIMIT` seconds
 after now is `unknown`: the system clock may have stepped back, and a negative age read as
@@ -50,10 +52,11 @@ MISSING = _Missing()
 #: How far in the future a last request may be stamped before the read is `unknown`.
 SKEW_LIMIT = 5.0
 
-#: The backward read's block, and how much of a record it reads before it gives up. A
+#: The backward read's block, and how much of a record it reads before it gives up: at
+#: most the limit plus one block, whatever the file's size or the length of its lines. A
 #: read that reaches the limit without the line it needs is `unknown`, never `fresh`: a
-#: long tail with no request is not evidence of no request. Read at each call, so a test
-#: may lower them.
+#: long tail with no request is not evidence of no request, and the reason says how much
+#: was read. Read at each call, so a test may lower them.
 CLOCK_BLOCK = 64 * 1024
 CLOCK_SCAN_LIMIT = 64 * 1024 * 1024
 
@@ -87,6 +90,10 @@ NO_RECORD = "no-record"
 UNREADABLE = "unreadable"
 #: `unknown`: the read reached its byte limit before the evidence it needs.
 SCAN_LIMIT = "scan-limit"
+#: `unknown`: a Claude read reached its byte limit, and every request of the main
+#: conversation it passed was one Claude Code made up itself, as it does for each turn of
+#: a session a usage limit or an API error has stopped.
+LIMIT_BLOCKED = "limit-blocked"
 #: `unknown`: the last request has no readable time.
 NO_STAMP = "no-stamp"
 #: `unknown`: lines that will not parse, and no request that can be read.
@@ -119,6 +126,8 @@ REVERT = "revert"
 NO_DRIFT_RECORD = "no-drift-record"
 #: `unknown`: the drift record cannot be accepted, or a lowering could not be written.
 DRIFT_HELD = "drift-held"
+#: `unknown` (`Requests`): a session's subagents, or a part of them, could not be listed.
+SUBAGENTS_UNREADABLE = "subagents-unreadable"
 
 #: `cold`: the model or provider changed since the last request.
 CHANGED = "changed"
@@ -131,7 +140,8 @@ CODES = frozenset({
     READ_FAILED, NO_SESSION_YET, BAD_ID, NO_SOURCE, SOURCE_UNREADABLE, NO_RECORD,
     UNREADABLE, SCAN_LIMIT, NO_STAMP, MALFORMED, FUTURE_STAMP, CONFIG_ERROR,
     TABLE_NOT_LOADED, UNRECOGNISED, NOT_WHOLE, SPLIT, NOT_OWN, OLDER_HARNESS, NO_REQUEST,
-    NO_PAIR, OTHER_THREAD, REVERT, NO_DRIFT_RECORD, DRIFT_HELD,
+    NO_PAIR, OTHER_THREAD, REVERT, NO_DRIFT_RECORD, DRIFT_HELD, SUBAGENTS_UNREADABLE,
+    LIMIT_BLOCKED,
     CHANGED, COMPRESSED,
 })
 
@@ -140,7 +150,7 @@ CODES = frozenset({
 class Clock:
     """What a read found: a kind, the cache's age when there is a clock, the lifetime the
     read used (`ttl_s`, None when it used none) and where it came from
-    (`ttl_source`, Claude only), what the lifetime was looked up by (`key`, in words),
+    (`ttl_source`, Claude and Pi), what the lifetime was looked up by (`key`, in words),
     and why (`reason` in words, `code` from `CODES`) when the read is `unknown`,
     `no-cache`, or a `cold` with no lifetime.
 
@@ -152,7 +162,8 @@ class Clock:
     `judged`, (thread id, the newest turn the drift scan judged).
 
     A Claude or Codex clock carries `response_s`, the length of the last response
-    measured from the input it answered (above), or None where the read found none."""
+    measured from the input it answered (above), or None where the read found none; an
+    OpenCode clock with a lifetime carries 0.0."""
 
     kind: str
     age_s: float | None = None
@@ -175,6 +186,52 @@ class Clock:
         if out["judged"] is not None:
             out["judged"] = list(out["judged"])
         return out
+
+
+#: What a read of a session's newest requests gives (`Requests.kind`): `read`, with the
+#: times, or `unknown`, with a code and a reason.
+READ = "read"
+REQUESTS_KINDS = (READ, UNKNOWN)
+
+
+@dataclass(frozen=True)
+class SubagentRequest:
+    """One subagent's newest request: the subagent's id and the request's time (`at`,
+    epoch seconds), None when its file holds no request."""
+
+    agent_id: str
+    at: float | None = None
+
+
+@dataclass(frozen=True)
+class Requests:
+    """What a read of a session's newest requests found (`api.last_requests`).
+
+    `kind` is `read` or `unknown`. A `read` carries `main_at`, the time of the main
+    conversation's newest request (the clock's request; None when the transcript holds
+    none), and `subagents`, one `SubagentRequest` per subagent file, empty when the
+    session has none. An `unknown` carries `code` (from `CODES`) and `reason`, and no
+    times: a request it could not read can't be ruled out."""
+
+    kind: str
+    main_at: float | None = None
+    subagents: tuple[SubagentRequest, ...] = ()
+    reason: str | None = None
+    code: str | None = None
+
+    @property
+    def newest_at(self) -> float | None:
+        """The newest of every time read, None when there is none."""
+        found = [at for at in (self.main_at, *(each.at for each in self.subagents))
+                 if at is not None]
+        return max(found) if found else None
+
+    def as_dict(self) -> dict:
+        return asdict(self) | {"subagents": [asdict(each) for each in self.subagents]}
+
+
+def unknown_requests(code: str, reason: str) -> Requests:
+    return Requests(UNKNOWN, reason=reason, code=code)
 
 
 def unknown(code: str, reason: str) -> Clock:
@@ -248,4 +305,5 @@ def bad_id(what: str, value) -> Clock:
 __all__ = ["WARM", "COLD", "FRESH", "NO_CACHE", "UNKNOWN", "KINDS", "MISSING", "SKEW_LIMIT",
            "CLOCK_BLOCK", "CLOCK_SCAN_LIMIT", "TTL_TIER", "TTL_CONFIG", "CODES", "Clock",
            "unknown", "pair_text", "future_stamp", "span", "no_row", "free_reason",
-           "NO_ROW_WORDS", "bad_id", "is_input", "is_output", "response_span"]
+           "NO_ROW_WORDS", "bad_id", "is_input", "is_output", "response_span", "READ",
+           "REQUESTS_KINDS", "Requests", "SubagentRequest", "unknown_requests"]

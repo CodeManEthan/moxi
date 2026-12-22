@@ -180,7 +180,7 @@ class Plan:
 
     def counts(self) -> str:
         return (f"{len(self.rooms)} room(s), {len(self.messages)} message(s), "
-                f"{len(self.queue)} queue row(s) ({self.made} made for mail handed and "
+                f"{len(self.queue)} queue row(s) ({self.made} made for mail handed and "  # noqa: MX7 -- made is a count
                 f"not handled), {len(self.cursors)} cursor(s), {len(self.bindings)} "
                 f"binding interval(s) ({len(self.fenced)} fenced), {len(self.identities)} "
                 f"identit{'y' if len(self.identities) == 1 else 'ies'}, "

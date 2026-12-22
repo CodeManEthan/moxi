@@ -9,6 +9,7 @@ import subprocess
 
 import loadout_kit as kit
 import pytest
+from moxi_dev.testing import toml_string
 
 from moxi_loadout import cli, displaced, install, strays
 from moxi_loadout.planner import Scope
@@ -59,7 +60,7 @@ def test_hand_placed_entries_are_strays_and_placements_are_not(lo, tmp_path):
 def test_a_scoped_status_lists_its_sections_strays_only(lo, tmp_path):
     root = tmp_path / "app"
     root.mkdir()
-    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project."{root}"]\nskills = []\n')
+    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project.{toml_string(root)}]\nskills = []\n')
     hand_skill(kit.claude())
     theirs = hand_skill(root / ".claude" / "skills", "theirs")
     assert paths_of(install.status(Scope(projects=(str(root),)))) == [os.fspath(theirs)]
@@ -74,7 +75,7 @@ def test_an_entry_git_tracks_is_no_stray(lo, tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")
            or k in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")}
     subprocess.run(["git", "-C", str(root), "init", "-q"], check=True, env=env)
-    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project."{root}"]\nskills = []\n')
+    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project.{toml_string(root)}]\nskills = []\n')
     hand_skill(root / ".claude" / "skills", "committed")
     loose = hand_skill(root / ".claude" / "skills", "loose")
     subprocess.run(["git", "-C", str(root), "add", ".claude/skills/committed"], check=True,
@@ -153,7 +154,11 @@ def test_move_aside_empties_the_target_and_its_back_command_restores_it(lo):
     assert kept["how"] == "moved" and kept["target"] == os.fspath(target)
     assert kept["copy"].startswith(os.fspath(displaced.root()))
     assert kept["back"] == displaced.back("moved", kept["copy"], target)
-    subprocess.run(kept["back"], shell=True, check=True)
+    if os.name == "nt":
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        kept["back"]], check=True)
+    else:
+        subprocess.run(kept["back"], shell=True, check=True)
     assert (target / "notes.txt").read_text() == "my notes\n"
 
 

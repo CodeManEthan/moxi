@@ -1,5 +1,6 @@
-// What the launcher's panel sends and what it shows, worked out with no DOM so the Node
-// tests can drive it. page.ts draws it.
+// What a launch form sends and what the launcher's views show of presets, launches and
+// past sessions, worked out with no DOM so the Node tests can drive it. Home's box, its
+// preset sheet, its Launches list and the Projects page's facts draw from it.
 //
 // The launch form is the UI shell's one form renderer over `/api/catalog`, filled from
 // `/api/form`: each field shows the value the shipped defaults, the user's `[defaults]` and
@@ -10,8 +11,8 @@
 //
 // Every string here goes into the page as text.
 
-import type { ApiResult, FieldDescriptor, FormValue } from "/m/ui/client.js";
-import { setHarnessNames } from "./harness-names.ts";
+import type { ApiResult, FieldDescriptor, FormValue, Times } from "/m/ui/client.js";
+import { displayName, setHarnessNames } from "./harness-names.ts";
 
 import type { LaunchRow, Launches, Refusal, States } from "./feed.ts";
 import { launchLabel, launchWhere, when } from "./views.ts";
@@ -59,7 +60,6 @@ export function refusalOf(value: unknown): Refusal | null {
 /** One harness's form: the launcher's rows, then the harness's own. */
 export interface Harness {
   name: string;
-  personOnly: boolean;
   fields: FieldDescriptor[];
   /** The generated child form for this harness: null when the catalog sends none. */
   child?: ChildFields | null;
@@ -117,8 +117,7 @@ export function parseCatalog(data: unknown): Catalog | null {
   const out: Harness[] = [];
   for (const item of harnesses) {
     if (!isTable(item) || typeof item.name !== "string" || !Array.isArray(item.fields)) continue;
-    out.push({ name: item.name, personOnly: item.person_only === true, fields: descriptors(item.fields),
-               child: childFieldsOf(item.child) });
+    out.push({ name: item.name, fields: descriptors(item.fields), child: childFieldsOf(item.child) });
   }
   return { state: "up", detail: null, harnesses: out, childKeys: childKeysOf(read.fields.child_keys) };
 }
@@ -142,11 +141,6 @@ export function fieldsFor(catalog: Catalog | null, harness: string): FieldDescri
     out.push(field.name === HARNESS ? { ...field, default: harness } : field);
   }
   return out;
-}
-
-/** Whether the harness's catalog lets only the person start it. */
-export function personOnly(catalog: Catalog | null, harness: string): boolean {
-  return catalog?.harnesses.find((item) => item.name === harness)?.personOnly ?? false;
 }
 
 /** One value a preset sets: a list row's in `items`, any other's in `value`. An inline
@@ -325,6 +319,17 @@ export interface FormRow {
   withheld: boolean;
 }
 
+/** One account the form offers for its harness: its id (empty for an unlisted folder a
+ * preset pins, which `folder` names), its name, the marks beside it, and whether the launch
+ * gets it unless another is picked. */
+export interface FormAccount {
+  id: string;
+  name: string;
+  marks: string[];
+  chosen: boolean;
+  folder: string | null;
+}
+
 /** The command a launch composes in one place the `target` row names (null where the
  * resolver refuses a launch there), and any row values that mode fixes for that target. */
 export interface FormMode {
@@ -342,6 +347,15 @@ export interface Form {
   rows: FormRow[];
   refused: Refusal | null;
   modes: FormMode[];
+  /** The harness's accounts, when it has more than one; else empty. */
+  accounts: FormAccount[];
+}
+
+function formAccounts(data: unknown): FormAccount[] {
+  if (!Array.isArray(data)) return [];
+  return data.filter((item): item is Fields => isTable(item) && typeof item.id === "string")
+    .map((item) => ({ id: item.id as string, name: text(item.name) ?? "", marks: texts(item.marks),
+                      chosen: item.chosen === true, folder: text(item.folder) }));
 }
 
 function formModes(data: unknown): FormMode[] {
@@ -354,15 +368,17 @@ function formModes(data: unknown): FormMode[] {
 export function parseForm(data: unknown): Form | null {
   const read = standing(data);
   if (read === null) return null;
-  if (read.state === "error") return { state: "error", detail: read.detail, harness: "", rows: [], refused: null, modes: [] };
-  const { harness, rows, refused, modes } = read.fields;
+  if (read.state === "error") {
+    return { state: "error", detail: read.detail, harness: "", rows: [], refused: null, modes: [], accounts: [] };
+  }
+  const { harness, rows, refused, modes, accounts } = read.fields;
   if (typeof harness !== "string" || !Array.isArray(rows)) return null;
   const kept = rows.filter((row): row is Fields => isTable(row) && typeof row.name === "string")
     .map((row) => ({ name: row.name as string, value: text(row.value),
                      items: Array.isArray(row.items) ? texts(row.items) : null,
                      source: text(row.source) ?? "shipped", withheld: row.withheld === true }));
   return { state: "up", detail: null, harness, rows: kept, refused: isRefusal(refused) ? refusal(refused) : null,
-           modes: formModes(modes) };
+           modes: formModes(modes), accounts: formAccounts(accounts) };
 }
 
 /** The `/api/form` path for a choice, for `harness` when one is asked, and with the comms
@@ -924,12 +940,17 @@ export interface LaunchItem {
   reason: string | null;
   /** The session id, when the launch has one. */
   session: string | null;
-  /** Its process runs (the stream's live launches hold it); a state chip goes beside it. */
+  /** Its run as the row sends it (`LaunchRow.run`); null when the row says none. */
+  run: string | null;
+  /** Its run is `running` and the stream's live launches hold it: a state chip goes beside
+   * it. */
   live: boolean;
   /** Started from this panel in this visit. */
   mine: boolean;
   name: string;
   harness: string;
+  /** The name a person knows the harness by: the row's `harness_name`, else the page's. */
+  harnessName: string;
   model: string | null;
   effort: string | null;
   /** Where it ran (`slot 3`, `headless`, `terminal`) and its comms name. */
@@ -955,8 +976,10 @@ export function dropsShown(shown: Launches | null, next: Launches | null): boole
 }
 
 /** The launch log's newest rows, then the `older` pages read after them, each launch once,
- * each live one marked so from the live launches' states. */
+ * each with its run as its row says; one whose run is `running` and which the live
+ * launches' states hold is marked live, for its state chip. */
 export function launchesView(launches: FeedState<Launches>, states: FeedState<States> | null,
+                             times: Times,
                              mine: ReadonlySet<string> = new Set(),
                              older: readonly LaunchRow[] = []): LaunchesView {
   const live = new Set(states?.value?.state === "up" ? states.value.sessions.map((entry) => entry.request_id) : []);
@@ -967,16 +990,18 @@ export function launchesView(launches: FeedState<Launches>, states: FeedState<St
     label: launchLabel(row),
     state: row.stale ? `${row.state} (stale)` : row.state,
     started: row.state !== "spawning" && row.state !== "failed",
-    when: when(row.created_at),
+    when: when(row.created_at, times),
     at: row.created_at,
     cwd: row.cwd,
     preset: row.preset_kind && row.preset_name ? `${row.preset_kind} ${row.preset_name}` : null,
     reason: row.reason,
     session: row.session_id,
-    live: live.has(row.request_id),
+    run: row.run ?? null,
+    live: row.run === "running" && live.has(row.request_id),
     mine: mine.has(row.request_id),
     name: row.name,
     harness: row.harness,
+    harnessName: row.harness_name || displayName(row.harness),
     model: row.model,
     effort: row.effort,
     where: launchWhere(row),
@@ -1078,7 +1103,7 @@ export interface PastItem {
   why: string | null;
 }
 
-export function pastItem(past: Past): PastItem {
+export function pastItem(past: Past, times: Times): PastItem {
   const where = past.target === "slot" && past.slot ? `slot ${past.slot}` : past.target;
   const why = !past.resumable ? [past.why, past.hint].filter((part) => part).join(". ") || null
     : past.unread;
@@ -1086,7 +1111,7 @@ export function pastItem(past: Past): PastItem {
     request: past.request_id,
     session: past.session_id,
     label: [past.harness, where, past.identity].filter((part) => part).join(" · "),
-    when: when(past.created_at),
+    when: when(past.created_at, times),
     cwd: past.cwd,
     live: past.live === null ? "unknown" : past.live ? "live" : "ended",
     resume: !past.resumable || !past.session_id ? "none" : past.target === "slot" ? "slot" : "terminal",
@@ -1100,10 +1125,10 @@ export interface PastView {
   detail: string | null;
 }
 
-export function pastView(pasts: FeedState<Pasts>, older: readonly Past[] = []): PastView {
+export function pastView(pasts: FeedState<Pasts>, times: Times, older: readonly Past[] = []): PastView {
   const kept = pasts.value?.state === "up" ? pasts.value.sessions : [];
   const seen = new Set(kept.map((item) => item.request_id));
-  const rows = [...kept, ...older.filter((item) => !seen.has(item.request_id))].map(pastItem);
+  const rows = [...kept, ...older.filter((item) => !seen.has(item.request_id))].map((past) => pastItem(past, times));
   if (pasts.gone) return { state: "gone", rows: [], detail: null };
   if (pasts.failure !== null) return { state: "failed", rows, detail: pasts.failure.why };
   if (pasts.loading || pasts.value === null) return { state: "loading", rows: [], detail: null };

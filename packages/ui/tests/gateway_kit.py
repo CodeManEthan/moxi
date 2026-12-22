@@ -11,6 +11,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 
+from moxi_dev.testing import WINDOWS, WINDOWS_HOMES
 from moxi_ui.loopback.api import Table, gateway, guard
 from moxi_ui.gateway.access import COOKIE, Access
 from moxi_ui.gateway.address import Kept
@@ -18,6 +19,15 @@ from moxi_ui.gateway.address import Kept
 HOST = "gw.example.test"
 ORIGIN = f"https://{HOST}"
 KEPT = Kept("r1.1", HOST, 443, "cloudflare")
+
+
+def windows_profile_env(home: str | os.PathLike) -> dict[str, str]:
+    """On Windows, the profile folders under `home` an environment a test builds must name
+    (the core finds Windows' folders from platformdirs' overrides or the shell, never from
+    `HOME` or the XDG homes); elsewhere none."""
+    if not WINDOWS:
+        return {}
+    return {key: os.path.normpath(os.path.join(home, rel)) for key, rel in WINDOWS_HOMES.items()}
 
 
 def b64(data: bytes) -> str:
@@ -198,13 +208,14 @@ class Phone:
         self.cookie = cookie.split(";", 1)[0].split("=", 1)[1]
         self.key = answer.json()["key"]
 
-    def mint(self) -> str:
+    def mint(self, *, person: bool = False) -> str:
         """A pairing code, as the desktop or the CLI mints one."""
-        return self.access.tickets.mint()
+        return self.access.tickets.mint(person=person)
 
     def pair(self, authenticator: Authenticator | None, *, name: str = "Pixel",
-             keep: bool = True) -> Answer:
-        begun = self.request("POST", "/api/pair/begin", {"code": self.mint(), "name": name})
+             keep: bool = True, person: bool = False) -> Answer:
+        begun = self.request("POST", "/api/pair/begin",
+                             {"code": self.mint(person=person), "name": name})
         assert begun.status == 200, begun
         data = begun.json()
         credential = authenticator.create(data["options"]) if authenticator else None

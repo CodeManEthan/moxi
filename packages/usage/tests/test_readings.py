@@ -65,7 +65,8 @@ def test_the_store_is_created_private_under_usage_state():
     path = Layout("usage").state_dir() / "readings.db"
     assert readings.path() == path and path.exists()
     assert version == len(readings.STEPS) and mode == "wal"
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
 
 
 # --- Codex ----------------------------------------------------------------------------
@@ -279,3 +280,17 @@ def test_prune_deletes_readings_past_the_cap_and_notes_the_time():
     ("soon", None), (True, None), (None, None), (float("nan"), None)])
 def test_epoch_reads_numbers_and_iso_text(value, seconds):
     assert readings.epoch(value) == seconds
+
+def test_grok_weekly_credit_log_maps_to_a_direct_reading():
+    entry = {"ts": "2026-12-01T01:00:00Z", "msg": "billing: fetched credits config",
+             "ctx": {"subscriptionTier": "SuperGrok", "config": {
+                 "creditUsagePercent": 68.0, "currentPeriod": {
+                     "type": "USAGE_PERIOD_TYPE_WEEKLY",
+                     "start": "2026-11-28T09:00:00Z",
+                     "end": "2026-12-05T09:00:00Z"}}}}
+
+    got = readings.grok_reading(entry)
+    assert got is not None
+    assert got.window == ("grok", "credits", 10_080)
+    assert got.used_percent == 68.0 and got.plan_type == "SuperGrok"
+    assert got.source == "grok-log"

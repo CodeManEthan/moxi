@@ -6,8 +6,9 @@ they come from the modules' declarations. Only a module daemon's stop by hand is
 
 Reads never write: they never create the store, never migrate it and never change a byte
 of it. A missing store is an empty list. A store this code can't read raises
-`Unreadable`; one written by a newer services raises `TooNew` (exit 3); one locked past
-the wait raises `Busy` (exit 75).
+`Unreadable`; one written by a newer services raises `TooNew` (exit 3); a migration the
+core refuses raises `UpgradeRefused` (exit 3) carrying that refusal's own text; one
+locked past the wait raises `Busy` (exit 75).
 
 Every write goes through `writing()`, one sequence in this order:
 
@@ -41,7 +42,7 @@ import moxi.paths
 import moxi.store
 
 from . import rows as _rows
-from .errors import Busy, Refused, TooNew, Unreadable
+from .errors import Busy, Refused, TooNew, Unreadable, UpgradeRefused
 from .rows import COLUMNS, MODULE, UserRow
 
 T = TypeVar("T")
@@ -88,13 +89,99 @@ STEPS: tuple[str, ...] = (
         changed_by TEXT NOT NULL
     );
     """,
+    # A written timer has a schedule, a daemon has none, and an adopted timer may have
+    # one: the schedule its unit runs on, recorded and never written into the unit.
+    # SQLite can't alter a check, so the table is made again and every row copied.
+    """
+    CREATE TABLE services_next (
+        name      TEXT PRIMARY KEY,
+        form      TEXT NOT NULL CHECK (form IN ('written', 'adopted')),
+        kind      TEXT NOT NULL CHECK (kind IN ('daemon', 'timer')),
+        argv      TEXT,
+        cwd       TEXT,
+        unit      TEXT,
+        every     TEXT,
+        at        TEXT,
+        days      TEXT,
+        enabled   INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+        removing  INTEGER NOT NULL DEFAULT 0 CHECK (removing IN (0, 1)),
+        stopped   TEXT,
+        health    TEXT,
+        project   TEXT,
+        launches_session INTEGER NOT NULL DEFAULT 0 CHECK (launches_session IN (0, 1)),
+        platform  TEXT NOT NULL CHECK (platform IN ('linux', 'darwin', 'win32')),
+        doc       TEXT NOT NULL DEFAULT '',
+        created   TEXT NOT NULL,
+        changed   TEXT NOT NULL,
+        changed_by TEXT NOT NULL,
+        CHECK ((form = 'written') = (argv IS NOT NULL)),
+        CHECK ((form = 'adopted') = (unit IS NOT NULL)),
+        CHECK (form = 'adopted' OR kind = 'daemon' OR every IS NOT NULL OR at IS NOT NULL),
+        CHECK (kind = 'timer' OR (every IS NULL AND at IS NULL)),
+        CHECK (every IS NULL OR at IS NULL),
+        CHECK (days IS NULL OR at IS NOT NULL)
+    );
+    INSERT INTO services_next (name, form, kind, argv, cwd, unit, every, at, days, enabled,
+                               removing, stopped, health, project, launches_session,
+                               platform, doc, created, changed, changed_by)
+        SELECT name, form, kind, argv, cwd, unit, every, at, days, enabled, removing,
+               stopped, health, project, launches_session, platform, doc, created,
+               changed, changed_by
+        FROM services;
+    DROP TABLE services;
+    ALTER TABLE services_next RENAME TO services;
+    """,
+    # A triggered row is a service another unit's run starts. It is adopted, stored on,
+    # and has no schedule. SQLite can't alter a check, so the table is made again and
+    # every row copied.
+    """
+    CREATE TABLE services_next (
+        name      TEXT PRIMARY KEY,
+        form      TEXT NOT NULL CHECK (form IN ('written', 'adopted')),
+        kind      TEXT NOT NULL CHECK (kind IN ('daemon', 'timer', 'triggered')),
+        argv      TEXT,
+        cwd       TEXT,
+        unit      TEXT,
+        every     TEXT,
+        at        TEXT,
+        days      TEXT,
+        enabled   INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+        removing  INTEGER NOT NULL DEFAULT 0 CHECK (removing IN (0, 1)),
+        stopped   TEXT,
+        health    TEXT,
+        project   TEXT,
+        launches_session INTEGER NOT NULL DEFAULT 0 CHECK (launches_session IN (0, 1)),
+        platform  TEXT NOT NULL CHECK (platform IN ('linux', 'darwin', 'win32')),
+        doc       TEXT NOT NULL DEFAULT '',
+        created   TEXT NOT NULL,
+        changed   TEXT NOT NULL,
+        changed_by TEXT NOT NULL,
+        CHECK ((form = 'written') = (argv IS NOT NULL)),
+        CHECK ((form = 'adopted') = (unit IS NOT NULL)),
+        CHECK (form = 'adopted' OR kind = 'daemon' OR every IS NOT NULL OR at IS NOT NULL),
+        CHECK (kind = 'timer' OR (every IS NULL AND at IS NULL)),
+        CHECK (every IS NULL OR at IS NULL),
+        CHECK (days IS NULL OR at IS NOT NULL),
+        CHECK (kind != 'triggered' OR enabled = 1)
+    );
+    INSERT INTO services_next (name, form, kind, argv, cwd, unit, every, at, days, enabled,
+                               removing, stopped, health, project, launches_session,
+                               platform, doc, created, changed, changed_by)
+        SELECT name, form, kind, argv, cwd, unit, every, at, days, enabled, removing,
+               stopped, health, project, launches_session, platform, doc, created,
+               changed, changed_by
+        FROM services;
+    DROP TABLE services;
+    ALTER TABLE services_next RENAME TO services;
+    """,
 )
 
 #: The schema version this code writes.
 VERSION = len(STEPS)
 #: The schema versions this code reads as they are. A version-1 store has no module
-#: stops.
-READS = frozenset({1, 2})
+#: stops; a store before version 3 holds no adopted timer's schedule; a store before
+#: version 4 holds no triggered kind.
+READS = frozenset({1, 2, 3, 4})
 #: How long a read or a write waits for another writer's lock, in seconds, before `Busy`.
 TIMEOUT = 5.0
 
@@ -246,6 +333,8 @@ def writing(where: str | None = None) -> Iterator[sqlite3.Connection]:
     try:
         try:
             moxi.store.migrate(conn, STEPS)
+        except moxi.store.StoreUpgradeRefused as exc:
+            raise UpgradeRefused(exc) from None
         except moxi.store.StoreTooNew as exc:
             raise TooNew(where, exc.version, exc.known) from None
         with moxi.store.transaction(conn):
@@ -272,7 +361,7 @@ def write(fn: Callable[[sqlite3.Connection], T], where: str | None = None) -> T:
 def migrate_existing(where: str | None = None) -> bool:
     """Migrate an existing store to this code's schema; make none. True when there was
     a store to migrate. `SETUP` calls it: the first write makes a missing store.
-    Raises `Unreadable`, `TooNew` or `Busy`."""
+    Raises `Unreadable`, `UpgradeRefused`, `TooNew` or `Busy`."""
     where = where or path()
     try:
         if os.path.getsize(where) == 0:
@@ -287,6 +376,8 @@ def migrate_existing(where: str | None = None) -> bool:
         raise unreadable(where, exc) from exc
     try:
         moxi.store.migrate(conn, STEPS)
+    except moxi.store.StoreUpgradeRefused as exc:
+        raise UpgradeRefused(exc) from None
     except moxi.store.StoreTooNew as exc:
         raise TooNew(where, exc.version, exc.known) from None
     except (sqlite3.Error, OSError) as exc:

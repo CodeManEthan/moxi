@@ -8,11 +8,10 @@ write nothing. A verb that can't act raises a
 `Failure` whose `code` is the exit code (`Usage` 2, `Refused` 3, else 1) and whose text
 says what to do.
 
-This module is the one other modules import from repo, so it also hands out the
-committer's and the git hook pieces' names: the package's exports (`git`, `Spec`,
-`commit_saved`, `HookContext`, `Outcome` and the rest), `SpecError` and `PATHSPEC_VARS`.
-Each is the same object as in its home module and is loaded only when first asked for, so
-importing this module loads nothing it didn't load before.
+This module is the one other modules import from repo, so it also hands out the added-data
+reader, committer and git hook pieces' names. Each is the same object as in its home module
+and is loaded only when first asked for, so importing this module loads nothing it didn't
+load before.
 
 A repo is named by a path inside any of its work trees; repo keeps an index of the repos it
 has written to (the `repos` store), which `refresh` and listings walk. An indexed repo is
@@ -37,6 +36,10 @@ from moxi_repo import _records, gitconf, pieces, shim
 from moxi_repo.gitconf import Repo, State
 from moxi_repo.run import (EVENTS, enabled, fail_policy, last, order_of, settings_of)
 from moxi_repo.run import quote_arg as _arg
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from moxi_repo.proof_read import Proof
 
 MODULE = "repo"
 #: The index's file name under the module's state directory.
@@ -452,8 +455,10 @@ def _hooks_lock(repo: Repo) -> Iterator[None]:
     with _QUEUES_GUARD:
         queue = _QUEUES.setdefault(os.path.abspath(path), threading.RLock())
     deadline = time.monotonic() + LOCK_WAIT_S
-    if not queue.acquire(timeout=LOCK_WAIT_S):
-        raise _busy(repo, os.getpid())
+    # a timed acquire can return a little before its timeout on Windows
+    while not queue.acquire(timeout=max(0.0, deadline - time.monotonic())):
+        if time.monotonic() >= deadline:
+            raise _busy(repo, os.getpid())
     try:
         with contextlib.ExitStack() as held:
             try:
@@ -1561,7 +1566,7 @@ def rules(path: str | os.PathLike, *, proof: bool = True) -> list[str]:
     return [f"commit rules for {top}", *rule_lines_of(repo, state, top=top, proof=proof)]
 
 
-def proof(path: str | os.PathLike, range_: str, *, within: str | None = None) -> "Proof":
+def proof(path: str | os.PathLike, range_: str, *, within: str | None = None) -> Proof:
     """The commit proof of ``range_``, oldest commit first, in the repo holding ``path``."""
     repo = _resolve(path, within)
     top = gitconf.work_tree(path)
@@ -1845,21 +1850,33 @@ def _guard_problems(event: str, text: str, python: str, runner: str,
     return out
 
 
-#: Each name this module hands out for another module -> the module it comes from. Seven
-#: are not package exports: `SpecError`, which `save_spec` raises; `saved_spec`, the spec a
-#: name last saved; `last_commit_time`, when an author last committed; `PATHSPEC_VARS`,
-#: the environment variables that change how git reads a pathspec; `interpreter`, the
-#: Python the git hook entries run; `resolve_project`, the path a PATH argument names,
-#: which may be a project key; and `ProjectUnavailable`, which it raises with an exit
-#: code in `code`.
-REEXPORTS = {**_PACKAGE_EXPORTS, "SpecError": "moxi_repo.committer",
-             "saved_spec": "moxi_repo.committer", "last_commit_time": "moxi_repo.committer",
-             "PATHSPEC_VARS": "moxi_repo.gitrun", "interpreter": "moxi_repo.gitconf",
-             "resolve_project": "moxi_repo.projects",
-             "ProjectUnavailable": "moxi_repo.projects", "resolve_repo": "moxi_repo.gitconf",
-             "NotARepo": "moxi_repo.gitconf", "comment_prefix": "moxi_repo.commit_rules",
-             "quote_arg": "moxi_repo.run", "CommitProof": "moxi_repo.proof_read",
-             "Proof": "moxi_repo.proof_read"}
+#: Each name this module hands out for another module -> the module it comes from. This
+#: includes the package exports, the added-data reader, and supporting names from repo's
+#: committer, git hooks, project resolver and commit-proof reader.
+REEXPORTS = {
+    **_PACKAGE_EXPORTS,
+    "Added": "moxi_repo.added",
+    "CommitProof": "moxi_repo.proof_read",
+    "FileChange": "moxi_repo.added",
+    "NotARepo": "moxi_repo.gitconf",
+    "PATHSPEC_VARS": "moxi_repo.gitrun",
+    "ProjectUnavailable": "moxi_repo.projects",
+    "Proof": "moxi_repo.proof_read",
+    "ReadError": "moxi_repo.added",
+    "ScanError": "moxi_repo.added",
+    "SpecError": "moxi_repo.committer",
+    "comment_prefix": "moxi_repo.commit_rules",
+    "identity": "moxi_repo.added",
+    "interpreter": "moxi_repo.gitconf",
+    "last_commit_time": "moxi_repo.committer",
+    "parse_patch": "moxi_repo.added",
+    "quote_arg": "moxi_repo.run",
+    "read_added": "moxi_repo.added",
+    "reads_anonymously": "moxi_repo.anonymous",
+    "resolve_project": "moxi_repo.projects",
+    "resolve_repo": "moxi_repo.gitconf",
+    "saved_spec": "moxi_repo.committer",
+}
 
 
 def __getattr__(name):

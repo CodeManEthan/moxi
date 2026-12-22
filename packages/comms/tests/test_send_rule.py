@@ -251,22 +251,9 @@ def test_a_codex_session_sends_and_replies_as_on_main(rig, tmp_path):
 
 
 def test_an_opencode_session_sends_and_replies_as_on_main(rig, tmp_path, monkeypatch):
-    from fake_opencode import FakeOpenCode
-
-    from moxi_comms.adapters import opencode as oc
-    from moxi_comms.adapters.opencode import OpenCodeAdapter
-    from moxi_comms.adapters.opencode_roster import OpenCodeAgent, session_path
-    from test_opencode_adapter import PASSWORD as OC_PASSWORD, Handle as OcHandle
-    monkeypatch.setattr(oc, "FLUSH_RETRY", 0.05)
-    fake = FakeOpenCode(password=OC_PASSWORD, default_model="opencode/minimax-m3.1-flash-free",
-                        heartbeat=0.5).start()
-    agent = OpenCodeAgent(qualified=ALICE, name="alice", scope="proj-a",
-                          cwd=str(tmp_path), session_file=session_path(ALICE),
-                          models=["opencode/minimax-m3.1-flash-free"])
-    adapter = OpenCodeAdapter(agent, spawn=False, server=OcHandle(fake),
-                              password=OC_PASSWORD, autoreconnect=False)
-    adapter.run_opencode = lambda args: (-1, "")
-    fake.on_log = adapter.on_log_line
+    from opencode_host_kit import hosted_adapter
+    adapter, _session = hosted_adapter(
+        rig, tmp_path, qualified=ALICE, autoreconnect=False)
     try:
         adapter.start()
         assert wait_for(lambda: ALICE in rig.daemon.bindings)
@@ -275,7 +262,6 @@ def test_an_opencode_session_sends_and_replies_as_on_main(rig, tmp_path, monkeyp
         round_trip(rig, adapter.claims.socket_path, ALICE, bob)
     finally:
         adapter.stop()
-        fake.stop()
 
 
 class Loop:

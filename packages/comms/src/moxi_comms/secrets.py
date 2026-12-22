@@ -47,6 +47,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import sys
 from dataclasses import dataclass
 
 if os.name != "nt":
@@ -204,6 +205,45 @@ class EnvResolver(Resolver):
         return {"value": value, "note": ""}
 
 
+#: macOS' `errSecInteractionNotAllowed`: the keychain is locked and can't ask to be
+#: unlocked, as in an SSH session.
+INTERACTION_NOT_ALLOWED = "-25308"
+
+
+def _unlock_hint(e: Exception, platform: str | None = None) -> str:
+    """How to unlock the keychain, after a step failure that says it is locked, or "".
+
+    A locked keychain is the usual failure over SSH on macOS, where the login keychain
+    opens with the desktop session; on Linux it is the desktop keyring that holds the
+    Secret Service collection. Windows' Credential Manager has no lock of its own.
+    """
+    platform = sys.platform if platform is None else platform
+    try:
+        locked = _is_locked(e, platform)
+    except Exception:                                            # noqa: BLE001
+        return ""
+    if not locked:
+        return ""
+    if platform == "darwin":
+        return " The login keychain is locked: run `security unlock-keychain`, then retry."
+    if platform.startswith("linux"):
+        return (" The keyring is locked: unlock the desktop keyring that holds the "
+                "Secret Service collection (log in to the desktop, or open it in your "
+                "keyring manager), then retry.")
+    return ""
+
+
+def _is_locked(e: Exception, platform: str) -> bool:
+    """Whether a keychain step's failure says the keychain is locked. Over SSH macOS
+    answers a write to a locked login keychain with `errSecInteractionNotAllowed`, which
+    `keyring` raises as a plain error carrying the code."""
+    from keyring.errors import KeyringLocked
+
+    if isinstance(e, KeyringLocked):
+        return True
+    return platform == "darwin" and INTERACTION_NOT_ALLOWED in str(e)
+
+
 class KeychainResolver(Resolver):
     """Step 2: the user's keychain, through `keyring`.
 
@@ -243,7 +283,7 @@ class KeychainResolver(Resolver):
 
     def _failed(self, what: str, secret_id: str, e: Exception) -> SecretStepFailed:
         return SecretStepFailed(f"cannot {what} {secret_id}: the keychain step failed "
-                                f"({type(e).__name__}: {e}).")
+                                f"({type(e).__name__}: {e}).{_unlock_hint(e)}")
 
     def get(self, secret_id: str, *, owner=None) -> dict | None:
         backend = self.backend()

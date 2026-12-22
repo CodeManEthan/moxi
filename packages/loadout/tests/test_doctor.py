@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import os
-import sys
 import time
 
 import loadout_kit as kit
 import pytest
-from moxi_dev.testing import timed_slack
+from moxi_dev.testing import console_script, timed_slack, toml_string
 
 from moxi_loadout import doctor, install
 
@@ -106,7 +105,7 @@ def test_a_hook_command_the_shell_runs_does_not_warn(lo, command):
         fh.write("#!/bin/sh\n")
     os.chmod(script, 0o755)
     kit.manifest(lo, '[user]\nhooks = ["guard"]\n[hook.guard]\nevent = "PreToolUse"\n'
-                     f'command = "{command}"\n')
+                     f'command = {toml_string(command)}\n')
     row = by_name(doctor.rows())["hooks"]
     assert row.state == "ok", row.detail
 
@@ -216,8 +215,6 @@ DOCTOR_S = 8.0
 #: The land-check tests' bound, five times `DOCTOR_S`: load alone doesn't fail it, and a
 #: git call that was never cut off does, since the stand-in git sleeps twice as long.
 DOCTOR_LOOSE_S = 5 * DOCTOR_S
-SKIP_ON_WINDOWS = pytest.mark.skipif(sys.platform == "win32",
-                                     reason="the stand-in git is a shell script")
 
 
 def _rows_while_git_hangs(lo, tmp_path, monkeypatch, *, occupied: bool):
@@ -227,9 +224,7 @@ def _rows_while_git_hangs(lo, tmp_path, monkeypatch, *, occupied: bool):
         kit.skill(kit.claude(), "review", "The user's own.\n")
     bin_dir = tmp_path / "slow-bin"
     bin_dir.mkdir()
-    slow = bin_dir / "git"
-    slow.write_text("#!/bin/sh\nsleep 80\n")
-    slow.chmod(0o755)
+    console_script(bin_dir, "git", "import time\ntime.sleep(80)\n")
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
     kit.manifest(lo, '[user]\nskills = ["review"]\n')
     start = time.monotonic()
@@ -243,7 +238,6 @@ def _blocked_by_git(rows) -> None:
     assert "git did not answer in time" in row.detail
 
 
-@SKIP_ON_WINDOWS
 def test_the_rows_finish_inside_the_doctors_time_while_git_hangs(lo, tmp_path, monkeypatch):
     rows, took = _rows_while_git_hangs(lo, tmp_path, monkeypatch, occupied=False)
     assert took < DOCTOR_LOOSE_S, took
@@ -251,7 +245,6 @@ def test_the_rows_finish_inside_the_doctors_time_while_git_hangs(lo, tmp_path, m
 
 
 @pytest.mark.timed
-@SKIP_ON_WINDOWS
 def test_the_rows_finish_inside_the_doctors_time_while_git_hangs_in_time(
         lo, tmp_path, monkeypatch, timed_reading):
     rows, took = _rows_while_git_hangs(lo, tmp_path, monkeypatch, occupied=False)
@@ -260,7 +253,6 @@ def test_the_rows_finish_inside_the_doctors_time_while_git_hangs_in_time(
     assert rows["would-commit"].state == "warn"
 
 
-@SKIP_ON_WINDOWS
 def test_an_occupant_with_git_hanging_still_finishes_inside_the_doctors_time(
         lo, tmp_path, monkeypatch):
     """The core's tracked check gets the doctor's short git time too: the user's own
@@ -271,7 +263,6 @@ def test_an_occupant_with_git_hanging_still_finishes_inside_the_doctors_time(
 
 
 @pytest.mark.timed
-@SKIP_ON_WINDOWS
 def test_an_occupant_with_git_hanging_still_finishes_inside_the_doctors_time_in_time(
         lo, tmp_path, monkeypatch, timed_reading):
     rows, took = _rows_while_git_hangs(lo, tmp_path, monkeypatch, occupied=True)

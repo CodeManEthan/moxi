@@ -25,8 +25,6 @@ from moxi import modules
 from moxi_cache import api, page, pagehandlers, records
 from moxi_dev.testing import PROC_WAIT_S
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="cache runs on Linux only")
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "T" * 43
@@ -80,26 +78,31 @@ def row(rec: dict) -> dict:
 
 
 def put_reading(tick_at: float | None = None, listed_at: float | None = 0.0,
-                stale_after: float = 30, text: str | None = None) -> dict:
+                stale_after: float = 30, text: str | None = None,
+                unread: list[dict] | None = None) -> dict:
     """Write the watcher's reading, as the watcher does: whole, by a rename. `listed_at`
     0.0 means at `tick_at`. Returns what the page should send for it."""
     tick_at = time.time() - 1 if tick_at is None else tick_at
     listed_at = tick_at if listed_at == 0.0 else listed_at
     doc = {"v": 1, "pid": 4242, "tick_at": tick_at, "listed_at": listed_at,
            "stale_after": stale_after}
+    if unread is not None:
+        doc["unread"] = unread
     path = records.reading_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(doc) if text is None else text)
     os.replace(tmp, path)
-    return {"tick_at": tick_at, "listed_at": listed_at, "stale_after": stale_after}
+    return {"tick_at": tick_at, "listed_at": listed_at, "stale_after": stale_after,
+            "unread": [entry["name"] for entry in unread or ()]}
 
 
 def value(rows: list[dict], reading: dict | None = None, today: str = TODAY) -> dict:
     """The topic's value when the page server is up."""
     return {"state": "up", "detail": None, "today": today, "reading": reading,
             "clocks": rows, "harness_names": {"claude": "Claude Code",
-                                                "codex": "Codex", "opencode": "OpenCode"}}
+                                                "codex": "Codex", "opencode": "OpenCode",
+                                                "pi": "Pi"}}
 
 
 def conforms(sent, shape) -> bool:
@@ -254,7 +257,7 @@ def test_clocks_sends_every_record_in_exactly_the_declared_shape():
     assert set(body) == {"now", "state", "detail", "today", "reading", "clocks",
                          "harness_names"}
     assert body["harness_names"] == {"claude": "Claude Code", "codex": "Codex",
-                                      "opencode": "OpenCode"}
+                                      "opencode": "OpenCode", "pi": "Pi"}
     assert before <= body["now"] <= time.time()
     assert (body["state"], body["detail"], body["today"]) == ("up", None, TODAY)
     assert body["reading"] is None
@@ -280,6 +283,14 @@ def test_clocks_carries_the_watchers_reading_cut_to_its_declared_keys():
     assert status == 200 and body["state"] == "up"
     assert body["reading"] == sent
     assert list(body["reading"]) == list(page.READING.items)
+
+
+def test_clocks_sends_each_unread_accounts_name_and_never_why():
+    sent = put_reading(unread=[{"account": "max", "name": "Backup",
+                                "reason": "no claude at /home/you/.local/bin/claude"}])
+    status, body = run(get(served(), "/api/clocks"))
+    assert status == 200 and body["reading"] == sent
+    assert body["reading"]["unread"] == ["Backup"] and "/home/you" not in json.dumps(body)
 
 
 def test_clocks_carries_a_reading_that_never_listed():
@@ -545,7 +556,7 @@ def test_the_topic_publishes_the_error_and_then_up_once_the_listing_recovers(mon
             assert data == {"state": "error", "detail": UNEXPECTED.format("PermissionError"),
                             "today": TODAY, "reading": None, "clocks": [],
                             "harness_names": {"claude": "Claude Code", "codex": "Codex",
-                                              "opencode": "OpenCode"}}
+                                              "opencode": "OpenCode", "pi": "Pi"}}
             raising.pop(0)
             _, data = await stream.next(PROC_WAIT_S)
             assert data["detail"] == UNEXPECTED.format("RuntimeError")
@@ -611,7 +622,6 @@ WITHOUT_UI = textwrap.dedent("""
 
     import moxi_cache.api
     import moxi_cache.cli
-    import moxi_cache.doctor
     import moxi_cache.module
     import moxi_cache.segment
     import moxi_cache.watch
@@ -649,7 +659,7 @@ def test_the_announcement_names_the_page_and_its_components():
     from moxi_cache import module
 
     assert module.PAGE == "moxi_cache.page:PAGE"
-    assert module.OPTIONAL == {"ui": "The cache panel and its chip in the browser UI shell."}
+    assert module.OPTIONAL["ui"] == "The cache panel and its chip in the browser UI shell."
     assert set(module.COMPONENTS) == {"page", "chip"}
     assert module.COMPONENTS["chip"]["attributes"] == {
         "session": {"type": "string", "required": True, "doc": "the harness's session id"}}

@@ -17,7 +17,7 @@ from test_page import _send, served
 from test_page_state import quick
 
 from moxi_dev.testing import PROC_WAIT_S
-from moxi_launcher import first, joiner, pagehandlers, slots
+from moxi_launcher import first, joiner, pagehandlers, recycle, slots
 
 #: The launch log of this test's own environment, as the kit's seeds take a shell.
 HERE = SimpleNamespace(env=None)
@@ -250,19 +250,35 @@ def test_a_worker_makes_no_call_after_the_deadline(monkeypatch):
     kit.seed(HERE, "slow", live=True)
     kit.seed(HERE, "quick", live=True)
     calls: list[tuple[float, float]] = []
+    attempts: list[float] = []
+    refused: list[float] = []
     ended = {}
+    events = []
+    release = threading.Event()
 
     def directing(each, launch):
-        # A launch directing many agents, each read costing one slow call.
+        # A launch directing many agents, with its slow read held through the deadline.
         if launch.request_id == "quick":
             return {"covered": True}
+
+        def wait_for_publish():
+            if not release.wait(PROC_WAIT_S):
+                raise AssertionError("the publish did not release the slow read")
+
         try:
             for _ in range(20):
                 started = time.monotonic()
-                each.call(time.sleep, 0.2)
+                attempts.append(started)
+                try:
+                    each.call(wait_for_publish)
+                except joiner.Late:
+                    refused.append(started)
+                    events.append("refused")
+                    raise
                 calls.append((started, each.deadline))
         finally:
             ended["at"] = time.monotonic()
+            events.append("ended")
         return {"covered": True}
 
     monkeypatch.setattr(joiner, "READS", (directing,))
@@ -271,17 +287,54 @@ def test_a_worker_makes_no_call_after_the_deadline(monkeypatch):
 
     async def publish():
         published.append((time.monotonic(), join.joined()))
+        events.append("publish")
+        release.set()
 
     one_pass(join, publish)
     deadline = calls[0][1]
     assert calls and all(started < deadline for started, _ in calls)
     assert len(calls) < 20
+    assert len(attempts) == 2 and refused == attempts[-1:]
+    assert refused[0] >= deadline
     assert ended["at"] <= deadline + 0.2 + 0.15
-    # The pass published at the deadline, with the launch that finished only, and
-    # returned only once the slow worker had ended.
-    [(at, facts)] = published
-    assert at < ended["at"] and set(facts) == {"quick"}
+    # The bound above measures publish latency after the deadline plus the worker's
+    # hand-off. The pass published with the launch that finished only, then returned
+    # after the slow worker made its refused call and ended.
+    [(_, facts)] = published
+    assert events == ["publish", "refused", "ended"]
+    assert set(facts) == {"quick"}
     assert set(join.kept) == {"quick"}
+
+
+def test_a_first_prepared_longer_than_the_budget_still_runs_the_read(monkeypatch):
+    kit.seed(HERE, "r1", live=True)
+    clock = Skewed()
+    join = joiner.Joiner(clock=clock)
+    real_prepared = joiner._prepared
+    first = True
+    seen: list[str] = []
+
+    def prepared():
+        # The first load takes longer than the budget, on the joiner's own clock.
+        nonlocal first
+        got = real_prepared()
+        if first:
+            clock.skew += joiner.JOIN_BUDGET_S + 1.0
+            first = False
+        return got
+
+    def read(each, launch):
+        try:
+            each.call(lambda: seen.append("ran"))
+        except joiner.Late:
+            seen.append("late")
+            raise
+        return {"covered": True}
+
+    monkeypatch.setattr(joiner, "_prepared", prepared)
+    monkeypatch.setattr(joiner, "READS", (read,))
+    one_pass(join)
+    assert seen == ["ran"]
 
 
 def test_a_launch_whose_read_did_not_finish_keeps_its_facts_for_45_seconds(monkeypatch):
@@ -504,23 +557,34 @@ def test_a_slow_first_pass_is_waited_for_once_then_base_fields_are_answered(monk
         return {"covered": True}
 
     monkeypatch.setattr(joiner, "READS", (held,))
+    waits = []
+    real_wait = pagehandlers._Feed._wait_first
+
+    async def counted(feed):
+        waits.append(feed)
+        await real_wait(feed)
+
+    monkeypatch.setattr(pagehandlers._Feed, "_wait_first", counted)
 
     async def go():
         try:
             started = time.monotonic()
             status, raw = await _send(served(), "GET", "/api/running", b"", None)
             waited = time.monotonic() - started
-            started = time.monotonic()
+            settled = pagehandlers._current._first_wait.done()
             again, _ = await _send(served(), "GET", "/api/running", b"", None)
-            later = time.monotonic() - started
         finally:
             release.set()
             stop(pagehandlers._current)
-        return status, raw, waited, again, later
+        return status, raw, waited, settled, again
 
-    status, raw, waited, again, later = asyncio.run(go())
+    status, raw, waited, settled, again = asyncio.run(go())
     assert status == again == 200
-    assert 0.4 <= waited < 2.0 and later < 0.3
+    # asyncio runs a timer once the monotonic clock is within one tick of it
+    early = time.get_clock_info("monotonic").resolution
+    assert 0.4 - early <= waited < 2.0
+    # the second call finds the first wait over and does not start another
+    assert settled and len(waits) == 1
     [entry] = json.loads(raw)["sessions"]
     assert entry["covered"] is False and entry["request_id"] == "r1"
 
@@ -555,3 +619,52 @@ def test_an_idle_install_publishes_nothing_after_the_facts(tmp_path, monkeypatch
             stop(feed)
 
     asyncio.run(go())
+
+
+def test_an_opencode_lifetime_is_documented_never_estimated():
+    stamp = epoch("2026-11-22T10:00:00Z")
+    documented = warm(stamp, stamp + 100, ttl_s=1800.0, basis="documented")
+    fact = joiner.cache_fact("opencode", documented, stamp + 100)
+    assert fact == {"state": "warm", "until": "2026-11-22T10:30:00Z", "estimated": False}
+
+
+def test_an_opencode_activity_read_searches_the_database_the_host_reports(monkeypatch):
+    monkeypatch.setattr(recycle, "host_report",
+                        lambda session_id, **kw: {"cache_source": "/data/opencode.db"})
+    asked = []
+    sessions = SimpleNamespace(find=lambda harness, sid, *, root: asked.append(
+        (harness, sid, root)) or SimpleNamespace(hits=[]))
+    row = SimpleNamespace(harness="opencode")
+    launch = SimpleNamespace(row=row, session_id="ses_1", request_id="r1")
+    each = SimpleNamespace(sessions=sessions, env={},
+                           call=lambda fn, *a, **k: fn(*a, **k))
+    assert joiner.read_activity(each, launch) == {"activity": None}
+    assert asked == [("opencode", "ses_1", "/data/opencode.db")]
+
+
+def test_a_pass_reads_its_codex_launches_with_one_read_only_drift_store():
+    opened, reads = [], []
+
+    def open_store(*, learn):
+        opened.append(learn)
+        return SimpleNamespace(learn=learn)
+
+    def read(harness, session_id, **options):
+        reads.append((harness, session_id, options))
+        return clocked("warm", age_s=10.0, ttl_s=5400.0)
+
+    cache = SimpleNamespace(open_store=open_store, read=read)
+    join = joiner.Joiner()
+    each = joiner.Pass(join, deadline=join.clock() + 60.0, cache=cache, sessions=None,
+                       env={"CODEX_HOME": "/home/you/.codex"})
+
+    def launch(request_id, harness, session_id):
+        row = SimpleNamespace(harness=harness, request_id=request_id, base_env={}, env={},
+                              values={})
+        return SimpleNamespace(row=row, request_id=request_id, session_id=session_id)
+
+    for got in (launch("c1", "codex", "t1"), launch("c2", "codex", "t2")):
+        assert joiner.read_cache(each, got)["cache"]["state"] == "warm"
+    assert opened == [False]
+    assert [r[2]["store"] for r in reads] == [each.shared("drift", lambda: None)] * 2
+    assert reads[0][2]["store"].learn is False

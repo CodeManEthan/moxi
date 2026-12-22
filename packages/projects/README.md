@@ -18,8 +18,8 @@ moxi projects find ~/code/alpha/src     # alpha
 
 | Command | Does |
 |---|---|
-| `moxi projects add KEY [--root DIR] [--create] [--kind KIND] [--lead NAME] [--notes-root DIR]` | add a project; `--create` makes the root first (for most kinds a directory and `git init`) |
-| `moxi projects set KEY [--root DIR] [--kind KIND] [--lead NAME \| --no-lead] [--notes-root DIR \| --no-notes-root]` | change a project's fields |
+| `moxi projects add KEY [--root DIR] [--create] [--kind KIND] [--lead NAME] [--notes-root DIR] [--dir NAME=PATH]...` | add a project; `--create` makes the root first (for most kinds a directory and `git init`) |
+| `moxi projects set KEY [--root DIR] [--kind KIND] [--lead NAME \| --no-lead] [--notes-root DIR \| --no-notes-root] [--dir NAME=PATH]... [--no-dir NAME]...` | change a project's fields |
 | `moxi projects remove KEY` | remove a project; its files stay |
 | `moxi projects list [--kind KIND]` | every project, by key |
 | `moxi projects show KEY` | one project with its lead, associated agents and when it was added |
@@ -29,8 +29,12 @@ moxi projects find ~/code/alpha/src     # alpha
 | `moxi projects promote SLUG KEY [...]` | make one of notes' inbox one-offs a project (below) |
 
 Every verb takes `--json`. A write prints the project as it now stands, and `remove`
-prints it as it was. Paths are made absolute: `~` expanded, a relative one against the
-working directory. `--notes-root` needs the notes module installed.
+prints it as it was. `--root` and `--notes-root` paths are made absolute: `~` expanded,
+a relative one against the working directory. `--dir NAME=PATH` takes an absolute path
+(`~` expanded), stored as given, and `--no-dir NAME` clears that entry; a name is a
+lower-case letter followed by lower-case letters, digits, `-` and `_` (at most 32
+characters), and `notes` is reserved while `notes_root` is its own field. `--notes-root`
+needs the notes module installed.
 
 Exit codes: 0 done; 1 an error, such as a store that can't be read or a module's part of
 projects that won't load; 2 asked wrongly; 3 refused, such as a taken key or no such
@@ -91,9 +95,12 @@ writes. Other modules read it in process through projects' API, interface 1
 (`list_projects`, `get`, `for_path`, `kinds`), reached with
 `moxi.modules.load("projects", interface=1)`. Interface 2 is interface 1 and
 `for_paths`, which answers many paths' projects with one read of the store, each by
-`for_path`'s rules; a module that calls it loads projects with `interface=2`, so an older
-projects reads as absent. `moxi install projects` again is the upgrade, and moves an
-older store to the current schema.
+`for_path`'s rules; interface 3 adds `Project.dirs`, a read-only mapping of directory
+name to stored path (an absolute path, or a relative path with no `..` part resolved by
+the module that owns the name); a module that calls either loads projects with that
+interface, so an older projects reads as absent. Contribution interface 4 lets a
+module's `prepare` default `dirs` entries at add. `moxi install projects` again is the
+upgrade, and moves an older store to the current schema.
 
 `moxi doctor projects` checks the store, each root (a missing one is a warning), two
 roots naming one directory, rows whose kind no installed module declares, and each
@@ -453,6 +460,91 @@ after its `idle_s` with nothing reading it.
 The project's own facts (its folder, kind, agents' names, notes folder and a missing
 folder) are projects' and don't go through the contract.
 
+## In the chat apps
+
+With the `connector` extra (`moxi install projects --with connector`), projects gives the
+chat apps signed in to Moxi's connector three read-only tools over the projects you name:
+`list_files`, `read_file` and `search_files`. The extra brings the connector and secrets
+with its personal-data set, which redacts every text the tools return.
+
+Name the projects the chat may read in projects' config, one key at a time:
+
+```sh
+moxi config set projects chat.read --add alpha
+moxi config set projects chat.read --remove alpha
+```
+
+`chat.read` ships empty, so nothing is open until you add a key. A project's folder is its
+root in projects' list (`moxi projects add`); config names only which keys the chat may
+read, and no root's location reaches the chat. Every key is read at each call, so a
+change reaches the next call with no restart. Opening a project opens it to every sign-in
+and key the connector has; the connector's `tools.withheld` closes the three tools to all
+of them.
+
+```toml
+[chat]
+read = ["alpha", "website"]
+
+[chat.blocked]
+alpha = ["data/", "*.sqlite", "fixtures/private/*"]
+
+[chat.unblock]
+website = ["dist"]
+```
+
+**Blocked in every project.** A dot name (`.git`, `.env`, `.venv` and every other), a key
+name (`id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519` and their `_sk` forms, `*.key`,
+`*.kdbx`, `*.tfstate`, `*.tfstate.backup`, `*.tfvars`, `*.ovpn`), a dependency folder
+(`node_modules`, `__pycache__`, `site-packages`, `venv`), a build-output folder (`dist`,
+`build`, `target`), a path secrets keeps out (`auth.json`, `.env*`, `*.pem`,
+`credentials` and the rest of its list), a name the chat redaction would change, and a
+file with a second hard link. Case and Unicode normalisation are ignored, so
+`Node_Modules` is blocked as `node_modules` is.
+
+**`chat.blocked`** maps a project key to globs blocked on top of those. A glob blocks a
+path when it matches the path or any folder above it: `data/` matches only a folder (and
+everything in it), a leading `/` anchors it at the project's root (`/build` is the top
+`build` folder, not `src/build`), a glob with no `/` matches a name anywhere (`*.sqlite`,
+`secret`), and any other matches the whole path from the root (`config/prod.yaml`). Case
+is ignored. **`chat.unblock`** maps a project key to the dependency or build-output
+folders the chat may read in that project; it never lifts a dot name, a key name or a
+secret path.
+
+Every entry takes effect, is refused by `moxi config projects check`, or is warned by the
+`projects` row of `moxi connector status` and `moxi doctor connector`: a glob no path
+could match (`./x`, `a//b`, `/~x`), one over 200 characters, or two keys naming one
+project in different case are refused, and while the config fails its check every tool
+refuses; a key naming no project, a project whose root doesn't resolve, or a project
+whose root neither holds nor lies in a served one is warned, since its globs block
+nothing then.
+
+**Nested projects.** A file under the roots of two projects is read only when neither
+blocks it, whichever project the call names, judged on its path below each root. A block
+you write for an inner project holds through the outer one, even when only the outer is
+open. A served project whose root lies in a folder another project blocks serves nothing,
+and the row warns. So does a `chat.unblock` name the outer project still blocks: it lifts
+nothing below the outer root.
+
+**Roots.** A project is served only when its root, with `~` expanded and every link
+followed, is a local folder that exists, isn't a drive or file-system root, isn't your
+home folder or a folder holding it, and has no part starting with `.` and no path secrets
+keeps out. A root in a per-user app folder (`AppData` on Windows, `~/Library` on macOS)
+is served with a warning: such folders hold app settings and tokens no default names.
+
+**The tools.** `list_files` with no project lists the open projects by key; with one it
+lists a folder, 200 entries a page, and refuses a folder of over 10,000 entries.
+`read_file` reads a text file of at most 2 MiB, redacted whole, then a page of 400 lines
+and 40,000 characters, each line cut at 4,000. `search_files` takes one to eight whole
+words, folded as notes' search folds them, walks each open project for at most 6 seconds
+and confirms hits on their redacted text for at most 16, ranking path hits first, then the
+newest. PDFs and other binary files are refused. Every tool runs at most two calls at
+once and 20 seconds a call.
+
+`chat.blocked` governs these three tools only. notes' `read_note` reads the notes root
+under notes' own rules, so a file a project blocks but that lies under the notes root can
+still reach the chat through notes' tools. The connector's `docs/security.md` says what
+crosses the door.
+
 ## Install
 
 Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/); `git` for
@@ -466,7 +558,7 @@ moxi install projects
 
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
 second adds projects beside it and offers its optional extras: `notes` (`moxi projects
-promote`) and `ui` (the page). The repository's README, at
+promote`), `ui` (the page) and `connector` (the chat apps' file tools). The repository's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
 lists the other modules.
 

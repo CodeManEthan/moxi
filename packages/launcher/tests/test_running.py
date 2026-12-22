@@ -9,9 +9,11 @@ import sqlite3
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from moxi import modules, proc
+from moxi_dev.testing import time_settings
 from moxi import store as core_store
 
 import launcher_page_kit as kit
@@ -123,6 +125,7 @@ def test_a_launch_that_never_learned_an_id_has_none():
 
 
 def test_the_name_is_the_rows_name_else_its_comms_name_else_the_dir_and_time():
+    time_settings("Asia/Kolkata", "24-hour")
     launched("r-named", identity="planner", name="the parser", project_key="proj-a")
     launched("r-identity", identity="reviewer")
     launched("r-plain")
@@ -133,7 +136,7 @@ def test_the_name_is_the_rows_name_else_its_comms_name_else_the_dir_and_time():
     assert found["r-identity"].name == "reviewer"
     assert found["r-plain"].identity is None
     with kit.launch_log(HERE) as conn:
-        at = store.parse_time(store.get(conn, "r-plain").created_at).astimezone()
+        at = store.parse_time(store.get(conn, "r-plain").created_at).astimezone(ZoneInfo("Asia/Kolkata"))
     assert found["r-plain"].name == f"proj-a {at:%H:%M}"
 
 

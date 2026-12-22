@@ -5,6 +5,7 @@ the rebuild and the relabel, and the starters that return at once."""
 import json
 import os
 import re
+import sys
 import time
 
 import pytest
@@ -13,6 +14,9 @@ from moxi_secrets import REDACT_VERSION
 from moxi_sessions import api
 
 from moxi_memory import index, ingest, links, rows, start, state, table
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = api.testing
 TOKEN = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A"     # a 40-character token
@@ -546,6 +550,24 @@ def test_a_rebuild_with_subagents_off_and_tails_lowered():
                for r in index_rows("tails"))
 
 
+def test_a_child_records_the_cwd_and_a_rebuild_fills_a_row_without_one(
+        tmp_path):
+    project = tmp_path / "proj"
+    (project / ".git").mkdir(parents=True)
+    t = claude(cwd=str(project / "sub"))
+    t.user("a prompt")
+    t.write()
+    run()
+    sc = state.connect()
+    assert table.row(sc, "claude", t.session_id).cwd == str(project / "sub")
+    # A row indexed before the column has none until a rebuild reads its session again.
+    sc.execute("UPDATE sessions SET cwd = NULL")
+    run()
+    assert table.row(sc, "claude", t.session_id).cwd is None
+    run("rebuild")
+    assert table.row(sc, "claude", t.session_id).cwd == str(project / "sub")
+
+
 def test_a_rebuild_drops_gone_sessions_and_keeps_labels_and_relabel_rederives(tmp_path):
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
@@ -860,6 +882,32 @@ def test_a_turn_starts_at_most_one_child_per_session_per_minute(monkeypatch):
     assert start.start_turn("claude", "s1", now=1061.0) == 1
     assert start.start_turn("claude", "../x") is None
     assert started[0] == ["--turn", "claude", "s1"]
+
+
+def test_sessions_storing_uploaded_sessions_starts_one_walk(monkeypatch):
+    from importlib.metadata import entry_points
+
+    started = []
+    monkeypatch.setattr(start, "spawn", lambda args: started.append(args) or 7)
+    assert start.stored("claude", ("s1", "s2")) == 7
+    assert started == [["--walk"]]
+    registered = {ep.name: ep.value for ep in entry_points(group="moxi.sessions.stored")}
+    assert registered["memory"] == "moxi_memory.start:stored"
+
+
+def test_an_uploaded_session_is_indexed_as_uploaded(tmp_path):
+    export = tmp_path / "export"
+    t = T.ClaudeTranscript(export, session_id="11111111-2222-4333-8444-555555555555")
+    t.user("text from another machine")
+    t.assistant("an answer from there")
+    t.write()
+    result = api.upload_files([str(export)])
+    assert [s.outcome for s in result.sessions] == ["added"]
+    run()
+    assert "text from another machine" in texts()
+    with index.open_read() as r:
+        held = r.conn.execute("SELECT DISTINCT held_in FROM rows").fetchall()
+    assert held == [("uploaded",)]
 
 
 def test_the_real_child_ingests_detached():

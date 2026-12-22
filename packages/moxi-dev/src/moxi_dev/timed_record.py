@@ -16,7 +16,7 @@ complete); `collected`, the node ids of every timed test the newest complete run
 collected, with `collected_run`, that run's start time; and `tests`, per node id and
 within it per slack factor (`factor_key`), the newest result by the merge rule: package,
 outcome, clock, gauge, other work over its window, line, reading, budget, unit, failure
-text and the start time of the run it came from.
+text, skip or xfail reason and the start time of the run it came from.
 
 A complete run is one given no `--package` and no `--finding` whose every session
 collected without error; only it writes `collected`.
@@ -58,7 +58,7 @@ from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
 
-from moxi import files
+from moxi import files, paths
 
 from . import durations
 
@@ -80,7 +80,9 @@ class RecordError(Exception):
 
 
 def default_machine() -> str:
-    """The short host name: `platform.node()` up to its first dot."""
+    """The short host name: `platform.node()` up to its first dot, filled through
+    `moxi.paths.uname`, which makes no WMI query on Windows."""
+    paths.uname()
     return platform.node().split(".", 1)[0] or "unknown"
 
 

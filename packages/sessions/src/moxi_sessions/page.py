@@ -1,16 +1,20 @@
 """sessions' page: the routes its page server answers, declared as data.
 
+    GET  /api/phone      nothing private (`shape` only); the one gateway read, so the
+                         gateway mounts this page's assets for a paired phone, whose
+                         page draws only turns' waiting list and live chat
     GET  /api/window     one session's last turns, read backward (`window()`), with its
                          header; `before` pages back to the turns before an earlier answer
     GET  /api/subagents  a session's subagents (`subagents()`): `listed`, `none`,
                          `unreadable` or `unsupported`, with the reason
 
-    GET  /api/list       the sessions of the three harnesses, counted and cut into groups
+    GET  /api/list       every harness's sessions, counted and cut into groups
     GET  /api/more       the next rows of one group of that list
     GET  /api/session    one session of the list, opened
     GET  /api/folders    the folders the listed sessions ran in
     GET  /api/projects   the sessions folded into projects, and this week's folders that
                         no project holds
+    GET  /api/names      the names typed for the newest Claude Code sessions, by claim
     GET  /api/shells     one session's background shells, including its subagents' or
                         spawned threads' shells
 
@@ -42,7 +46,8 @@ the row does not carry. `"shape"` at the top is the shape version.
 
 Message text, tool call summaries, titles, subagent descriptions and every reason are
 marked `redact`; the cwd and every source path are marked `path`. Only the gateway acts on
-a mark, and no route here is the gateway's. A refusal's reason is not marked: it can name
+a mark, and no route here but `/api/phone` is the gateway's; it returns only `shape`, so
+nothing private reaches a phone through sessions. A refusal's reason is not marked: it can name
 a root or a file, which is useful at the desk, so a route opened to the gateway would need
 its reasons kept free of paths first.
 
@@ -203,6 +208,13 @@ project holds each. A session is named by a claim,
 It reads the head of every session not read yet, once for the server's life, as
 `/api/folders` does.
 
+*`/api/names`* takes nothing and answers `now` and `names`: `{claim, name}` for each of
+the 100 Claude Code sessions in their live root that changed most recently and has a name
+typed in Claude Code, newest first (`lists.named_sessions`), the name read as a list's
+row reads it. It reads the head and the last turn of each of those sessions, and keeps
+the name while the file stands. Nothing is refused: a session that cannot be read has no
+name.
+
 A filter, group, kind or `before` that is not one, and a config that cannot be read, are
 refused with the reason. Text a person or model wrote, a typed name, a subagent's
 description and a root's reason are marked `redact`; folders, paths, roots and `home` are
@@ -290,7 +302,7 @@ LIMIT_WINDOW = lb.Out("table", items={
 #: * `tool_result`: `call_id`, `is_error`, `size_bytes`.
 #: * `marker`: `marker`, and its fields: `trigger` and `pre_tokens` (compaction),
 #:   `duration_ms` (turn_end), `title` and `title_source` (title), `model`, `provider` and
-#:   `service_tier` (settings).
+#:   `service_tier` (settings), `parent` (fork: the parent session's id).
 #: * `request`: `request_id`, `model`, `response_model`, `provider`, `service_tier`, the
 #:   token counts, `cost_usd`, `context_window`, `sidechain`, `synthetic`, `final`.
 #: * `limits`: `limit_id`, `limit_name`, `plan_type`, `windows`.
@@ -331,6 +343,7 @@ RECORD = lb.Out("table", items={
     "duration_ms": _MAYBE_INT,
     "title": _MAYBE_SAYS,
     "title_source": _MAYBE,
+    "parent": _MAYBE,
     # request (and a marker's settings, and a user message's model)
     "request_id": _TEXT,
     "model": _MAYBE,
@@ -608,6 +621,14 @@ PROJECT_FACTS = {
     "more": _INT,
 }
 
+#: `/api/names`: by claim, the name typed for each of the newest Claude Code sessions that
+#: has one (`lists.named_sessions`).
+NAMES = {
+    "shape": _INT,
+    "now": lb.Out("float"),
+    "names": lb.Out("list", items=lb.Out("table", items={"claim": _TEXT, "name": _SAYS})),
+}
+
 _HARNESS = lb.Field("enum", values=HARNESSES)
 _ID = lb.Field("string", max=ID_MAX)
 _MAYBE_ID = lb.Field("string", required=False, max=ID_MAX)
@@ -668,6 +689,8 @@ PAGE = lb.Page(
     assets="web",
     budget=BUDGET,
     routes=(
+        lb.Route("/api/phone", "read", _target("phone"), returns={"shape": _INT},
+                 gateway=True),
         lb.Route("/api/window", "read", _target("window"), query=WINDOW_QUERY,
                  returns=WINDOW),
         lb.Route("/api/subagents", "read", _target("subagents"), query=SUBAGENTS_QUERY,
@@ -680,6 +703,7 @@ PAGE = lb.Page(
         lb.Route("/api/folders", "read", _target("work_dirs"), query=WORK_DIRS_QUERY,
                  returns=WORK_DIRS),
         lb.Route("/api/projects", "read", _target("projects"), returns=PROJECT_FACTS),
+        lb.Route("/api/names", "read", _target("names"), returns=NAMES),
         lb.Route("/api/shells", "read", _target("shells"), query=SHELLS_QUERY,
                  returns=SHELLS),
     ),
@@ -687,7 +711,7 @@ PAGE = lb.Page(
 
 __all__ = ["AT", "BUDGET", "FIND_MAX", "WORK_DIRS", "WORK_DIRS_QUERY", "WORK_DIR_MAX", "GROUP",
            "GROUP_MAX", "HEADER", "ID_MAX", "LIMIT_WINDOW", "LIST", "LIST_QUERY",
-           "LIST_ROW", "MESSAGE", "MORE", "MORE_QUERY", "PAGE", "PLACE_MAX",
+           "LIST_ROW", "MESSAGE", "MORE", "MORE_QUERY", "NAMES", "PAGE", "PLACE_MAX",
            "PROJECT_FACTS", "RECORD",
            "SAID", "SECONDS_MAX", "SESSION", "SESSION_QUERY", "SESSION_SUBAGENT", "SHELL",
            "SHELLS", "SHELLS_MAX", "SHELLS_QUERY", "START_HOOK",

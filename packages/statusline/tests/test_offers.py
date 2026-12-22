@@ -17,6 +17,7 @@ import textwrap
 import types
 
 import pytest
+from moxi import modules
 from statusline_kit import config_file
 from test_detect import ALL
 from test_setup import Terminal, line, settings_file, write_settings
@@ -53,7 +54,8 @@ def own(tmp_path):
     script = tmp_path / "lines" / "line.py"
     script.parent.mkdir()
     ran = tmp_path / "ran"
-    script.write_text(f"open({str(ran)!r}, 'a').write('ran\\n')\n" + textwrap.dedent(ALL))
+    script.write_text(f"open({str(ran)!r}, 'a').write('ran\\n')\n" + textwrap.dedent(ALL),
+                      encoding="utf-8")
     value = {"type": "command",
              "command": f"{shlex.quote(sys.executable)} {shlex.quote(str(script))}",
              "padding": 1}
@@ -175,6 +177,7 @@ def nobody(monkeypatch):
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
 
 
+@pytest.mark.skipif(not modules.available("cache"), reason="cache is not installed")
 @pytest.mark.parametrize("verb", ["setup", "use"])
 def test_nobody_at_the_keyboard_writes_nothing_and_prints_both(verb, own, throwaway,
                                                                nobody):
@@ -204,6 +207,8 @@ def test_pieces_put_cache_first_and_the_rest_by_name():
     assert pieces.lines([]) == [pieces.NONE]
 
 
+@pytest.mark.skipif(not (modules.available("cache") and modules.available("usage")),
+                    reason="cache and usage are not both installed")
 def test_the_pieces_verb_prints_measured_times(capsys):
     assert main(["pieces"]) == 0
     out = capsys.readouterr().out.splitlines()

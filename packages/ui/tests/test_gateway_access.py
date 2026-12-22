@@ -5,6 +5,7 @@ and the device file."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -58,10 +59,31 @@ def test_a_pairing_with_a_passkey_writes_the_device_and_signs_in(phone):
     assert (device.name, device.host, device.provider, device.change) == (
         "Pixel", HOST, "cloudflare", "r1.1")
     assert device.credential == b64(authenticator.credential_id) and device.public_key
-    assert stat.S_IMODE(os.stat(devices_path(phone.state_dir)).st_mode) == 0o600
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert stat.S_IMODE(os.stat(devices_path(phone.state_dir)).st_mode) == 0o600
     assert phone.audit.codes() == ["pair", "signin"]
     phone.keep(done)
     assert phone.request("GET", "/m/fixture/api/read").status == 200
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_device_and_its_sessions_keep_the_pairing_mark(phone, marked):
+    done = phone.pair(None, person=marked)
+    (device,) = Devices.of(phone.state_dir).all()
+    assert device.person is marked
+    id_hash = hashlib.sha256(phone.cookie.encode("ascii")).hexdigest()
+    assert phone.access.store.person_of(id_hash) is marked
+
+
+def test_an_old_device_is_unmarked(tmp_path):
+    devices = Devices.of(tmp_path)
+    device = devices.add(name="Pixel", credential=None, public_key=None, sign_count=0,
+                         host=HOST, provider="cloudflare", change="r1.1", person=True)
+    path = devices_path(tmp_path)
+    data = json.loads(path.read_text())
+    del data["devices"][0]["person"]
+    path.write_text(json.dumps(data))
+    assert devices.get(device.id).person is False
 
 
 def test_two_racing_redemptions_of_one_code_make_one_pairing_state(phone):

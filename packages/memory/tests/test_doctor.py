@@ -7,12 +7,12 @@ from moxi.doctor import Row
 from moxi_secrets import REDACT_VERSION
 from moxi_sessions import api
 
-from moxi_memory import additions, doctor, ingest, links, module, state, table
+from moxi_memory import additions, doctor, ingest, links, module, settings, state, table
 
 T = api.testing
 #: With comms, the launcher and notes absent, as the fixture below has them, each link is
 #: a row of its own and there is no `links` row.
-NAMES = ["index", "ingest", "folders", "sets", "start", "sessions", "comms link",
+NAMES = ["index", "ingest", "folders", "sets", "export", "start", "sessions", "comms link",
          "launcher link", "notes link", "retention", "recall"]
 
 
@@ -86,7 +86,7 @@ def test_after_an_ingest_the_index_and_ingest_rows_say_what_is_there():
     rows = by_name()
     index_row = rows["index"]
     assert index_row.state == "ok"
-    assert "generation 1" in index_row.detail and "schema 3" in index_row.detail
+    assert "generation 1" in index_row.detail and "schema 4" in index_row.detail
     assert "2 messages and calls" in index_row.detail
     assert "still filling" not in index_row.detail
     assert "claude: last walk " in rows["ingest"].detail
@@ -207,6 +207,7 @@ def test_a_harness_with_no_root_is_not_a_walk_missing():
     assert row.state == "ok", row.detail
     assert "codex: nothing to read, no root at " in row.detail
     assert "opencode: nothing to read, no root at " in row.detail
+    assert "pi: nothing to read, no root at " in row.detail
     os.makedirs(api.root("codex"), exist_ok=True)
     row = by_name()["ingest"]
     assert row.state == "warn" and "codex: no walk yet" in row.detail
@@ -302,7 +303,68 @@ def test_the_retention_row_is_sessions_brief_and_warns_where_sessions_does():
         fh.write("[features]\nlocal_thread_store_compression = true\n")
     row = by_name()["retention"]
     assert row.state == "warn"
-    assert row.detail == "; ".join(item.brief for item in api.retention())
+    os.makedirs(api.root("muse"))           # the other two have no store here
+    row = by_name()["retention"]
+    harnesses = set(settings.read()["harnesses"]) - {"grok", "antigravity"}
+    items = api.retention()
+    assert row.detail == "; ".join(item.brief for item in items if item.harness in harnesses)
+    assert "Muse Code" in row.detail and "Grok Build" not in row.detail
+    assert "Antigravity" not in row.detail
+
+
+# -- Grok, Muse and Antigravity --------------------------------------------------------------
+
+def test_no_row_names_one_of_the_three_where_it_has_no_store():
+    said = [by_name()]
+    ingest_one()
+    said.append(by_name())
+    for rows in said:
+        for name, row in rows.items():
+            text = f"{row.detail} {row.fix}".lower()
+            assert not any(h in text for h in ("grok", "muse", "antigravity")), name
+    assert said[1]["ingest"].state == said[1]["folders"].state == said[1]["start"].state == "ok"
+    write_config("memory", 'harnesses = ["grok"]\n')
+    rows = by_name()
+    assert rows["ingest"].detail == rows["retention"].detail == doctor.NONE_HERE
+    assert rows["ingest"].state == rows["start"].state == "ok"
+
+
+def test_a_grok_or_muse_store_is_said_and_so_is_one_gone_that_the_index_still_holds():
+    made = T.GrokSession(api.root("grok"))
+    made.user("hello")
+    made.assistant("there", turn_id="p1")
+    made.write()
+    ingest_one_more = ingest.run("walk", None, None, launcher=links.Link(links.NONE),
+                                 then=lambda args: None)
+    assert ingest_one_more.sources == 1
+    assert "grok: last walk " in by_name()["ingest"].detail
+    assert by_name()["start"].state == "ok"         # turns has no start for it
+    os.rename(api.root("grok"), f"{api.root('grok')}-away")
+    assert "grok: nothing to read, no root at " in by_name()["ingest"].detail
+
+
+def test_a_store_a_too_old_sessions_cant_read_right_is_a_warn_to_update_it(monkeypatch):
+    from types import SimpleNamespace
+
+    from moxi import modules
+
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, *, interface=None: (
+        SimpleNamespace(api=None, reason="older", state="failing")
+        if name == "sessions" and (interface or 0) > 12 else real(name, interface=interface)))
+    os.makedirs(api.root("grok"))
+    row = by_name()["ingest"]
+    assert "no index yet" in row.detail and "update sessions" in row.detail
+    assert row.fix == "moxi install sessions; moxi memory reindex"
+    ingest_one()
+    row = by_name()["ingest"]
+    assert row.state == "warn" and row.fix == "moxi install sessions"
+    assert row.detail.startswith("grok: not read, since the sessions installed doesn't offer "
+                                 "interface 13; update sessions; ")
+    assert "muse" not in row.detail and "antigravity" not in row.detail
+    os.makedirs(api.root("antigravity"))
+    assert ("antigravity: not read, since the sessions installed doesn't offer interface 15"
+            in by_name()["ingest"].detail)
 
 
 # -- the announcement -----------------------------------------------------------------------
@@ -313,7 +375,8 @@ def test_the_announcement_names_every_part():
     assert module.SETUP == "moxi_memory.setup:setup"
     assert module.TEARDOWN == "moxi_memory.setup:teardown"
     assert module.DOCTOR == "moxi_memory.doctor:rows"
-    assert set(module.OPTIONAL) == {"comms", "launcher", "connector", "secrets", "notes"}
+    assert set(module.OPTIONAL) == {"comms", "launcher", "connector", "secrets", "notes",
+                                     "repo"}
     assert module.TIMERS["ingest"] == {
         "command": "moxi-memory-ingest", "args": ["--walk"], "every": "1h",
         "switch": "ingest.timer.enabled",

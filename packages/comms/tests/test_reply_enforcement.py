@@ -115,7 +115,7 @@ def reboot():
 
 
 def payload(**extra):
-    """The delivered shape (test_frame pins it against `daemon._deliver`)."""
+    """The delivered shape (test_frame pins it against `daemon._payload`)."""
     base = {"message_id": "101", "channel_id": "c1", "room": "#names",
             "author": {"name": "lead", "tier": "chosen", "attribution": "verified"},
             "recipients": ["reviewer@proj-a"], "posture": "once",
@@ -693,6 +693,17 @@ def test_owing_branch_clause_two_operator_by_name_and_by_tier():
     from moxi_comms import owed
     assert owed.owing_branch(msg(1, "operator")) == "operator"
     assert owed.owing_branch(msg(1, "alice", tier="operator")) == "operator"
+
+
+def test_an_operator_debt_uses_the_payload_name_and_settles_by_it():
+    from moxi_comms import owed
+
+    ledger = owed.Ledger()
+    debt = ledger.open(msg(101, "chief", tier="operator"), (), "sess-a", T0 + 300)
+    assert debt is not None and debt.author == "chief"
+    ledger.settle({"sent": {"chief": [{"id": "102", "posture": "open"}]},
+                   "referents": {}}, T0 + 301)
+    assert ledger.debts == {} and ledger.payments == {"102": T0 + 301}
 
 
 def test_owing_branch_a_director_needs_the_declaration_verified_and_once():
@@ -1369,6 +1380,81 @@ def test_examples_the_operators_own_lane_owes(rig, pair):
     assert owed_ids(rev) == [typed.id]
 
 
+@pytest.mark.parametrize("operator_name", ["chief"], indirect=True)
+def test_a_reply_to_a_named_operator_pays_the_debt(rig, pair):
+    lead, rev = pair
+    task = rig.post_as_operator([R], "status?")
+    arrive(rev, task)
+    assert rev.ledger.debts[task.id].author == "chief"
+    assert shim_drive.stop_and_end(rev, **QUIET).block
+    answer = reply(rig, task.id, "done", who=REVIEWER)
+    indexed(rig, answer.id)
+    decision = shim_drive.stop_and_end(rev, **AGAIN)
+    assert not decision.block and owed_ids(rev) == []
+    assert rig.daemon.unanswered == {}
+
+
+@pytest.mark.parametrize("operator_name", ["chief"], indirect=True)
+def test_a_message_to_operator_pays_a_named_operator_debt(rig, pair):
+    lead, rev = pair
+    task = rig.post_as_operator([R], "status?")
+    arrive(rev, task)
+    assert shim_drive.stop_and_end(rev, **QUIET).block
+    answer = send(rig, "operator", "done", who=REVIEWER)
+    indexed(rig, answer.id)
+    decision = shim_drive.stop_and_end(rev, **AGAIN)
+    assert not decision.block and owed_ids(rev) == []
+    assert rig.daemon.unanswered == {}
+
+
+@pytest.mark.parametrize("operator_name", ["chief"], indirect=True)
+def test_silence_records_the_named_operator_and_still_tells_the_operator_session(
+        rig, pair, tmp_path):
+    from moxi_comms.adapters import shim_roster
+
+    lead, rev = pair
+    state = tmp_path / "operator-roster.json"
+    operator_env = {"MOXI_COMMS_NAME": "operator", "MOXI_COMMS_GLOBAL": "1"}
+    shim_roster.delta(daemon_socket(), state, env=operator_env)
+    task = rig.post_as_operator([R], "status?")
+    arrive(rev, task)
+    assert shim_drive.stop_and_end(rev, **QUIET).block
+    decision = shim_drive.stop_and_end(rev, **AGAIN)
+    assert not decision.block and owed_ids(rev) == []
+    assert wait_until(lambda: (R, task.id) in rig.daemon.unanswered)
+    row = rig.daemon.unanswered[(R, task.id)]
+    assert row["author"] == "chief" and row["operator"] is True
+    code, out = rig.cli(["agents", "--seats"], **PLANNER)
+    assert code == 0 and f"unanswered: {R} owes chief msg {task.id}" in out
+    envelope, _ = shim_roster.delta(daemon_socket(), state, env=operator_env)
+    assert envelope == f"(comms: {R} ended a turn without answering your msg {task.id}.)"
+
+
+@pytest.mark.parametrize("operator_name", ["chief"], indirect=True)
+def test_a_failed_operator_names_read_keeps_the_unanswered_record_exact(
+        rig, monkeypatch):
+    reviewer = rig.shim(**REVIEWER)
+    task = rig.post_as_operator([R], "status?")
+
+    class BrokenRead:
+        def __enter__(self):
+            raise OSError("directory unavailable")
+
+        def __exit__(self, *args):
+            return False
+
+    original = rig.daemon._db
+    monkeypatch.setattr(rig.daemon, "_db", lambda: BrokenRead())
+    note_unanswered(reviewer, task.id, "chief")
+    assert wait_until(lambda: task.id in unanswered(rig))
+    monkeypatch.setattr(rig.daemon, "_db", original)
+    assert unanswered(rig)[task.id]["operator"] is False
+    send(rig, "operator", "done", who=REVIEWER)
+    assert task.id in unanswered(rig)
+    send(rig, "chief", "done", who=REVIEWER)
+    assert wait_until(lambda: task.id not in unanswered(rig))
+
+
 def test_examples_a_peer_owes_nothing(rig, pair):
     lead, rev = pair
     rig.shim(**PLANNER)
@@ -1492,6 +1578,22 @@ def test_the_unanswered_record_drops_only_on_a_message_to_operator(rig):
                        reply_to=None, at=0.0, verified=True)
     assert rig.daemon._pays(to_archivist, R, "operator", "100") is False
     assert rig.daemon._pays(to_him, R, "operator", "100") is True
+
+
+def test_a_named_operator_record_accepts_the_name_or_operator(rig):
+    """daemon `_pays`: both operator addresses pay a named operator debt."""
+    from moxi_comms.daemon import SentEntry
+
+    def entry(message_id, tag):
+        return SentEntry(id=message_id, author=R, tags=(tag,), posture="open",
+                         reply_to=None, at=0.0, verified=True)
+
+    assert rig.daemon._pays(entry("200", "chief"), R, "chief", "100",
+                            operator=True)
+    assert rig.daemon._pays(entry("201", "operator"), R, "chief", "100",
+                            operator=True)
+    assert not rig.daemon._pays(entry("202", "archivist"), R, "chief", "100",
+                                operator=True)
 
 
 # ------------------------------------------- the claim socket's `mail` op

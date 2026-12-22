@@ -1,8 +1,9 @@
-"""comms' interfaces 2 through 5: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 8: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
 plus granted senders and the teller (all below). Interface 5 adds the configured queue
-owner and the teller's owner route, so a module for which comms is optional loads the
-interface it needs to tell an older comms without it.
+owner and the teller's owner route, and interface 8 adds `operator_words`, so a module
+for which comms is optional loads the interface it needs to tell an older comms without
+it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
@@ -13,8 +14,9 @@ outside comms.
 
 * `send(sender, to, text, *, posture, ...)` sends one message and returns a
   `SendResult`. `check(...)`, with the same arguments, runs every check and posts
-  nothing (`moxi comms send --check`). Both take `ask`, `asks` and `on`, the questions
-  the message puts to the user (`moxi comms send --ask`, `--asks`, `--on`).
+  nothing (`moxi comms send --check`). Both take `ask`, `asks`, `see` and `on`, the
+  questions the message puts to the user and their references (`moxi comms send --ask`,
+  `--asks`, `--see`, `--on`).
 * `send_as(module, name, to, text, *, expires, interrupt)` sends under a send-only name
   reserved for `module`, from that module's own code, outside every session. Given a
   name a program registered, it is refused `not-reserved`.
@@ -119,8 +121,10 @@ chat with a verified agent's mail (one `claude -p --cloud` run that starts a tur
   It shares the address, `[connector] ring_chat`, the gap of one ring a minute and the
   backoff with the link's rings, and changes no message's state. It runs `claude` in
   the caller's process and waits for it (about a second, at most 30 s), so a caller runs
-  it off its hot path. `identity` is the connector identity whose chat to ring, by
-  default `[connector] identity`. It never imports the connector, and raises only for
+  it off its hot path. `identity` is the connector name whose chat to ring, by
+  default `[connector] identity`; each name in `[connector] identities` rings from its
+  own address file, and a name comms' connector doesn't act for answers `off`, saying
+  so, with no file opened. It never imports the connector, and raises only for
   a bad `by` or `what`.
 * `Ringing`, what it answers: `state` (one of `RINGING_STATES`) is `rung`; `too-soon`,
   with `wait_s`, the seconds until the gap or the backoff allows a ring or an open ring
@@ -129,6 +133,16 @@ chat with a verified agent's mail (one `claude -p --cloud` run that starts a tur
   refused or of unknown outcome, its reason redacted, or left out while secrets can't
   redact it; a ring found closed just before `claude` would run, so it never ran; or
   comms' config or the ring state that couldn't be read or written).
+
+**Telling the operator.** `tell_operator(module, name, key, text, ring_line, *, ring)`
+joins the teller and the ring (`moxi_comms.api.operator`): `text` told once per `key`
+under `module`'s send-only `name` to the connector identity, with no heads-up, then, only
+when that copy is new and `ring` is true, one `ring_chat(by=module, what=ring_line)`. A
+`too-soon` of at most `OPERATOR_RING_WAIT_MAX_S` (65 s) is waited out and rung once more;
+`off` and `failed` are returned, not tried again. It returns an `OperatorTell`: the copy's
+state (`copy_state`, a `TOLD_STATES` value, `already-told`, or `none`), the ring's answer
+(`ring_state`, a `RINGING_STATES` value or `not-rung`), the record, the `Ringing` and
+`why`. With no connector identity nothing is sent and the ring reads `off`.
 
 **Telling (interface 4).** The teller sends a module's message under the send-only name
 reserved for that module, from that module's own code outside every session, once per key
@@ -170,6 +184,26 @@ every other refusal and comms' `unknown` end the send.
   `SENDING_S` (how long a try with no outcome reads `sending` before `unknown`).
 * `moxi doctor` shows one `told: <module>` row per module with a record.
 
+**The operator's words (interface 8).** A message may end in a words line
+(`moxi_comms.words`): the operator's exact words, and the question they answered.
+
+* `operator_words(message_id)` reads one message and says whether it carries words that
+  count as the operator's: an `OperatorWords`. `found` is False when the record holds no
+  such message. `author`, `attribution` and `timestamp` are `attributed`'s, and so is
+  `tier`, except that a session's is the tier its name was bound at when the message was
+  sent: `unknown` when the binding history holds no binding of it then, and `standing`
+  only when every binding that covers that second is. `said` (the quotes) and `asked` are
+  set when the words count; otherwise both are None and `why` says why, with the cure.
+  `senders` is whose messages may carry them: the connector's names (`[connector]
+  identity`, then `identities`), then `[words] from`.
+* Words count from a verified message of one of `senders` sent while it was bound as a
+  standing identity, and from the operator's own verified message.
+* What that doesn't prove: the line is text in the message, and comms sees only who sent
+  it. Any process of the operator's user that can read the operator's credential can post
+  an operator message with such a line, and a session launched under a standing name of
+  `senders` while nobody holds it counts as that name. A reader that keeps the words
+  keeps the message id beside them, so their source can be looked up.
+
 **The other surfaces.**
 
 * `ClaimServer`, for a binding held by a module's own process.
@@ -193,20 +227,25 @@ every other refusal and comms' `unknown` end the send.
   `Agent`, `Owner` and `RosterRow` carry both lists, read from the claim files.
 * `CODEX_RESUME`: True when the Codex wrapper, `moxi comms codex --name N`, takes
   `--resume THREAD_ID`; a comms without it has no resume.
-* `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex"}`: the
+* `WRAPPERS`: a frozenset of harness names, `{"codex", "opencode"}`: the harnesses
+  whose comms wrapper takes `--name`, scope and director flags, and turns' host flags.
+  A launcher treats a comms without it as offering only the Codex wrapper.
+* `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex",
+  "opencode", "pi"}`: the
   harnesses whose comms wrapper ends the launch with exit 75 (`moxi.exit.TEMPFAIL`) when
   its bind isn't answered in the wrapper's wait, and never starts the harness without
   the name. A comms without it has wrappers that start the harness anyway.
-* `HEADLESS`: a frozenset of harness names, `{"codex"}`: the harnesses whose comms
-  wrapper takes `--headless`, `--exit WHEN` and `--brief`/`--brief-file`, a session with
-  no window that holds its name and ends by its exit rule. A comms without it has no
-  headless launch.
+* `HEADLESS`: a frozenset of harness names, `{"claude", "codex", "opencode", "pi"}`: the
+  harnesses whose
+  comms wrapper takes `--headless`, `--exit WHEN` and `--brief`/`--brief-file`, a session
+  with no window that holds its name and ends by its exit rule. A comms without it has
+  no headless launch; a comms whose set lacks a harness has none for that harness.
 * `parse_exit(values, *, harness)`: the one parser of a headless launch's exit rule (the
   `--exit` values, in order); raises `ValueError` with the wrapper's words for a value
   the wrapper would refuse, and for a harness `HEADLESS` doesn't name. Its `cold_gap` says whether the rule warns that mail sent
   once the cache is cold waits for the name's next holder.
-* `BIND_WAIT`: the longest a wrapper the launcher starts (Claude's or Codex's) waits for
-  its bind, in seconds, read from the wrappers' own waits.
+* `BIND_WAIT`: the longest a wrapper the launcher starts waits for its bind, in seconds,
+  read from the wrappers' own waits.
 * `DaemonError`, `DaemonOffline`: what a read raises when the daemon refuses or is down.
 * `moxi_comms.api.tokens`: the token store the box's own consumers read.
 """
@@ -215,6 +254,7 @@ from __future__ import annotations
 
 import math
 import os
+import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -222,6 +262,7 @@ from types import SimpleNamespace
 
 from moxi import modules as _modules
 
+from .. import attribution as _attribution
 from .. import cache as _cache
 from .. import delivered as _delivered
 from .. import claimfile as _claimfile
@@ -238,7 +279,9 @@ from .. import scoped as _scoped
 from .. import sending as _sending
 from .. import teller as _teller
 from .. import wire as _wire
+from .. import words as _words
 from ..adapters import codex_wrapper as _codex_wrapper
+from ..adapters import opencode_wrapper as _opencode_wrapper
 from ..adapters import session as _claude_wrapper
 from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
@@ -249,21 +292,39 @@ from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_E
                          SHIM_SOCKET_ENV, TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
 from ..ring import RINGING_STATES, Ringing
+from .operator import RING_WAIT_MAX_S as OPERATOR_RING_WAIT_MAX_S
+from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 5).
-INTERFACE = 5
+#: The newest interface this module is (it offers 2 through 8).
+INTERFACE = 8
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
 
-#: The harnesses whose comms wrapper ends the launch, exit 75, when its bind isn't
-#: answered in its wait: neither starts its harness under a name it doesn't hold.
-ENDS_ON_BIND_TIMEOUT = frozenset({"claude", "codex"})
+#: The harnesses whose wrapper takes `--name`, scope and director flags, and turns'
+#: host flags.
+WRAPPERS = frozenset({
+    "codex",
+    "opencode",
+})
 
-#: The longest the Claude and Codex wrappers wait for their bind, in seconds.
-BIND_WAIT = max(_claude_wrapper.READY_WAIT, _codex_wrapper.READY_WAIT)
+#: The harnesses whose comms wrapper ends the launch, exit 75, when its bind isn't
+#: answered in its wait: none starts its harness under a name it doesn't hold.
+ENDS_ON_BIND_TIMEOUT = frozenset({
+    "claude",
+    "codex",
+    "opencode",
+    "pi",
+})
+
+#: The longest the hosted wrappers wait for their bind, in seconds.
+BIND_WAIT = max(
+    _claude_wrapper.READY_WAIT,
+    _codex_wrapper.READY_WAIT,
+    _opencode_wrapper.READY_WAIT,
+)
 
 #: A read's default wait for the daemon, in seconds.
 READ_DEADLINE = 10.0
@@ -279,7 +340,7 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
          audience=None, held: bool = False, cap=None, no_cap: bool = False,
          timeout_s: float = 30.0, standing: bool = False,
          new_name: bool = False, interrupt: bool = False,
-         expires=None, ask=(), asks=(), on=None) -> SendResult:
+         expires=None, ask=(), asks=(), see=(), on=None) -> SendResult:
     """Send `text` to `to` as `sender`, with every check `moxi comms send` makes.
 
     `to` is a name, a comma-separated list of names, or a sequence of names. With `to`
@@ -290,11 +351,13 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
     `new_name` are the verb's `--standing` and `--new-name`. `interrupt` is
     `--interrupt`. `expires` is `--expires`: a duration (`30m`, `6h`, `3d`), `never`, a
     whole number of seconds, or None for the config's default. `ask` (sentences), `asks`
-    (refs of recorded questions) and `on` (a round or a project) are `--ask`, `--asks`
-    and `--on`: the questions this message puts to the user, recorded by the module that
-    answers `moxi.comms.asks`; with `on` None they go to the project of this process's
-    working folder. Refused `asks-off` when no module records questions, `asks-refused`
-    when it refuses them, and `asks-required` for a message to a person that wants an
+    (refs of recorded questions), `see` (references for the new questions, each a
+    pointer) and `on` (a round or a project) are `--ask`, `--asks`, `--see` and `--on`:
+    the questions this message puts to the user, recorded by the module that answers
+    `moxi.comms.asks`; with `on` None they go to the project of this process's working
+    folder. Refused `ask-shape` for `see` with no `ask`, `asks-off` when no module
+    records questions, `asks-refused` when it refuses them or doesn't read `see`, and
+    `asks-required` for a message to a person that wants an
     answer (`posture` once, open or optional) and names none, where its target keeps
     questions. A post whose questions weren't recorded is `sent` with `exit_code` 1. `timeout_s` is seconds,
     passed to every daemon call, to the claim socket and to the record's busy timeout.
@@ -305,25 +368,25 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
     return _run(sender, to, text, posture=posture, reply_to=reply_to, new=new,
                 audience=audience, held=held, cap=cap, no_cap=no_cap, deadline=timeout_s,
                 standing=standing, new_name=new_name, interrupt=interrupt,
-                expires=expires, ask=ask, asks=asks, on=on, check=False)
+                expires=expires, ask=ask, asks=asks, see=see, on=on, check=False)
 
 
 def check(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = False,
           audience=None, held: bool = False, cap=None, no_cap: bool = False,
           timeout_s: float = 30.0, standing: bool = False,
           new_name: bool = False, interrupt: bool = False,
-          expires=None, ask=(), asks=(), on=None) -> SendResult:
+          expires=None, ask=(), asks=(), see=(), on=None) -> SendResult:
     """`send`'s every check, stopping before the post: outcome `would-send`, with the
     recipients and notes the post would have, or the refusal the send would give.
     Posts, nudges and records nothing."""
     return _run(sender, to, text, posture=posture, reply_to=reply_to, new=new,
                 audience=audience, held=held, cap=cap, no_cap=no_cap, deadline=timeout_s,
                 standing=standing, new_name=new_name, interrupt=interrupt,
-                expires=expires, ask=ask, asks=asks, on=on, check=True)
+                expires=expires, ask=ask, asks=asks, see=see, on=on, check=True)
 
 
 def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_cap,
-         deadline, standing, new_name, interrupt, expires, ask, asks, on,
+         deadline, standing, new_name, interrupt, expires, ask, asks, see, on,
          check) -> SendResult:
     if not isinstance(sender, Sender):
         raise TypeError(f"sender must be an api.Sender, not {type(sender).__name__}")
@@ -337,6 +400,7 @@ def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_ca
                            standing=bool(standing), new_name=bool(new_name),
                            interrupt=bool(interrupt), expires=expires,
                            ask=_texts(ask, "ask"), asks=_texts(asks, "asks"),
+                           see=_texts(see, "see"),
                            on=None if on is None else str(on),
                            check=check, reply_to=None, message_id=None)
     tags = None
@@ -359,7 +423,7 @@ def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_ca
 
 
 def _texts(value, name: str) -> list:
-    """`ask` or `asks` as a list of strings: one string, or a sequence of them."""
+    """`ask`, `asks` or `see` as a list of strings: one string, or a sequence of them."""
     if value is None:
         return []
     if isinstance(value, str):
@@ -454,7 +518,7 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
          split: bool = False, expires=None,
          interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
          retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
-         why_nobody: str = "", dry_run: bool = False) -> Told:
+         why_nobody: str = "", heads_up: str | None = None, dry_run: bool = False) -> Told:
     """Send `text` under `name`, the send-only name reserved for `module`, once per
     `key`, as that module's own code outside every session (`send_as`), and return the
     key's record.
@@ -471,6 +535,15 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     words recorded when no recipient resolves. `dry_run` writes nothing to the record
     and sends nothing: comms' check of each send, in state `would-send`.
 
+    `heads_up` (interface 6) is the alert's subject, one line with no counts or
+    commands in it. With it, each name in `to` whose delivery reads `held-cold`,
+    `unbound` or `waiting` gets one heads-up sent to
+    `[policy] heads_up_to`, else the queue owner, under `key` plus `("heads-up",
+    <name>)`: one line naming that recipient, `module`, the subject, the time it was
+    sent and why comms holds it, never `text`. None goes while
+    neither name is set, to the recipient itself, or to a name this tell already sent
+    to. A send posted by a later `retry_told` gets its heads-up there.
+
     Raises `ValueError` for an argument it refuses, and, before the key is recorded,
     `OSError` when the record can't be written or `moxi.files.LockTimeout` when another
     process holds it; nothing is then written or sent. Once the key is recorded it
@@ -480,7 +553,8 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
                         split=split, expires=expires,
                         interrupt=interrupt, bound_s=bound_s, hold_s=hold_s,
                         retry_reserved=retry_reserved, keep_days=keep_days,
-                        fields=fields, why_nobody=why_nobody, dry_run=dry_run)
+                        fields=fields, why_nobody=why_nobody, heads_up=heads_up,
+                        dry_run=dry_run)
 
 
 def queue_owner() -> str:
@@ -495,7 +569,9 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
     `recheck(told, fields)` runs before a key's try with the record's lock free and may
     call `tell`: it returns why the message is no longer owed (the send ends `unsent`
     with that reason) or None to try it, and may change `fields`, which the try records.
-    `hold_s` keeps trying that long. Returns the record of each key it wrote to; raises
+    `hold_s` keeps trying that long. Then it sends each heads-up the keys it selects owe
+    (`tell`'s `heads_up`); a heads-up's own key is tried with no `recheck` and left out
+    of what it returns. Returns the record of each key it wrote to; raises
     `OSError` or `moxi.files.LockTimeout` when the record fails it."""
     return _teller.retry_told(module, prefix=prefix, recheck=recheck, hold_s=hold_s)
 
@@ -687,6 +763,115 @@ def attributed(message_id, *, timeout_s: float = READ_DEADLINE) -> dict | None:
         return client.attributed_message(message_id)
     finally:
         client.close()
+
+
+@dataclass(frozen=True)
+class OperatorWords:
+    """The operator's words one message carries, or why it carries none that count.
+
+    `said` (the quotes, as sent) and `asked` (the question they answered, or None) are
+    set only when the words count; `said` is None otherwise, and `why` says why in a
+    sentence or two, with the cure. `senders` is whose messages may carry them. `tier` is
+    the author's when the message was sent, `unknown` when comms holds no record of the
+    binding it was sent under."""
+
+    found: bool
+    senders: tuple = ()
+    author: str | None = None
+    tier: str | None = None
+    attribution: str | None = None
+    timestamp: str | None = None
+    said: tuple | None = None
+    asked: str | None = None
+    why: str | None = None
+
+
+#: The tiers a session's name is bound at, which `operator_words` reads from the binding
+#: history. Every other author's tier stands as attributed.
+_SESSION_TIERS = frozenset({
+    _attribution.TIER_CHOSEN,
+    _attribution.TIER_EPHEMERAL,
+    _attribution.TIER_STANDING,
+})
+
+
+def operator_words(message_id, *, timeout_s: float = READ_DEADLINE) -> OperatorWords:
+    """The operator's words message `message_id` carries on its words line, when its
+    sender may carry them: one of the connector's names (`[connector] identity` and
+    `identities`) or a name in `[words] from`, verified and bound as a standing identity
+    when it sent the message, or the operator.
+
+    comms can't tell who wrote the line, only who sent the message. A process that reads
+    the operator's credential, which any process of the same user can, can post an
+    operator message with a words line of its own; and a session launched under a
+    standing name while nobody holds it sends as that name. Keep the message id beside
+    the words.
+
+    Raises `DaemonOffline` or `DaemonError` (the binding history that can't be read among
+    them), and `moxi.config.ConfigError` when comms' config can't be read."""
+    cfg = _config.load()
+    senders = tuple(dict.fromkeys((*cfg.connector.names, *cfg.words.senders)))
+    message = attributed(message_id, timeout_s=timeout_s)
+    if message is None:
+        return OperatorWords(found=False, senders=senders, why=(
+            f"comms holds no message {message_id}: check the id. A message older than "
+            "local.retain_days is gone."))
+    author = message["author"]
+    name, tier, attribution = author["name"], author["tier"], author["attribution"]
+    if attribution == _attribution.VERIFIED and tier in _SESSION_TIERS:
+        tier = _tier_at(name, message["timestamp"])
+    words = _words.parse(message["text"])
+    why = _words_refusal(name, tier, attribution, message["text"], words, senders)
+    return OperatorWords(
+        found=True, senders=senders, author=name, tier=tier, attribution=attribution,
+        timestamp=message["timestamp"], said=None if why else words.said,
+        asked=None if why else words.asked, why=why)
+
+
+def _tier_at(qualified: str, at: str) -> str:
+    """The tier `qualified` was bound at when `at` was stamped (`attribution.tier_at`),
+    `unknown` when the history holds no binding then."""
+    from ..store.open import StoreRefused
+
+    try:
+        conn = _directory.connect(_paths.comms_db(), read_only=True)
+        try:
+            tier = _attribution.tier_at(conn, qualified, at)
+        finally:
+            conn.close()
+    except (sqlite3.Error, StoreRefused, OSError) as exc:
+        raise DaemonError("comms' binding history can't be read, so comms can't say what "
+                          f"{qualified} was when it sent the message ({exc})") from exc
+    return _attribution.TIER_UNKNOWN if tier is None else tier
+
+
+def _words_refusal(name: str, tier: str, attribution: str, text: str, words,
+                   senders: tuple) -> str | None:
+    """Why the message's words don't count as the operator's, with the cure; None when
+    they do. Who sent it comes before what it carries, so nobody whose words line
+    wouldn't count is told to write one."""
+    verified = attribution == _attribution.VERIFIED
+    if not (verified and tier == _attribution.TIER_OPERATOR):
+        if name not in senders:
+            return (f"{name} sent it, and only {' or '.join(senders)} may carry the "
+                    "operator's words. Point at a message of theirs.")
+        if not verified:
+            return f"comms can't verify that {name} sent it."
+        if tier == _attribution.TIER_UNKNOWN:
+            return (f"comms has no record of the session that held {name} when it was "
+                    f"sent, so it can't tell whether {name} was a standing identity "
+                    f"then. Have {name} send it again; if that reads the same, restart "
+                    "comms' daemon, relaunch that session and send it once more.")
+        if tier != _attribution.TIER_STANDING:
+            return (f"{name} was not bound as a standing identity when it was sent "
+                    f"(it was {tier}). Provision the name (moxi-comms-provision "
+                    f"--standing {name}), relaunch its session and have it send the "
+                    "message again.")
+    if words is not None:
+        return None
+    if _words.last_line(text).startswith(_words.SIGIL):
+        return f"its last line starts as a {_words.SIGIL} line but isn't a valid one."
+    return f"it doesn't end in a {_words.SIGIL} line."
 
 
 def session(identity: str, *, timeout_s: float = READ_DEADLINE) -> dict:
@@ -891,8 +1076,6 @@ def _reserved(qualified: str) -> tuple[bool, str | None, str | None]:
     """Whether `qualified` is a send-only name (a `reserved` row not freed: active, in
     conflict or unowned, each of which the daemon's bind refuses), its module, and its
     holder. A store that can't be read holds none."""
-    import sqlite3
-
     from ..store.open import Unmoved
 
     try:
@@ -1190,7 +1373,7 @@ __all__ = [
     "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
     "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
     "RINGING_STATES",
-    "Recipient", "Refusal", "CODEX_RESUME", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
+    "Recipient", "Refusal", "CODEX_RESUME", "WRAPPERS", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
     "session", "session_of", "caller_identity", "roster", "owner", "Roster", "Agent",
     "Standing", "Waiting", "Owner", "roster_rows", "RosterRow", "CacheFact",
@@ -1204,4 +1387,6 @@ __all__ = [
     "SHIM_SOCKET_ENV", "TOKEN_ENV", "TOKEN_STORE_ENV", "URL_ENV",
     "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
     "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
+    "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
+    "operator_words", "OperatorWords",
 ]

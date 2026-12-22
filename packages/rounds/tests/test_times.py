@@ -59,7 +59,7 @@ def test_reader_times_follow_the_time_settings(clock):
         f"waiting on the operator, computed {minute}",
         f"longest stretch with nothing logged: 0s, since {minute}, "
         "while no step was due",
-        f"run 17, since {minute}",
+        f"still running: run 17, since {minute}",
         f"from: report.md   by: critic   at: {minute}",
         f"builder pid=4321 host=box-1 {minute} proj-a/a-round B10",
         minute,
@@ -79,7 +79,7 @@ def test_show_sites_follow_kolkata_exactly():
               "kind": "ruling", "rules": None, "stages": None, "chose": None,
               "by": "lead", "at": AT, "said": None, "answers": None,
               "supersedes": None, "revokes": None, "replaced_by": None,
-              "revoked_by": None}
+              "revoked_by": None, "tags": []}
     verdict = {"version": 2, "verdict": "publishable", "pass": "full", "by": "critic",
                "model": "model", "flags": [], "report": "verify.md", "sha256": "abc",
                "at": AT, "recorded_by": "lead", "findings": [], "applied": [],
@@ -111,6 +111,10 @@ def test_show_sites_follow_kolkata_exactly():
         f"started in: codex s1, main loop, at {shown}",
         f"worker builder: codex s2, agent a1, claimed at {shown}; ended: superseded at {shown}",
     ]
+    claim = {"step": "verify-design", "role": "checker", "session": "s3", "known": True,
+             "agent": None, "harness": "claude", "at": AT, "launch": "req-1"}
+    assert showing.step_claim_line(claim, format_times=True) == (
+        f"verify-design (checker): claude s3, main loop, claimed at {shown}, launch req-1")
     assert showing.version_lines([version], threads=[thread], format_times=True) == [
         f"design: v2, frozen {shown} by planner, sha256 abc",
         f"thread holds: close at v2, {shown} by lead   record: comms:2",
@@ -221,7 +225,8 @@ def test_cli_already_lines_follow_kolkata_exactly(monkeypatch):
 
 def test_raw_record_helpers_share_one_opt_in_switch():
     helpers = (waits.origin_line, showing.wait_facts, showing.decision_facts,
-               showing.thread_line, showing.version_lines, showing.ended_line)
+               showing.thread_line, showing.version_lines, showing.ended_line,
+               showing.step_claim_line)
     for helper in helpers:
         switch = inspect.signature(helper).parameters["format_times"]
         assert switch.default is False
@@ -237,7 +242,9 @@ def test_raw_record_helpers_share_one_opt_in_switch():
     lines = [waits.origin_line(wait), *showing.wait_facts(wait),
              *showing.decision_facts(decision), showing.thread_line(thread),
              *showing.version_lines([version], threads=[thread]),
-             showing.ended_line({"how": states.CLOSED, "at": AT})]
+             showing.ended_line({"how": states.CLOSED, "at": AT}),
+             showing.step_claim_line({"step": "retro", "role": "lead", "session": None,
+                                      "at": AT})]
     assert all(AT in line for line in lines if "mark it" not in line and "rule it" not in line)
 
 

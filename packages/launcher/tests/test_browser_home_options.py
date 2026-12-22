@@ -4,7 +4,8 @@ with Home's column moved aside, its groups and their subgroups, the find field, 
 changed there reaching the harness's command line, the rows a plain harness can't carry
 left out, the line under the box that names the changed rows with its `Reset`, a value
 that can do harm turned on and launched or copied once, the rows the button's place draws, a tool denied in Tools > Built-in reaching the
-command line beside the rules the defaults hold, and the panel on a narrow page.
+command line beside the rules the defaults hold, the account picker of a harness with several
+accounts, and the panel on a narrow page.
 
 The shell runs the fake slots in slots' place and a fake `claude` first on its `PATH`, so
 a launch from Home starts no real session.
@@ -17,6 +18,7 @@ import re
 import sys
 
 import pytest
+from moxi import paths
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from playwright.sync_api import expect
 
@@ -26,9 +28,7 @@ from moxi_launcher import presets
 WAIT_S = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_S
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(sys.platform == "win32",
-                                 reason="the fake harness is a script run by its #! line")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 BRIEF = "say the word options"
 PREVIEW = "/m/launcher/api/preview"
@@ -213,7 +213,7 @@ def test_a_plain_harness_picked_leaves_the_rows_it_cant_carry_out_of_the_panel(f
     chip = piece.locator(".chip")
     chip.click()
     piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Grok").click()
-    expect(chip).to_have_text(re.compile(r"^grok · "))
+    kit.expect_chip(chip, re.compile(r"^grok · "))
     ui_page.keyboard.press("Escape")
     drawn = drawn_rows(open_options(piece))
     assert "permission_mode" in drawn, drawn
@@ -222,7 +222,7 @@ def test_a_plain_harness_picked_leaves_the_rows_it_cant_carry_out_of_the_panel(f
     # Claude's panel has its standing instructions.
     chip.click()
     piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Claude Code").click()
-    expect(chip).to_have_text(re.compile(r"^claude · "))
+    kit.expect_chip(chip, re.compile(r"^claude · "))
     ui_page.keyboard.press("Escape")
     assert {"instructions", "instructions_file"} <= set(drawn_rows(piece.get_by_role(
         "complementary", name="Options")))
@@ -688,7 +688,7 @@ def test_a_muse_slot_launch_shows_trust_cwd_fixed_in_the_options_panel(fake, ui_
     chip = piece.locator(".chip")
     chip.click()
     piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="muse").click()
-    expect(chip).to_have_text(re.compile(r"^muse · "))
+    kit.expect_chip(chip, re.compile(r"^muse · "))
     ui_page.keyboard.press("Escape")
     panel = open_options(piece)
     # In a slot, the closed Access group summarizes the target-fixed trust flag as on.
@@ -797,3 +797,40 @@ def test_a_set_of_built_in_tools_dims_the_lines_it_lacks_and_no_line_writes_it(f
     other.get_by_role("button", name="Remove mcp__proj-a__search").click()
     expect(other).to_have_count(0)
     expect(edit.get_by_role("button", name="allow", exact=True)).to_have_attribute("aria-pressed", "true")
+
+
+def test_the_account_picker_shows_the_default_and_launches_with_the_account_picked(fake, ui_page, ui_shell):
+    file = paths.core().config_file(ui_shell.env)
+    was = file.read_text() if file.exists() else None
+    backup = str(ui_shell.env["HOME"]) + "/backup-account"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text((was or "") + '\n[[accounts]]\nid = "main"\nharness = "claude"\nname = "Main"\n'
+                    'home = "default"\n\n[[accounts]]\nid = "backup"\nharness = "claude"\n'
+                    f'name = "Backup"\nhome = {json.dumps(backup)}\ndefault = true\n')
+    try:
+        piece = home_at(ui_page, 1400)
+        panel = open_options(piece)
+        group(panel, "config").click()
+        panel.locator('button[data-sub="config/Roots"]').click()
+        picker = panel.locator('[data-row="account"] select[data-control="account"]')
+        # The launch's own account is shown, each by name, the default marked.
+        expect(picker).to_have_value("backup")
+        expect(picker.locator("option")).to_have_text(["Main", "Backup · default"])
+        expect(changed_line(piece)).to_have_count(0)
+        # Picking another changes the row; picking the launch's own again changes nothing.
+        picker.select_option("main")
+        expect(changed_line(piece).locator("b")).to_have_text(["Account"])
+        picker.select_option("backup")
+        expect(changed_line(piece)).to_have_count(0)
+        picker.select_option("main")
+        headless(piece)
+        brief = "say the word account"
+        piece.locator("textarea").fill(brief)
+        body = press(ui_page, piece)
+        assert body["values"]["account"] == "main", body
+        expect(piece.locator('.said [data-line="started"]')).to_be_visible()
+    finally:
+        if was is None:
+            file.unlink()
+        else:
+            file.write_text(was)

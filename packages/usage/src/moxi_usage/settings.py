@@ -29,16 +29,20 @@ A row must give at least one fact. A row that gives any price or tier replaces e
 and tier the table has for the model, so such a row must give `input` and `output` too; a
 row that gives only `window`, `max_output` or `provider` changes only those.
 
-The other keys the schema checks only as lists are `claude.archive_roots`, more Claude Code
+The other keys the schema checks only as lists are `usage_account`, checked by
+`accounts.configured`. Once the core accounts list has a row of the harness, such a row
+adds only the account id and optional plan; its harness defaults to Claude. Before then,
+the row also gives the display name, harness and home. `claude.archive_roots`, more Claude Code
 trees for the token index to read: each a `[[claude.archive_roots]]` row with `path`, a
 directory holding a `projects/` tree, and `id`, which names its lane (`archive:<id>`).
 `archive_roots(settings)` reads them in config order; and `notice`, the limit notices the
-timer reads. `notices(settings)` checks and fills those rows. `check` runs both readers.
+timer reads. `notices(settings)` checks and fills those rows. `check` runs every reader.
 
 `bounds(settings)`, which `check` runs first, refuses the whole-number values that would
 destroy state or switch a feature off without a word: the day and minute keys below 1,
-`limits.codex_pull_after_s` and `limits.max_age_s` below 0, and a `ceiling.warn_tokens`
-at or above a set `ceiling.hard_tokens`.
+`limits.codex_pull_after_s`, `limits.muse_pull_after_s`,
+`limits.antigravity_pull_after_s` and `limits.max_age_s` below 0, and a
+`ceiling.warn_tokens` at or above a set `ceiling.hard_tokens`.
 
 The worker ceiling's roots must be absolute paths and each `ceiling.allow_commands` entry
 a list of words; `moxi_usage.ceiling.rules_of` reads them, and `check` runs it too.
@@ -60,6 +64,7 @@ MODULE = "usage"
 SCHEMA_RESOURCE = "settings.toml"
 KEY = "model"
 NOTICE_KEY = "notice"
+USAGE_ACCOUNT_KEY = "usage_account"
 
 MARK_TEXT = "{harness} {window} usage is at {percent}% (resets {reset})."
 RESET_TEXT = "{harness} {window} window has reset."
@@ -144,6 +149,9 @@ def check(text: str) -> None:
     bounds(settings)
     overrides(settings)
     archive_roots(settings)
+    from .accounts import configured
+
+    configured(settings)
     notices(settings)
     from .ceiling import rules_of
 
@@ -153,8 +161,8 @@ def check(text: str) -> None:
 # --- notices --------------------------------------------------------------------------
 
 _NOTICE_FIELDS = frozenset({"harness", "window", "kind", "percent", "max_age_s",
-                            "to", "tell_live_agents", "tell_directors", "interrupt",
-                            "expires", "text", "copy_to", "copy_text"})
+                            "to", "tell_live_agents", "tell_directors", "tell_queue_owner",
+                            "interrupt", "expires", "text", "copy_to", "copy_text"})
 _DURATION = re.compile(r"^(?:[1-9]\d*[smhd]|never)$", re.IGNORECASE)
 
 
@@ -170,6 +178,7 @@ class Notice:
     to: tuple[str, ...] = ()
     tell_live_agents: bool = False
     tell_directors: bool = False
+    tell_queue_owner: bool = False
     interrupt: bool = False
     expires: str | None = None
     text: str = ""
@@ -250,10 +259,12 @@ def _notice(row: Any, n: int, where: Any) -> Notice:
     copy_to = _notice_names(row.get("copy_to", []), "copy_to", n, where)
     live = _notice_bool(row.get("tell_live_agents", False), "tell_live_agents", n, where)
     directors = _notice_bool(row.get("tell_directors", False), "tell_directors", n, where)
+    owner = _notice_bool(row.get("tell_queue_owner", False), "tell_queue_owner", n, where)
     interrupt = _notice_bool(row.get("interrupt", False), "interrupt", n, where)
-    if not to and not live and not directors:
+    if not to and not live and not directors and not owner:
         raise _notice_refusal(where, n, "names no recipient",
-                              "give to, tell_live_agents or tell_directors")
+                              "give to, tell_live_agents, tell_directors or "
+                              "tell_queue_owner")
     expires = row.get("expires")
     if expires is not None and (not isinstance(expires, str)
                                 or not _DURATION.fullmatch(expires.strip())):
@@ -265,7 +276,8 @@ def _notice(row: Any, n: int, where: Any) -> Notice:
     copy_text = _notice_text(row.get("copy_text", default_copy), "copy_text", n, where)
     return Notice(harness=harness, window=window, kind=kind, percent=parsed_percent,
                   max_age_s=max_age_s, to=to, tell_live_agents=live,
-                  tell_directors=directors, interrupt=interrupt, expires=expires,
+                  tell_directors=directors, tell_queue_owner=owner,
+                  interrupt=interrupt, expires=expires,
                   text=text, copy_to=copy_to, copy_text=copy_text, number=n)
 
 
@@ -296,9 +308,16 @@ def _notice_bool(value: Any, name: str, n: int, where: Any) -> bool:
 MINIMA: Mapping[str, tuple[int, str]] = {
     "limits.history_days": (1, "0 would delete every limits reading on the next prune, "
                             "and the readings cannot be rebuilt"),
+    "points.history_days": (1, "0 would delete every ended job observation on the next "
+                            "prune, and the observation cannot be rebuilt whole"),
+    "points.burn_hours": (1, "0 hours cannot measure a burn rate"),
     "limits.projection_minutes": (1, "0 would turn the burn-rate projection off"),
     "limits.codex_pull_after_s": (0, "a reading cannot be stale before it is taken"),
+    "limits.grok_pull_after_s": (900, "each read starts Grok's whole dashboard, so it runs "
+                                 "at most every 15 minutes"),
     "limits.max_age_s": (0, "a reading's age is never below 0"),
+    "limits.muse_pull_after_s": (0, "a reading cannot be stale before it is taken"),
+    "limits.antigravity_pull_after_s": (0, "a reading cannot be stale before it is taken"),
     "marks.max_age_days": (1, "0 would delete live sessions' fired marks, so they would be "
                            "said again"),
     "ceiling.max_age_days": (1, "0 would sweep every agent's ceiling markers, latched "

@@ -5,12 +5,16 @@ The mode follows from the target and the links:
 | | in this terminal or a slot | headless |
 |---|---|---|
 | turns absent | `interactive` (`codex`) | `exec` (`codex exec`) |
-| turns present | `host` (turns' Codex host) | `exec` |
+| turns present | `host` (turns' Codex host) | `host`, with no window |
 | a comms identity | `host` (comms' Codex wrapper) | `host`, with the wrapper's headless flags |
 
 Until turns' host can start (its entry installed, with turns' `codex` extra), a launch
-with turns runs as one without it (`interactive`, the brief as the opening prompt) and
-says so in one warning line. A launch with a comms identity runs comms' Codex wrapper,
+with turns runs as one without it (`interactive`, the brief as the opening prompt; a
+headless one `exec`) and says so in one warning line. A headless launch under the host
+with no identity starts it with `--no-window`; its first turn is the launcher's to send,
+as for any host launch, and the deliverer that sends it ends the host once that turn ends
+(`first.deliver`), so the run ends as a `codex exec` run does. turns reaches it while it
+runs, so a steer goes into its turn. A launch with a comms identity runs comms' Codex wrapper,
 which takes the host's flags and execs the host, so it needs the host too. A headless one
 gives the wrapper `--headless`, one `--exit` per `headless_exit` value and its first turn
 on `--brief`, and is refused where comms' wrapper takes no headless flags
@@ -21,13 +25,13 @@ on `--brief`, and is refused where comms' wrapper takes no headless flags
     exec         codex exec <prompt> -c check_for_update_on_startup=false -C <cwd>
                    [-m M] -s <S> [--skip-git-repo-check] [other rows] [extra flags]
     host         moxi-turns-codex-host --cwd <cwd> [--model M] --sandbox <S>
-                   [--option ...] [extra flags]
+                   [--option ...] [extra flags] [--no-window]
     host, comms  moxi comms codex --name N [--scope S] [--director D ...]
                    [--no-policy-directors] [--model M] --sandbox <S> [--option ...]
                    [--headless [--exit W ...] --brief <first turn>]
 
-The host runs with its window (a headless launch's without one: comms' wrapper starts it
-so), and applies turns' launch additions itself; the launcher passes none. A Codex session under the host gets its identity block and instructions from
+The host runs with its window (a headless launch's without one: `--no-window`, or comms'
+wrapper starts it so), and applies turns' launch additions itself; the launcher passes none. A Codex session under the host gets its identity block and instructions from
 the launcher's `start` listener, never on the argv. Without turns, or in `exec` mode, it
 gets neither, and a seat with instructions says so in one warning line; the posture line
 then goes on the opening prompt's second line.
@@ -59,6 +63,11 @@ passed on (`-c`, `--config`, `--option`) or as a `config` item (`catalog.POSTURE
 `catalog.POSTURE_KEYS`). The host's own `--resume`, `--fork`, `--no-window`,
 `--options-file` and `--instructions-file` are refused too (`catalog.HELD_FLAGS`).
 
+**Skills kept** (`skills`, `moxi_launcher.skills`). A launch with a `skills` row adds one
+`skills.config` override after its `config` items (`-c`, or the host's `--option`) that
+switches off, by its `SKILL.md`'s path, every skill the session would see that the row
+does not keep. The launch records the override's SHA-256 as `skills_hash`.
+
 A resume (`Context.resume`, the session id the Codex thread's) is the host's own
 `--resume THREAD_ID`, after the rows. Only the host resumes a thread: a resume in another
 mode is refused. An explicit resume of a launch with a comms name continues its thread
@@ -69,25 +78,105 @@ refused. A relaunch, a repair and a recycle are not resumes, and start a new thr
 A fork (`Context.fork_of`, the parent's thread id) is the host's own `--fork THREAD_ID`,
 after the rows: the host forks that thread into a new one and hosts the new one. Only
 the host forks a thread: a fork in another mode is refused.
+
+Where turns gives a reason its Codex host can't start on this system
+(`presets.codex_host_refusal`), a launch with a comms name is refused before anything
+starts, and so is one in a window while turns' codex extra is installed, each with that
+reason (`refused`). A headless launch without a name is `exec`, with the reason in its
+warning (`refused_warning`), and its resume or fork is refused with it. Without the extra
+a window opens plain Codex, as above.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 
-from .. import catalog
+from moxi import harnesses as harness_table
+
+from .. import catalog, skills
 from . import common
 from .common import Composition, Context, NoBrief, NotYet
 
 HARNESS = "codex"
 #: The rows in the order they are composed, per mode.
-ORDER = ("update_check", "cwd", "model", "sandbox", "approval", "skip_git_check",
-         "profile", "search", "add_dir", "config", "trust_cwd")
-HOST_ORDER = ("cwd", "model", "sandbox", "update_check", "add_dir", "config", "trust_cwd")
+ORDER = ("update_check",
+         "model_auto_compact_token_limit",
+         "model_context_window",
+         "cwd", "model", "sandbox", "approval", "access_mode", "skip_git_check", "profile",
+         "search", "add_dir", "config", "trust_cwd")
+HOST_ORDER = ("cwd", "model", "sandbox", "update_check",
+              "model_auto_compact_token_limit",
+              "model_context_window",
+              "add_dir", "config", "trust_cwd")
 #: The row whose spelling passes the folder's trust level.
 TRUST_ROW = "trust_cwd"
 #: The value a Codex launch records its folder's trust under: the case and the level.
 TRUST = "trust"
+#: The warning a headless launch with turns gets where turns' Codex host can't start.
+HOST_MISSING = ("turns' Codex host can't start here (it is not installed, turns lacks "
+                "its codex extra, or this system has no Unix sockets for it), so this "
+                "headless Codex launch runs as codex exec: turns can't reach it, and no "
+                "steer goes into its turn")
+#: What a window or named Codex launch can do where turns' Codex host can't start on
+#: this system; a launch without a name gives no identity to leave out.
+REFUSED_HINT = ("run codex yourself in that folder (codex resume for an earlier "
+                "session), or launch headless without an identity, which runs codex exec")
+REFUSED_HINT_UNNAMED = ("run codex yourself in that folder (codex resume for an earlier "
+                        "session), or launch headless, which runs codex exec")
+MODELS_CACHE = "models_cache.json"
+
+
+def refused(reason: str, *, named: bool) -> NotYet:
+    """The refusal of a Codex launch with a comms name (`named`) or in a window, where
+    turns gives `reason` why its Codex host can't start on this system."""
+    if named:
+        return NotYet("identity", "a Codex launch with an identity runs under turns' Codex "
+                      f"host, which can't start here: {reason}", REFUSED_HINT)
+    return NotYet("target", "a Codex launch in a window runs under turns' Codex host, "
+                  f"which can't start here: {reason}", REFUSED_HINT_UNNAMED)
+
+
+def refused_warning(reason: str) -> str:
+    """The warning of a headless Codex launch without a name that runs as `codex exec`
+    because turns gives `reason` why its Codex host can't start on this system."""
+    return (f"turns' Codex host can't start here: {reason}. Launching codex exec "
+            "without turns, so no steer reaches its turn")
+
+
+def _host_refusal(ctx: Context) -> str | None:
+    """turns' reason its Codex host can't start on this system, asked only with turns."""
+    if "turns" not in ctx.modules:
+        return None
+    from ..presets import codex_host_refusal
+
+    return codex_host_refusal()
+COMPACTION_LIMIT = 10_000_000
+
+
+def context_window(model: object, env: Mapping[str, str]) -> int | None:
+    """The full context window Codex's models cache gives `model`, or None when the
+    launch names no model or the cache cannot give it one."""
+    if not model:
+        return None
+    home = harness_table.own_dir(HARNESS, env)
+    assert home is not None
+    try:
+        parsed = json.loads((home / MODELS_CACHE).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    models = parsed.get("models") if isinstance(parsed, dict) else None
+    if not isinstance(models, list):
+        return None
+    for entry in models:
+        if not isinstance(entry, dict) or entry.get("slug") != model:
+            continue
+        for name in ("max_context_window", "context_window"):
+            value = entry.get(name)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                return value
+        return None
+    return None
 
 
 def comms_identity(values: Mapping[str, object], ctx: Context) -> str | None:
@@ -113,6 +202,15 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
                          "yet", "leave the identity out, or launch in this terminal or a "
                          "slot")
         if not identity:
+            from ..presets import unix_sockets
+
+            reason = _host_refusal(ctx)
+            if reason is not None:
+                return "exec", (refused_warning(reason),)
+            if "turns" in ctx.modules and ctx.host and unix_sockets():
+                return "host", ()
+            if "turns" in ctx.modules:
+                return "exec", (HOST_MISSING,)
             return "exec", ()
     if identity:
         if not ctx.comms_codex:
@@ -121,6 +219,9 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
             raise NotYet("identity", "a Codex launch with an identity needs comms' Codex "
                          "wrapper (moxi comms codex), which this comms does not offer",
                          f"install {needed('comms')}, or leave the identity out")
+        reason = _host_refusal(ctx)
+        if reason is not None:
+            raise refused(reason, named=True)
         if "turns" not in ctx.modules or not ctx.host:
             raise NotYet("identity", "a Codex launch with an identity runs under turns' "
                          "Codex host, which can't start here",
@@ -130,6 +231,9 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
     if "turns" in ctx.modules:
         if ctx.host:
             return "host", ()
+        reason = _host_refusal(ctx)
+        if reason is not None and _extra_installed():
+            raise refused(reason, named=False)
         return "interactive", ("turns' Codex host can't start here (it is not "
                                "installed, or turns lacks its codex extra), so this Codex "
                                "launch runs without turns: its brief is the opening "
@@ -149,11 +253,16 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     cwd = common.cwd_of(values)
     host = mode_ == "host"
     headless = bool(identity) and values.get("target") == "headless"
+    windowless = host and not identity and values.get("target") == "headless"
 
     posture = ctx.posture_of(values) or None
     if ctx.resume:
         _resumable(mode_, identity, ctx)
     if ctx.fork_of and mode_ != "host":
+        reason = _host_refusal(ctx)
+        if reason is not None:
+            raise NotYet("fork", "only turns' Codex host forks a Codex thread, and it "
+                         f"can't start here: {reason}", "use codex fork")
         raise NotYet("fork", "only turns' Codex host forks a Codex thread, and this launch "
                      f"runs in {mode_} mode", "install moxi-turns with its codex extra")
     text = common.first_turn(ctx.actor, brief=ctx.brief,
@@ -163,23 +272,45 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                              relaunched=ctx.relaunched,
                              handoff_to=values.get("handoff_to") or None)
     prompt, first = (None, text) if host and not headless else (text, None)
-    if (mode_ == "exec" or headless) and prompt is None:
+    if ((mode_ == "exec" or headless) and prompt is None) or (windowless and first is None):
         raise NoBrief("brief", "a headless launch needs a brief or a handoff to run",
                       "give it --brief, --brief-file or --handoff")
     if not host and ctx.instructions and ctx.instructions.strip():
         warnings.append("this Codex launch can't carry the seat's instructions: a Codex "
                         "seat gets them from turns' Codex host")
 
+    context_window_value = 0
+    compaction_limit = 0
+    if not ctx.compaction_enabled:
+        if ctx.codex_context_window is None:
+            compaction_limit = COMPACTION_LIMIT
+            model = str(values.get("model") or "<default>")
+            warnings.append(f"Codex window not raised: model {model} is not in Codex's "
+                            "models cache")
+        else:
+            context_window_value = ctx.codex_context_window
+            compaction_limit = ctx.codex_context_window
+
     owned = {"cwd": cwd, "update_check": True,
+             "model_context_window": context_window_value,
+             "model_auto_compact_token_limit": compaction_limit,
              "skip_git_check": bool(values.get("scratch")) and mode_ == "exec"}
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_wrapper_flags(HARNESS, identity, extra)
-    catalog.refuse_passthrough(HARNESS, extra, mode_)
+    catalog.refuse_passthrough(HARNESS, extra, mode_,
+                               off_posture=bool(values.get("off_posture")))
     fit = catalog.fit(HARNESS, mode_, {**values, **owned}, ctx.chosen)
     not_applied = fit.not_applied
     catalog.refuse_posture_keys(HARNESS, fit.applied.get("config") or (), mode_)
 
     applied = dict(fit.applied)
+    keep = skills.kept_names(values)
+    skills_hash = None
+    if keep:
+        override = skills.codex_config(ctx.skills or (), keep)
+        if override is not None:
+            applied["config"] = [*(applied.get("config") or ()), override]
+        skills_hash = skills.digest(override or "")
     trust = ctx.codex_trust
     if trust is not None:
         if trust.level is not None:
@@ -206,12 +337,13 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         if headless:
             argv += common.headless_words(values, str(prompt))
     elif host:
-        argv = [str(ctx.host)] + flags + extra
+        argv = [str(ctx.host)] + flags + extra + (["--no-window"] if windowless else [])
     else:
         argv = [HARNESS] + (["exec"] if mode_ == "exec" else []) + (
             [prompt] if prompt is not None else []) + flags + extra
 
     env = common.stamps(ctx.request_id, turns="turns" in ctx.modules,
+                        fork_of=ctx.fork_of,
                         warn_at=str(values.get("warn_at") or "") or None,
                         notes_dir=str(values.get("notes_dir") or "") or None,
                         granted=common.commands(values),
@@ -219,13 +351,23 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     recorded = common.recorded(HARNESS, values, mode_, not_applied)
     if trust is not None:
         recorded[TRUST] = trust.recorded()
+    if skills_hash is not None:
+        recorded[skills.DIGEST] = skills_hash
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=prompt,
                        is_windows=ctx.windows)
     return Composition(harness=HARNESS, mode=mode_,
                        target=str(values.get("target") or "terminal"), argv=tuple(argv),
                        env=env, values=recorded, prompt=prompt, first=first,
                        brief=ctx.brief,
-                       not_applied=not_applied, warnings=tuple(warnings))
+                       not_applied=not_applied, warnings=tuple(warnings),
+                       compaction_controlled=not ctx.compaction_enabled,
+                       skills_hash=skills_hash)
+
+
+def _extra_installed() -> bool:
+    from ..presets import _codex_extra_installed
+
+    return _codex_extra_installed()
 
 
 def _resumable(mode_: str, identity: str | None, ctx: Context) -> None:
@@ -239,10 +381,30 @@ def _resumable(mode_: str, identity: str | None, ctx: Context) -> None:
                      "Codex launch with an identity can't be resumed",
                      "upgrade moxi-comms")
     if mode_ != "host":
+        reason = _host_refusal(ctx)
+        if reason is not None:
+            raise NotYet("resume", "only turns' Codex host resumes a Codex thread, and it "
+                         f"can't start here: {reason}", "use codex resume")
         raise NotYet("resume", "only turns' Codex host resumes a Codex thread, and this "
                      f"launch runs in {mode_} mode",
                      "install moxi-turns with its codex extra, or use codex resume")
 
 
-__all__ = ["HARNESS", "HOST_ORDER", "ORDER", "TRUST", "TRUST_ROW", "comms_identity",
-           "compose", "mode"]
+__all__ = [
+    "COMPACTION_LIMIT",
+    "HARNESS",
+    "HOST_MISSING",
+    "HOST_ORDER",
+    "MODELS_CACHE",
+    "ORDER",
+    "REFUSED_HINT",
+    "REFUSED_HINT_UNNAMED",
+    "TRUST",
+    "TRUST_ROW",
+    "comms_identity",
+    "compose",
+    "context_window",
+    "mode",
+    "refused",
+    "refused_warning",
+]

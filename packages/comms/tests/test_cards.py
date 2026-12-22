@@ -13,6 +13,7 @@ native-session display claim and its one-way rule; and the import fence that mak
 import ast
 import io
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -36,7 +37,7 @@ def run(argv, *, env=None, socket_path="/nonexistent/comms-whois-must-not-connec
 def write_card(qualified: str, text: str) -> Path:
     path = cards.card_path(qualified)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_text(text, encoding="utf-8", newline="")
     return path
 
 
@@ -277,6 +278,7 @@ def test_a_card_that_cannot_be_decoded_exits_five():
 
 # ------------------------------------------------------------------- hostile files
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no FIFOs")
 def test_a_fifo_at_a_card_path_answers_instead_of_hanging():
     """The byte cap bounds what a card can cost in context and memory; nothing
     bounded what it could cost in TIME. A FIFO blocked `open()` forever, wedging every
@@ -307,6 +309,21 @@ def test_a_symlink_at_a_card_path_is_refused_not_followed():
     code, out = run(["whois", "planner@proj-a"])
     assert code == 1
     assert "SECRET-NOT-A-CARD" not in out
+    assert "symbolic link" in out and "planner@proj-a" in out
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a junction is a Windows reparse point")
+def test_a_junction_at_a_card_path_is_refused_as_a_link():
+    """Windows has no `O_NOFOLLOW`: a reparse point that isn't a symlink, such as a
+    junction, is refused by its `lstat` before anything is opened."""
+    import _winapi
+    target = cards.cards_dir().parent / "not-a-card"
+    target.mkdir(parents=True, exist_ok=True)
+    path = cards.card_path("planner@proj-a")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _winapi.CreateJunction(str(target), str(path))
+    code, out = run(["whois", "planner@proj-a"])
+    assert code == 1
     assert "symbolic link" in out and "planner@proj-a" in out
 
 

@@ -41,11 +41,14 @@ Only a user-scope install reads `endpoint.json`: it has no launch to name its en
 A launch that loads the plugins for itself gets them from
 `moxi_turns.launch_additions("claude", ...)`, which names both folders for `--plugin-dir`
 (`claude_plugin_dirs()`), the endpoint command in `MOXI_TURNS_ENDPOINT`
-(`launch_endpoint()`) and the record's path in `MOXI_TURNS_GUARDS_SEEN`. Its folders are the placed copy's when that copy is current and
-was placed by this version of turns, else the package's own, so a read-only install with
-no setup run still launches. A launch writes nothing. SETUP is the one writer of
-`endpoint.json`, and it writes through a temp file of its own beside the placed folder
-each time, so two setups at once don't fail each other.
+(`launch_endpoint()`) and the record's path in `MOXI_TURNS_GUARDS_SEEN`. Its folders are
+the placed copy's when that copy belongs to this environment and is current. The owning
+environment's launch places a behind copy again before using it, without waiting for the
+core lock. Another environment warns once and uses its package folders without changing
+the copy. The package's folders also serve when there is no placed copy or a refresh
+fails, so a read-only install with no setup run still launches. SETUP and an owner's
+refresh write `endpoint.json` through a temp file of their own beside the placed folder
+each time, so two writes at once don't fail each other.
 
 `TEARDOWN` removes the marketplace from Claude Code when it was added from the placed
 folder, then removes turns' placements.
@@ -190,6 +193,8 @@ def write_endpoint_file(root: Path | None = None, env: dict[str, str] | None = N
     It writes a temp file of its own beside `root`, outside the copy, then moves it into
     place, so two writes at once each land whole, neither fails the other, and no temp
     file is ever read as part of the copy."""
+    from moxi import files
+
     root = placed_root() if root is None else root
     command = endpoint_command(env)
     target = plugin_dir(RUNNER, root) / ENDPOINT_FILE
@@ -210,7 +215,7 @@ def write_endpoint_file(root: Path | None = None, env: dict[str, str] | None = N
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(data)
         os.chmod(tmp, 0o644)
-        os.replace(tmp, target)
+        files.replace(tmp, target)
     except OSError as exc:
         try:
             os.unlink(tmp)
@@ -233,10 +238,47 @@ def read_endpoint_file(root: Path | None = None) -> dict | None:
 # -- the placed copy ---------------------------------------------------------------------
 
 
+def _same_path(one: str | os.PathLike, other: str | os.PathLike) -> bool:
+    """Whether two paths name the same place, including through links."""
+    first = os.path.normcase(os.path.abspath(os.fspath(one)))
+    second = os.path.normcase(os.path.abspath(os.fspath(other)))
+    return first == second or os.path.realpath(first) == os.path.realpath(second)
+
+
+def _copy_owner(root: Path) -> tuple[Path | None, str | None]:
+    """The source and placing prefix recorded for the copied marketplace.
+
+    A copy's placer mark always records its source. `endpoint.json` adds the prefix
+    under `environment` when setup completes its next step. Either record may be
+    unreadable after an interrupted or external change, so each half can be None.
+    """
+    from moxi import place
+
+    try:
+        mark = json.loads((root / place.MARK).read_text("utf-8"))
+    except (OSError, ValueError):
+        mark = {}
+    source = mark.get("source") if isinstance(mark, dict) else None
+    if not isinstance(source, str) or not os.path.isabs(source):
+        source = None
+    prefix = (read_endpoint_file(root) or {}).get("environment")
+    if not isinstance(prefix, str) or not os.path.isabs(prefix):
+        prefix = None
+    return Path(source) if source is not None else None, prefix
+
+
+def _owned_here(source: Path | None, prefix: str | None) -> bool:
+    """Whether this process's prefix is the one that placed the copy."""
+    if prefix is not None:
+        return _same_path(prefix, sys.prefix)
+    return source is not None and _same_path(source, claude_root())
+
+
 def placed_copy() -> tuple[str, str]:
-    """The placed copy, read against the package: `("none", why)` when nothing is placed,
-    `("current", detail)` when the placement reads `ok` and its `endpoint.json` names this
-    turns' version, else `("behind", why)`. Takes no lock and writes nothing."""
+    """The placed copy, read against its owner: `("none", why)` when none is placed,
+    `("foreign", why)` when another environment owns it, `("current", detail)` when the
+    owner's placement and endpoint are current, else `("behind", why)`. Takes no lock
+    and writes nothing."""
     from moxi import place
 
     from .endpoint import package_version
@@ -246,33 +288,68 @@ def placed_copy() -> tuple[str, str]:
     found = next((p for p in place.status(MODULE) if p.path == key), None)
     if found is None:
         return "none", "no placed copy; launches use the package's folders"
+    source, prefix = _copy_owner(root)
+    if not _owned_here(source, prefix):
+        owner = prefix or (str(source) if source is not None else "an unknown install")
+        condition = "current" if found.state == "ok" else found.state
+        return "foreign", (f"the placed copy at {root} belongs to {owner} and is "
+                           f"{condition}; this install's launches use its package "
+                           f"folders without changing the copy")
     if found.state != "ok":
-        return "behind", (f"the placed copy at {root} is {found.state}; launches use the "
-                          f"package's folders")
+        return "behind", (f"the placed copy at {root} is {found.state}; its owner's "
+                          f"launch places it again")
     written = read_endpoint_file(root) or {}
     have, want = written.get("version"), package_version()
     if have != want:
         held = "no version" if have is None else f"version {have}"
         return "behind", (f"the placed copy at {root} holds {held}, the package is {want}; "
-                          f"launches use the package's folders")
+                          f"its owner's launch places it again")
     return "current", f"version {want} at {root}, the package's; launches use it"
 
 
 def launch_root() -> Path:
     """The marketplace a launch and the plugin rows read: the placed copy when it is
-    current, else the package's own folder. Never raises for a copy it cannot read."""
+    this environment's and current, placing its behind copy again without waiting;
+    otherwise the package's own folder. Never raises for a copy it cannot read or
+    refresh."""
     try:
-        if placed_copy()[0] == "current":
+        state, why = placed_copy()
+        if state == "current":
             return placed_root()
     except Exception as exc:  # noqa: BLE001 - the package's folder always serves
         log.debug("the placed copy could not be read: %s", exc)
+        return claude_root()
+    if state == "none":
+        return claude_root()
+
+    root = placed_root()
+    if state == "foreign":
+        log.warning("turns: %s", why)
+        return claude_root()
+    try:
+        refresh_copy()
+        state, why = placed_copy()
+    except (SetupError, OSError) as exc:
+        why = str(exc)
+    except Exception as exc:  # noqa: BLE001 - the package's folder always serves
+        why = str(exc)
+    else:
+        if state == "current":
+            return root
+    log.warning(
+        "turns: the placed Claude plugin at %s is behind and could not be placed again "
+        "(%s); this launch loads the package's folder, which a reinstall rewrites",
+        root,
+        why,
+    )
     return claude_root()
 
 
-def place_copy() -> tuple[Path, list[str]]:
+def place_copy(*, lock_timeout_s: float | None = None) -> tuple[Path, list[str]]:
     """SETUP's first part: place a copy of the package's folder at `placed_root()`, or
-    keep the one there. Returns the folder and the lines the placer said; raises
-    `SetupError` when nothing current is placed.
+    keep the one there. Only the environment that owns an existing copy may replace it.
+    Returns the folder and the lines the placer said; raises `SetupError` when nothing
+    current is placed. `lock_timeout_s=0` tries the core lock once.
 
     It plans this one item and applies only its step: the plan takes its items as the
     owner's whole set, so applying every step would remove turns' other placements. A
@@ -285,7 +362,10 @@ def place_copy() -> tuple[Path, list[str]]:
     item = place.Item(claude_root(), "claude", PLACED_NAME, dest=root,
                       volatile=volatile_paths())
     lines: list[str] = []
-    with files.lock(paths.core_lock(), nested=True):
+    with files.lock(paths.core_lock(), nested=True, timeout_s=lock_timeout_s):
+        state, detail = placed_copy()
+        if state == "foreign":
+            raise SetupError(detail)
         step = next(s for s in place.plan(MODULE, [item], form="copy") if s.item == item)
         if step.action == "refuse" and step.cause not in ("occupant", "tracked"):
             raise SetupError(step.reason)
@@ -299,13 +379,23 @@ def place_copy() -> tuple[Path, list[str]]:
     return root, lines
 
 
+def refresh_copy() -> Path:
+    """Place a behind copy again and write this environment's `endpoint.json` into it.
+    Unlike `setup()`, this does not change Claude Code's user-scope installation or wait
+    for the core lock."""
+    root, _ = place_copy(lock_timeout_s=0)
+    write_endpoint_file(root)
+    return root
+
+
 # -- launches ----------------------------------------------------------------------------
 
 
 def claude_plugin_dirs() -> tuple[Path, Path]:
     """The runner's and the gate's folders, for a per-launch `--plugin-dir` each: the
-    placed copy's when it is current, else the package's (`launch_root()`). Internal: a
-    launch reaches it through `launch_additions`. It writes nothing.
+    placed copy's when it is current or can be refreshed, else the package's
+    (`launch_root()`). Internal: a launch reaches it through `launch_additions`. It writes
+    only when refreshing a behind copy.
 
     Raises `moxi_turns.TurnsError` when the runner's folder is missing.
     """

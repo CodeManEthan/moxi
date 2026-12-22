@@ -8,6 +8,7 @@ import sys
 
 import moxi.modules
 import pytest
+from moxi_dev.testing import need_symlinks
 from moxi.doctor import Row
 
 from moxi_projects import api, doctor, module, store
@@ -39,6 +40,16 @@ def _sql(path, *statements) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def _refuse_loose(monkeypatch) -> None:
+    """This process is loose code, and the test fence does not own the store."""
+    import importlib
+
+    claim = importlib.import_module("moxi._store_claim")
+    monkeypatch.setattr(claim, "source", lambda: claim.Source("loose"))
+    monkeypatch.setattr(claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(claim, "_checkout_store_upgrade", False)
 
 
 def _make_roots(store_path, base) -> None:
@@ -112,17 +123,17 @@ def test_a_missing_root_warns(golden_copy):
     assert row.state == "warn" and "alpha" in row.detail and "moxi projects set" in row.fix
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 def test_a_stale_resolved_root_is_refreshed_through_the_write_sequence(tmp_path,
                                                                        monkeypatch):
+    need_symlinks()
     first, second = tmp_path / "first", tmp_path / "second"
     first.mkdir()
     second.mkdir()
     link = tmp_path / "link"
-    link.symlink_to(first)
+    link.symlink_to(first, target_is_directory=True)
     store.write(lambda conn: store.insert(conn, key="p", root=str(link)))
     link.unlink()
-    link.symlink_to(second)
+    link.symlink_to(second, target_is_directory=True)
 
     import moxi.store
 
@@ -141,7 +152,6 @@ def test_a_stale_resolved_root_is_refreshed_through_the_write_sequence(tmp_path,
     assert "refreshed" not in one(by_name(), "root spelling").detail
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 def test_a_stale_resolved_root_in_an_older_store_warns_and_writes_nothing(
         tmp_path, store_path, monkeypatch):
     target = tmp_path / "t"
@@ -157,11 +167,11 @@ def test_a_stale_resolved_root_in_an_older_store_warns_and_writes_nothing(
     assert store_path.read_bytes() == before
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 def test_two_roots_naming_one_dir_warn(tmp_path):
+    need_symlinks()
     real = tmp_path / "real"
     real.mkdir()
-    (tmp_path / "alias").symlink_to(real)
+    (tmp_path / "alias").symlink_to(real, target_is_directory=True)
 
     def two(conn):
         store.insert(conn, key="zeta", root=str(real))
@@ -256,6 +266,23 @@ def test_setup_of_a_newer_store_is_exit_3(golden_copy, store_path, capsys):
     _sql(store_path, f"PRAGMA user_version = {api._VERSION + 1}")
     assert store.setup() == 3
     assert "moxi install projects" in capsys.readouterr().err
+
+
+def test_setup_of_a_refused_migration_exits_3_with_the_words_once(golden_copy, store_path,
+                                                                 capsys, monkeypatch):
+    _sql(store_path, f"PRAGMA user_version = {api._VERSION - 1}")
+    _refuse_loose(monkeypatch)
+    assert store.setup() == 3
+    err = capsys.readouterr().err
+    assert err.count("Nothing was changed") == 1
+    assert "MOXI_CHECKOUT_STORE_UPGRADE=1" in err
+    assert "moxi install projects" not in err
+    assert "  fix:" not in err
+    conn = sqlite3.connect(store_path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == api._VERSION - 1
+    finally:
+        conn.close()
 
 
 # --- the announcement --------------------------------------------------------------------

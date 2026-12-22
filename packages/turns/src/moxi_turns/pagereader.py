@@ -99,8 +99,9 @@ REACH_LATER_S = 300.0
 #: The reads that can fail, in the order `read_error` names them.
 _READS = ("watch", "facts", "agents")
 
-#: The harnesses whose prompt box turns reads. Only Claude Code's runner reads the box;
-#: the Codex and OpenCode hosts have none, and their `draft` is always false.
+#: The harnesses whose prompt box turns reads. Only Claude Code's runner reads the box.
+#: The Codex host has none, and its `draft` is always false; the OpenCode host can't read
+#: a window's box, so its `draft` is true while a window is open.
 BOX_HARNESSES = frozenset({"claude"})
 
 #: The harnesses whose typed names turns reads: Claude Code keeps one per process.
@@ -175,6 +176,7 @@ def facts_row(facts: Any) -> dict[str, Any]:
         "at": _need(facts.at, _number, "facts.at"),
         "ended_at": _number(getattr(facts, "ended_at", None)),
         "live_error": live_error if live_error in LIVE_ERRORS else None,
+        "interactions": _int(getattr(facts, "interactions", None)),
     }
 
 
@@ -213,6 +215,7 @@ def info_row(key: str, info: dict[str, Any], capabilities: frozenset[str]) -> di
         "capabilities": sorted(c for c in capabilities if isinstance(c, str)),
         "endpoint_version": _text(info.get("endpoint_version")),
         "mod_version": _text(info.get("mod_version")),
+        "transport": _text(info.get("transport")),
         "trouble": trouble or None,
     }
 
@@ -289,6 +292,11 @@ class _Held:
         self.capabilities = _capabilities(session)
         self.facts: dict[str, Any] | None = None
         self.agents: dict[str, Any] | None = None
+        self.interactions: list[dict[str, Any]] = []
+        self.chat: dict[str, dict[str, Any]] = {}
+        self.chat_cursor = 0
+        self.chat_open = False
+        self.chat_self_started = False
         #: Each read that failed, by name, and why it failed (`client.WHYS`, or None).
         self.failed: dict[str, str | None] = {}
         #: The name the person typed for the session, or None.
@@ -346,7 +354,8 @@ class _Held:
     # -- the watch thread ----------------------------------------------------------------
 
     def _watching(self) -> None:
-        from .results import Gone, TurnEnded
+        from .results import (ChatItems, Gone, InteractionClosed, InteractionOpened,
+                              TurnEnded)
 
         while not self.stopped.is_set():
             try:
@@ -372,6 +381,12 @@ class _Held:
                         break
                     if isinstance(event, TurnEnded):
                         self.reader._on_turn_ended(self, event)
+                    elif isinstance(event, InteractionOpened):
+                        self.reader._on_interaction(self, event.interaction, closed=False)
+                    elif isinstance(event, InteractionClosed):
+                        self.reader._on_interaction(self, event.interaction, closed=True)
+                    elif isinstance(event, ChatItems):
+                        self.reader._on_chat(self, event.items, event.cursor)
                     self.dirty.set()
             except Exception as exc:  # noqa: BLE001 - a broken stream ends the watch
                 log.info("the watch of %s failed: %s", self.key, exc)
@@ -398,6 +413,9 @@ class _Held:
             self._read("facts", self.read_facts, facts_row)
             if "agents" in self.capabilities:
                 self._read("agents", self.session.agents, agents_row)
+            if "interactions" in self.capabilities:
+                self._read("interactions", self.session.interactions,
+                           lambda rows: [dict(row) for row in rows])
             self._read_name()
             self.first.set()
 
@@ -581,6 +599,50 @@ class Reader:
         return {"listed": listed, "detail": detail, "home": os.path.expanduser("~"),
                 "reach": reach, "sessions": rows}
 
+    def interactions(self) -> list[dict[str, Any]]:
+        """Every open interaction, oldest first."""
+        with self._lock:
+            rows = [dict(row) for held in self._held.values()
+                    for row in held.interactions if row.get("closed_at") is None]
+        rows.sort(key=lambda row: (row.get("opened_at") or 0, row.get("interaction") or ""))
+        return rows
+
+    def open_chat(self, session_id: str, since: int = 0) -> dict[str, Any]:
+        """Open one chat in the page reader and merge its current endpoint changes."""
+        with self._lock:
+            held = next((one for one in self._held.values()
+                         if one.info.get("session_id") == session_id), None)
+            if held is None:
+                return {"session": session_id, "items": [], "cursor": 0,
+                        "turn_self_started": False}
+            held.chat_open = True
+            read_since = 0 if not held.chat else since
+        answer = held.session.chat(read_since)
+        with self._lock:
+            held.chat_self_started = answer.get("turn_self_started") is True
+        self._on_chat(held, tuple(answer["items"]), answer["cursor"])
+        with self._lock:
+            items = [dict(item) for item in held.chat.values()
+                     if int(item.get("cursor") or 0) > since]
+            cursor = held.chat_cursor
+            self_started = held.chat_self_started
+        items.sort(key=lambda item: int(item.get("cursor") or 0))
+        return {"session": session_id, "items": items, "cursor": cursor,
+                "turn_self_started": self_started}
+
+    def chats(self) -> list[dict[str, Any]]:
+        """The latest state of each chat a page has opened."""
+        with self._lock:
+            rows = []
+            for held in self._held.values():
+                if not held.chat_open:
+                    continue
+                items = [dict(item) for item in held.chat.values()]
+                rows.append({"session": held.info.get("session_id"), "items": items,
+                             "cursor": held.chat_cursor,
+                             "turn_self_started": held.chat_self_started})
+        return rows
+
     # -- the reach -----------------------------------------------------------------------
 
     def _reaching(self) -> None:
@@ -704,6 +766,28 @@ class Reader:
             if self._held.get(held.key) is not held:
                 return
             held.ended = (time.time(), _text(event.session_id), _int(event.turn_number))
+        self._notify()
+
+    def _on_interaction(self, held: _Held, record: dict[str, Any], *, closed: bool) -> None:
+        with self._lock:
+            if self._held.get(held.key) is not held:
+                return
+            interaction = record.get("interaction")
+            held.interactions = [row for row in held.interactions
+                                 if row.get("interaction") != interaction]
+            if not closed and record.get("closed_at") is None:
+                held.interactions.append(dict(record))
+        self._notify()
+
+    def _on_chat(self, held: _Held, items: tuple[dict[str, Any], ...], cursor: int) -> None:
+        with self._lock:
+            if self._held.get(held.key) is not held or not held.chat_open:
+                return
+            for item in items:
+                item_id = item.get("id")
+                if isinstance(item_id, str):
+                    held.chat[item_id] = dict(item)
+            held.chat_cursor = max(held.chat_cursor, cursor)
         self._notify()
 
     def _read_ok(self, held: _Held, name: str, value: dict[str, Any] | None = None) -> None:

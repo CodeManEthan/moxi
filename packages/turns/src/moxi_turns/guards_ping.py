@@ -39,6 +39,18 @@ A Codex call under turns' host. Codex runs the hook turns places in the user's c
 environment names (`codex_hooks.host_answers`, within a second) whether it holds the
 call's thread and its matcher names the call's tool; on a yes it passes the call at once,
 since the host's hook judges it, and on anything else it judges the call itself.
+
+An OpenCode call under turns' host. Turns' OpenCode plugin runs this ping without
+`--guards-only` when its environment names the host's hook server
+(`opencode_plugin.HOST_ENV`), with `--point pre` before the call and `--point after`
+after it. The ping first asks that server (`codex_hooks.IpcHookServer`), within its wall
+less `MARGIN_S`, and prints its answer: `{"deny": reason}` or `{}` before the call,
+`{"context": text}` or `{}` after it. When the host answers that the call's session is
+not in its tree (`foreign`), can't be reached, or fails, the ping answers as the
+guards-only ping does: it judges a `pre` call itself and passes an `after` call with
+`{}`. So a session the host doesn't host (an `opencode` run started inside a hosted
+session's shell, which inherits the variable) is judged as if no host ran. Without the
+variable it is the guards-only ping.
 """
 
 from __future__ import annotations
@@ -67,6 +79,10 @@ RECORD_WAIT_S = 1.0
 #: The refusal of a covered call the ping couldn't judge within its wall; it names no
 #: guard, since the ping can't tell which one would have refused.
 CANNOT_CHECK = "turns could not check this call"
+#: Where an OpenCode call is asked about: before it runs, or after.
+POINTS = ("pre", "after")
+#: The hook event a point is asked as, on the host's hook server.
+POINT_EVENTS = {"after": "PostToolUse", "pre": "PreToolUse"}
 #: The hook event Codex's output names.
 CODEX_EVENT = "PreToolUse"
 
@@ -104,10 +120,17 @@ class Ping:
 
     def __init__(self, harness: str, *, env: Mapping[str, str] | None = None,
                  guards=None, seen_path=None, judge_cap_ms: int | None = None,
-                 out=None):
+                 out=None, point: str = "pre", host: bool = False,
+                 host_deadline: float | None = None):
         from .guards import seen
 
         self.harness = harness
+        #: `pre` or `after` (`POINTS`); an `after` call is never judged here.
+        self.point = point
+        #: Whether OpenCode's host is asked first (`HOST_ENV`, when set).
+        self.host = host
+        #: The monotonic time the host's answer must come by; None for no bound.
+        self.host_deadline = host_deadline
         self.env = dict(os.environ if env is None else env)
         self.seen_path = Path(seen_path) if seen_path is not None \
             else seen.record_path(self.env)
@@ -184,6 +207,11 @@ class Ping:
         given = dict(given) if isinstance(given, Mapping) else {}
         decision = decide(self.entries, tool, agent_id, given)
         if decision.deny is not None:
+            from . import run_limit
+
+            if decision.deny == run_limit.NO_GUARD:
+                run_limit.mark_refused(self.harness, _text(data.get("session_id")),
+                                       env=self.env)
             return render(self.harness, deny=decision.deny)
         if not decision.ask:
             return render(self.harness)
@@ -221,6 +249,15 @@ class Ping:
                 # A host that holds the call's thread and names its tool judges it.
                 self.say(None)
                 return
+            if self.harness == "opencode" and self.host:
+                line = self._host_line(data)
+                if line is not None:
+                    # The host holds the call's session and answered for it.
+                    self.say(line)
+                    return
+            if self.point == "after":
+                self.say(render(self.harness))
+                return
             last = seen.read_record(self.seen_path)
             line = self.judge(data)
         except Exception:  # noqa: BLE001 - a failure is no answer; the wall's rule decides
@@ -239,12 +276,55 @@ class Ping:
 
         return host_answers(dict(data), self.env)
 
+    def _host_line(self, data: Mapping[str, Any]) -> str | None:
+        """The line OpenCode's host answers for this call, or None when the environment
+        names no host, the host says the session isn't its own, or it doesn't answer by
+        `host_deadline`."""
+        from .opencode_plugin import HOST_ENV
+
+        name = self.env.get(HOST_ENV)
+        if not name or not _text(data.get("session_id")):
+            return None
+        from moxi import ipc
+
+        from .codex_hooks import HOOK_METHOD, HOOKS_VERSIONS, PING_TIMEOUT, hook_fields
+
+        left = (self.host_deadline - time.monotonic()) if self.host_deadline is not None \
+            else PING_TIMEOUT
+        if left <= 0:
+            return None
+        event = POINT_EVENTS[self.point]
+        client = None
+        try:
+            client = ipc.connect(ipc.address("turns", name),
+                                 timeout_s=min(PING_TIMEOUT, left))
+            client.hello(HOOKS_VERSIONS)
+            reply = client.call(HOOK_METHOD, {"event": event,
+                                              "input": hook_fields(dict(data), event=event)},
+                                timeout_s=max(0.01, self.host_deadline - time.monotonic())
+                                if self.host_deadline is not None else left)
+        except Exception as exc:  # noqa: BLE001 - no answer: the ping judges the call
+            log.info("turns' OpenCode host %s did not answer: %s", name, exc)
+            return None
+        finally:
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:  # noqa: BLE001 - the answer is read already
+                    pass
+        if not isinstance(reply, dict) or not reply.get("ok") or reply.get("foreign"):
+            return None
+        line = reply.get("line")
+        return line if isinstance(line, str) and line else render(self.harness)
+
     def unanswered(self) -> str | None:
         """The answer when the ping didn't answer in time: a refusal when the payload
         didn't read, or when an entry that refuses on error covers the call (the table's,
         or with no table the stand-ins by the record); else the pass."""
         from .guards import seen
 
+        if self.point == "after":
+            return render(self.harness)
         data = self.data
         tool = _text(data.get("tool_name")) if isinstance(data, dict) else None
         if tool is None:
@@ -267,16 +347,18 @@ class Ping:
 
 def run(harness: str, *, wait_s: float = WAIT_S, stream=None, out=None,
         env: Mapping[str, str] | None = None, guards=None, seen_path=None,
-        started: float | None = None) -> int:
+        started: float | None = None, point: str = "pre", host: bool = False) -> int:
     """One ping: answer the payload on `stream` (default stdin) on `out` (default stdout)
-    within `wait_s` of `started` (default now). Returns 0."""
+    within `wait_s` of `started` (default now), at `point`; with `host`, OpenCode's host
+    is asked first. Returns 0."""
     started = time.monotonic() if started is None else started
     # What the wall's refusal needs is imported here, not on the thread that may hang.
     from .guards import run as _guards_run, seen as _seen  # noqa: F401 -- loaded early
 
     cap_ms = max(1, int((wait_s - MARGIN_S) * 1000))
     ping = Ping(harness, env=env, guards=guards, seen_path=seen_path,
-                judge_cap_ms=cap_ms, out=out)
+                judge_cap_ms=cap_ms, out=out, point=point, host=host,
+                host_deadline=started + wait_s - MARGIN_S)
     worker = threading.Thread(target=ping.work, args=(sys.stdin if stream is None
                                                       else stream,),
                               name="turns-guards-ping", daemon=True)
@@ -301,15 +383,24 @@ def main(argv=None) -> int:
         prog="moxi-turns-ping --guards-only", allow_abbrev=False,
         description="Judge one tool call by the guards that are on, in this process, "
                     "and print the answer in the harness's hook form.")
-    parser.add_argument("--guards-only", action="store_true", required=True)
+    parser.add_argument("--guards-only", action="store_true",
+                        help="judge here only; without it, OpenCode's plugin's ping asks "
+                             "turns' OpenCode host first")
     parser.add_argument("--harness", choices=HARNESSES, required=True)
+    parser.add_argument("--point", choices=POINTS, default="pre",
+                        help="before the call (default) or after it")
     parser.add_argument("--wait-s", type=float, default=WAIT_S,
                         help=f"the most the ping takes, in seconds (default {WAIT_S:g})")
     args = parser.parse_args(argv)
     if args.wait_s <= MARGIN_S:
         parser.error(f"--wait-s must be more than {MARGIN_S:g}")
-    return run(args.harness, wait_s=args.wait_s, started=started)
+    if not args.guards_only and args.harness != "opencode":
+        parser.error("only --harness opencode asks a host; use --guards-only")
+    if args.point == "after" and args.harness != "opencode":
+        parser.error("--point after is OpenCode's")
+    return run(args.harness, wait_s=args.wait_s, started=started, point=args.point,
+               host=not args.guards_only)
 
 
-__all__ = ["CANNOT_CHECK", "HARNESSES", "MARGIN_S", "Ping", "RECORD_WAIT_S", "WAIT_S",
+__all__ = ["CANNOT_CHECK", "HARNESSES", "MARGIN_S", "POINTS", "POINT_EVENTS", "Ping", "RECORD_WAIT_S", "WAIT_S",
            "codex_deny", "main", "render", "run"]

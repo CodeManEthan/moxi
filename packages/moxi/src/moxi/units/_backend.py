@@ -69,7 +69,8 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from ._fence import Fence, Ran
-from ._types import Acted, Applied, PathSource, SearchPath, UnitChange, UnitState, Wrapped
+from ._types import (
+    Acted, Applied, Definition, PathSource, SearchPath, UnitChange, UnitState, Wrapped)
 
 # The paths `backend()` reads. Tests point them into their tmp.
 _SYSTEMD_INIT = "/run/systemd/system"
@@ -313,6 +314,7 @@ class Spec:
     upgrade: str = "restart"
     memory_high: str | None = None
     memory_swap_max: str | None = None
+    slice_name: str | None = None
     schedule: Schedule | None = None
     socket: Socket | None = None
     env: tuple[tuple[str, str], ...] = ()
@@ -459,7 +461,7 @@ class Backend(Protocol):
 
     A method that runs supervisor calls takes the `Fence` (or `ApplyIO`) to run them
     through. None of them takes the core lock: the core holds it around `apply`, the acts,
-    `wrap` and `unwrap`.
+    `hold`, `release`, `wrap` and `unwrap`.
     """
 
     #: `"systemd"`, `"launchd"`, `"schtasks"` (or a test backend's own name).
@@ -669,6 +671,23 @@ class Backend(Protocol):
         On a `"units"` backend a daemon whose service text has no install section reads
         `static`, so its own `enabled` is its socket's, from the same read; one whose text
         has an install section reads its own."""
+        ...
+
+    def definition(self, ref: str, fence: Fence) -> Definition:
+        """The definition the supervisor holds for the unit `ref` (a systemd `.timer` or
+        `.service`, a launchd label, a task path), through read-only verbs alone: on
+        systemd what the manager has loaded, with a pending reload kept and a wrap's
+        gate left out; on launchd the plist; on Task Scheduler the task's XML. A unit it
+        can't read gives a `Definition` with `problem` set, never an error."""
+        ...
+
+    def hold(self, ref: str, fence: Fence) -> Acted:
+        """Keep a foreign daemon's changed definition from its next start, without
+        stopping the process that runs now."""
+        ...
+
+    def release(self, ref: str, fence: Fence) -> Acted:
+        """Remove `hold` from a foreign daemon, without starting it now."""
         ...
 
     def log(self, unit: UnitRef) -> str | None:

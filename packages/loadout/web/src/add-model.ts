@@ -1,5 +1,5 @@
-// What `Not listed` and Add show, from `/api/folder`, `/api/view` and `/api/projects`: a
-// line per skill or agent file in the folder that no section lists, and Add's section
+// What the Folder lines and Add show, from `/api/folder`, `/api/view` and `/api/projects`:
+// a line per skill or agent file in the folder that no section lists, and Add's section
 // picker with the dim line that says why projects without a section aren't offered. No
 // DOM, so the Node tests read it.
 
@@ -9,12 +9,14 @@ import { harnessWord, homeForm, kindWord, sectionWord, YOUR_ITEMS } from "./word
 
 /** Under Add's buttons, dim. */
 export const ADD_NOTE = "Lists it in loadout.toml and places it at once.";
+/** The heading over Add's chips: the files in the folder no section lists. */
+export const UNLISTED = "In your folder, not listed";
 /** The way from Add on a file to Add by name. */
 export const BY_NAME = "Add something by its name instead";
 /** The kinds Add by name offers, in the kind words' order. */
 export const ADD_KINDS = ["skill", "agent", "hook", "permissions", "mcp"] as const;
 
-/** One file Not listed shows. */
+/** One file in the folder no section lists. */
 export interface NotListedRow {
   /** `<kind>/<name>`: what Add's address names. */
   key: string;
@@ -26,7 +28,7 @@ export interface NotListedRow {
   from: string;
 }
 
-/** The files Not listed shows; none until the folder is read. */
+/** The files in the folder no section lists; none until the folder is read. */
 export function notListed(dir: SourceDir | null, view: View): NotListedRow[] {
   if (dir === null) return [];
   return dir.unlisted.map((u) => ({ key: `${u.kind}/${u.name}`, kind: u.kind, name: u.name,

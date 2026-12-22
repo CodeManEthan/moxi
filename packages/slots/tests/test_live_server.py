@@ -6,6 +6,8 @@ Skipped, with the reason, where tmux 3.2 or newer is not on PATH.
 from __future__ import annotations
 
 import os
+import socket
+import stat
 import subprocess
 import sys
 import time
@@ -82,19 +84,24 @@ def test_the_wrapper_removes_launch_files_left_from_before(tmux_path):
 
 
 def test_a_stale_socket_file_does_not_stop_a_start(tmux_path):
+    """What a killed server leaves at the path: a Unix socket bound there and closed,
+    with nothing listening."""
     proc = start_server()
     wait_answer()
     kill(tmux_path, places.socket(), None)
     proc.wait(timeout=PROC_WAIT_S)
-    socket = places.socket()
+    path = places.socket()
     assert tmux.ping(timeout=1) is None
-    if not os.path.exists(socket):
-        open(socket, "w").close()
+    if os.path.lexists(path):
+        os.unlink(path)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as dead:
+        dead.bind(path)
+    assert stat.S_ISSOCK(os.lstat(path).st_mode)
     proc = start_server()
     try:
         assert wait_answer() == proc.pid
     finally:
-        kill(tmux_path, socket, proc)
+        kill(tmux_path, path, proc)
 
 
 def test_ensure_starts_the_server_where_no_supervisor_runs(tmux_path, stop_after,

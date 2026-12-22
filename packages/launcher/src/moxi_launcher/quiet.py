@@ -10,7 +10,7 @@ that holds the act is a word, and the words come in this order:
 | `turn` | `facts().turn_open` | a turn is open |
 | `subagents` | `agents()`: `subagent` or `teammate` entries not final, in `pending`, `running`, `waiting` or `unknown` | any, or the list is incomplete |
 | `draft` | `facts().draft` | a draft is in the prompt box |
-| `person` | slot: `pane_use` (copy mode, or an attached client active within `person_s`); every target: a turn no delivery opened, started within `person_s` | either |
+| `person` | slot: `pane_use` (copy mode, or an attached client active within `person_s`); every target: a turn no delivery opened, begun or ended within `person_s` | either |
 | `unreadable` | any read failed, or `facts().stale` | always |
 
 **The `subagents` words name each live entry**: its description (else its id), kind and
@@ -47,9 +47,16 @@ a turn with `opening` and `command` both None, in `facts().turn` and as a `turn.
 with no deliveries and no command. That covers a turn typed in the terminal and one sent
 by Remote Control, and also a harness wake (a subagent's or shell's completion notice),
 which turns does not tell apart; so the words say "a turn no delivery opened", never that
-a person was seen. A one-off read sees only the open turn; a `Watch` also keeps the start
-of the latest such turn from its events (`turn.started` carries no time, so the time it
-arrived), and for the turn open when the watch began, `facts.turn.started_at`.
+a person was seen.
+
+**Its window counts from the turn's end**, so a person has `person_s` to read the answer
+however long the turn ran; while the turn is open, from its start (`facts.turn.started_at`).
+A one-off read sees only the open turn. A `Watch` also keeps the time of the latest such
+turn from its events (they carry no time, so the time each arrived): its start, then its
+end, for the turn open when the watch began too. Where the facts show that turn ended
+before its event came, or it ended before the watch began (the caller names it,
+`person_turn_number`), its end is `facts.ended_at`, read while the turn number is still that
+turn's.
 
 While `turn_open` is true and `turn` is None, turns has not yet tied the turn to its
 opener: `turn` holds anyway, and the watch learns whose turn it was from its
@@ -64,6 +71,8 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+
+from moxi import times
 
 from . import slots
 
@@ -106,8 +115,9 @@ class Reading:
 
     `facts`, `agents` and `pane` are turns' and slots' answers (None where the read
     failed, or for `pane` where there is no slot); `failures` maps each read that failed
-    (`facts`, `agents`, `pane`) to its error's words. `person_turn_at` is the start of the
-    latest turn no delivery opened that the read knew of. `at` is the time of the read.
+    (`facts`, `agents`, `pane`) to its error's words. `person_turn_at` is the end of the
+    latest turn no delivery opened that the read knew of, or its start while it is open.
+    `at` is the time of the read.
     """
 
     holds: tuple[Hold, ...]
@@ -158,6 +168,15 @@ def person_started(event: Any) -> bool:
     return not getattr(event, "deliveries", ()) and getattr(event, "command", None) is None
 
 
+def person_turn_ended(facts: Any | None, number: int | None) -> float | None:
+    """When turn `number`, one no delivery opened, ended: the facts' `ended_at` while that
+    turn is their latest and no turn is open. None otherwise, and where turns saw no end."""
+    if (facts is None or number is None or facts.turn_open
+            or getattr(facts, "turn_number", None) != number):
+        return None
+    return getattr(facts, "ended_at", None)
+
+
 def live_agents(agents: Any) -> list[Any]:
     """The entries of turns' `Agents` that count as live work."""
     return [a for a in agents.entries if a.kind in LIVE_KINDS and a.final is not True
@@ -194,14 +213,16 @@ def passed_detail(entry: Any) -> dict[str, Any]:
 
 def read(session: Any, *, slot: str | int | None = None, slots_api: Any | None = None,
          person_s: float = PERSON_S, person_turn_at: float | None = None,
+         person_turn_number: int | None = None,
          clock: Callable[[], float] = time.time, count_activity: bool = True,
          keep_warm: bool | None = None) -> Reading:
     """Take the whole quiet read of `session` (turns' `Session`) now.
 
     `slot` is the launch's slot, whose run pane `pane_use` reads (`slots_api` stands in
     for slots' API; with slots not installed the pane read fails and holds `unreadable`).
-    `person_turn_at` is the start of the latest turn no delivery opened that the caller's
-    watch saw. With `count_activity` false a client's activity holds nothing. `keep_warm`
+    `person_turn_at` is the time of the latest turn no delivery opened that the caller's
+    watch saw, and `person_turn_number` its number, whose end the facts may give
+    (`person_turn_ended`). With `count_activity` false a client's activity holds nothing. `keep_warm`
     says whether keep-warm is on for the session, for the `subagents` words (None: not
     said). A read that fails holds `unreadable`; it never raises.
     """
@@ -209,6 +230,7 @@ def read(session: Any, *, slot: str | int | None = None, slots_api: Any | None =
     facts = _try(failures, "facts", session.facts)
     agents = _try(failures, "agents", session.agents)
     pane = _pane(failures, slot, slots_api)
+    person_turn_at = _latest(person_turn_at, person_turn_ended(facts, person_turn_number))
     return judge(facts, agents, pane, failures=failures, person_turn_at=person_turn_at,
                  now=clock(), person_s=person_s, count_activity=count_activity,
                  keep_warm=keep_warm)
@@ -254,9 +276,10 @@ def judge(facts: Any | None, agents: Any | None, pane: Any | None, *,
                 judged=not unjudged), UNJUDGED if unjudged else None))
     if facts is not None and facts.draft:
         holds.append(Hold("draft", "a draft is in the prompt box"))
-    if facts is not None and person_turn(facts.turn):
+    is_open = facts is not None and person_turn(facts.turn)
+    if is_open:
         person_turn_at = _latest(person_turn_at, facts.turn.started_at)
-    if person := _person(pane, person_turn_at, now, person_s,
+    if person := _person(pane, person_turn_at, now, person_s, is_open=is_open,
                          count_activity=count_activity):
         holds.append(Hold("person", person))
     if facts is not None and facts.stale:
@@ -301,7 +324,7 @@ def _entry_words(entry: Any, now: float, stale_after_s: float | None) -> str:
     if wrote is not None:
         said += f", last wrote {_span(now - wrote)} ago"
         if stale_after_s is not None:
-            said += f", reads stale at {_utc(wrote + float(stale_after_s))}"
+            said += f", reads stale at {_shown(wrote + float(stale_after_s))}"
     return said + ")"
 
 
@@ -344,8 +367,12 @@ def _utc(at: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(at))
 
 
+def _shown(at: float) -> str:
+    return times.moment(at, show_seconds=True)
+
+
 def _person(pane: Any | None, turn_at: float | None, now: float, person_s: float, *,
-            count_activity: bool = True) -> str | None:
+            is_open: bool = False, count_activity: bool = True) -> str | None:
     if pane is not None and getattr(pane, "pane_id", None) is not None:
         if pane.pane_in_mode:
             return "the pane is in copy mode"
@@ -353,7 +380,8 @@ def _person(pane: Any | None, turn_at: float | None, now: float, person_s: float
                 and now - pane.client_activity < person_s):
             return f"a client was active {_ago(now, pane.client_activity)} ago"
     if turn_at is not None and now - turn_at < person_s:
-        return f"a turn no delivery opened, {_ago(now, turn_at)} ago"
+        return (f"a turn no delivery opened {'started' if is_open else 'ended'} "
+                f"{_ago(now, turn_at)} ago")
     return None
 
 
@@ -395,21 +423,36 @@ class Watch:
 
     Opens turns' `watch()` on the session and reads its events on a thread of its own, so
     a caller can re-read the pane between events (turns' iteration blocks with no bound).
-    It keeps the latest turn number, the start of the latest turn no delivery opened, and
-    `gone` (the reason, once the session or the watch ended). `wait(seen, timeout)` blocks
-    until an event past the count `seen` arrives, or the timeout. Raises turns' error when
-    the watch can't start. Close it, or use it as a context manager.
+    It keeps the latest turn number, the latest turn it saw end (`ended_number`), the latest
+    turn no delivery opened (its number, `person_turn_number`, and its time,
+    `person_turn_at`: its end, or its start while it is open),
+    and `gone` (the reason, once the session or the watch ended). `wait(seen, timeout)`
+    blocks until an event past the count `seen` arrives, or the timeout. Raises turns'
+    error when the watch can't start. Close it, or use it as a context manager.
+
+    `person_turn_number` names a turn the caller counts as one no delivery opened, which may
+    have ended before the watch began, and `person_turn_at` the time of one an earlier watch saw.
     """
 
-    def __init__(self, session: Any, *, clock: Callable[[], float] = time.time):
+    def __init__(self, session: Any, *, clock: Callable[[], float] = time.time,
+                 person_turn_number: int | None = None,
+                 person_turn_at: float | None = None):
         self.session = session
         self._clock = clock
         self._watch = session.watch()
         facts = self._watch.facts
         self.facts = facts
         self.turn_number: int | None = getattr(facts, "turn_number", None)
-        self.person_turn_at: float | None = (
-            facts.turn.started_at if person_turn(getattr(facts, "turn", None)) else None)
+        self.person_turn_number = person_turn_number
+        self.person_turn_at = _latest(person_turn_at,
+                                      person_turn_ended(facts, person_turn_number))
+        #: Whether the turn `person_turn_number` names is open, as far as the watch saw.
+        self._person_open = person_turn(getattr(facts, "turn", None))
+        if self._person_open:
+            self.person_turn_number = self.turn_number
+            self.person_turn_at = _latest(self.person_turn_at, facts.turn.started_at)
+        #: The number of the latest turn the watch saw end, else None.
+        self.ended_number: int | None = None
         self.gone: str | None = None
         self.events = 0
         self._changed = threading.Condition()
@@ -443,14 +486,25 @@ class Watch:
         with self._changed:
             if kind == "TurnStarted":
                 self.turn_number = event.turn_number
-                if person_started(event):
+                self._person_open = person_started(event)
+                if self._person_open:
+                    self.person_turn_number = event.turn_number
                     self.person_turn_at = self._clock()
             elif kind == "TurnEnded":
-                self.turn_number = event.turn_number
+                self.turn_number = self.ended_number = event.turn_number
+                if self._person_open or event.turn_number == self.person_turn_number:
+                    self._person_open = False
+                    self.person_turn_at = self._clock()
             elif kind == "Gone":
                 self.gone = getattr(event, "reason", None) or "gone"
             self.events += 1
             self._changed.notify_all()
+
+    def person_seen(self) -> float | None:
+        """The time of the latest turn no delivery opened, for the watch that comes after
+        this one: now for a turn this watch never saw end."""
+        with self._changed:
+            return self._clock() if self._person_open else self.person_turn_at
 
     def wait(self, seen: int, timeout: float | None) -> int:
         """Block until more than `seen` events have arrived, the watch ended, or `timeout`
@@ -464,7 +518,8 @@ class Watch:
              person_s: float = PERSON_S) -> Reading:
         """The whole quiet read now, with the person turn this watch saw."""
         return read(self.session, slot=slot, slots_api=slots_api, person_s=person_s,
-                    person_turn_at=self.person_turn_at, clock=self._clock)
+                    person_turn_at=self.person_turn_at,
+                    person_turn_number=self.person_turn_number, clock=self._clock)
 
     def reread_person(self, last: Reading, *, slot: str | int | None = None,
                       slots_api: Any | None = None, person_s: float = PERSON_S) -> Reading:
@@ -480,5 +535,5 @@ class Watch:
 __all__ = ["INCOMPLETE", "LIVE_KINDS", "LIVE_STATES", "LOOK", "PASSED_WHY", "PERSON_S",
            "UNJUDGED", "WORDS", "Hold", "Reading", "Watch", "agents_words", "judge",
            "judged", "live_agents", "passed_detail", "passed_stale", "person_started",
-           "person_turn", "read", "reread_person", "turns_stale_after_s",
+           "person_turn", "person_turn_ended", "read", "reread_person", "turns_stale_after_s",
            "unjudged_waiting"]

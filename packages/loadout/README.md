@@ -1,7 +1,7 @@
 # moxi-loadout
 
-Your own skills, agents and settings, placed for each harness: Claude Code, Codex and
-OpenCode. You keep one folder of your items and one manifest, `loadout.toml`, that says
+Your own skills, agents and settings, placed for each harness: Claude Code, Codex,
+OpenCode and Pi. You keep one folder of your items and one manifest, `loadout.toml`, that says
 which item goes where; `moxi loadout install` puts each item where each harness looks,
 and `moxi loadout status` says what has drifted.
 
@@ -14,12 +14,14 @@ and `moxi loadout status` says what has drifted.
    what you chose; `moxi config loadout` holds only facts about this machine: the
    folder's place, how many backups to keep and each harness's project folders.
 3. `moxi loadout install` plans the whole manifest through the core's one placer and
-   applies what is in scope (`--user`, `--project P`, or one item's verb). Skills and
-   agent files go to each harness: at user scope to each row of the core's harness
-   table, in a project to the folders `project_folders` names (Codex's are
+   applies what is in scope (`--user`, `--project P`, or one item's verb). Skills go to
+   each row of the core's harness table and to Pi: at user scope under each harness's
+   own folder, in a project in the folders `project_folders` names (Codex's are
    `.codex/skills` and `.codex/agents`, not `.agents/skills`, which other harnesses read
-   too); a project's own copies are placed from where they are; Codex and OpenCode agent
-   files are generated from the Markdown one, and a hand
+   too, and Pi's skills folder is `.pi/skills`). Agent files go to the harness-table
+   rows; Pi has no loadout agent-file form, so its agent rows are off. A project's own
+   copies are placed from where they are; Codex and OpenCode agent files are generated
+   from the Markdown one, and a hand
    edit to a generated file is kept and reported. An agent can instead be a Codex agent's
    own file, `agents/<name>.toml`, or a project's own `.codex/agents/<name>.toml`: Codex
    gets it as it is, and no other harness gets it, since none of them reads a `.toml`
@@ -33,7 +35,11 @@ and `moxi loadout status` says what has drifted.
    from the user section only (a project section that lists one is refused with a line):
    Claude's `settings.json`, Codex's `hooks.json` and a rules file of its own, OpenCode's
    `opencode.json` (permission rules and MCP servers; OpenCode takes no hooks, since it
-   extends by plugins), and MCP servers through the `claude` and `codex` CLIs. Each file
+   extends by plugins), and Pi's `mcp.json`. Pi takes MCP servers only: loadout writes no
+   Pi hook or permission entry. With turns installed, a Pi MCP name that a Moxi launch
+   registers is refused, including each contributing module's own name, so the file
+   cannot shadow the launch's server. MCP servers for Claude and Codex go through their
+   CLIs. Each file
    is read once and written once per run, backed up first. It removes only what it added:
    an entry you had first stays yours, and one you edited is left and reported until
    `--replace` takes it. **Experimental:** Codex's `hooks.json` and rules file, and
@@ -45,9 +51,9 @@ and `moxi loadout status` says what has drifted.
    of three modes: `off` (the default), `managed` (a line or a marked block added to your
    own file, which `moxi loadout global remove` takes out exactly) or `if-absent` (placed
    only where a harness has none). Text for one harness goes beside it in
-   `global.claude.md`, `global.codex.md` or `global.opencode.md`: each harness reads
-   `global.md` and its own part, never another's. Claude gets an `@` line per file; Codex
-   and OpenCode get one marked block in their `AGENTS.md`, rewritten by each install; in
+   `global.claude.md`, `global.codex.md`, `global.opencode.md` or `global.pi.md`: each
+   harness reads `global.md` and its own part, never another's. Claude gets an `@` line
+   per file; Codex, OpenCode and Pi get one marked block in their `AGENTS.md`, rewritten by each install; in
    `if-absent` a harness with a part gets a generated file of both. OpenCode's `AGENTS.md`
    is under `OPENCODE_CONFIG_DIR` when that is set, else `XDG_CONFIG_HOME/opencode` or
    `~/.config/opencode`; while it exists OpenCode doesn't read Claude's
@@ -91,13 +97,14 @@ and `moxi loadout status` says what has drifted.
     pieces out.
 11. `status`, `add`, `remove`, `enable`, `disable` and `list` show or change the manifest,
     each with `--json`, and `moxi doctor` shows loadout's rows: the manifest, entries
-    not ok, the global file, hook programs, the projects link, the git hook pieces and
-    Codex's switches. `add --harness H` (it may repeat) lists the item for those harnesses
+    not ok, the global file, hook programs, the projects link, the git hook pieces, the
+    push and Codex's switches. `add --harness H` (it may repeat) lists the item for those harnesses
     only, in that section alone: the section's `disabled` switches it off for each other
     harness, so `enable` and `disable` change it later, and `remove` takes those switches
     out with the item. A plain `add` is for every harness. The line `add` prints names the
-    harnesses the item is on for. A harness the core's table has no row for is refused,
-    and so is one an item's own `harnesses` leaves out.
+    harnesses the item is on for. Pi is included as loadout's shipped adapter even though
+    the core's placer has no Pi folder row. Any other harness the core's table has no row
+    for is refused, and so is one an item's own `harnesses` leaves out.
 12. `status` lists, after its rows and under `not loadout's:`, each entry of a harness's
     skills or agents folder (the user's, and each project section's) that no placement
     holds: not loadout's, not a module's, not tracked by git, and not a dotted name of
@@ -131,12 +138,133 @@ and `moxi loadout status` says what has drifted.
     text and the exit code leave them out, and a status scoped to a project section or
     to one item gives none. `/api/status` and the page's `/api/view` give them the same
     way.
+15. With repo and secrets installed, `moxi loadout push` commits the folder and pushes
+    its branch, after secrets scans every line it would send (see "The push" below).
+
+## The push
+
+`moxi loadout push [--json]` sends the loadout folder to its remote, so another machine
+or a cloud session can clone it. It runs only when you run it; nothing pushes on a timer.
+It needs repo (the committer) and secrets (the scan): `moxi install loadout --with
+repo,secrets`. Without either it refuses, naming the line that adds what is missing.
+
+With the folder in a git work tree and a branch checked out, it:
+
+1. reads that branch's tip on the remote `push.remote` (default `origin`) and fetches
+   it. A remote it can't read fails the push (`failed: not pushed: can't read origin's
+   tip: ...`), since it can't tell what would go out;
+2. scans every commit the remote lacks (on a first push, every commit), your own
+   commits included, with the secrets sets `push.sets` (default `credentials` and
+   `private-names`, the sets notes' gates judge): the lines it adds, its author and
+   committer lines (`name <email>`, scanned at the path `@author`, as notes' push gate
+   scans them), its message (at `@message`) and the path of each file it adds (at
+   `@path`, line N the Nth new file in git's path order). Repo's shared reader of what
+   a push adds (`read_added`, repo's interface 3) reads all of it; a merge brings in only what it adds against
+   every parent, and a new file it doesn't add leaves its number empty;
+   when `push.sets` leaves out `private-names`, it asks whether each of the remote's
+   push URLs reads without credentials. If any one does, the push also scans private
+   names without private allowances. A private or unknown answer keeps the setting;
+3. commits the folder's changes through repo's committer, whose prepare step scans what
+   it staged, and the paths of the files it adds, with the same sets, then, in a second
+   pass, pushes the branch;
+4. prints one line: `pushed N commits to origin main`, `clean: origin main has every
+   commit`, `refused: not pushed: ...` with each hit, or `failed: not pushed: ...` with
+   the reason. It exits 0 for pushed or clean, 3 refused and 1 failed. `--json` gives the
+   whole result, and the last one is kept in `STATE/loadout/push.json`.
+
+A hit refuses the push; nothing is sent, and nothing is rewritten, since the folder is
+your own text and a redacted copy would differ from the file on disk. One case sends
+something: the branch is scanned before the first committer pass, and a change you stage
+after that pass is scanned by the second, whose push still sends the branch already
+scanned; the line then reads `refused: pushed N commits to origin main; not committed:
+...`. The refusal names each hit's commit (its first 12 characters, or `staged` for a
+change not yet committed), path, line and rule (`author`, `committer` or `message line
+N` for a commit's own lines, `path N` for the name of the Nth file it adds), never the
+matched text; a line with several matches is named once, with their count (`(2
+matches)`). It then says what to do:
+
+- **A staged hit**: fix the file (or, for `path N`, rename the Nth new file) and run the
+  push again.
+- **A hit in a commit**: the commit still holds the secret after you fix the file, and
+  the push would send it. Rewrite that commit (`git rebase -i --rebase-merges
+  <commit>~1` and edit it, reword its message or rename its file, or `git commit
+  --amend` when it is the newest), and revoke the secret if it was real. For `path N`, `git show
+  --diff-merges=first-parent --no-renames --diff-filter=A --name-only --format=
+  <commit>` lists the commit's new files in that order.
+- **A hit in an author or committer line**: set `user.name` and `user.email` to what may
+  go out, then rewrite those commits with it (`git rebase --rebase-merges --exec 'git
+  commit --amend --no-edit --reset-author --allow-empty' <commit>~1`).
+- In a commit with no parent, the first of its history, `<commit>~1` doesn't exist: the
+  rewrite starts from `--root` instead (`git rebase -i --rebase-merges --root`), and
+  the refusal's advice says so.
+- Each rewrite keeps the history's merges (`--rebase-merges`); a plain `git rebase -i`
+  would flatten them, and a conflict a merge resolved would come back.
+- **A hit that is no secret**: keep it in the repo's private allowlist,
+  `<common git dir>/secrets-allow-private`, which git never tracks. The refusal prints
+  the line to add for each hit: path, rule and fingerprint (`sha256:` and 16 hex digits
+  of the match), then a date and why, tab-separated.
+
+The push reads secrets' allowlist files as notes' judges do: the public `.secrets-allow`
+at the work tree's top (credentials lines only, about values already public) and the
+private file above. One that can't be read is read as empty, which only takes
+allowances away, and the push says why. A set that can't run, such as a private-names
+list that can't be read, fails the push, so nothing unscanned goes out.
+
+When `push.sets` leaves out `private-names`, the public-destination check comes from
+repo's `reads_anonymously`. A destination that answers anonymously is scanned for
+private names without private-name allowances. A refusal or not-found answer leaves the
+setting standing. So does an unknown answer: an SSH-only or offline host, a host that
+blocks anonymous HTTPS, a local path, or an older repo API without that check. A public
+destination's private-name refusal offers no private allowance, since one would not pass
+that check.
+
+The committer runs the spec `loadout/push`, built at each push and not saved in the
+repo's git config, so `moxi repo commit` never pushes the folder without the scan; `moxi
+repo specs` still lists it with its last result. Its commits are by `loadout`, with an
+email of this machine's own at `moxi.invalid`. A push you make with git itself is not
+scanned, and neither is a commit made by hand in the moment between the scan and the
+push.
+
+A failed push leaves a `fail` record in `moxi doctor repo` for `loadout/push`, whose fix
+names `moxi repo commit`. That command doesn't run the push, since the spec isn't saved:
+the retry is `moxi loadout push`, and a push that goes, or finds nothing to send, clears
+the record. When the remote's branch has commits this clone lacks (another machine
+pushed), the remote rejects the push, and the push says to take them first: `git -C
+<folder> pull origin main` (a merge or a rebase), then `moxi loadout push`.
+
+`moxi doctor loadout`'s `push` row reads the push without reaching the remote: `off`
+without repo or secrets or with the folder in no git work tree, `ok` saying never
+pushed, how many commits ahead of the remote, or that the remote has every commit, and
+`warn` when the last push was refused or failed, or when the remote's branch, as last
+fetched, has commits this clone lacks, with the pull as its fix. After a refusal the row
+counts the hits rather than naming each (`refused: not pushed: 132 hits in 10 commits
+(129 in file lines, 3 in messages)`), and its fix says what clears them: fix the staged
+files, rewrite the commits (`git rebase -i --rebase-merges <upstream>`), or keep a hit
+that is no secret in the private allowlist; `moxi loadout push` then names each hit and
+its allowlist line.
+
+The push runs where repo's committer runs. repo calls Windows and macOS untested, and
+so the push is untested there too.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `push.remote` | `origin` | the git remote the push sends the folder's branch to |
+| `push.sets` | `["credentials", "private-names"]` | the secrets sets that scan what it sends |
+
+## The API
+
+Other modules reach loadout through `moxi.modules.load("loadout", interface=1)`.
+Interface 1 is `push()`, which runs the push and returns its result; `push_state()`, the
+doctor's reading of it (on, or off with what is missing; never pushed; commits ahead of
+the remote; the last result); and `reads(harness)`, the global text files that harness
+reads through loadout (the shared file, then its part), empty while the global mode is
+`off`. `moxi_loadout.api` has the details.
 
 ## Install
 
 Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/), with the harnesses you
-place for: Claude Code, Codex or OpenCode, each signed in with its own account. MCP
-servers are added through the `claude` and `codex` commands, so those need to be on
+place for: Claude Code, Codex, OpenCode or Pi, each signed in with its own account. MCP
+servers for Claude and Codex are added through their commands, so those need to be on
 `PATH`, and `git` lets loadout check that nothing it places would be committed. loadout
 also has macOS and Windows code, which the repository's CI tests without gating and
 nobody runs yet: treat both as untested.
@@ -148,9 +276,13 @@ moxi install loadout
 
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
 second adds loadout beside it, runs its setup and offers its optional extras: `projects`
-(project sections by key), `repo` (reinstall on commit) and `ui` (the page). The
-repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers
-the `moxi` command and lists the other modules.
+(project sections by key), `repo` (reinstall on commit; with secrets, the push),
+`secrets` (with repo, the push's scan), `turns` (Pi launch-server name protection), and
+`ui` (the page). The repository's README, at
+[CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
+lists the other modules. The `turns` extra protects Pi's `mcp.json` from names a Moxi
+launch registers; without turns, no such launch server is registered, so Pi's MCP
+entries are written normally.
 
 The loadout folder is the `source` setting (`moxi config set loadout source DIR`); empty,
 it is a folder in loadout's data directory (`moxi paths loadout`). Setup writes an example
@@ -186,7 +318,7 @@ copy stays until you delete it.
   refused (`<path> is tracked by git in <repo>; untracking it is a commit in that
   repo`), since placing over it would leave a deletion in that repo's `git status`.
 - **An entry in a harness's file** (Claude Code's `settings.json` and `.claude.json`,
-  Codex's `hooks.json` and `config.toml`, OpenCode's `opencode.json`, a managed global
+  Codex's `hooks.json` and `config.toml`, OpenCode's `opencode.json`, Pi's `mcp.json`, a managed global
   file), when you edited it or loadout didn't write it (one you had before loadout
   included): the whole file is kept before the write, and before the `claude` or `codex`
   command runs for an MCP server. Codex's rules file is kept the same way. The rest of the
@@ -225,12 +357,11 @@ which Windows PowerShell 5.1 runs too. Paths are single-quoted, a `'` in one dou
 With the `ui` extra (`moxi-ui`, the browser UI shell), loadout has a page in the shell,
 at `/m/loadout/`, and a block on the shell's home that counts the items that
 aren't ok and links to the page. An item counts once, however many of its harnesses
-aren't ok. The page draws a column for each harness on this machine (its home folder is
-there), and for one that isn't while something of loadout's, or in its way, still
-stands there; a harness it doesn't draw isn't counted, on the page or in the block. The page draws no colour of warning: what needs you rises to the top and is
-set heavier.
+aren't ok. The page is a shelf of everything in the loadout: what each item tells an
+agent, which harnesses get it, where it came from and what changed. What needs you rises
+to the top in heavier words, without a warning colour.
 
-- **Placed** says what needs you, one line per problem: the item and one word for its
+- **What needs you** says what drifted, one line per problem: the item and one word for its
   state (`changed`, `in the way`, `not placed`, `out of date`, `would be committed`,
   `can't be read`), its section, harnesses and why, then the fix with its act, Install
   or Replace. An edit in a harness's copy (`changed`, `Copy your edit into the folder to
@@ -241,26 +372,58 @@ set heavier.
   harnesses, which could differ, offers no copy-back: run it in a terminal for the one
   you keep. A section that can't be placed (named by a project key without projects) is
   one problem, with the path to name it by when loadout recorded one. Install all runs a
-  whole install. The counts say how many items each harness gets and how many are
-  placed.
+  whole install. The line over the problems counts the placements (an item for one
+  harness) that need you, and the line under them the rest, placed as you chose.
 - **Folder** names your loadout folder and, in a git work tree, the files git hasn't
   committed; with repo, that a commit places them again. Its settings are a link away.
-- **The items**: Your items with the global file, a group per module whose skills you
-  took over, then each project section, with a column per harness. A section past twelve
-  items folds by kind. Open an item for where each harness has it and why, its notes,
-  Turn off or Turn on per harness (Turn on for every harness when it is off through
-  `@*`), Replace where something stands in the way, and Remove from the section, which
-  leaves its files in the folder. Open the global file for its mode, each harness's file
-  and what the next install changes there, with the diff, and Turn off.
-- **Replace** opens in place and says what it would do before it does it: what it moves
+  Each skill or agent file in the folder that no section lists has `List it…`, which
+  opens Add on it.
+- **The shelf** starts with global instructions and Your items, then skills handed over
+  by modules, project-held items by project, and files loaded by a harness but not listed
+  in the loadout. Find reads names, descriptions and projects. The Show lens dims what a
+  harness does not get, `Claude only` filters, and items sort by name or recent change.
+  A note under an item says only where a harness doesn't get it: `Claude Code only`,
+  `Off for Codex`, or `Not read by Codex` for an agent while Codex's agents switch is off.
+- **Use** is there only with usage installed, at the desk, and for skills only: how often
+  a harness loaded each one, as a skill, in the last 30 days (usage's README says what a
+  load is). A row shows a sparkline and the count, the pane the sessions and the last
+  load, and `Most used` sorts by it. A load belongs to the skill whose placement the
+  harness loaded, by folder; where the harness named no folder, by name, unless two
+  skills share it, and then neither shows any use. Skills loaded from anywhere else (a
+  plugin's, a harness's own such as those Codex brings, a project's outside the loadout)
+  are listed last with their counts.
+- `unused in 30 days` means no harness loaded the skill as a skill in that time; one only
+  ever opened by its path is drawn unused. `Unused N` narrows the shelf to those skills
+  and adds up their descriptions, which a harness lists to the model. A count can miss
+  loads but never add one, so the page says unused only when usage read every transcript
+  in the window, and never of a skill that has a load usage could not tell, or that is
+  placed in a harness on this machine whose skill loads usage doesn't say it counts (Pi).
+  A line under the filters names what was not read, and the pane of a skill placed in such
+  a harness says its loads there are not counted. Codex opening a skill it lists counts as
+  a load, even to review it.
+- When usage's count is over 10 minutes old the page asks it, once for each count, to read
+  the transcripts again.
+- **The reading pane** shows who holds the item and when it last changed, the full
+  description, one lane per harness, placement paths, conversion losses, source files and
+  sizes, and the last five commits. It renders the source safely as Markdown; `Read it
+  as` switches to a harness's generated form. A hook, permission rule or MCP server shows
+  what it writes instead. The global pane shows each harness's composed instructions.
+  `j` and `k` walk the shelf, Enter reads, `o` pops the pane into a read-only window,
+  where an agent's or the global instructions' forms stand side by side, `/` finds, and
+  Esc closes a dialog first, then the pane.
+- Open an item to Turn off or Turn on per harness (Turn on for every harness when it is
+  off through `@*`), Replace where something stands in the way, or Remove it from the
+  section while leaving its files in the folder. A stray offers Move into your loadout.
+  Add opens in the pane: the files in your folder that no section lists come first, each
+  opening Add on it with the section picker, and the by-name form after them.
+- **Replace** says what it would do before it does it: what it moves
   aside or keeps, and where, the diff between what is there and what loadout writes, what
   else the run changes, and what the diff leaves out. Every Replace keeps what it
   replaces (see "What a write keeps").
-- **Not listed**: the skills and agents in your folder that no section lists, each with
-  Add, which lists it in a section, for every harness or one harness on this machine
-  (`For`), and places it at once. Add something by its name
-  instead, always there, takes a kind, a name and a section: a hook, a permission rule,
-  an MCP server, or an item another section lists already.
+- When a page job keeps a copy, `Your edit to <target> is kept at <copy>` stays above the
+  shelf, and in the item's lane for that harness, across later jobs until the copy no
+  longer exists or you dismiss the line. The command under it, with `Copy`, puts the copy
+  back.
 - With projects installed, `/m/loadout/project/<key>` shows only what that project's
   sessions load: its own sections and your items, with a menu of every project and a link
   to the project's page.
@@ -299,7 +462,7 @@ write somewhere other than your last `moxi` command in a terminal did. Moxi itse
 record of the environment that command ran in, and the page compares, through the shell's
 own check, every folder the change touches: loadout's data and state folders and config
 file, Moxi's state folder and settings file, each harness row's skills and agents
-folders, Claude Code's, Codex's and OpenCode's homes, projects' or repo's folders when the
+folders, Claude Code's, Codex's, OpenCode's and Pi's homes, projects' or repo's folders when the
 change reads them, and your home folder. It also refuses when your terminal found git and
 the shell's `PATH` doesn't: without git, nothing could check what git would commit. While
 the two differ, the page says so first and shows each change as the command to run in a
@@ -313,10 +476,10 @@ home's block show the same comparison as a note, which changes neither the exit 
 the count; in a terminal, the note says what the page does, and it shows only when the
 browser UI is installed.
 
-MCP servers are added through the `claude` and `codex` CLIs, so the page needs them on
-the shell's `PATH`. Without one, a change from the page does what the terminal does
-without it: the servers that need it stand, each with a note naming the fix, and the
-rest is written.
+MCP servers for Claude and Codex are added through their CLIs, so the page needs those
+on the shell's `PATH`. Pi's are written directly to `mcp.json`. Without a needed CLI, a
+change from the page does what the terminal does without it: those servers stand, each
+with a note naming the fix, and the rest is written.
 
 The page is for the browser on this machine: none of its routes is offered through the
 shell's gateway, so the phone doesn't reach it.

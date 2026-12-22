@@ -1,6 +1,6 @@
-"""Tool limits: the two rows checked at resolve, the composition on Claude Code from turns'
-map, the stamp, both forms on Codex refused until its column is built, and the report
-command in every reporting child's list."""
+"""Tool limits: the two rows checked at resolve, composition on Claude Code and Pi from
+turns' map, the stamp, both forms on Codex refused until its column is built, and the
+report command in every reporting child's list."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from moxi_launcher import catalog, children, presets, tool_limit
-from moxi_launcher.compose import Context, claude
+from moxi_launcher.compose import Context, claude, pi
 from moxi_launcher.presets import Request
 
 turns = pytest.importorskip("moxi_turns")
@@ -51,6 +51,12 @@ def compose(**values):
     ctx = Context(request_id="r1", session_id=SID, actor="ann", runs_dir="/state/runs",
                   moxi="moxi", modules=frozenset({"turns"}))
     return claude.compose({"harness": "claude", "cwd": "/work", **values}, ctx)
+
+
+def compose_pi(**values):
+    ctx = Context(request_id="r1", session_id=SID, actor="ann", runs_dir="/state/runs",
+                  moxi="moxi", modules=frozenset({"turns"}))
+    return pi.compose({"harness": "pi", "cwd": "/work", **values}, ctx)
 
 
 # -- at resolve ----------------------------------------------------------------------------
@@ -104,6 +110,14 @@ def test_a_typed_composed_row_beside_a_limit_is_refused(flags):
     assert "is what tool_limit composes" in got.problem
 
 
+def test_pis_typed_tool_set_beside_a_limit_is_refused():
+    parsed = catalog.parse(["--tool-limit", "read-only", "--tools", "read"], "pi",
+                           available=every)
+    got = refused('[seat.s]\nharness = "pi"\n', seat="s", typed=dict(parsed.values),
+                  off_posture=True)
+    assert got.row == "tools" and "is what tool_limit composes" in got.problem
+
+
 def test_a_limit_without_turns_is_refused_needs_module():
     write('[seat.s]\nharness = "claude"\ntool_limit = "read-only"\n')
     with pytest.raises(catalog.Refused) as caught:
@@ -122,6 +136,21 @@ def test_read_only_composes_dont_ask_and_the_tools_it_admits():
     allowed = [argv[i + 1] for i, t in enumerate(argv) if t == "--allowedTools"]
     assert allowed == ["TodoWrite", "Read", "Bash", "Grep", "Glob"]
     assert "--tools" not in argv and "--disallowedTools" not in argv
+
+
+def test_pis_read_only_limit_composes_only_its_read_and_search_tools():
+    got = compose_pi(tool_limit="read-only")
+    argv = list(got.argv)
+    assert argv[argv.index("--tools") + 1] == "tool_search,read,grep,find,ls"
+    assert json.loads(got.env[turns.TOOLS_ENV]) == {
+        "list": ["read", "search"], "dir": "/work"}
+
+
+def test_pis_listed_limit_adds_only_the_tools_each_entry_names():
+    got = compose_pi(tool_limit="listed", tool_limit_list=[
+        "edit", "codemode", "command:moxi turns report"])
+    argv = list(got.argv)
+    assert argv[argv.index("--tools") + 1] == "tool_search,write,edit,codemode,bash"
 
 
 def test_the_stamp_carries_the_list_and_the_start_dir():
@@ -172,7 +201,9 @@ RUNS = {"target": ["slot"], "trigger": "prompt-submit", "hold": "until-report",
 
 
 def child(values, harness="claude"):
-    return children.check_child("probe", values, harness, available=every, conditions=every)
+    caller = (values.get("report") or {}).get("to") == "caller"
+    return children.check_child("probe", values, harness, available=every, conditions=every,
+                                parent=True, caller=caller)
 
 
 def test_a_reporting_child_s_empty_list_holds_its_report_command():
@@ -191,6 +222,66 @@ def test_a_reporting_child_s_tool_rows_hold_the_report_command():
 def test_a_child_with_no_report_runs_its_list_as_written():
     got = child({"target": ["slot"], "lifetime": "until-report", "tool_limit": "read-only"})
     assert children.tool_rows(got.settings) == {"tool_limit": "read-only"}
+
+
+LIMITED_PARENT = {"harness": "claude", "model": "opus", "tool_limit": "listed",
+                  "tool_limit_list": ["read", "command:git status"]}
+
+
+@pytest.mark.parametrize("to", ["parent", "caller"])
+def test_a_reporting_fork_child_of_a_limited_parent_adds_the_report_command(to):
+    got = child({**RUNS, "report": {"to": to}})
+    assert children.tool_rows(got.settings, LIMITED_PARENT) == {
+        "tool_limit": "listed",
+        "tool_limit_list": ["read", "command:git status", tool_limit.REPORT_COMMAND]}
+
+
+def test_a_reporting_fork_child_of_a_read_only_parent_lists_its_forms_and_the_report():
+    got = child(RUNS)
+    assert children.tool_rows(got.settings, {"tool_limit": "read-only"}) == {
+        "tool_limit": "listed",
+        "tool_limit_list": ["read", "search", tool_limit.REPORT_COMMAND]}
+
+
+@pytest.mark.parametrize("parent", [{}, {"harness": "claude", "model": "opus"},
+                                    {"tool_limit": "none"}])
+def test_a_reporting_fork_child_of_an_unlimited_parent_stays_unlimited(parent):
+    got = child(RUNS)
+    assert not tool_limit.is_limited(children.tool_rows(got.settings, parent))
+
+
+def test_a_fork_child_with_no_report_copies_its_parent_s_list_unchanged():
+    got = child({"target": ["slot"], "lifetime": "until-report"})
+    assert children.tool_rows(got.settings, LIMITED_PARENT) == {
+        "tool_limit": "listed", "tool_limit_list": ["read", "command:git status"]}
+
+
+def test_a_fork_child_s_own_limit_is_used_over_its_parent_s():
+    got = child({**RUNS, "tool_limit": "listed", "tool_limit_list": ["search"]})
+    assert children.tool_rows(got.settings, LIMITED_PARENT)["tool_limit_list"] == [
+        "search", tool_limit.REPORT_COMMAND]
+
+
+def test_a_fresh_child_takes_no_limit_from_its_parent():
+    got = child({**RUNS, "start": "fresh"})
+    assert children.tool_rows(got.settings, LIMITED_PARENT) == {}
+
+
+def test_a_reporting_fork_child_s_stamp_admits_the_report_command():
+    got = child({**RUNS, "report": {"to": "caller"}})
+    values = {**catalog.forked("claude", LIMITED_PARENT),
+              **children.tool_rows(got.settings, LIMITED_PARENT)}
+    stamped = compose(**values)
+    assert json.loads(stamped.env[turns.TOOLS_ENV])["list"] == [
+        "read", "command:git status", tool_limit.REPORT_COMMAND]
+
+    def judged(command):
+        return turns.tool_list.judge(turns.ToolCall(
+            harness="claude", session_id="s1", agent_id=None,
+            tool="Bash", input={"command": command}, cwd="/work", env=dict(stamped.env)))
+
+    assert not isinstance(judged('moxi turns report "Found: it"'), turns.Deny)
+    assert isinstance(judged("git push"), turns.Deny)
 
 
 def test_a_fork_child_may_set_the_tool_limit_rows():

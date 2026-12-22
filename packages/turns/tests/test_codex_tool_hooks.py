@@ -20,7 +20,6 @@ from pathlib import Path
 import pytest
 
 from moxi_dev.testing import PROC_WAIT_S
-import moxi_turns
 from conftest import end_endpoint, write_config
 from moxi_turns import codex_hooks, codex_shell, listeners
 from moxi_turns.codex import CodexHarness
@@ -30,8 +29,11 @@ from moxi_turns.guards import (NO_NESTED_AGENTS_DENY, WHO, Allow, Deny, Found, G
 from moxi_turns.guards.run import GuardRunner, break_deny, break_line, glob_regex
 from test_codex_host import FakeAppServer, FakeClient
 
-CASES = json.loads((Path(moxi_turns.__file__).parent / "claude" / "moxi-turns" / "tests"
-                    / "guard-cases.json").read_text())
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
+
+CASES = json.loads((Path(__file__).resolve().parents[1] / "src" / "moxi_turns" / "claude"
+                    / "moxi-turns" / "tests" / "guard-cases.json").read_text())
 ME = __name__
 SH = codex_shell.HookShell(codex_shell.POSIX, "/bin/sh", ("-c",))
 PWSH = codex_shell.HookShell(

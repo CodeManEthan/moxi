@@ -198,7 +198,7 @@ export function autoView(spec: SpecRow, items: readonly Item[], today: string | 
   if (spec.remote === null) lines.push("doesn't push");
   else {
     for (const pushed of spec.pushed) {
-      lines.push(`${pushed.branch} pushed ${pushed.sha.slice(0, 7)}${pushed.at === null ? "" : ` at ${at(pushed.at)}`}`);
+      lines.push(`${pushed.branch} pushed ${pushed.sha.slice(0, 7)}${pushed.at === null ? "" : ` at ${at(pushed.at)}`}`); // noqa: MX7 -- whenWord calls times.near
     }
   }
   if (spec.status !== null && !items.some((item) => item.spec === spec)) {

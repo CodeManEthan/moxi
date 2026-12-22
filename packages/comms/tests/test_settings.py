@@ -11,6 +11,7 @@ from conftest import write_config
 from moxi import config as moxi_config
 
 from moxi_comms import config, constants, record, local_record, module, secrets, tokens
+from moxi_dev.testing import toml_string
 
 
 def test_the_schema_parses_and_its_overrides_are_spelled_with_the_prefix():
@@ -47,7 +48,9 @@ def test_the_defaults_with_no_file():
     assert cfg.policy.cache_callers == ("operator",)
     assert cfg.policy.labels == {}
     assert cfg.policy.queue_owner == ""
+    assert cfg.policy.heads_up_to == ""
     assert cfg.policy.directors == ("fleet-lead",)
+    assert cfg.words.senders == ()
     assert cfg.provision.operator == "operator"
     assert cfg.block is False
     assert cfg.codex == cfg.opencode == {"defaults": {}, "agents": {}}
@@ -80,10 +83,14 @@ roles = ["calendar", "pager"]
 cache_callers = ["operator", "herald"]
 labels = { "console@acme" = "the build console's send-only identity" }
 queue_owner = "boss@global"
+heads_up_to = "watcher@acme"
 directors = ["boss@global", "lead@acme", "boss"]
 
 [provision]
 operator = "alice"
+
+[words]
+from = ["desk@global", "relay@acme", "desk"]
 
 [delivery]
 expiry = "6h"
@@ -107,15 +114,18 @@ def test_the_file_sets_every_table(monkeypatch):
     cfg = config.load()
     assert cfg.source == str(path) == str(config.config_path())
     assert cfg.backend == "mock" and cfg.block is True
-    assert cfg.local.record == os.path.expanduser("~/rec.db")
+    assert cfg.local.record == os.path.normpath(os.path.expanduser("~/rec.db"))
     assert cfg.local.retain_days == 7 and cfg.threads.reply_cap == 3
     assert cfg.credentials.chain == ("store",)
-    assert cfg.credentials.keychain_home == os.path.expanduser("~/moved/state/comms")
+    assert cfg.credentials.keychain_home == os.path.normpath(
+        os.path.expanduser("~/moved/state/comms"))
     assert cfg.credentials.roles == ("calendar", "pager")
     assert cfg.policy.cache_callers == ("operator", "herald")
     assert cfg.policy.labels == {"console@acme": "the build console's send-only identity"}
     assert cfg.policy.queue_owner == "boss"
+    assert cfg.policy.heads_up_to == "watcher@acme"
     assert cfg.policy.directors == ("boss", "lead@acme")
+    assert cfg.words.senders == ("desk", "relay@acme")
     assert cfg.provision.operator == "alice"
     assert (cfg.delivery.expiry, cfg.delivery.expiry_seconds) == ("6h", 21600)
     assert cfg.codex["defaults"] == {"sandbox": "workspace-write"}
@@ -169,9 +179,14 @@ BAD_FILES = [
     ('[policy]\nlabels = { "x" = 1 }\n', "policy.labels"),
     ('[policy]\nqueue_owner = "bad name"\n', "policy.queue_owner"),
     ('[policy]\nqueue_owner = "lead@"\n', "policy.queue_owner"),
+    ('[policy]\nheads_up_to = "bad name"\n', "policy.heads_up_to"),
+    ('[policy]\nheads_up_to = "lead@"\n', "policy.heads_up_to"),
     ('[policy]\ndirectors = ["bad name"]\n', "policy.directors"),
     ('[policy]\ndirectors = ["lead@"]\n', "policy.directors"),
     ('[policy]\ndirectors = [3]\n', "policy.directors"),
+    ('[words]\nfrom = ["bad name"]\n', "words.from"),
+    ('[words]\nfrom = ["lead@"]\n', "words.from"),
+    ('[words]\nfrom = [3]\n', "words.from"),
     ("[provision]\nslots = 0\n", "provision.slots"),
     ("[replay]\nmessages = 0\n", "replay.messages"),
     ("[replay]\nhours = -1\n", "replay.hours"),
@@ -216,6 +231,62 @@ def test_a_renamed_key_is_refused_naming_the_new_one(text, old, new):
         config.load()
     assert caught.value.key == old
     assert caught.value.fix == f"renamed: set {new} instead"
+
+
+def test_connector_identities_default_to_none_and_names_is_identity_alone():
+    cfg = config.load().connector
+    assert cfg.identities == () and cfg.names == (cfg.identity,) == ("claude-app",)
+
+
+def test_connector_identities_list_more_names_in_order():
+    write_config(None, '[connector]\nidentity = "claude-app"\n'
+                       'identities = ["claude-call", "claude-two"]\n')
+    cfg = config.load().connector
+    assert cfg.identities == ("claude-call", "claude-two")
+    assert cfg.names == ("claude-app", "claude-call", "claude-two")
+    assert config.check_text('[connector]\nidentities = ["claude-call"]\n') is None
+
+
+@pytest.mark.parametrize("text, key", [
+    ('[connector]\nidentities = ["Claude-Call"]\n', "connector.identities"),
+    ('[connector]\nidentities = ["bad name"]\n', "connector.identities"),
+    ('[connector]\nidentities = ["a@b"]\n', "connector.identities"),
+    ('[connector]\nidentities = [3]\n', "connector.identities"),
+    ('[connector]\nidentities = ["operator"]\n', "connector.identities"),
+    ('[connector]\nidentities = ["agent-3"]\n', "connector.identities"),
+    ('[connector]\nidentities = ["claude-app"]\n', "connector.identities"),
+    ('[connector]\nidentities = ["claude-call", "claude-call"]\n',
+     "connector.identities"),
+    ('[connector]\nidentities = ["n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"]\n',
+     "connector.identities"),
+    ('[connector]\nidentities = ["nul"]\n', "connector.identities"),
+    ('[connector]\nidentities = ["claude-call", "com1"]\n', "connector.identities"),
+    ('[connector]\nidentity = "My.App"\nidentities = ["claude-call"]\n',
+     "connector.identity"),
+    ('[provision]\noperator = "claude-call"\n[connector]\n'
+     'identities = ["claude-call"]\n', "connector.identities"),
+])
+def test_a_bad_connector_identities_entry_is_refused_naming_the_key(text, key):
+    write_config(None, text)
+    with pytest.raises(config.ConfigError) as caught:
+        config.load()
+    assert caught.value.key == key and caught.value.fix
+    with pytest.raises(config.ConfigError):
+        config.check_text(text)
+
+
+@pytest.mark.parametrize("device", ["con", "nul", "aux", "prn", "com1", "lpt9"])
+def test_an_identities_entry_windows_keeps_as_a_device_name_is_refused(device):
+    text = f'[connector]\nidentities = ["{device}"]\n'
+    with pytest.raises(config.ConfigError) as caught:
+        config.check_text(text)
+    assert caught.value.key == "connector.identities"
+    assert "device name" in caught.value.problem and caught.value.fix
+
+
+def test_the_identifier_pattern_is_the_connectors():
+    provider = pytest.importorskip("moxi_connector.provider")
+    assert config.IDENTIFIER_RE.pattern == provider.IDENTIFIER_PATTERN
 
 
 def test_the_retired_provision_slots_key_says_to_remove_it():
@@ -270,7 +341,7 @@ def test_the_token_store_location_comes_from_the_config(monkeypatch, tmp_path):
     from moxi_comms import paths
 
     assert tokens.TokenStore().root == paths.tokens_dir()
-    write_config(None, f'[credentials]\nstore = "{tmp_path / "a"}"\n')
+    write_config(None, f'[credentials]\nstore = {toml_string(tmp_path / "a")}\n')
     assert tokens.TokenStore().root == tmp_path / "a"
     monkeypatch.setenv(tokens.TOKEN_STORE_ENV, str(tmp_path / "b"))
     assert tokens.TokenStore().root == tmp_path / "b"
@@ -295,7 +366,7 @@ def test_a_role_the_box_lists_keys_under_itself_and_an_unlisted_one_is_unknown()
 
 def test_the_chain_reads_the_configured_store(profile):
     store = profile / "store"
-    write_config(None, f'[credentials]\nchain = ["store"]\nstore = "{store}"\n')
+    write_config(None, f'[credentials]\nchain = ["store"]\nstore = {toml_string(store)}\n')
     owner = tokens.owner_for_role(tokens.ROLE_OPERATOR)
     tokens.TokenStore(store).write_secret(owner, tokens.OPERATOR_SECRET_ID, "tok")
     chain = secrets.from_config()
@@ -463,12 +534,16 @@ class _NoEnvironment(dict):
 
 def test_the_text_entry_reads_nothing_but_the_text(monkeypatch):
     # A path's `~` reads the user's home, so this check gives both paths absolute values.
-    text = EVERY_TABLE.replace('"~/rec.db"', '"/var/rec.db"').replace(
-        '"~/moved/state/comms"', '"/var/moved/state/comms"')
+    text = EVERY_TABLE.replace(
+        '"~/rec.db"', toml_string(os.path.abspath("/var/rec.db"))).replace(
+            '"~/moved/state/comms"',
+            toml_string(os.path.abspath("/var/moved/state/comms")))
     config.schema()
-    monkeypatch.setattr(os, "environ", _NoEnvironment())
-    assert config.check_text(text) is None
-    assert config.check_text(WARNED_ROWS) is None
+    # Undone before the fixtures' teardowns, which may read the environment.
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "environ", _NoEnvironment())
+        assert config.check_text(text) is None
+        assert config.check_text(WARNED_ROWS) is None
 
 
 def test_the_text_entry_logs_no_roster_warning(caplog, capsys):

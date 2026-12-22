@@ -108,6 +108,46 @@ class Acted:
 
 
 @dataclass(frozen=True)
+class Definition:
+    """A unit's definition as its supervisor holds it, read by `moxi.units.definition`.
+
+    `fields` are `(source, name, value)` triples in the order the read gives them. On
+    systemd, `source` is a unit id (the timer, then each service it triggers), `name` a
+    property and `value` one of its values as `systemctl show` prints it, with what
+    changes at each run left out (a command's last run, a timer's next elapse). On launchd
+    `source` is the label, `name` a plist key and `value` its value as canonical JSON. On
+    Task Scheduler `source` is the task path, `name` is `xml` and `value` the task's XML.
+    `problem` says why there is no definition (no supervisor, a unit the supervisor does
+    not hold, a read that failed), and `fields` is then empty."""
+
+    ref: str
+    backend: str | None
+    fields: tuple[tuple[str, str, str], ...] = ()
+    problem: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.problem is None
+
+    @property
+    def digest(self) -> str | None:
+        """The sha256 of the backend, the ref and the fields as canonical JSON; None when
+        there is a problem. Two reads digest the same exactly when they read the same."""
+        if self.problem is not None:
+            return None
+        import hashlib
+        import json
+
+        text = json.dumps([self.backend, self.ref, [list(f) for f in self.fields]],
+                          ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def lines(self) -> list[str]:
+        """One `source: name=value` line per field, for a person."""
+        return [f"{source}: {name}={value}" for source, name, value in self.fields]
+
+
+@dataclass(frozen=True)
 class Wrapped:
     """A foreign timer's wrap drop-in, read back: the module that wrote it, its switch key
     and the run record's name."""
@@ -168,10 +208,15 @@ class UnitState:
     while the backend will run it at its next time, `inactive` when it won't, `failed` only
     when the schedule itself failed (a systemd `.timer` in `failed`), never because of a run.
     `unknown` means the supervisor read that covers the unit failed, on any backend, with
-    the failure in `detail`. `since` is a wall-clock time. `log` is the hint for reading
+    the failure in `detail`; a foreign daemon of Task Scheduler may still have `enabled` and
+    `held` then, from its task XML. `since` is a wall-clock time. `log` is the hint for reading
     the unit's output (`journalctl --user -u <unit>`, a log file's path), or None.
     `enabled` is whether it starts at login or on schedule, None when the backend cannot
-    say. `wrapped` is set only for a foreign timer that a module wrapped.
+    say. `held` is set only for a foreign daemon: whether a hold `moxi.units.hold` placed
+    keeps its next start from using a changed definition, or None when it cannot be read.
+    A daemon a person disabled is not held, and neither is one a person enabled since,
+    nor one whose hold was never placed.
+    `wrapped` is set only for a foreign timer that a module wrapped.
 
     A daemon with a `socket` has a second state, kind `socket`, under its name, right
     after its own, on every backend. On systemd it reads the daemon's socket units:
@@ -243,6 +288,7 @@ class UnitState:
     wrapped: Wrapped | None = None
     epoch: str | None = None
     triggers: str | None = None
+    held: bool | None = None
 
 
 @dataclass(frozen=True)

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,7 +15,7 @@ from moxi import modules
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
-from moxi_launcher import api, cli, presets, store, targets
+from moxi_launcher import api, cli, presets, queue, queue_store, store, targets
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -42,6 +43,13 @@ def work(tmp_path) -> Path:
 def no_exec(monkeypatch):
     seen = []
     monkeypatch.setattr(targets, "_execve", lambda command, argv, env: seen.append(argv))
+    if sys.platform == "win32":
+        def start_child(self, launch, made=None):
+            targets._on_started(launch.conn, launch.request_id, os.getpid())
+            seen.append(list(launch.argv))
+            return targets.Started("started", exits.OK, pid=os.getpid())
+
+        monkeypatch.setattr(targets.Terminal, "_start_child", start_child)
     here = os.getcwd()
     yield seen
     os.chdir(here)
@@ -194,3 +202,120 @@ def test_run_takes_the_flag_and_refuses_a_wrong_one_with_exit_3(work, seat, no_e
         exits.REFUSED
     assert "[declaration-unknown]" in capsys.readouterr().err
     assert cli.parse(["run", "--declaration", "abc"]).declaration == "abc"
+
+
+def launch_rows():
+    conn = store.connect()
+    try:
+        return store.log(conn)
+    finally:
+        conn.close()
+
+
+def test_run_refuses_a_declaration_for_another_name_than_its_seat(work, seat, no_exec,
+                                                                   capsys, monkeypatch):
+    monkeypatch.chdir(work)
+    mark = declare("docs-lead")
+    assert cli.main(["run", "--seat", "ops-lead", "--declaration", mark]) == exits.REFUSED
+    err = capsys.readouterr().err
+    assert "[declaration-other-name]" in err and "docs-lead" in err and "ops-lead" in err
+    assert launch_rows() == [] and no_exec == []
+    assert read(declaration=mark).request_id is None
+
+
+def test_run_refuses_a_declaration_for_a_launch_that_takes_no_name(work, harness, no_exec,
+                                                                    capsys, monkeypatch):
+    monkeypatch.chdir(work)
+    mark = declare("ops-helper")
+    assert cli.main(["run", "--declaration", mark]) == exits.REFUSED
+    assert "[declaration-other-name]" in capsys.readouterr().err
+    assert launch_rows() == [] and read(declaration=mark).request_id is None
+
+
+def test_run_uses_a_declaration_once(work, seat, no_exec, capsys, monkeypatch):
+    monkeypatch.chdir(work)
+    mark = declare("ops-lead")
+    assert cli.main(["run", "--seat", "ops-lead", "--declaration", mark]) == exits.OK
+    [row] = launch_rows()
+    assert row.declaration == mark and read(declaration=mark).request_id == row.request_id
+    capsys.readouterr()
+    assert cli.main(["run", "--seat", "ops-lead", "--declaration", mark]) == exits.REFUSED
+    assert "[declaration-used]" in capsys.readouterr().err
+    assert len(launch_rows()) == 1
+
+
+def older_job_holding(work, mark: str) -> None:
+    """Queue job `one` and keep `mark` in its settings, as a job queued before the queue
+    declared its own runs does."""
+    with presets.path().open("a", encoding="utf-8") as presets_fh:
+        presets_fh.write('\n[rotation.claude]\nharness = "claude"\n')
+    brief = work / "brief.md"
+    brief.write_text("Fix the typo.\n")
+    assert cli.main(["queue", "add", "--brief-file", str(brief), "--id", "one",
+                     "--harness", "claude", "--preset", "seat.ops-lead"]) == exits.OK
+    conn = store.connect()
+    try:
+        job = queue_store.find(conn, "one")
+        queue_store.update(conn, job.seq, settings={**job.settings, "declaration": mark})
+    finally:
+        conn.close()
+
+
+def test_run_refuses_a_declaration_a_job_not_ended_holds(work, seat, no_exec, capsys,
+                                                         monkeypatch):
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
+    mark = declare("ops-lead")
+    older_job_holding(work, mark)
+    capsys.readouterr()
+    assert cli.main(["run", "--seat", "ops-lead", "--declaration", mark]) == exits.REFUSED
+    err = capsys.readouterr().err
+    assert "[declaration-queued]" in err and "job one" in err
+    assert launch_rows() == [] and no_exec == []
+    assert read(declaration=mark).request_id is None
+    assert cli.main(["queue", "remove", "one"]) == exits.OK
+    assert cli.main(["run", "--seat", "ops-lead", "--declaration", mark]) == exits.OK
+    assert read(declaration=mark).request_id is not None
+
+
+def test_run_on_another_machine_refuses_a_declaration_a_job_not_ended_holds(
+        work, seat, capsys, monkeypatch):
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
+    sent: list = []
+    monkeypatch.setattr(api, "launch_on", lambda machine, words, **kw: sent.append(words))
+    mark = declare("ops-lead")
+    older_job_holding(work, mark)
+    capsys.readouterr()
+    assert cli.main(["run", "--machine", "box-a", "--seat", "ops-lead",
+                     f"--declaration={mark}"]) == exits.REFUSED
+    err = capsys.readouterr().err
+    assert "[declaration-queued]" in err and "job one" in err
+    assert sent == [] and read(declaration=mark).request_id is None
+
+
+def nameless_launch(work, declaration, *, nameless_ok, seat=None):
+    return LaunchRequest(seat=seat, cwd=str(work), request_id="r1", session_id=SID,
+                         actor="ann", declaration=declaration,
+                         declaration_nameless_ok=nameless_ok)
+
+
+def test_a_launch_that_may_take_no_name_uses_the_declaration(work, harness, no_exec):
+    mark = declare("ops-helper")
+    with pytest.raises(api.DeclarationOtherName):
+        api.launch(nameless_launch(work, mark, nameless_ok=False))
+    assert read("r1") is None
+    api.launch(nameless_launch(work, mark, nameless_ok=True))
+    assert read("r1").declaration == mark and read(declaration=mark).request_id == "r1"
+
+
+def test_a_launch_that_may_take_no_name_still_takes_only_the_declared_one(work, seat,
+                                                                          no_exec):
+    mark = declare("docs-lead")
+    with pytest.raises(api.DeclarationOtherName):
+        api.launch(nameless_launch(work, mark, nameless_ok=True, seat="ops-lead"))
+    used = declare("ops-lead")
+    api.launch(seat_launch(work, used, rid="r0", sid=SID2))
+    with pytest.raises(api.DeclarationUsed):
+        api.launch(nameless_launch(work, used, nameless_ok=True))
+    assert read("r1") is None

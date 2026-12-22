@@ -129,6 +129,7 @@ def test_the_spec_is_saved_only_when_it_differs(notes):
     assert saved_spec(notes, "notes/snapshot").min_interval_s == 300
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_root_spelled_through_a_link_is_the_same_spec(notes):
     spec.ensure_saved(spec.build())
     link = home() / "notes-link"
@@ -202,15 +203,30 @@ def test_the_snapshot_verb_runs_one_pass_and_prints_repos_line(notes):
 # --- the settle steps for real -----------------------------------------------------------
 
 def test_an_ended_sessions_edit_is_committed_when_the_interval_ends(notes, monkeypatch):
-    monkeypatch.setattr(spec, "MINUTE", 1)  # the interval in seconds
-    configure(snapshot__interval_minutes=2)
+    configure(snapshot__interval_minutes=15)
     (notes / "a.md").write_text("alpha\n", encoding="utf-8")
     assert snapshot.one_pass()[0].status == "committed"
     (notes / "b.md").write_text("beta\n", encoding="utf-8")
-    ops = snapshot.Real()
-    started = time.time()
-    settle.run(settle.settle(ops), sleep=lambda s: time.sleep(min(s, 0.05)))
-    assert time.time() - started >= 1
+    # The settler and the committer read this clock, and only the settler's sleep moves
+    # it, so how long a step really takes changes nothing.
+    committed = float(git("log", "-1", "--format=%ct", cwd=notes))
+    clock = [committed + 30]
+    monkeypatch.setattr("moxi_repo.committer._now", lambda: clock[0])
+    passes = []
+
+    def one_pass():
+        if len(passes) == 2:
+            pytest.fail(f"a third pass, after {passes}")
+        result, built, ran = snapshot.one_pass()
+        passes.append((result.status, clock[0] - committed))
+        return result, built, ran
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    ops = snapshot.Real(now=lambda: clock[0], pass_fn=one_pass)
+    settle.run(settle.settle(ops), now=ops.now, sleep=sleep)
+    assert passes == [("throttled", 30), ("committed", 15 * 60)]
     assert git("status", "--porcelain", cwd=notes) == ""
     assert len(log(notes)) == 3
     assert ops.read()[1] == 1

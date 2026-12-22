@@ -64,19 +64,19 @@ def test_over_interface_4_the_provider_declares_its_section():
     assert API.section_problem(provider.section) is None
 
 
-def test_a_host_offering_interface_4_is_loaded_at_4(monkeypatch):
+def test_a_host_offering_interface_5_is_loaded_at_5(monkeypatch):
     offered = SimpleNamespace(ok=True, api=API, state="present", reason="")
     refused = SimpleNamespace(ok=False, api=None, state="broken",
-                              reason="offers interfaces {1}; the caller speaks 4")
+                              reason="offers interfaces {1}; the caller speaks 5")
     asked = []
 
     def load(name, interface=None):
         asked.append(interface)
-        return offered if interface == 4 else refused
+        return offered if interface == 5 else refused
 
     monkeypatch.setattr(connector.modules, "load", load)
     assert connector._interface() is API
-    assert asked == [4]
+    assert asked == [5]
 
 
 def test_a_host_offering_neither_is_an_import_error(monkeypatch):
@@ -104,6 +104,26 @@ def test_the_newest_handoff_shows_its_time_title_path_and_items(root):
         "Follow-up: ring the lead (user)",
     )
     assert reading.unscanned == 0
+
+
+@pytest.mark.parametrize("arrangement, expected", [
+    ("set", "2026-11-09 12:42 AM"), ("default", None)])
+def test_when_shows_the_filed_moment_in_the_time_settings(arrangement, expected):
+    from zoneinfo import ZoneInfo
+
+    from moxi import times
+    from moxi_dev.testing import time_settings
+
+    if arrangement == "set":
+        time_settings("Asia/Kolkata", "12-hour")
+    filed = datetime(2026, 11, 8, 19, 12, 30, tzinfo=UTC)
+    if expected is None:
+        shown = filed.astimezone(ZoneInfo(times.read().zone_name))
+        expected = (f"{shown:%Y-%m-%d %H:%M}" if times.read().clock == "24-hour" else
+                    f"{shown:%Y-%m-%d} {shown.hour % 12 or 12}:{shown.minute:02d} "
+                    f"{'AM' if shown.hour < 12 else 'PM'}")
+    assert lasthandoff.when(filed) == expected
+    assert "UTC" not in lasthandoff.when(filed)
 
 
 def test_items_past_four_are_counted_on_the_first_line(root):

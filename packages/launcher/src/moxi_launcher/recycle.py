@@ -7,20 +7,22 @@ itself.
     clear_expired(dry_run=...)   # moxi launcher clear-expired: the ask of each opted-in session
     on_crossing(crossing)        # usage's crossing of the launch's warn_at mark
 
-**Recycle on expiry.** cache's timer asks for a session whose launch stamped
-`MOXI_LAUNCHER_RECYCLE_ON_EXPIRY` (`cachetimers`): stamped `clear`, from the expiry on,
-every 120 s; stamped `compact`, from 360 s before it until 60 s before, every 60 s. The
-timer decides only when to ask, and **the ask branches on the launch row's own
-`recycle_on_expiry`, never on which subscription asked**, so a clear and a compact never
-both fire on one session. Each branch acts only on its own reads. First, for both: the
+**Recycle on expiry.** cache's timer asks about every session it times (`cachetimers`):
+from the expiry on, every 120 s, and from 360 s before it until 60 s before, every 60 s.
+The timer decides only when to ask; the ask decides from the launch log whether the
+session is a launch's and whether that launch recycles on expiry, and **branches on the
+launch row's own `recycle_on_expiry`, never on which subscription asked**, so a clear and
+a compact never both fire on one session. Each branch acts only on its own reads. First, for both: the
 launch, launched, with `recycle_on_expiry` set to `clear` or `compact`, and no open run on
 it (a stale one, whose job is gone, is ended at the insert).
 
 A clear, in this order:
 
 1. The session (`target.find`): claimed and live.
-2. Cache's read of the session: `cold`.
-3. The quiet read passes.
+2. Cache's read of the session: `cold`; on OpenCode and Codex (`CLEAR_SKIPS_CHANGED`) not
+   one whose code (`CHANGED`) says the next request runs on a model picked in the window,
+   which ends quietly with that code as its word.
+3. The quiet read passes, and on Codex the launch has no window (`codex_window`).
 4. No named hold of the launch chain is open: a hold says the session waits on work it
    handed out, and a clear would drop what it knows of that work.
 
@@ -41,7 +43,7 @@ A compact, in this order, the cheap reads first:
    compacted nothing and is passed over. A last request at or before the bound is
    `compacted-already`.
 2. The session (`target.find`): claimed and live.
-3. The quiet read passes.
+3. The quiet read passes, and on Codex the launch has no window (`codex_window`).
 4. keep-warm's one reading of work (`at_work`, `keepwarm.signal_of`), whether or not
    keep-warm is on for the launch: no live subagent, no open hold of the launch chain and
    no directed agent at work (`at-work`), on lists read whole (`unreadable`).
@@ -50,31 +52,52 @@ A compact, in this order, the cheap reads first:
    window, the margin and the stretch test made again on it. One that fails drops the
    run. The slow reads all come before it, so they never eat the margin.
 
-Then turns' `command`, with the turn number the quiet read saw. A compaction's own request
-writes no record cache's clock reads, so after one the clock stays at the session's last
-request and every later ask on it ends `compacted-already`; the session then expires. A
+Then turns' `command`, with the turn number the quiet read saw. On Claude a compaction's
+own request writes no record cache's clock reads, so after one the clock stays at the
+session's last request. On Codex it writes one before the compaction ends, so the clock
+starts again from the compaction, which is still at or before the run's bound. Either way
+every later ask on it ends `compacted-already` and the session then expires. A
 window missed (busy, held or at work through every ask, or a last response that leaves the
 window empty) is not made up after the expiry.
+
+**Cache's reads of a Codex session** (`cache_read` with `store`) take a read-only drift
+store (`drift_store`), which writes nothing and follows the record comms' daemon learns
+into, so a Codex model on a measured row reads `warm` or `cold`; without it cache reads
+such a model `unknown`. The asks here and in `keepwarm`, `moxi launcher show` and Home's
+pass take one; the reads that guard a kill or a relaunch, and the cold-lead notice, take
+none and answer as they did.
+
+**A Codex launch with a window is never commanded** (`codex_window`): Codex gives turns no
+read of what is typed in its window, so the ask ends `blocked`, `draft`, as it does over a
+draft it can see.
 
 **A clear stops the session's background shells once the session has been idle an
 hour**: they never hold a recycle after that. turns gives no time for a turn's end, so
 the idle time read is cache's age of the session's last request, which a turn's end
 follows within its last answer. A shorter idle, and every compact, leave shells alone.
 
-Each ask ends one way:
+Each ask ends with one verdict, in one of the four classes `job.ask_class` names:
 
-- quietly, writing nothing, for the next ask: the cache not cold (a clear), outside the
-  window, `no-window`, `compacted-already` or `at-work` (a compact), a turn or a subagent
-  at work, another run open, or turns' refusals that clear by themselves (`busy-turn`,
-  `stale-turn`, `rate`, `in-flight`, `loading`);
-- `blocked`, with its word: the quiet read's `person`, `draft` or `unreadable`; turns'
-  `draft` or `busy-agents`; `held-work` (an open hold, a clear only);
-- `failed`, with its word: turns' `not-allowed`, `unsupported`, `gone`, or `failed`;
-- `unconfirmed`, when turns' answer did not come in time and the command may still run;
-- `cleared` or `compacted`.
+- quiet, with no outcome and a word on `job.QUIET_WORDS`, each resting on reads that
+  succeeded: no launch holds the session (`not-launched`), the launch does not recycle
+  on expiry (`off`), the session is not live (`not-live`), another run is open
+  (`run-open`, `ended-under`), the cache not cold (a clear), outside the window,
+  `no-window`, `compacted-already` or `at-work` (a compact), a turn or a subagent at work
+  (`busy`), or turns' refusals that clear by themselves (`busy-turn`, `stale-turn`,
+  `rate`, `in-flight`, `loading`);
+- a block, `blocked` with its word: the quiet read's `person`, `draft` or `unreadable`;
+  turns' `draft` or `busy-agents`; `draft` for a Codex launch with a window; `held-work` (an open hold, a clear only);
+- an act: `failed`, with its word (turns' `not-allowed`, `unsupported`, `gone`, or
+  `failed`); `unconfirmed`, when turns' answer did not come in time and the command may
+  still run; error, a fault after the run was written; `cleared` or `compacted`;
+- a fault, every other end with no outcome: a launch log that exists and will not open
+  (`unreadable`), cache's API that will not load (`cache-unloadable`), turns that is
+  installed and cannot answer (`turns-failed`), cache's `unknown`, a list not read whole
+  (`unreadable`), or a refusal from finding the session.
 
 **A repeated `blocked` updates one run** (`store.end_blocked`), so a draft left in an idle
-session is one run whose start is when the block began.
+session is one run whose start is when the block began, and the ask folded into it says
+so (`Verdict.folded`).
 
 **By hand.** `moxi launcher clear-expired` makes each live launch's own ask, now, for
 every launch that recycles on expiry: a compact launch outside its window ends quietly.
@@ -89,17 +112,28 @@ group. usage calls it in turns' endpoint once per rise of the main session's con
 the launch's crossing mark (its `warn_at`, stamped only on a launch set to `relaunch`), with
 at most 200 ms to answer. The endpoint first takes its launch, claiming it or moving it to
 itself by parent and learning the session's id, as its `load` does, so a session whose
-endpoint was replaced is still found. Then it reads the store, writes at most one row more,
-and returns; it never waits on the session.
+endpoint was replaced is still found. Then it writes at most one row more and returns; it
+never waits on the session.
 It writes an event and returns a line that tells the agent its launch lets it
 recycle itself, at its next pause point and only when it is mid-work (`RELAUNCH_LINE`),
 once per crossing: each rise past the mark, after a compaction too, is told again, and a
 retried call on one crossing gets no second line. It tells only a launch whose session can
 recycle itself and warns at a mark (`selfrecycle.missing_of_row` with `told`, the self
 arm's test and the mark), so never a scratch launch (`SCRATCH_RECYCLE`). usage appends
-the line to its notice on the same call, so the agent reads one line. The launcher never
-clears or compacts a session at its context limit: a row from before `compact` was
-retired there gets no line and nothing is written.
+the line to its notice on the same call, so the agent reads one line.
+
+The claim, the session's id and the event are one transaction, so the handler asks for the
+write lock once and the record that the session was told stands or falls with the line. A
+fault raises, a store busy past `CROSSING_BUSY_S` (`store.Busy`) among them: nothing was
+recorded, and usage asks again with the same crossing. **A launch log a newer launcher
+wrote**, which an endpoint meets when an update moved the log on while it ran, is read
+without a write: the line goes to the endpoint whose parent is the launch's own process
+(`store.newer_process`). usage's crossing mark is stamped only on a launch that passes the
+told test, so that test isn't made again, and no event is written. Every other way to end
+with no line is logged.
+
+The launcher never clears or compacts a session at its context limit: a row from before
+`compact` was retired there gets no line and nothing is written.
 """
 
 from __future__ import annotations
@@ -116,8 +150,9 @@ from typing import Any
 
 from moxi import exit as codes
 from moxi import harnesses as harness_table, modules
+from moxi import store as core_store
 
-from . import catalog, listeners, quiet, selfrecycle, slots, store, target
+from . import catalog, listeners, quiet, selfrecycle, slots, store, stuck, target
 
 log = logging.getLogger("moxi.launcher.recycle")
 
@@ -142,6 +177,8 @@ STOP_SHELLS = "stop-shells"
 #: The crossing handler's wait for the store's write lock, in seconds: under usage's
 #: 200 ms bound.
 CROSSING_BUSY_S = 0.1
+#: Whether this process has said that the launch log is newer than its code.
+_newer_said = False
 #: A hand-run sweep's wait for the launch log, in seconds.
 SWEEP_BUSY_S = 5.0
 
@@ -189,13 +226,15 @@ def __getattr__(name: str) -> Any:
 
 @dataclass(frozen=True)
 class Verdict:
-    """How one ask, or one command, ended: `outcome` None when it ended quietly and wrote
-    nothing; `run_id` the run that carries the verdict."""
+    """How one ask, or one command, ended: `outcome` None when it recorded no run, its
+    `word` then saying why; `run_id` the run that carries the verdict; `folded` true for a
+    `blocked` that moved the launch's previous blocked run on rather than starting one."""
 
     outcome: str | None
     word: str | None = None
     detail: str | None = None
     run_id: str | None = None
+    folded: bool = False
 
     @property
     def line(self) -> str:
@@ -264,17 +303,47 @@ def ask_expiry(session_id: str, *, conn: sqlite3.Connection | None = None,
     directed join. With `dry_run` the ask writes nothing and ends, where it would act, as
     `would-clear` or `would-compact`."""
     env = dict(os.environ if caller_env is None else caller_env)
-    try:
-        opened = conn if conn is not None else store.connect(create=False)
-    except Exception as exc:  # noqa: BLE001  (no launch log: nothing was launched)
-        return Verdict(None, "not-launched", f"the launch log could not be opened: "
-                                             f"{_words(exc)}")
+    opened = open_log(conn)
+    if isinstance(opened, Verdict):
+        return opened
     try:
         return _expiry(opened, session_id, turns, slots_api, cache, comms, settings, env,
                        dry_run=dry_run)
+    except CacheUnloadable as unloadable_exc:
+        return Verdict(None, "cache-unloadable", str(unloadable_exc))
     finally:
         if conn is None:
             opened.close()
+
+
+def open_log(conn: sqlite3.Connection | None) -> sqlite3.Connection | Verdict:
+    """An ask's launch log: `conn`, or the log opened. A missing log, or one that holds no
+    launch log yet, is the quiet `not-launched`: nothing was launched. Any other failure
+    to open it (a lock held past the timeout, a corrupt file, a log a newer launcher
+    wrote, a permission error) is the fault `unreadable`."""
+    if conn is not None:
+        return conn
+    try:
+        return store.connect(create=False)
+    except store.NoLaunchLog as exc:
+        return Verdict(None, "not-launched", f"there is no launch log: {_words(exc)}")
+    except Exception as exc:  # noqa: BLE001  (a log that will not open is a fault)
+        return Verdict(None, "unreadable", f"the launch log could not be opened: "
+                                           f"{_words(exc)}")
+
+
+def resolved(conn: sqlite3.Connection, session_id: str,
+             turns: Any) -> store.LaunchRow | Verdict:
+    """An ask's launch of `session_id` (`target.resolve`, strict): the row, the quiet
+    `not-launched` when no launch holds it, or the fault `turns-failed` when an installed
+    turns could not answer for an id the log does not hold."""
+    try:
+        row = target.resolve(conn, session_id, turns=turns, strict=True)
+    except target.TurnsFailed as turns_exc:
+        return Verdict(None, "turns-failed", turns_exc.problem)
+    if row is None:
+        return Verdict(None, "not-launched", f"no launch holds session {session_id}")
+    return row
 
 
 def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any,
@@ -282,12 +351,12 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
             env: Mapping[str, str], *, dry_run: bool) -> Verdict:
     from . import exits, job
 
-    row = target.resolve(conn, session_id, turns=turns)
-    if row is None:
-        return Verdict(None, "not-launched", f"no launch holds session {session_id}")
-    if catalog.plain(row.harness):
-        plain = catalog.PlainHarness(row.harness, "recycle")
-        return Verdict(None, plain.code, plain.problem)
+    row = resolved(conn, session_id, turns)
+    if isinstance(row, Verdict):
+        return row
+    if not catalog.traits(row.harness).cache:
+        unreached = catalog.not_reached(row.harness, "recycle")
+        return Verdict(None, unreached.code, unreached.problem)
     command = row.values.get("recycle_on_expiry")
     if command not in EXPIRY:
         return Verdict(None, "off", f"launch {row.request_id} does not recycle on expiry")
@@ -296,9 +365,10 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
     current = store.open_run(conn, row.request_id)
     if current is not None and not store.run_stale(current, gone):
         return Verdict(None, "run-open", f"run {current.run_id} is open on the launch")
+    stuck_cache = stuck.LOOK if cache is LOOK else cache
     if command == "compact":
-        return _compact(conn, row, session_id, turns, api, gone, cache, comms, settings,
-                        env, dry_run=dry_run)
+        return _compact(conn, row, session_id, turns, api, gone, cache, stuck_cache,
+                        comms, settings, env, dry_run=dry_run)
     try:
         found = target.find(session_id, conn=conn, turns=turns, slots_api=api)
     except catalog.Refused as refused_exc:
@@ -307,12 +377,26 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
         if not found.live or found.session is None:
             return Verdict(None, "not-live", f"session {session_id} is not live")
         sid = found.session_id or session_id
-        clock = cache_read(cache, row, sid, env)
-        kind = getattr(clock, "kind", None) if clock is not None else None
+        clock = cache_read(cache, row, sid, env, strict=True, store=LOOK)
+        kind = getattr(clock, "kind", None) or "unknown"
         if kind != "cold":
-            return Verdict(None, kind or "no-cache",
-                           f"the session's cache is {kind or 'not read: cache is absent'}")
+            return Verdict(None, kind, f"the session's cache is {kind}")
+        if row.harness in CLEAR_SKIPS_CHANGED and getattr(clock, "code", None) == CHANGED:
+            return Verdict(None, CHANGED, "the session's next request runs on another "
+                                          "model, whose cache is the session's own")
         current_settings = settings if settings is not None else _settings()
+        counted = stuck.read(conn, row, sid, cache=stuck_cache, env=env)
+        if counted.stuck:
+            if not dry_run:
+                from . import outside
+
+                outside.restart(
+                    conn, row, sid, reading=counted,
+                    cache=job.LOOK if stuck_cache is stuck.LOOK else stuck_cache,
+                    slots_api=api, comms=job.LOOK if comms is LOOK else comms,
+                    current=current_settings, env=env)
+            return Verdict(None, "stuck", f"session {sid} has {counted.count} unanswered "
+                           "inputs and no newer model request")
         reading = _quiet_read(found.session, row, api, current_settings)
         verdict = _held(conn, row, command, reading)
         if verdict is not None and verdict.outcome is None:
@@ -331,13 +415,17 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
         if verdict is not None:
             return _blocked(conn, run, verdict)
         age = getattr(clock, "age_s", None)
-        return _act(conn, run, found.session, command, reading.turn_number, age)
+        acted = _act(conn, run, found.session, command, reading.turn_number, age)
+        if acted.outcome == "unconfirmed":
+            stuck.after(conn, row, sid, run.run_id, cache=stuck_cache, slots_api=api,
+                        current=current_settings, env=env)
+        return acted
     finally:
         found.close()
 
 
 def _compact(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, turns: Any,
-             api: Any, gone: Any, cache: Any, comms: Any,
+             api: Any, gone: Any, cache: Any, stuck_cache: Any, comms: Any,
              settings: Mapping[str, Any] | None, env: Mapping[str, str], *,
              dry_run: bool) -> Verdict:
     """The compact's ask past the launch's open run, in its order: the window read, the
@@ -345,8 +433,10 @@ def _compact(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, tu
     from . import exits
 
     now = time.time()
-    shut = compact_due(cache_read(cache, row, session_id, env, now=now), now=now,
-                       fact=stretch_fact(conn, row.request_id))
+    drift = drift_store(cache, row)
+    shut = compact_due(cache_read(cache, row, session_id, env, now=now, strict=True,
+                                  store=drift),
+                       now=now, fact=stretch_fact(conn, row.request_id))
     if shut is not None:
         return shut
     try:
@@ -358,6 +448,10 @@ def _compact(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, tu
             return Verdict(None, "not-live", f"session {session_id} is not live")
         sid = found.session_id or session_id
         current_settings = settings if settings is not None else _settings()
+        counted = stuck.read(conn, row, sid, cache=stuck_cache, env=env)
+        if counted.stuck:
+            return Verdict(None, "stuck", f"session {sid} has {counted.count} unanswered "
+                           "inputs and no newer model request")
         reading = _quiet_read(found.session, row, api, current_settings)
         verdict = _held(conn, row, "compact", reading)
         if verdict is None:
@@ -368,7 +462,7 @@ def _compact(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, tu
             if verdict is not None:
                 return verdict
             now = time.time()
-            clock = cache_read(cache, row, sid, env, now=now)
+            clock = cache_read(cache, row, sid, env, now=now, strict=True, store=drift)
             return (compact_due(clock, now=now, fact=stretch_fact(conn, row.request_id))
                     or _would("compact", found.session, getattr(clock, "age_s", None)))
         _prune(conn, current_settings)
@@ -384,7 +478,7 @@ def _compact(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, tu
             return _blocked(conn, run, verdict)
         try:
             now = time.time()
-            clock = cache_read(cache, row, sid, env, now=now)
+            clock = cache_read(cache, row, sid, env, now=now, strict=True, store=drift)
             shut = compact_due(clock, now=now, fact=stretch_fact(conn, row.request_id))
         except BaseException as exc:  # a run never stays open on a fault
             return _faulted(conn, run, exc)
@@ -518,6 +612,9 @@ def _held(conn: sqlite3.Connection, row: store.LaunchRow, command: str,
           reading: quiet.Reading) -> Verdict | None:
     """What holds the ask after the quiet read: a quiet end for work at hand, `blocked`
     with its word otherwise, or None when nothing holds."""
+    window = codex_window(row)
+    if window is not None:
+        return window
     first = reading.first
     if first is not None:
         if first.word in BUSY_WORDS:
@@ -532,13 +629,25 @@ def _held(conn: sqlite3.Connection, row: store.LaunchRow, command: str,
     return None
 
 
+def codex_window(row: store.LaunchRow) -> Verdict | None:
+    """`blocked`, `draft`, for a Codex launch whose target has a window (`WINDOW_TARGETS`):
+    turns can't read what is typed there, so a clear or compact could land on a draft.
+    None for any other launch."""
+    if row.harness != "codex" or row.target not in WINDOW_TARGETS:
+        return None
+    return Verdict("blocked", "draft", f"launch {row.request_id} runs Codex in a "
+                                       f"{row.target}, whose prompt turns can't read, so "
+                                       "it may hold a draft")
+
+
 def _blocked(conn: sqlite3.Connection, run: store.Run, verdict: Verdict) -> Verdict:
     kept = store.end_blocked(conn, run.run_id, verdict.word or "blocked", verdict.detail)
     if kept == run.run_id:
         store.add_run_event(conn, run.run_id, "ended", {"outcome": "blocked",
                                                         "word": verdict.word,
                                                         "detail": verdict.detail})
-    return Verdict("blocked", verdict.word, verdict.detail, kept)
+    return Verdict("blocked", verdict.word, verdict.detail, kept,
+                   folded=kept is not None and kept != run.run_id)
 
 
 def _act(conn: sqlite3.Connection, run: store.Run, session: Any, command: str,
@@ -612,28 +721,124 @@ def end(conn: sqlite3.Connection, run: store.Run, verdict: Verdict) -> Verdict:
     return Verdict(verdict.outcome, verdict.word, verdict.detail, run.run_id)
 
 
+class CacheUnloadable(Exception):
+    """An ask needs cache's read and cache's API is not there to give it."""
+
+
+#: How cache's read names each cached harness's transcript root. None tells cache to use
+#: its own configured and known roots; `host` passes the live host's own report
+#: (`host_report`).
+CACHE_ROOTS: dict[str, str | None] = {
+    "claude": "projects_root",
+    "codex": "cache_source",
+    "opencode": "host",
+    "pi": None,
+}
+#: The keys of a turns host's session answer that cache's read takes as they are.
+HOST_REPORT_KEYS = (
+    "agent_model",
+    "cache_source",
+)
+#: The harnesses whose clear never acts on a `cold` read of code `CHANGED`: a model the
+#: person picked in the window is theirs, and so is its cache.
+CLEAR_SKIPS_CHANGED = frozenset({"codex", "opencode"})
+#: The launch targets with a window, where a Codex prompt can't be read.
+WINDOW_TARGETS = frozenset({"slot", "terminal"})
+#: cache's code for a read whose next request runs on another model or provider.
+CHANGED = "changed"
+
+
 def cache_read(cache: Any, row: store.LaunchRow, session_id: str,
-               env: Mapping[str, str], *, now: float | None = None) -> Any | None:
+               env: Mapping[str, str], *, now: float | None = None,
+               strict: bool = False, store: Any = None) -> Any | None:
     """Cache's read of the session, through cache's public API; None without cache. `now`
     (epoch seconds) is the time cache reads the clock at, passed on as cache's own `now`;
-    None leaves it to cache. None for a plain harness's launch (`catalog.plain`), whose
-    session cache does not read."""
-    if catalog.plain(row.harness):
+    None leaves it to cache. None for a launch whose `catalog.traits` say its session
+    cache is not read.
+
+    `store` is the drift store passed to cache for a Codex launch only, so a model on a
+    measured row reads by its learned lifetime: one from `drift_store`, or `LOOK` to open
+    a read-only one from the cache this read uses. None, the default, passes none, and
+    cache reads such a model `unknown`.
+
+    With `strict` (an ask, which reaches this read only for a launch that wants an act
+    that needs cache), a cache that is not installed, or whose API does not load, raises
+    `CacheUnloadable` instead of giving None."""
+    if not catalog.traits(row.harness).cache:
         return None
+    why = "cache is not installed"
     if cache is LOOK:
         cache = None
         if modules.available("cache"):
             found = modules.load("cache", interface=1)
             cache = found.api if found.ok else None
+            why = "" if found.ok else f"cache is installed but its API does not load: " \
+                                      f"{found.reason}"
     if cache is None:
+        if strict:
+            raise CacheUnloadable(f"cache's API could not be loaded: {why}")
         return None
-    at = {} if now is None else {"now": now}
+    options: dict[str, Any] = {} if now is None else {"now": now}
     if row.harness == "codex":
-        return cache.read(row.harness, session_id, cache_source=codex_sessions(row, env),
-                          **at)
-    if (root := claude_projects(cache, row)) is not None:
-        return cache.read(row.harness, session_id, projects_root=root, **at)
-    return cache.read(row.harness, session_id, **at)
+        drift = drift_store(cache, row) if store is LOOK else store
+        if drift is not None:
+            options["store"] = drift
+    root_name = (CACHE_ROOTS[row.harness] if row.harness in catalog.HARNESSES
+                 else "projects_root")
+    if root_name == "cache_source":
+        options[root_name] = codex_sessions(row, env)
+    elif root_name == "projects_root":
+        if (root := claude_projects(cache, row)) is not None:
+            options[root_name] = root
+    elif root_name == "host":
+        options.update(host_report(session_id))
+    else:
+        assert root_name is None
+    return cache.read(row.harness, session_id, **options)
+
+
+def drift_store(cache: Any, row: store.LaunchRow) -> Any | None:
+    """A read-only drift store from cache's API (`open_store` with `learn=False`), which
+    writes nothing and reads the record again when its file changes, for a Codex launch;
+    None for any other launch, without cache, or when the store will not open."""
+    if row.harness != "codex":
+        return None
+    if cache is LOOK:
+        found = modules.load("cache", interface=1) if modules.available("cache") else None
+        cache = found.api if found is not None and found.ok else None
+    opener = getattr(cache, "open_store", None)
+    if opener is None:
+        return None
+    try:
+        return opener(learn=False)
+    except Exception as exc:  # noqa: BLE001  (no store reads a measured row unknown)
+        log.warning("cache's drift store would not open: %s", _words(exc))
+        return None
+
+
+def host_report(session_id: str, *, turns: Any = LOOK) -> dict[str, Any]:
+    """What turns' live host of `session_id` reports of its session's cache, by the keys
+    cache's read takes (`HOST_REPORT_KEYS`): each key its `session` answer carries. Empty
+    when turns is absent, finds no live session, or the host reported neither; cache then
+    reads the session as with no facts."""
+    from . import first
+
+    try:
+        api = first.turns_api(quiet=True) if turns is LOOK else turns
+        if api is None:
+            return {}
+        session = api.find(session_id=session_id)
+    except Exception:  # noqa: BLE001  (no answer is no report)
+        return {}
+    if session is None:
+        return {}
+    try:
+        info = session.info
+    except Exception:  # noqa: BLE001  (no answer is no report)
+        return {}
+    finally:
+        session.close()
+    return {key: info[key] for key in HOST_REPORT_KEYS if info.get(key) is not None}
 
 
 def claude_projects(cache: Any, row: store.LaunchRow) -> str | None:
@@ -748,20 +953,30 @@ def sweep_log(conn: sqlite3.Connection | None) -> Iterator[sqlite3.Connection | 
 
 
 def on_crossing(crossing: Any) -> str | None:
-    """usage's crossing of a session's `warn_at` mark: the line for the session, or None.
-    Reads the store, writes at most its claim, the session's id and one row, never waits
-    on the session, and never raises."""
+    """usage's crossing of a session's `warn_at` mark: the line for the session, or None
+    when it gets none. Writes at most its claim, the session's id and one row, all or
+    none, and never waits on the session. A launch log this code may not upgrade
+    (`moxi.store.StoreUpgradeRefused`) gives no line, and its words are logged. Raises
+    what stopped it, a busy store (`store.Busy`) among them, with nothing recorded, so the
+    same crossing can be asked again."""
     try:
         conn = store.connect(create=False, timeout=CROSSING_BUSY_S)
-    except Exception:  # noqa: BLE001  (no launch log: not a launched session)
-        return None
-    try:
-        return crossing_line(conn, crossing, pid=os.getpid())
-    except Exception as exc:  # noqa: BLE001  (a busy store loses this crossing)
+    except store.NoLaunchLog as exc:
         log.info("a crossing was not taken: %s", _words(exc))
         return None
+    except core_store.StoreUpgradeRefused as exc:
+        # The log isn't a newer launcher's: this code may not upgrade it.
+        log.warning("a crossing was not taken: %s", _words(exc))
+        return None
+    except core_store.StoreTooNew as exc:
+        return _newer_line(crossing, exc)
+    try:
+        return crossing_line(conn, crossing, pid=os.getpid())
     finally:
-        conn.close()
+        try:
+            conn.close()
+        except sqlite3.Error as exc:  # the line, or the fault, is already decided
+            log.warning("the launch log did not close after a crossing: %s", _words(exc))
 
 
 def crossing_line(conn: sqlite3.Connection, crossing: Any, *, pid: int) -> str | None:
@@ -776,23 +991,56 @@ def crossing_line(conn: sqlite3.Connection, crossing: Any, *, pid: int) -> str |
     session_id = str(getattr(crossing, "session_id", "") or "")
     if not session_id:
         return None
-    _take_launch(conn, crossing, session_id)
-    row = store.resolve(conn, session_id)
-    if row is None or not row.endpoint or not target.claims(row.endpoint, pid):
-        return None
-    if row.values.get("recycle_at_limit") != selfrecycle.RELAUNCH:
-        return None
-    if selfrecycle.missing_of_row(row, told=True) is not None:
-        return None
-    key = store.crossing_key(session_id, getattr(crossing, "mark", None),
-                             getattr(crossing, "at", None))
-    if _told(conn, row.request_id, key):
-        return None
-    try:
+    stamped = listeners.event_env(crossing).get(listeners.REQUEST_ENV)
+    known = (store.get(conn, stamped) if stamped else None) or store.resolve(conn, session_id)
+    # The told test reads slots and notes, so it runs before the write lock is held.
+    missing = known and selfrecycle.missing_of_row(known, told=True)
+    with store.writing(conn):
+        _take_launch(conn, crossing, session_id)
+        row = store.resolve(conn, session_id)
+        if row is None or not row.endpoint or not target.claims(row.endpoint, pid):
+            log.info("the crossing of session %s gets no line: no launch is this "
+                     "endpoint's", session_id)
+            return None
+        if known is None or row.request_id != known.request_id:
+            missing = selfrecycle.missing_of_row(row, told=True)
+        if missing:
+            log.info("the crossing of launch %s gets no line: it %s", row.request_id,
+                     missing.problem)
+            return None
+        key = store.crossing_key(session_id, getattr(crossing, "mark", None),
+                                 getattr(crossing, "at", None))
+        if _told(conn, row.request_id, key):
+            log.info("launch %s was already told at the crossing %s", row.request_id, key)
+            return None
         store.add_event(conn, "recycle-told", {"crossing_key": key},
                         request_id=row.request_id, session_id=session_id)
-    except store.Busy:
-        pass
+    return RELAUNCH_LINE
+
+
+def _newer_line(crossing: Any, newer: core_store.StoreTooNew) -> str | None:
+    """The line from a launch log a newer launcher wrote, read without a write: for the
+    launch the session's stamp names, when this endpoint's parent is its process."""
+    global _newer_said
+    if not _newer_said:
+        _newer_said = True
+        log.warning("the launch log is at schema version %d, and this endpoint's launcher "
+                    "knows %d: crossings are answered from a read-only look, and nothing "
+                    "is recorded until the session has a new endpoint", newer.version,
+                    newer.known)
+    request_id = listeners.event_env(crossing).get(listeners.REQUEST_ENV)
+    if not request_id:
+        return None
+    try:
+        row = store.newer_process(request_id, timeout_s=CROSSING_BUSY_S)
+    except sqlite3.OperationalError as exc:
+        log.warning("the crossing of launch %s gets no line: the newer launch log can't be "
+                    "read for it: %s", request_id, _words(exc))
+        return None
+    if row is None or not store.is_launch_parent(row, listeners.endpoint_parent()):
+        log.info("the crossing under launch %s gets no line: this endpoint's parent is not "
+                 "the launch's process", request_id)
+        return None
     return RELAUNCH_LINE
 
 
@@ -841,11 +1089,20 @@ def _words(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
-__all__ = ["BLOCKED_REFUSALS", "BUSY_WORDS", "COMPACT_OPEN_S", "COMPACT_SHUT_S",
+__all__ = ["BLOCKED_REFUSALS", "BUSY_WORDS",
+           "CHANGED",
+           "CLEAR_SKIPS_CHANGED",
+           "COMPACT_OPEN_S", "COMPACT_SHUT_S",
            "COMPACT_UNKNOWN", "COMPACT_WAIT_S", "CROSSING_BUSY_S", "EXPIRY",
-           "FAILED_REFUSALS", "QUIET_REFUSALS", "RAN", "RELAUNCH_LINE",
+           "FAILED_REFUSALS",
+           "HOST_REPORT_KEYS",
+           "QUIET_REFUSALS", "RAN", "RELAUNCH_LINE",
            "SCRATCH_RECYCLE", "SHELLS_IDLE_S", "STOP_SHELLS", "SWEEP_BUSY_S", "UNCONFIRMED",
-           "Asked", "Stretch", "Verdict", "ask_expiry", "at_work", "cache_read",
-           "claude_projects", "clear_expired", "codex_sessions", "compact_due",
-           "crossing_line", "end", "is_scratch_relaunch", "on_crossing", "stops_shells",
+           "WINDOW_TARGETS",
+           "Asked", "CacheUnloadable", "Stretch", "Verdict", "ask_expiry", "at_work", "cache_read",
+           "claude_projects", "clear_expired", "codex_sessions", "codex_window", "compact_due",
+           "crossing_line", "end",
+           "host_report",
+           "is_scratch_relaunch", "on_crossing", "open_log", "resolved",
+           "stops_shells",
            "stretch_fact", "sweep_log", "swept", "verdict_of"]

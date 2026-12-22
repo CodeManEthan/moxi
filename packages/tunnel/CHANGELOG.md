@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Tunnel's lock no longer gives up a few milliseconds before its timeout on Windows
+  under Python 3.13 and later.
+
+## 0.2.1 (2026-12-18)
+
+- The hung-tailscale doctor rows record what the doctor asks in the test
+  itself, so a stand-in killed before it can record its call no longer
+  fails them; a new row holds the fake's state lock to pin that case.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Every setting carries page fields, which `moxi config tunnel show --json` prints
   and the settings page draws: a plain label, and a line where the label can't carry

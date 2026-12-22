@@ -1,6 +1,6 @@
 """Where loadout keeps its files, and the lock files it holds.
 
-The announcement's `STORES` declares the four stores; this module gives their paths, each
+The announcement's `STORES` declares the five stores; this module gives their paths, each
 from `moxi.paths.Layout("loadout")` under the one Moxi home:
 
 - `source`, the default loadout folder, `DATA/loadout/source/`, used when the setting
@@ -9,6 +9,7 @@ from `moxi.paths.Layout("loadout")` under the one Moxi home:
 - `ledger`, `STATE/loadout/ledger.json`: what loadout placed and wrote.
 - `generated`, `STATE/loadout/generated/`: the Codex and OpenCode forms of agent files.
 - `backups`, `DATA/loadout/backups/`: each harness file before loadout rewrites it.
+- `push`, `STATE/loadout/push.json`: the last `moxi loadout push`'s result.
 
 Lock files, all in loadout's state directory, so none lands in a folder the user keeps:
 
@@ -33,12 +34,14 @@ from pathlib import Path
 MODULE = "loadout"
 MANIFEST = "loadout.toml"
 LEDGER = "ledger.json"
+PUSH = "push.json"
 GENERATED = "generated"
 BACKUPS = "backups"
 SOURCE = "source"
 INSTALL_LOCK = "install.lock"
 MANIFEST_LOCK = "manifest.lock"
 LOCKS = "locks"
+KEPT = "kept.json"
 
 
 def _layout():
@@ -85,6 +88,11 @@ def ledger_path() -> Path:
     return state_dir() / LEDGER
 
 
+def push_path() -> Path:
+    """`STATE/loadout/push.json`, not created."""
+    return state_dir() / PUSH
+
+
 def generated_dir() -> Path:
     """`STATE/loadout/generated/`, not created."""
     return state_dir() / GENERATED
@@ -93,6 +101,11 @@ def generated_dir() -> Path:
 def backups_dir() -> Path:
     """`DATA/loadout/backups/`, not created."""
     return data_dir() / BACKUPS
+
+
+def kept_path() -> Path:
+    """`STATE/loadout/kept.json`, the copies page jobs keep until dismissed."""
+    return state_dir() / KEPT
 
 
 def install_lock() -> Path:
@@ -118,5 +131,5 @@ def harness_lock(path: str | os.PathLike) -> Path:
 
 
 __all__ = ["MODULE", "MANIFEST", "data_dir", "state_dir", "default_source", "source_dir",
-           "manifest_path", "ledger_path", "generated_dir", "backups_dir", "install_lock",
+           "manifest_path", "ledger_path", "push_path", "generated_dir", "backups_dir", "kept_path", "install_lock",
            "manifest_lock", "harness_lock"]

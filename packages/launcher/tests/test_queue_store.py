@@ -39,6 +39,33 @@ def test_a_job_is_added_waiting_with_its_event(conn):
     assert (event.kind, event.detail["by"]) == ("added", "ana")
 
 
+def test_an_add_decision_changes_jobs_atomically_and_rolls_back_on_refusal(conn):
+    old = add(conn, job_id="old")
+    waiter = add(conn, job_id="waiter", settings={"after": old.seq})
+
+    def change(new, open_jobs):
+        assert [job.job_id for job in open_jobs] == ["old", "waiter"]
+        return [
+            queue_store.AddChange(new.seq, {"chain": old.chain}),
+            queue_store.AddChange(old.seq, {"state": "removed", "reason": "replaced"},
+                                  (queue_store.NewEvent("removed", {"job": new.job_id}),)),
+            queue_store.AddChange(waiter.seq, {"settings": {"after": new.seq}}),
+        ]
+
+    new = add(conn, job_id="new", chain="new", decide=change)
+    assert (new.chain, queue_store.get(conn, old.seq).state,
+            queue_store.get(conn, waiter.seq).settings) == (
+                "old", "removed", {"after": new.seq})
+
+    def refuse(_new, _open_jobs):
+        raise ValueError("no")
+
+    with pytest.raises(ValueError, match="no"):
+        add(conn, job_id="rolled-back", decide=refuse)
+    assert queue_store.find(conn, "rolled-back") is None
+    assert queue_store.get(conn, old.seq).state == "removed"
+
+
 def test_an_id_held_by_a_job_not_yet_ended_is_refused_and_an_ended_ones_is_free(conn):
     first = add(conn)
     with pytest.raises(queue_store.IdInUse) as caught:
@@ -81,6 +108,29 @@ def test_a_notice_is_kept_once_and_marked_told(conn):
     assert queue_store.has_once(conn, "k1")
 
 
+def test_stage_jobs_reads_every_open_state_and_only_lately_ended_jobs(conn):
+    step = {"round_step": {"round": "site/fix", "stage": "B2", "step": "build",
+                           "role": "builder"}}
+    made = []
+    for state in (one for one in queue_store.STATES if one not in queue_store.ENDED):
+        job = add(conn, job_id=state, settings=step if state == "waiting" else {})
+        if state != "waiting":
+            job = queue_store.update(conn, job.seq, state=state)
+        made.append(job)
+    old = add(conn, job_id="old")
+    queue_store.update(conn, old.seq, state="done", at=at(1))
+    recent = add(conn, job_id="recent", settings=step)
+    queue_store.update(conn, recent.seq, state="failed", at=at(3))
+
+    rows = queue_store.stage_jobs(conn, at(2))
+
+    assert [row["job_id"] for row in rows] == [job.job_id for job in made] + ["recent"]
+    assert rows[0] == {"job_id": "waiting", "state": "waiting",
+                       "work_dir": "/work/site", "round": "site/fix", "stage": "B2",
+                       "step": "build", "ended_at": None}
+    assert rows[-1]["ended_at"] == at(3)
+
+
 def test_the_sweep_deletes_old_ended_jobs_and_keeps_their_end_on_a_binding(conn):
     old = add(conn, job_id="old")
     queue_store.update(conn, old.seq, state="failed", at=at(0))
@@ -93,6 +143,20 @@ def test_the_sweep_deletes_old_ended_jobs_and_keeps_their_end_on_a_binding(conn)
     assert queue_store.get(conn, young.seq) is not None
     after = queue_store.get(conn, waiting.seq).settings["after"]
     assert after == [{"id": "old", "seq": None, "end": "failed"}]
+
+
+def test_the_sweep_keeps_a_job_until_every_notice_obligation_is_resolved(conn):
+    old = add(conn, job_id="old")
+    queue_store.update(conn, old.seq, state="done", at=at(0), events=[
+        queue_store.NewEvent("notice", {"to": ["lead"], "text": "done"})])
+    [notice] = [event for event in queue_store.events(conn, old.seq)
+                if event.kind == "notice"]
+    queue_store.set_told(conn, notice.id, {"state": "incomplete", "resolved": False})
+    assert queue_store.sweep(conn, 90, at=at(95)) == {
+        "queue_jobs": 0, "queue_events": 0}
+    queue_store.set_told(conn, notice.id, {"state": "incomplete", "resolved": True})
+    assert queue_store.sweep(conn, 90, at=at(95)) == {
+        "queue_jobs": 1, "queue_events": 2}
 
 
 def test_log_table_queue_lists_events_newest_first(conn):
@@ -257,7 +321,7 @@ def test_no_schema_step_and_jobs_without_the_key_keep_added_order(conn):
     b = add(conn, job_id="b", settings={"one_per": "repo"})
     c = add(conn, job_id="c")
     queue_store.update(conn, c.seq, state="continuing")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9 == len(store.STEPS)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 13 == len(store.STEPS)
     assert [queue_store.get(conn, job.seq).first_rank for job in (a, b, c)] == [
         None, None, None]
     assert [job.job_id for job in queue_store.walk_order(queue_store.jobs(conn))] == [

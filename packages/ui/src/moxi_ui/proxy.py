@@ -9,17 +9,20 @@ request goes on it, the token included.
   string goes with it unchanged.
 - **Headers.** Upstream gets only the browser's `Accept`, `Accept-Language`,
   `Content-Type`, `Content-Length`, `If-None-Match`, `Last-Event-ID` and
-  `Idempotency-Key`, plus the server's token and the Host it admits (`127.0.0.1:<port>`
-  on TCP, `localhost` on a Unix socket).
+  `Idempotency-Key`, plus the server's token, the Host it admits (`127.0.0.1:<port>`
+  on TCP, `localhost` on a Unix socket), and the person mark for a marked session.
   Downstream gets the module's headers less the hop-by-hop ones and `Set-Cookie`, with any
   header of loopback's fixed set that is missing added.
 - **Connections.** A read reuses a kept-alive connection from the server's pool (at most
-  4). An act is sent within 0.25 s of its connection's proof, on a connection proved for
-  it, never on a pooled one: a proof promises a stopping server will still take the next
-  request on that connection only if it arrives within half a second.
-- **Streaming.** Bodies stream both ways as they come. A stream (the page's event route)
-  goes on a connection of its own with no read deadline; anything else gets 30 s to the
-  first byte of its answer. A stream is counted on the server until either side ends it,
+  4). An act or an upload is sent within 0.25 s of its connection's proof, on a
+  connection proved for it, never on a pooled one: a proof promises a stopping server
+  will still take the next request on that connection only if it arrives within half a
+  second.
+- **Streaming.** Bodies stream both ways as they come: a POST's body, an upload's file
+  included, goes to the server one chunk at a time as the browser sends it, and is never
+  held. A stream (the page's event route) goes on a connection of its own with no read
+  deadline; anything else gets 30 s to the first byte of its answer, counted from the
+  end of its body. A stream is counted on the server until either side ends it,
   and a drain cuts it, so the browser's client reconnects to the next server.
 - **Errors.** A start that failed is a 502 naming the module, its exit and its log. A
   connect or proof that fails, or a server that is gone, with nothing sent: the server is
@@ -43,7 +46,9 @@ from typing import Any
 import h11
 from moxi_ui.loopback.api import NotOurServer, Table, complete, response_headers
 
+from .loopback.person import PERSON_HEADER
 from .router import forwarded
+from .session import person_mark
 from .starter import Conn, Server, ServerGone, StartFailed, Use
 
 __all__ = [
@@ -112,12 +117,16 @@ class _NoAnswer(Exception):
     """The request went to the server and no answer head came back."""
 
 
-def upstream_headers(headers: Iterable[tuple[bytes, bytes]], *, host: str, token: str
-                     ) -> list[tuple[bytes, bytes]]:
-    """The headers a page server gets: `Host` and the token first, then the browser's
-    headers of the allowlist, in order. A browser's own `Host` or token never passes."""
+def upstream_headers(headers: Iterable[tuple[bytes, bytes]], *, host: str, token: str,
+                     person: bool) -> list[tuple[bytes, bytes]]:
+    """The headers a page server gets: `Host` and the token first, then `X-Moxi-Person: 1`
+    when `person` is true, then the browser's headers of the allowlist, in order. A
+    browser's own `Host`, token or person header never passes."""
+    if not isinstance(person, bool):
+        raise TypeError("person must be a bool")
+    marked = [(PERSON_HEADER.lower().encode("ascii"), b"1")] if person else []
     return [(b"host", host.encode("ascii")), (b"x-moxi-token", token.encode("ascii")),
-            *forwarded(headers)]
+            *marked, *forwarded(headers)]
 
 
 def downstream(headers: Iterable[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
@@ -303,11 +312,14 @@ class Client:
         self.starters = starters
 
     async def request(self, module: str, method: str, target: str, *,
+                      person: bool,
                       headers: Iterable[tuple[bytes, bytes]] = (),
                       body: bytes | AsyncIterable[bytes] = b"", act: bool = False,
                       streaming: bool = False) -> Response:
         """Send one request to `module`'s server and return its `Response` once the
-        answer's head is in. `target` is the upstream path and query. `headers` are the
+        answer's head is in. `target` is the upstream path and query. `person` is required
+        and decides whether `X-Moxi-Person: 1` is sent for a marked session or device;
+        requiring it ensures no caller omits the mark by default. `headers` are the
         browser's; only the allowlist of them is sent. `act` sends it on a newly proved
         connection within 0.25 s of the proof; `streaming` gives it a connection of its own,
         no read deadline, and the drain's cut.
@@ -316,6 +328,8 @@ class Client:
         `BrowserGone` when the body ran out from under it. The caller ends the returned
         `Response` with `aclose()`, so a drain can go on.
         """
+        if not isinstance(person, bool):
+            raise TypeError("person must be a bool")
         browser = list(headers)
         retry_unsent = True
         retry_sent = method == "GET" and isinstance(body, (bytes, bytearray))
@@ -341,7 +355,8 @@ class Client:
                 # request's count, or a drain would wait for a request that is gone.
                 response._discard()
                 raise
-            sent = _framed(upstream_headers(browser, host=_host(server), token=server.info.token),
+            sent = _framed(upstream_headers(browser, host=_host(server),
+                                            token=server.info.token, person=person),
                            method, body)
             try:
                 await response._send(method, target, sent, body)
@@ -487,7 +502,8 @@ class Proxy:
                 body = _streamed(receive)
             response = await self.client.request(
                 module, method, target.decode("ascii"), headers=headers, body=body,
-                act=entry.kind == "act", streaming=entry.stream)
+                act=entry.kind in ("act", "upload"), streaming=entry.stream,
+                person=person_mark.get())
         except BrowserGone:
             return
         except UpstreamError as exc:

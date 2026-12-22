@@ -1,8 +1,10 @@
 # The Muse Code CLI flag catalog. One table per row, keyed by the launcher's name for it;
 # moxi_launcher.catalog documents the fields. Muse is a plain harness: the general
 # composer launches it from this file alone. Modes: interactive (muse, in a terminal or
-# slot, its first turn on the command line) and exec (muse exec --prompt-file, headless,
-# its first turn in a run file). A slot launch trusts its folder for that run, which keeps
+# slot, its first turn on the command line), exec (muse exec --prompt-file, headless,
+# its first turn in a run file) and acp (muse acp under turns' shared ACP host, composed by
+# compose/acp.py, which passes a row's own flag to Muse and session_mode to the host). A
+# slot launch trusts its folder for that run, which keeps
 # Muse's workspace-trust screen from holding it. `moxi doctor` checks the rows against
 # the installed muse --help and muse exec --help.
 
@@ -42,10 +44,25 @@ label = "Approval mode"
 flag = "--approval-mode"
 modes = ["interactive", "exec"]
 
+[session_mode]
+type = "enum"
+default = "on-request"
+values = ["allow-all", "ask-unmatched", "deny-unmatched", "on-request"]
+posture = true
+doc = "Over ACP, when Muse asks before a tool runs: on-request, ask-unmatched (a call no rule allows), deny-unmatched (it is refused) or allow-all, where nothing asks."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "Session mode"
+flag = "--mode"
+hidden = true
+modes = ["acp"]
+
 [approval_judge]
 type = "enum"
 default = "on"
 values = ["off", "on"]
+posture = true
 doc = "Whether Muse's model judge answers the calls that would ask (on) or a person does (off). The judge's escalation can hang a headless run, so a headless run sets it off with approval_mode never."
 fork = "copy"
 group = "access"
@@ -106,12 +123,25 @@ modes = ["interactive", "exec"]
 [trust_cwd]
 type = "bool"
 default = false
-doc = "Trust the launch's folder for this launch only, so Muse loads its skills and rules. Muse saves no trust."
+doc = "Trust the launch's folder for this launch only, so Muse loads its skills and rules. Over ACP, Muse starts Moxi's MCP servers only in a trusted folder. Muse saves no trust."
 fork = "copy"
 group = "access"
 sub = "Reach"
 label = "Trust the launch folder"
 flag = "--trust-workspace"
+modes = ["interactive", "exec", "acp"]
+
+[config]
+type = "list"
+default = []
+repeatable = true
+doc = "A Muse setting for this run, key=value with a JSON value; may be given more than once. Muse refuses the run on an unknown or clashing key."
+fork = "copy"
+group = "config"
+sub = "Layers"
+label = "Config overrides key=value"
+flag = "-c"
+aliases = ["--config"]
 modes = ["interactive", "exec"]
 
 [disable_request_user_input]
@@ -122,7 +152,7 @@ fork = "copy"
 group = "tools"
 label = "No questions to a person"
 flag = "--disable-request-user-input"
-modes = ["interactive", "exec"]
+modes = ["interactive", "exec", "acp"]
 
 [emit_json]
 type = "bool"
@@ -147,20 +177,27 @@ modes = ["exec"]
 
 [catalog]
 harness = "muse"
-checked = "1.4.25"
+checked = "1.5.1"
 composer = "plain"
 command = "muse"
 links = ["slots", "projects"]
 # Taken out so a Muse run always bills the subscription, never an API key in the caller's
 # environment.
 env_remove = ["META_API_KEY"]
+# What Muse writes to its stderr, which is the run log, when its run ends with background
+# work still running, before it exits 0.
+background_stop_line = '^muse: stopping \d+ background process'
 
+# Muse has no off switch for its automatic compaction: its soft threshold must stay below
+# 1 and its hard threshold at most 1 (defaults 0.75 and 0.9). With compaction.enabled off,
+# every launch moves both to the context window's edge.
 [catalog.modes.interactive]
 words = "muse"
 args = []
 targets = ["terminal", "slot"]
 target_values = { slot = { trust_cwd = true } }
 prompt = "argv"
+compaction_off = { args = ["-c", "context_compaction.soft_threshold=0.99", "-c", "context_compaction.hard_threshold=1.0"] }
 
 [catalog.modes.exec]
 words = "muse exec"
@@ -168,16 +205,23 @@ args = ["exec"]
 targets = ["headless"]
 prompt = "file"
 prompt_flag = "--prompt-file"
+compaction_off = { args = ["-c", "context_compaction.soft_threshold=0.99", "-c", "context_compaction.hard_threshold=1.0"] }
+
+[catalog.modes.acp]
+words = "muse acp"
+args = ["acp"]
+targets = ["acp"]
+compaction_off = { args = ["-c", "context_compaction.soft_threshold=0.99", "-c", "context_compaction.hard_threshold=1.0"] }
 
 [catalog.help.muse]
 command = ["muse", "--help"]
 modes = ["interactive"]
 others = [
-  "--agents", "--base-url", "--config", "--contributor-mode", "--echo-delay-ms",
+  "--agents", "--base-url", "--contributor-mode", "--echo-delay-ms",
   "--help", "--image", "--no-parallel-tool-calls", "--no-session-log",
   "--parallel-tool-calls", "--preset", "--provider", "--subagent-worktree-isolation",
   "--version", "--workspace", "--worktree", "--worktree-base", "--worktree-existing",
-  "-V", "-c", "-h", "-w", "--disable-shell", "--disable-write", "--enable-shell-tool",
+  "-V", "-h", "-w", "--disable-shell", "--disable-write", "--enable-shell-tool",
   "--yolo",
 ]
 
@@ -185,13 +229,22 @@ others = [
 command = ["muse", "exec", "--help"]
 modes = ["exec"]
 others = [
-  "--allow-workspace-switch", "--api-key-stdin", "--base-url", "--config",
+  "--allow-workspace-switch", "--api-key-stdin", "--base-url",
   "--context-compaction-hard-threshold", "--context-compaction-soft-threshold",
   "--context-compaction-strategy", "--contributor-mode", "--disable-reminders",
   "--disable-web-tools", "--help", "--image", "--list-models", "--max-tool-output-bytes",
   "--no-foreign-personal-context", "--no-parallel-tool-calls", "--no-session-log",
   "--output-schema", "--parallel-tool-calls", "--preset", "--provider", "--session-id",
   "--subagent-worktree-isolation", "--user-input-auto-resolve", "--workspace",
-  "--worktree", "--worktree-base", "--worktree-existing", "-c", "-h", "-w",
+  "--worktree", "--worktree-base", "--worktree-existing", "-h", "-w",
   "--disable-shell", "--disable-write", "--enable-shell-tool", "--yolo",
+]
+
+[catalog.help.acp]
+command = ["muse", "acp", "--help"]
+modes = ["acp"]
+others = [
+  "--config", "--contributor-mode", "--disable-sandbox", "--disable-shell",
+  "--disable-write", "--help", "--model", "--no-session-log", "--preset", "--provider",
+  "--sandbox-network", "-c", "-h",
 ]

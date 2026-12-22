@@ -1,7 +1,214 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## Unreleased
 
+- `moxi memory snapshot list` and `show NAME` print each snapshot's moment, its runs and
+  how many still hold their lock, and how many of its transcript files no longer check
+  out (with moxi-sessions' interface 17), `show` naming each session with a file changed
+  or gone. `list` marks a snapshot cut under an index schema this memory can't read
+  `old-schema`, and a seat on one is refused with `moxi memory snapshot add NAME --like
+  NAME --replace` as its fix. `moxi memory snapshot remove NAME [--force]` removes a
+  snapshot's folder with its runs and keeps the runs ledger, refusing while a run's lock
+  is held unless forced. `snapshot add --like NAME` cuts at NAME's moment with the
+  parameters it recorded, not today's config lists, and warns of each prompt or marker
+  file whose SHA-256 differs from the one recorded; a cut records those files as absolute
+  paths. `--replace` replaces a snapshot of the name once the new one is cut whole.
+- memory's index locks with the core's shared lock, so search, status, the doctor, weigh
+  and the ingest child run on Windows too, and so does `moxi memory snapshot`; export and
+  import still run on Linux and macOS only.
+- memory registers `moxi_memory.start:stored` in sessions' `moxi.sessions.stored` group:
+  when sessions stores uploaded sessions, memory starts one catch-up walk, which reads
+  the upload store as it reads every root, its rows marked `uploaded`.
+- A seat on a snapshot (interface 5): `snapshot_plan` reads a snapshot and gives the
+  variables a seat runs with, making nothing; `make_snapshot_run` makes the run folder in
+  the snapshot (the session table and recall log copied in, the run's lock, and the
+  run's protected paths: live notes folders, every installed module's folders but the
+  core's, transcript and archive folders and harness history files, each with its kind,
+  memory's data folder with the snapshot's frozen notes as its exception). A launch from
+  inside a seat runs on its snapshot, and another snapshot's name or run folder is
+  refused there. A snapshot whose cut list can't be read is refused, and so is every seat
+  while the moxi-sessions installed doesn't offer interface 14.
+- The snapshot-read guard, `memory.snapshot-read`, registered with turns: in a session
+  whose launch set `MOXI_MEMORY_SNAPSHOT` (now in memory's `SESSION_ENV`), while the new
+  setting `guard.snapshot_read` is on (by default, and in every snapshot's config copy), it
+  refuses a call that names or searches above a protected place, a write anywhere in the
+  snapshot, a command that names a variable the launch set for the seat other than to read
+  it, and a loopback address outside the file tools, and refuses a call it can't judge. On
+  Claude Code and Pi it reads every tool, one it doesn't know by its input; on Codex the
+  shell and patches, and on OpenCode the shell and writes. It needs moxi-sessions'
+  interface 14, for the strict `named_under`, `changed_env` and `find_loopback`; cutting a
+  snapshot needs interface 12 as before.
+- In a seat memory's listener records the session in `snapshots/runs.jsonl`, which every
+  later snapshot leaves out, and starts no ingest.
+- memory indexes Grok Build and Muse Code sessions: config `harnesses` may name `grok` and
+  `muse` and names both by default, and `moxi memory search --harness` and the chat's
+  `search_memory` take them. The next ordinary walk reads the sessions already on the
+  machine, with no reindex. A config that sets `harnesses` keeps its list; add the two with
+  `moxi config set memory harnesses --add grok` and `--add muse`.
+- A Grok or Muse file is read from its start to its end each time it changes, and one
+  transaction leaves the index holding exactly what that read gave, so turns that left the
+  file leave search. A read that fails, is killed or makes no progress changes nothing and
+  is done again.
+- memory reads the two only through a sessions that offers interface 13. With an older one
+  it reads and records nothing of them, and the doctor's `ingest` row says to update
+  sessions where their store is there.
+- Where Grok or Muse has no store on the machine and nothing in the index, setup, the
+  doctor and the text of `moxi memory status` don't mention it.
+- The doctor's `start` row asks only about harnesses turns has a start for.
+- memory indexes Antigravity sessions too, as it does Grok's and Muse's, through a sessions
+  that offers interface 15: `antigravity` is a name `harnesses`, `--harness` and
+  `search_memory` take, in the default list. A config that sets `harnesses` adds it with
+  `moxi config set memory harnesses --add antigravity`. These sessions have no project, so a
+  search limited to a project doesn't find them.
+- An Antigravity tool output is searchable (with `--results`) only when the response
+  just before it made a call for it, and not when that response made a call that names a
+  secret path, since the file ties an output to its call by place alone.
+- Recall's session and start locks no longer give up a few ms before their timeout on
+  Windows under Python 3.13 and later.
+
+## 0.1.1 (2026-12-18)
+
+- `moxi memory snapshot add NAME --at TIME` cuts a memory snapshot: a named, read-only
+  copy of what recall reads as it stood just before a moment, for hand tests whose
+  prompt later sessions have already seen. It holds a copy of the index trimmed to the
+  rows and tool-result tails dated before the moment and purged so no byte of it holds
+  the text the trims took out; sessions' cut list of the Claude Code, Codex and Pi
+  transcript files with the byte each is read to (a record dated before the moment that
+  sits after a later-dated one is left out of both); the session table and recall log as
+  they stood; each notes folder as at the moment; config copies pointed at those parts;
+  and a manifest and `excluded.jsonl` that hold no record text. It lives in the new
+  `snapshots` folder of memory's data folder, declared as a store, and an uninstall's
+  purge asks about it. The cut runs no ingest, writes nothing live, and refuses until
+  the live index has caught up to the moment. Every index writer refuses a snapshot's
+  index (meta `snapshot_at`).
+- Markers: a session whose records before the moment hold a line of a marker file
+  (config `snapshot.marker_files`, `--markers`) or the prompt's opening is cut just
+  before the first, keeping its lead-up, and a notes file holding one is left out;
+  `--sweep-transcripts` also reads the transcript files. A marker in a message the person
+  typed refuses the cut until `--cut-session`, `--keep-session` or `--exclude-session`
+  settles it.
+- `--prompt-file` turns on the review: the records of the days before the moment most
+  likely to carry the prompt or its plan (its opening, and the records sharing most of
+  its words, rarer words weighing more), listed for the person to settle before the cut
+  runs. The manifest keeps a SHA-256 of the prompt, never its text.
+- New settings `snapshot.exclude_notes`, `snapshot.notes_dirs`, `snapshot.marker_files`,
+  `snapshot.marker_min_words` (8), `snapshot.review_days` (7) and
+  `snapshot.review_shown` (30). memory needs moxi-sessions with interface 12 and
+  moxi-notes with interface 3 to cut one.
+
+- A report's `[session <id>]` reference is checked through the index's indexes, so the
+  check no longer reads the whole `rows` table and stays quick on a large index. The
+  index gains two indexes for it (schema 4): sources by session id, and subagent rows by
+  `agent_id`. A generation at schema 3 gains them when memory next writes to it, which
+  reads the `rows` table once while it holds the writer lock; searches go on meanwhile.
+  Until then an id that names no main session is looked for by reading the whole table.
+  An older moxi-memory refuses to read a schema-4 generation (`written by a newer
+  version`).
+- The recall brief says how a point about a claim or an assumption is written: the
+  statement quoted in its speaker's own words, then the verdict and what is true with
+  its source, never the statement restated with the verdict in front of it, which can
+  turn its sense around.
+- memory's start line, start lists and prompt answer leave out what tells a session to
+  run a command its launch refuses it (turns' `refused_command`): a session refused
+  `moxi memory search` gets the start line's `moxi sessions read` sentence alone and
+  nothing at a prompt; one refused `moxi sessions read` gets the search sentences, no
+  start lists (its row is still written) and a prompt note without read commands; one
+  refused both gets none of them. memory needs the turns release with
+  `refused_command`.
+- A recall's first search is faster with the same hits: it walks the notes root once
+  for both parts of `project-first` (a project notes directory the walk doesn't reach,
+  outside the root or through a link, is walked on its own), scores each file without
+  case-folding it whole, and runs the parts' session searches and the notes scan at
+  once. One difference: a letter outside ASCII that case-folds to ASCII letters (a long
+  s, a sharp s, the Kelvin sign, a ligature) no longer matches an ASCII keyword.
+- `memory.recall` called with `later_ok` set in the firing's facts returns the brief
+  before its first search runs, with a line saying the hits will be steered in, and a
+  function that runs the first search and returns its block, so the launcher starts the
+  child at once. Called without it, the builder returns the whole brief as before.
+- The prompt note can replace the reminder for every session with
+  `prompt_note.enabled`, or for the sessions of selected comms identities with
+  `prompt_note.identities`; both are off by default. It weighs each prompt inside a
+  session bound fixed at the endpoint's start, falls back without blocking or breaking a
+  prompt, and keeps a text-free 90-day record of each prompt's outcome. `prompt_note.wait_ms`
+  bounds the weighing from 100 to 1500 ms, 800 by default. `moxi memory status` reports
+  the scope and seven days of note, partial, fallback and median timing counts. To compare
+  noted sessions with others like for like, keep `reminder.enabled` on.
+- `moxi memory weigh` prints the short memory note for a prompt or UTF-8 standard input:
+  parts mentioned in past sessions, their session counts and last times, new and common
+  parts, and the closest sessions. It takes search's project, scratch, fork and subagent
+  scope plus `--session` to leave the prompting session out, and offers the same result
+  as JSON. The new public `weigh()` and `note()` library calls can share one deadline and
+  return a partial result without raising for lateness; the API gains them as interface
+  4, which is interface 3 and `weigh`, `note` and `Weighing`. `weigh.glue` can replace the
+  packaged English glue-word list. A word in 50 or more sessions is common rather than
+  named as history; phrases become common at 200 sessions.
+- memory no longer ships the `subconscious` child preset. Its retired marker is hidden
+  from preset lists. Turning it on refuses the whole launch. A child preset whose `from`
+  names it is refused with the fix: copy the inherited keys into that preset's own table
+  and remove `from`. The old preset had these exact values:
+
+  ```toml
+  start = "fork"
+  route = "session"
+  target = ["slot", "headless"]
+  trigger = "prompt-submit"
+  trigger_prompts = "own"
+  hold = "until-report"
+  hold_cap_s = 120
+  delivery = "with-prompt"
+  lifetime = "until-report"
+  brief_from = "memory.recall"
+  tool_limit = "listed"
+  tool_limit_list = ["read", "search", "command:moxi memory search", "command:moxi sessions read", "command:moxi turns report"]
+  run_limit_s = 60
+  run_limit_calls = 8
+
+  [child.NAME.report]
+  to = "parent"
+  references = ["path", "session"]
+  tries = 3
+  nothing_found = "NOTHING"
+  deliver_nothing_found = false
+  ```
+
+  Put the values you want in a child preset of your own, with `NAME` as its name.
+  `chat-recall` now carries every value it inherited before, including the 60-second
+  and 8-call limits, directly in its own table. It runs as before.
+- memory indexes Pi sessions, read through sessions as the other harnesses' are: config
+  `harnesses` may name `pi` and names it by default, `moxi memory search --harness`, the
+  search API and `search_memory`'s `harness` take `pi`, and the tool's description names
+  Pi. Each Pi session is a main session; a Pi fork's copy of its parent's entries gives no
+  rows, so the copied part is found once, under the parent. memory adds no launch rule for
+  Pi, which asks nothing.
+- The `__all__` of `links` and `table` is kept one per line in sorted order, between
+  `keep-sorted` marks; `tests/test_keep_sorted.py` checks it. Nothing it does changes.
+- `moxi memory export` writes one project's past sessions to a folder you keep as a clone
+  of a private repo (config `export.dirs`): the sessions whose working folder was inside
+  the project's root, never picked by label, one JSON-lines file per session and an
+  `export.json`. A session in a nested project goes to the nearest root; a session with
+  no folder recorded, or launched as scratch or child, is left out and counted. Every text
+  and name it writes is redacted again with `export.sets` (by default `credentials`,
+  `broad` and `private-names`): a hit is redacted and counted, and a set that can't run
+  stops the export before it writes anything. It refuses a folder that is the project's
+  own checkout, holds it, or is in a work tree of its repo (a linked worktree, of a
+  bare repo too). With the new `repo` extra (moxi-repo 0.1.2 or later) it commits and
+  pushes the folder through repo's committer; `--no-push` writes the files only. The API gains `export(root)` as interface 3, which
+  is interface 2 and `export`.
+- An export takes a fork's own turns: a session launched as a fork gives only its rows
+  and tails whose time is at or after the launcher's record of the fork's first launch,
+  so the parent's turns it copied stay out (a resumed fork keeps its first time). It
+  needs moxi-launcher 0.1.5, whose interface 6 gives that time. Without the launcher,
+  with an older one, or for a fork it no longer knows, the fork is left out whole and
+  counted, and the export still runs.
+- `moxi memory import DIR` builds the index from an export instead of from transcripts,
+  refusing an export format or a `redact` version it can't read, and sets the new
+  `import.from`; while that is set the ingest child does nothing, and `moxi memory ingest`
+  and `reindex` say why and exit 1. `moxi memory status` and the new doctor row `export`
+  show it.
+- The session table records each session's working folder (`cwd`) when memory reads the
+  session, and, for a session in a linked worktree, the same place in its main work tree,
+  which a later read keeps once the worktree is gone. A session read before has none
+  until `moxi memory reindex`.
 - The subconscious is only the `subconscious` child preset: memory runs no recall of its
   own. Gone: the subagent route, the detached recall starter and child, the stream, take,
   discard and guard pieces, memory's turns guards, its own check of whether a session
@@ -77,8 +284,9 @@
 - Setup names harnesses from the core harness table, including names added or changed in
   Moxi's settings.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
-- The recall brief tells a child to send its multi-line report as one single-quoted
-  argument and to leave apostrophes out of the report text.
+- The recall brief tells a child to send its multi-line report as one double-quoted
+  argument. Apostrophes need no escape; backslashes, dollar signs, backticks and
+  double quotes inside the report must be backslash-escaped.
 - memory no longer owns the `subconscious` scoped sender or runs recalls through its
   old slot route. The `subconscious` child preset owns that work now. A session that
   still carries a `slot` route stamp records `slot route moved to the subconscious

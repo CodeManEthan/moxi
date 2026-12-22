@@ -37,6 +37,19 @@ produced, written in the same transaction. A cursor sessions can't trust restart
 read, and the key's replace rule makes that harmless: a row whose key is stored is
 replaced only when its text differs.
 
+**Files read whole.** Nothing says a Grok, Muse or Antigravity file only grows, so a source
+of a harness in `WHOLE_READ` is never read from a cursor. Whoever asks, `read_source` reads
+it from its start to its end, with no secret-path call known beforehand, and then, in one
+transaction, leaves the index holding for it exactly what that read gave: the rows, tails
+and secret-path calls the read didn't give go, the rest are written where any column
+differs, and the cursor and reuse value are stored. A source's rows and tails are those
+whose key lies in `key_range`. A read that fails or is killed changes nothing, so the file
+still reads as changed. A read whose cursor comes back a second time with the source not
+complete fails, and so does one whose file was written again between two of its batches.
+memory reads each of these harnesses only through a sessions that offers the interface
+`WHOLE_READ` names for it (`reader_is_right`); with an older one a child leaves the harness
+out, records nothing for it, and keeps what the index holds of it, a rebuild included.
+
 **Which sources.** The main sessions of each harness in config `harnesses`; subagents only
 with `index.include_subagents` on, their rows under their main session's id. A subagent
 that was a subconscious recall's fork (its agent id is a fork id in memory's recall log)
@@ -53,10 +66,14 @@ taken out. A Codex thread whose
 import marks say it was imported (it is listed in Codex's imports file, or its turns
 carry the import prefix) is skipped: the Claude Code transcript is the original. A
 compressed Codex rollout, which sessions doesn't read, is recorded in `sources` and counted
-by `not_read`.
+by `not_read`. Pi has no subagents, so each Pi session is a main session. A Pi fork's file
+starts with a copy of its parent's entries; the records sessions marks carried
+(`is_carried`) give no rows, so a fork's rows are its own turns and the copied part is
+found once, under the parent, and not at all when the parent's file is gone or in a
+folder memory doesn't read.
 
 **The walk** lists every folder of each harness, its roots in sessions' order (the live
-root, any Cowork root, then the archive folders), through sessions' `corpus`, each from
+roots, any Cowork root, then the archive folders), through sessions' `corpus`, each from
 that folder's last walk, and reads each source whose
 reuse keys changed. A folder answered the run only when the run listed it, nothing in it
 failed at any depth (a listing's `unreadable`, a read that raised, a `find` probe that
@@ -91,7 +108,8 @@ thread, a read that failed): its rows and tails, its `sources` row and its secre
 calls, each kept text trimmed at its stored cut (`rows.EDGE_CHARS`), redacted again and
 cut to today's sizes. It removes no session from the session table. A row of a source it
 read to its end that the source no longer gives leaves, as in any rebuild, unless its
-session also has a source it didn't read to its end. Nothing an ingest does starts it:
+session also has a source it didn't read to its end; a row of a harness in `WHOLE_READ`
+leaves either way. Nothing an ingest does starts it:
 only a typed `moxi memory reindex` does, and until then an ingest stores its new rows
 under the new `redact` and leaves the stored ones as they are. It records the version it
 replaced (`REPLACED_KEY`), and the new generation records today's, so the next rebuild
@@ -104,7 +122,9 @@ from a generation from before the column has none, as every row stored before it
 until a rebuild, or a walk reading a waiting source again, reads its source.
 
 **The session table.** For each main session it reads, a child writes the label when the
-row has none, the newest record's time, and the launch kind. It asks the launcher for the
+row has none, the newest record's time, the launch kind, and the working folder the
+transcript's header gives (the folder the label is made from) with its place in the main
+work tree when it is a linked worktree, which memory's export selects sessions by. It asks the launcher for the
 kind of a session whose row has none or isn't settled. The kind is settled once the index
 holds a model answer of the session and the launcher answered, with a kind or with none;
 with no launcher interface, at that read with no kind. A launcher that can't be asked
@@ -124,6 +144,10 @@ lists and reads that harness once more before it decides (`Ingest.walk_again`). 
 compressed Codex rollout, which sessions never reads, never waits: its rows keep no
 writer.
 `writerless` tells the rows with no writer apart by which of these holds.
+
+**An imported index.** While config `import.from` is set, the index came from a
+project's export (`moxi_memory.importer`), and a child does nothing: it records no
+request, takes no lock and reads no transcript.
 
 A failure that stops a child (config memory can't use, a redaction set that can't run) is
 left as the doctor record `ingest`, which the next child that finishes clears.
@@ -179,8 +203,11 @@ class Report:
     compressed: int = 0
     dropped: int | None = None
     kept: int | None = None
+    imported: bool = False
 
     def line(self) -> str:
+        if self.imported:
+            return "the index came from an export (config import.from); nothing done"
         if self.busy:
             return "another ingest is running; nothing done"
         if self.idle:
@@ -246,6 +273,9 @@ class Role:
 
 #: The sessions interface memory reads at: roots, `held_in`, `session_of`, and `writer`.
 SESSIONS_INTERFACE = 8
+#: The harnesses whose files are read whole (the module's "Files read whole"), each with
+#: the sessions interface from which its reader is right.
+WHOLE_READ = {"grok": 13, "muse": 13, "antigravity": 15}
 
 
 def _api():
@@ -258,6 +288,15 @@ def _api():
         raise RuntimeError(f"memory reads sessions at interface {SESSIONS_INTERFACE}: "
                            f"{found.reason or found.state}")
     return found.api
+
+
+def reader_is_right(harness: str) -> bool:
+    """Whether memory may read `harness` through the sessions installed: always, but for
+    a harness in `WHOLE_READ`, which needs the interface named there."""
+    from moxi import modules
+
+    wanted = WHOLE_READ.get(harness)
+    return wanted is None or modules.load("sessions", interface=wanted).api is not None
 
 
 def source_key(src) -> str:
@@ -277,6 +316,16 @@ def _reuse(entry) -> str | None:
     if size is None or getattr(entry, "mtime_ns", None) is None:
         return None
     return json.dumps([entry.size, entry.mtime_ns, entry.dev, entry.ino])
+
+
+def _reuse_now(src) -> str | None:
+    """The reuse value a listing would give the file of `src` now, or None when it can't
+    be asked."""
+    try:
+        st = os.stat(src.path)
+    except OSError:
+        return None
+    return json.dumps([st.st_size, st.st_mtime_ns, st.st_dev, st.st_ino])
 
 
 def _text(value: Any) -> str | None:
@@ -376,7 +425,10 @@ class Ingest:
         self.asked_waiting: set[tuple[str, str, str]] = set()
         self._reading: Seen | None = None
         self.sc = sc
-        self.harnesses = tuple(config["harnesses"])
+        #: The harnesses this run reads, and those of config `harnesses` it doesn't,
+        #: because the sessions installed is too old for them.
+        self.harnesses = tuple(h for h in config["harnesses"] if reader_is_right(h))
+        self.held_back = tuple(h for h in config["harnesses"] if h not in self.harnesses)
         self.subagents = bool(config["index.include_subagents"])
         self.policy = rows.Policy(tuple(config["redact.sets"]),
                                   int(config["index.tail_chars"]))
@@ -460,7 +512,8 @@ class Ingest:
             kind, settled = self.ask_kind(main, answered=self.answered(harness, main))
         table.write_read(self.sc, harness, main,
                          newest=newest if newest is not None else row.newest,
-                         label=label, kind=kind, settled=settled)
+                         label=label, kind=kind, settled=settled, cwd=_text(cwd),
+                         main_cwd=labels.main_tree_cwd(_text(cwd)))
         self.report.sessions += 1
 
     # -- errors, and finding a session ------------------------------------------------
@@ -645,7 +698,8 @@ class Ingest:
     def read_source(self, item, header, role: Role, *, reuse: str | None = None,
                     from_start: bool = False, held_in: str = "live") -> None:
         """Read one source since its cursor (from its start when `fresh` or
-        `from_start`) and write its rows, tails and cursor, batch by batch."""
+        `from_start`) and write its rows, tails and cursor, batch by batch. A source of a
+        harness in `WHOLE_READ` is read whole and written at once (`_read_whole`)."""
         from moxi import store
 
         api = _api()
@@ -656,6 +710,9 @@ class Ingest:
             return
         if self.recall_agent(src.harness, role.main):
             self.leave_out_agent(src, skey, role)
+            return
+        if src.harness in WHOLE_READ:
+            self._read_whole(item, src, skey, header, role, reuse=reuse, held_in=held_in)
             return
         stored = self.conn.execute("SELECT cursor FROM sources WHERE harness = ? AND "
                                    "source = ?", (src.harness, skey)).fetchone()
@@ -680,7 +737,10 @@ class Ingest:
                 self._unread(src, role.main, why)
                 break
             read_any = True
-            got = rows.convert(batch.records, source_key=skey, main_id=role.main,
+            # A Pi fork's copy of its parent's entries lands once, under the parent.
+            records = [r for r in batch.records if not api.pi.is_carried(r)] \
+                if src.harness == "pi" else batch.records
+            got = rows.convert(records, source_key=skey, main_id=role.main,
                                agent_id=role.agent, label=label, policy=self.policy,
                                writer=api.writer, secret_calls=secret,
                                recall_fork=lambda tid, when, h=src.harness:
@@ -700,6 +760,86 @@ class Ingest:
             self.report.sources += 1
             if role.agent is None:
                 self.write_table(src.harness, role.main, newest, cwd, held_in=held_in)
+
+    def _read_whole(self, item, src, skey: str, header, role: Role, *,
+                    reuse: str | None, held_in: str) -> None:
+        """Read a source from its start to its end, then put the index where the read is
+        in one transaction (the module's "Files read whole"). A read that fails writes
+        nothing, and its source waits on its folder."""
+        from moxi import store
+
+        key, session = (src.harness, skey), (src.harness, role.main)
+        cwd = getattr(header, "cwd", None)
+        label = self.label_for(src.harness, role.main, cwd, held_in=held_in)
+        self.touched.add(key)
+        self.begun.add(session)
+        if reuse is None:
+            reuse = _reuse_now(src)     # before the read: a later write then shows
+        try:
+            got, cursor = self._gather(item, skey, role, label)
+        except OSError as exc:   # sessions' Unreadable is one, a file gone another
+            why = getattr(exc, "reason", None) or exc.strerror or str(exc)
+            self._error(str(src.path), why, session)
+            self._unread(src, role.main, why)
+            return
+        with store.transaction(self.conn):
+            self._replace(src.harness, skey, role, got, cursor, reuse, held_in=held_in)
+        self.read_whole[key] = role.main
+        self.from_start.add(key)
+        self.report.sources += 1
+        if role.agent is None:
+            self.write_table(src.harness, role.main, got.newest, cwd, held_in=held_in)
+
+    def _gather(self, item, skey: str, role: Role,
+                label: str | None) -> tuple[rows.Converted, str]:
+        """Everything a source gives, read from its start to its end, and the cursor at
+        its end. Raises `OSError` when it can't be read to its end: the read fails, gives
+        a cursor it gave before without saying complete, or starts over because the file
+        was written again."""
+        api = _api()
+        out, placed = rows.Converted(), rows.Placed()
+        kinds = rows.kinds_read(getattr(item, "source", item).harness)
+        cursor, given = None, set()
+        while True:
+            batch = api.records_since(item, cursor, kinds=kinds, max_bytes=MAX_BYTES)
+            if batch.reset and cursor is not None:
+                raise OSError("the file was written again while it was read")
+            got = rows.convert(batch.records, source_key=skey, main_id=role.main,
+                               agent_id=role.agent, label=label, policy=self.policy,
+                               writer=api.writer, secret_calls=out.secret_calls,
+                               placed=placed)
+            out.rows += got.rows
+            out.tails += got.tails
+            out.secret_calls |= got.secret_calls
+            if got.newest is not None:
+                out.newest = (got.newest if out.newest is None
+                              else max(out.newest, got.newest))
+            cursor = batch.cursor
+            if batch.complete:
+                return out, cursor
+            if cursor in given:
+                raise OSError("the read made no progress: sessions gave the same cursor "
+                              "twice and never said the file was read to its end")
+            given.add(cursor)
+
+    def _replace(self, harness: str, skey: str, role: Role, got: rows.Converted,
+                 cursor: str, reuse: str | None, *, held_in: str) -> None:
+        """Leave the index holding for one source exactly what `got` holds."""
+        self.report.rows += _put_exactly(
+            self.conn, "rows", harness, skey,
+            [{**vars(r), "held_in": held_in} for r in got.rows])
+        self.report.tails += _put_exactly(
+            self.conn, "tails", harness, skey,
+            [{**vars(t), "failed": int(t.failed), "held_in": held_in} for t in got.tails])
+        self.conn.execute("DELETE FROM secret_calls WHERE harness = ? AND source = ?",
+                          (harness, skey))
+        self.conn.executemany(
+            "INSERT INTO secret_calls (harness, source, call_id) VALUES (?, ?, ?)",
+            [(harness, skey, call) for call in sorted(got.secret_calls)])
+        self.conn.execute(
+            "INSERT OR REPLACE INTO sources (harness, source, session_id, cursor, reuse, "
+            "read) VALUES (?, ?, ?, ?, ?, ?)",
+            (harness, skey, role.main, cursor, reuse, time.time()))
 
     def _write(self, src, skey: str, role: Role, got: rows.Converted, cursor: str,
                reuse: str | None, *, held_in: str = "live") -> None:
@@ -1167,6 +1307,8 @@ class Ingest:
             key = (w.harness, w.source)
             if key in adding:
                 continue
+            if w.harness in self.held_back:
+                continue
             if (w.harness not in self.harnesses or self._clean(key) or key in self.passed
                     or (not self.subagents and _claude_subagent(w.harness, w.source))):
                 cleared.append(key)
@@ -1284,9 +1426,10 @@ class Ingest:
                                       "AND session_id = ?", (harness, session_id))
 
     def keeping(self) -> set[str]:
-        """The harnesses with a folder that didn't answer this run, whose sessions a
-        rebuild keeps."""
-        return {h for h in self.harnesses if not self.harness_answered(h)}
+        """The harnesses whose sessions a rebuild keeps: those with a folder that didn't
+        answer this run, and those the sessions installed is too old to read."""
+        return {h for h in self.harnesses if not self.harness_answered(h)} | set(
+            self.held_back)
 
     def copy_kept(self) -> int:
         """Copy from the generation this rebuild replaces each session it keeps: every
@@ -1307,7 +1450,7 @@ class Ingest:
         keep = self.keeping()
         done = self.begun - self.broken
         copied = 0
-        for harness in self.harnesses:
+        for harness in (*self.harnesses, *self.held_back):
             sessions = sorted({r[0] for r in old.execute(
                 "SELECT session_id FROM rows WHERE harness = ? UNION "
                 "SELECT session_id FROM sources WHERE harness = ? "
@@ -1381,7 +1524,8 @@ class Ingest:
         A row or tail is counted against every source that may have given it: each source
         the old `sources` lists under its harness and session, the source its key names
         (`<source>@line:N` or `@offset:N`), and for an OpenCode subagent's row its own
-        session's source. It is copied when one of those is unread, or when none is
+        session's source. A row of a harness in `WHOLE_READ` is counted against the source
+        its key names alone. It is copied when one of those is unread, or when none is
         known. Every unread `sources` row is copied with its cursor and reuse, and the
         secret-path calls of each. Nothing the config leaves out is skipped: every harness
         the old generation holds, and subagents' rows whether or not
@@ -1420,8 +1564,8 @@ class Ingest:
     def _copy_unread_one(self, old, harness: str, session_id: str, own: set[str],
                          whole: set[tuple[str, str]]) -> bool:
         def kept(key: str, agent: str | None) -> bool:
-            counted = set(own)
             named = _named_source(key)
+            counted = set() if harness in WHOLE_READ and named is not None else set(own)
             if named is not None:
                 counted.add(named)
             if harness == "opencode" and agent is not None:
@@ -1559,6 +1703,36 @@ def _named_source(key: str) -> str | None:
     if sep and source and (place.startswith("line:") or place.startswith("offset:")):
         return source
     return None
+
+
+def key_range(harness: str, skey: str) -> tuple[str, str]:
+    """The bounds, the first in and the second out, between which lie the keys of every
+    row and tail that names a line of the source `skey`: those that start with
+    `<harness>|<source>@`."""
+    start = f"{harness}|{skey}"
+    return f"{start}@", f"{start}{chr(ord('@') + 1)}"
+
+
+def _put_exactly(conn, table_name: str, harness: str, skey: str,
+                 wanted: list[dict[str, Any]]) -> int:
+    """Leave `table_name` (`rows` or `tails`) holding for one source exactly `wanted`, each
+    a row's columns by name: delete each stored one whose key isn't among them, and write
+    each that is new or differs in any column. Returns how many it wrote."""
+    given = {row["key"] for row in wanted}
+    gone = [(key,) for (key,) in conn.execute(
+        f"SELECT key FROM {table_name} WHERE key >= ? AND key < ?",
+        key_range(harness, skey)) if key not in given and _named_source(key) == skey]
+    conn.executemany(f"DELETE FROM {table_name} WHERE key = ?", gone)
+    if not wanted:
+        return 0
+    columns = list(wanted[0])
+    others = [c for c in columns if c != "key"]
+    done = conn.executemany(
+        f"INSERT INTO {table_name} ({', '.join(columns)}) "
+        f"VALUES ({', '.join(f':{c}' for c in columns)}) ON CONFLICT (key) DO UPDATE SET "
+        f"{', '.join(f'{c} = excluded.{c}' for c in others)} WHERE "
+        f"{' OR '.join(f'{table_name}.{c} IS NOT excluded.{c}' for c in others)}", wanted)
+    return max(done.rowcount, 0)
 
 
 def _lists_nothing(n: int, held_at: float | None) -> str | None:
@@ -1745,7 +1919,8 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
     `all`, `rebuild` or `relabel` for a request; `waiting` to run the request waiting.
 
     A held writer lock gives a busy report at once; a request stays recorded for the
-    holder to start. After it frees the lock, the child starts the next child with
+    holder to start. While config `import.from` is set (the index came from an export),
+    it does nothing and records nothing. After it frees the lock, the child starts the next child with
     `then(args)` (by default `moxi_memory.start.spawn`): the waiting request's, or after
     a rebuild that finished with none waiting, one walk.
     """
@@ -1754,6 +1929,10 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
     if mode not in (*TRIGGERS, *state.KINDS, WAITING):
         raise ValueError(f"{mode!r} is not a mode of the ingest child")
     config = settings.read(env) if config is None else config
+    from .importer import imported_from
+
+    if imported_from(config) is not None:
+        return Report(mode, imported=True)
     kind = mode if mode in state.KINDS and (asked or mode not in TRIGGERS) else None
     if kind is not None:
         sc = state.connect(env)
@@ -1840,6 +2019,6 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["MAX_BYTES", "RECORD", "REPLACED_KEY", "TRIGGERS", "WAITING", "Report", "Role", "Ingest",
-           "Writerless", "source_key", "imported", "not_read", "writerless", "rebuild",
-           "run", "main"]
+__all__ = ["MAX_BYTES", "RECORD", "REPLACED_KEY", "TRIGGERS", "WAITING", "WHOLE_READ", "Report",
+           "Role", "Ingest", "Writerless", "key_range", "reader_is_right", "source_key",
+           "imported", "not_read", "writerless", "rebuild", "run", "main"]

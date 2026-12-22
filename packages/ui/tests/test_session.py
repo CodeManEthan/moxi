@@ -80,6 +80,15 @@ def test_sign_in_needs_only_a_ticket(shell):
     assert again.status == 403
 
 
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_session_keeps_its_tickets_person_mark(shell, marked):
+    ticket = shell.tickets.mint(person=marked)
+    answer = shell.send("POST", "/m/ui/api/signin", headers=ACT,
+                        body=json.dumps({"ticket": ticket}).encode())
+    session_id = answer.header("set-cookie").split(";", 1)[0].split("=", 1)[1]
+    assert shell.store.person_of(_id_hash(session_id)) is marked
+
+
 def _with_own_page(shell):
     """`shell` with the shell's own page export mounted, as the shell mounts it, and a
     recorder answering for the page."""
@@ -95,6 +104,10 @@ def _with_own_page(shell):
 
 
 _POSTED = {session.STOP_PATH, session.SIGNOUT_API}
+#: The owner check reads a Unix socket's peer user; Windows has no user ids, and its shell
+#: takes TCP, never a socket, so no owner check runs there.
+OWNER_CHECK = pytest.mark.skipif(not hasattr(os, "getuid"),
+                                 reason="Windows: no user ids and no Unix socket")
 
 
 @pytest.mark.parametrize("path", sorted(session.TOKEN_PATHS))
@@ -214,11 +227,28 @@ def test_a_ticket_is_spent_once_under_racing_redemptions(tmp_path):
 def test_ticket_files_are_private_and_hold_no_ticket(tmp_path):
     tickets = Tickets(tmp_path / "tickets")
     ticket = tickets.mint()
-    assert stat.S_IMODE(os.stat(tmp_path / "tickets").st_mode) == 0o700
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert stat.S_IMODE(os.stat(tmp_path / "tickets").st_mode) == 0o700
     (path,) = (tmp_path / "tickets").iterdir()
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert path.name == hashlib.sha256(ticket.encode()).hexdigest()[:32]
     assert ticket.encode() not in path.read_bytes()
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_ticket_keeps_its_person_mark(tmp_path, marked):
+    tickets = Tickets(tmp_path / "tickets")
+    ticket = tickets.mint(person=marked)
+    assert tickets.redeem_with_person(ticket) is marked
+
+
+def test_an_old_ticket_is_unmarked(tmp_path):
+    tickets = Tickets(tmp_path / "tickets")
+    ticket = tickets.mint()
+    path = next((tmp_path / "tickets").iterdir())
+    path.write_text(json.dumps({"expires": tickets.clock() + tickets.ttl}))
+    assert tickets.redeem_with_person(ticket) is False
 
 
 def test_tickets_expire_and_are_swept(tmp_path):
@@ -246,6 +276,7 @@ def _owned(tmp_path, uid, *, client=CLIENT, server=SERVER, six=False):
     return OwnerCheck(enabled=True, uid=os.getuid(), root=str(root))
 
 
+@OWNER_CHECK
 def test_socket_owner_reads_the_client_row(tmp_path):
     root = record_proc(tmp_path / "proc", tcp=connection_rows(CLIENT, SERVER, 4242),
                        tcp6=connection_rows(("::1", 50001), ("::1", PORT), 4343))
@@ -255,6 +286,7 @@ def test_socket_owner_reads_the_client_row(tmp_path):
     assert session.socket_owner(None, SERVER, root=root) is None
 
 
+@OWNER_CHECK
 @pytest.mark.parametrize("six", [False, True])
 def test_a_ticket_redeemed_over_another_users_socket_is_refused_and_kept(tmp_path, six):
     client, server = (("::1", 50001), ("::1", PORT)) if six else (CLIENT, SERVER)
@@ -277,6 +309,7 @@ def test_a_ticket_redeemed_over_another_users_socket_is_refused_and_kept(tmp_pat
         assert len(left) == (0 if expected == 200 else 1)
 
 
+@OWNER_CHECK
 def test_a_session_on_another_users_socket_is_refused(tmp_path):
     theirs = Harness(tmp_path / "a", owner=_owned(tmp_path / "a", os.getuid() + 1))
     cookie, key = theirs.sign_in()
@@ -309,6 +342,7 @@ def test_wsl_is_read_from_osrelease_or_interop(tmp_path, release, interop, expec
     assert session.is_wsl(tmp_path) is expected
 
 
+@OWNER_CHECK
 def test_under_wsl_there_is_no_owner_check(tmp_path, monkeypatch):
     monkeypatch.setattr(session.sys, "platform", "linux")
     monkeypatch.setattr(session, "is_wsl", lambda root="/proc": True)
@@ -342,10 +376,40 @@ def test_the_file_holds_only_hashes_and_is_private(tmp_path):
     path = tmp_path / "sessions.json"
     data = path.read_bytes()
     assert session_id.encode() not in data and key.encode() not in data
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     record = json.loads(data)
     assert record["epoch"] == "ui-shell.socket=abc"
     assert list(record["sessions"]) == [hashlib.sha256(session_id.encode()).hexdigest()]
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_stored_session_keeps_its_person_mark(tmp_path, marked):
+    store = open_store(tmp_path, "epoch")
+    session_id, key = store.mint(person=marked)
+    id_hash = _id_hash(session_id)
+    assert store.person_of(id_hash) is marked
+    again = open_store(tmp_path, "epoch")
+    assert again.use([session_id], key, need_key=True) == id_hash
+    assert again.person_of(id_hash) is marked
+
+
+def test_an_old_stored_session_is_unmarked(tmp_path):
+    session_id, key = "s" * 43, "k" * 43
+    id_hash = _id_hash(session_id)
+    path = tmp_path / "sessions.json"
+    path.write_text(json.dumps({
+        "format": 1,
+        "epoch": "epoch",
+        "sessions": {id_hash: {
+            "key": _id_hash(key),
+            "created": 1_800_000_000.0,
+            "used": 1_800_000_000.0,
+        }},
+    }))
+    store = open_store(tmp_path, "epoch", clock=Clock())
+    assert store.use([session_id], key, need_key=True) == id_hash
+    assert store.person_of(id_hash) is False
 
 
 def test_sessions_last_across_shells_of_one_epoch_only(tmp_path):

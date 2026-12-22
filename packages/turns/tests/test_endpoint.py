@@ -6,9 +6,12 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
+import textwrap
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,7 +20,9 @@ import moxi_turns as turns
 from conftest import bare, write_config
 from fake_harness import FakeHarness
 from moxi_turns import listeners, procs, protocol
+from moxi_turns import endpoint as endpoint_mod
 from moxi_turns.endpoint import Endpoint
+from moxi_turns.one_home import OtherHome
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
                                 reason="moxi.ipc's named pipe server comes later")
@@ -28,15 +33,112 @@ def idle_start(s, **checks):
     return bare(s.deliver("x", only_if_idle=True, **checks).wait_started(1))
 
 
-def test_the_start_list_comes_from_the_sessions_env(turns_env, tmp_path, monkeypatch):
-    # The caller's config names one start list, the session's env points at another.
+def test_a_session_whose_env_moves_turns_config_is_refused_in_this_process(
+        turns_env, tmp_path, monkeypatch):
+    # The caller's config names one start list, the session's env points at another: the
+    # installed listeners, turns' own among them, would read the caller's, so the start
+    # is refused.
+    row = SimpleNamespace(module="turns", name="turns",
+                          load=lambda: SimpleNamespace(LISTENERS=()))
+    monkeypatch.setattr(endpoint_mod.modules, "extensions",
+                        lambda group: [row] if group == listeners.GROUP else [])
     write_config(turns_env, '[start]\norder = ["callers-entry"]\n')
     session = tmp_path / "session"
     write_config(session, '[start]\norder = ["sessions-entry"]\n')
     env = dict(os.environ, MOXI_TURNS_CONFIG_HOME=str(session / "cfg"))
-    ep = Endpoint(FakeHarness(), env=env)
-    assert ep.registry.order == ("sessions-entry",)
+    with pytest.raises(OtherHome) as caught:
+        Endpoint(FakeHarness(), env=env)
+    assert caught.value.place == "the config root of turns"
+    assert caught.value.session_path == str(session / "cfg")
+    assert "start the whole process with the session's environment" in str(caught.value)
     assert Endpoint(FakeHarness()).registry.order == ("callers-entry",)
+
+
+@pytest.fixture
+def installed_row(monkeypatch):
+    """One installed listener row, of a module named `demo`; `imported` counts its
+    loads."""
+    row = SimpleNamespace(module="demo", name="demo", imported=0)
+
+    def load():
+        row.imported += 1
+        return SimpleNamespace(LISTENERS=())
+
+    row.load = load
+    monkeypatch.setattr(endpoint_mod.modules, "extensions",
+                        lambda group: [row] if group == listeners.GROUP else [])
+    return row
+
+
+@pytest.mark.parametrize("variable, place", [
+    ("MOXI_HOME", "the cache root of the core"),
+    ("MOXI_DEMO_CACHE_HOME", "the cache root of demo"),
+    ("MOXI_DEMO_CONFIG_HOME", "the config root of demo"),
+    ("MOXI_DEMO_DATA_HOME", "the data root of demo"),
+    ("MOXI_DEMO_RUNTIME_DIR", "the runtime root of demo"),
+    ("MOXI_DEMO_STATE_HOME", "the state root of demo"),
+])
+def test_another_moxi_place_refuses_before_a_listener_is_imported(
+        turns_env, tmp_path, installed_row, variable, place):
+    other = str(tmp_path / "elsewhere")
+    with pytest.raises(OtherHome) as caught:
+        Endpoint(FakeHarness(), env={**os.environ, variable: other})
+    assert installed_row.imported == 0
+    assert caught.value.place == place and caught.value.process_path != other
+    assert caught.value.session_path.startswith(other)
+    assert caught.value.exit_code == 2
+
+
+def test_the_same_places_or_a_registry_of_its_own_start(turns_env, tmp_path,
+                                                        installed_row):
+    Endpoint(FakeHarness(), env=dict(os.environ))
+    assert installed_row.imported == 1
+    other = {**os.environ, "MOXI_DEMO_STATE_HOME": str(tmp_path / "elsewhere")}
+    Endpoint(FakeHarness(), env=other, registry=listeners.Registry())
+    assert installed_row.imported == 1
+
+
+def test_a_difference_outside_moxis_places_starts(turns_env, tmp_path, installed_row):
+    env = {**os.environ, "CLAUDE_CONFIG_DIR": str(tmp_path / "account"),
+           "CODEX_HOME": str(tmp_path / "codex")}
+    Endpoint(FakeHarness(), env=env)
+    assert installed_row.imported == 1
+
+
+#: Turns' hosts: each takes the core's upgrade answer out before its own code runs.
+HOSTS = ("moxi-turns-acp-host", "moxi-turns-claude-host", "moxi-turns-codex-host",
+         "moxi-turns-endpoint", "moxi-turns-opencode-host")
+
+
+@pytest.mark.parametrize("name", HOSTS)
+def test_a_hosts_child_does_not_get_the_upgrade_answer(tmp_path, name):
+    # The host stops on a flag it doesn't know, before it starts anything; the child it
+    # would start after that point inherits the process's environment.
+    child = "import os; print(os.environ.get('MOXI_CHECKOUT_STORE_UPGRADE', 'absent'))"
+    file = tmp_path / "entry.py"
+    file.write_text(textwrap.dedent(f"""
+        import subprocess, sys
+        from importlib.metadata import entry_points
+        found = [e for e in entry_points(group='console_scripts') if e.name == {name!r}]
+        if not found:
+            print('not installed')
+            raise SystemExit(0)
+        run = found[0].load()
+        sys.argv = [{name!r}, '--no-such-flag']
+        try:
+            run()
+        except SystemExit:
+            pass
+        sys.stdout.flush()
+        subprocess.run([sys.executable, '-c', {child!r}], check=True)
+    """))
+    env = {**os.environ, "MOXI_CHECKOUT_STORE_UPGRADE": "1"}
+    done = subprocess.run([sys.executable, str(file)], env=env, text=True,
+                          capture_output=True, timeout=PROC_WAIT_S)
+    assert done.returncode == 0, done.stderr
+    if done.stdout.strip() == "not installed":
+        pytest.skip(f"{name} is not installed")
+    assert done.stdout.splitlines()[-1] == "absent"
 
 
 def test_find_by_session_id_and_by_pid(make_endpoint):
@@ -50,6 +152,20 @@ def test_find_by_session_id_and_by_pid(make_endpoint):
     assert turns.find(pid=os.getpid()).dir == ep.dir
     assert turns.find(session_id="nobody") is None
     assert [x.dir for x in turns.sessions()] == [ep.dir]
+
+
+def test_the_session_answer_carries_the_cache_report_keys_that_are_set(make_endpoint):
+    ep, fake = make_endpoint()
+    assert "cache_source" not in ep.session() and "agent_model" not in ep.session()
+    fake.cache_source = "/data/opencode.db"
+    fake.agent_model = None
+    s = turns.find(session_id="s-1")
+    answer = ep.session()
+    assert answer["cache_source"] == "/data/opencode.db" and "agent_model" not in answer
+    fake.agent_model = {"agent": "build", "model": "prov/m"}
+    s.refresh()
+    assert (s.cache_source, s.agent_model) == ("/data/opencode.db",
+                                               {"agent": "build", "model": "prov/m"})
 
 
 def test_find_by_pid_walks_up_from_a_process_under_the_harness(make_endpoint):
@@ -346,6 +462,22 @@ def test_a_deliverys_by_and_senders_reach_the_adapter_and_its_prompt_event(make_
         s.steer("x", by="")
 
 
+def test_a_prompt_listener_hears_a_delivery_as_sent(make_endpoint):
+    events = []
+
+    def answer(event):
+        events.append(event)
+
+    row = listeners.Listener("sample", frozenset({"prompt"}), "sample.module:answer",
+                             _fn=answer)
+    ep, fake = make_endpoint(registry=listeners.Registry((row,)))
+    s = turns.find(session_id="s-1")
+    d = s.deliver("/words go", by="page")
+    d.wait_started(1)
+    ep.prompt("Message from page:\n\n/words go", None, delivery_id=d.id, opens=True)
+    assert [e.text for e in events] == ["/words go"]
+
+
 def test_what_the_session_lacks_is_an_error_and_gone_is_refused(make_endpoint):
     ep, fake = make_endpoint(FakeHarness(can=("deliver", "only-if-idle")))
     s = turns.find(session_id="s-1")
@@ -418,6 +550,31 @@ def test_watch_yields_every_turn_event_then_gone(make_endpoint):
         turns.TurnEnded("t2", "s-1", 2, "error", opened),
         turns.Gone("bye"),
     ]
+
+
+def test_an_end_with_no_turn_open_still_reaches_the_watch_with_no_deliveries(
+        make_endpoint, caplog):
+    # Its start went to another load of the plugin, or a carried turn was ended first.
+    ep, fake = make_endpoint()
+    s = turns.find(session_id="s-1")
+    events = []
+    w = s.watch()
+    t = threading.Thread(target=lambda: events.extend(w))
+    t.start()
+    fake.start_turn()
+    fake.end_turn()
+    with caplog.at_level("WARNING", logger="moxi.turns"):
+        ep.turn_ended("t-other", "aborted")
+    assert not s.facts().turn_open
+    ep.on_gone("bye")
+    t.join(3)
+    assert events == [
+        turns.TurnStarted("t1", "s-1", 1),
+        turns.TurnEnded("t1", "s-1", 1, "answer"),
+        turns.TurnEnded("t-other", "s-1", 1, "aborted"),
+        turns.Gone("bye"),
+    ]
+    assert "turn t-other ended while no turn was open" in caplog.text
 
 
 def test_the_turn_number_counts_this_session_and_a_missed_end_closes_as_error(

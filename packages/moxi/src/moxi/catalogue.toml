@@ -6,13 +6,17 @@
 # with its release tag): `moxi install` then wants `--from`. The core release after a
 # module's first release drops its mark. Every module on the workspace's not-ready list is
 # marked.
-version = 9
+version = 13
 
 [[module]]
 name = "cache"
 distribution = "moxi-cache"
 summary = "Know when a session's prompt cache goes cold, and act before it does"
-unreleased = true
+
+[[module]]
+name = "cloud"
+distribution = "moxi-cloud"
+summary = "Set up a Claude Code cloud session with your chosen Moxi modules and the project's data"
 
 [[module]]
 name = "comms"
@@ -24,91 +28,86 @@ unreleased = true
 name = "connector"
 distribution = "moxi-connector"
 summary = "An MCP server for the Claude apps: its sign-in, its address, and the tools other modules provide"
-unreleased = true
+
+[[module]]
+name = "directories"
+distribution = "moxi-directories"
+summary = "Named directory kinds for every project, such as media: found for each session, named in its start context and backed up by a command you set"
 
 [[module]]
 name = "fleet"
 distribution = "moxi-fleet"
 summary = "A fleet lead: a session over the other agents, given its role, its task paths and the Moxi modules installed, at every start"
-unreleased = true
 
 [[module]]
 name = "launcher"
 distribution = "moxi-launcher"
 summary = "Launch Claude Code and Codex sessions from presets: in this terminal, headless or in a tmux slot"
-unreleased = true
 
 [[module]]
 name = "loadout"
 distribution = "moxi-loadout"
 summary = "Your own skills, agents and settings, placed for Claude Code, Codex and OpenCode"
-unreleased = true
 
 [[module]]
 name = "machines"
 distribution = "moxi-machines"
 summary = "A record of your machines: how to reach each over ssh, its system and what it is for, checked over ssh and shown to every session at its start"
-unreleased = true
 
 [[module]]
 name = "memory"
 distribution = "moxi-memory"
 summary = "Search past sessions: a stemmed keyword index of every harness's transcripts, read where the harness keeps them"
-unreleased = true
 
 [[module]]
 name = "notes"
 distribution = "moxi-notes"
 summary = "Where each session keeps its notes, snapshots of the notes repository, and the secret checks that guard it"
-unreleased = true
 
 [[module]]
 name = "projects"
 distribution = "moxi-projects"
 summary = "A list of named places: projects, their roots, kinds and agents"
-unreleased = true
 
 [[module]]
 name = "publishing"
 distribution = "moxi-publishing"
 summary = "Keep private text out of a public git repo, and release its packages"
-unreleased = true
+
+[[module]]
+name = "remote"
+distribution = "moxi-remote"
+summary = "Run commands on recorded machines, with work directories that clean up even when the sender stops"
 
 [[module]]
 name = "repo"
 distribution = "moxi-repo"
 summary = "Git hooks run as declared pieces, and one shared committer"
-unreleased = true
 
 [[module]]
 name = "rounds"
 distribution = "moxi-rounds"
 summary = "A piece of work tracked from design to landing: its questions, rulings, builds and gates"
-unreleased = true
 
 [[module]]
 name = "secrets"
 distribution = "moxi-secrets"
 summary = "Named pattern sets for credentials and personal data, and one way to scan text for them"
-unreleased = true
 
 [[module]]
 name = "services"
 distribution = "moxi-services"
 summary = "One list of every daemon and timer on the machine, to start, stop, enable, disable and watch"
-unreleased = true
 
 [[module]]
 name = "sessions"
 distribution = "moxi-sessions"
 summary = "Read a harness's own session records: find a session, read its transcript back"
-unreleased = true
 
 [[module]]
 name = "slots"
 distribution = "moxi-slots"
 summary = "Numbered tmux sessions to launch into, on one supervised tmux server"
-unreleased = true
 
 [[module]]
 name = "statusline"
@@ -120,22 +119,18 @@ unreleased = true
 name = "tunnel"
 distribution = "moxi-tunnel"
 summary = "An address off the machine for a loopback service, through Tailscale or a Cloudflare tunnel"
-unreleased = true
 
 [[module]]
 name = "turns"
 distribution = "moxi-turns"
 summary = "Drive a coding-agent session's turns: start, hold, steer and read a turn on any harness"
-unreleased = true
 
 [[module]]
 name = "ui"
 distribution = "moxi-ui"
 summary = "The browser shell: one local web address for every module's page"
-unreleased = true
 
 [[module]]
 name = "usage"
 distribution = "moxi-usage"
 summary = "How much of each plan window is used, how full a session's context is, and what the tokens cost"
-unreleased = true

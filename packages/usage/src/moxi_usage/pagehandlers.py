@@ -29,6 +29,10 @@ finds in a window's `extra`) or leaves it out (a price's `source`, any lane fact
 declared). An argument the API refuses (`ReportError`), an index written by a newer usage
 (`StoreTooNew`) and a config usage can't read are a 422 with the error's text.
 
+**Skill loads.** `GET /api/skill-loads` reads the `skills` report as every read does, and
+adds `running`, whether a pass this server started runs now, so a page that finds the
+count old asks `POST /api/pass` only when none runs.
+
 **The pass.** `POST /api/pass` starts `report("status", fresh=True)`, which runs the pass,
 through `moxi.aio.offload`, holds `busy("pass")` until it ends, and answers at once with
 `{started, running}`. While a pass it started runs, a second call starts nothing. With no
@@ -79,7 +83,7 @@ from moxi import aio, modules
 from . import api, reports, settings, store
 from . import limits as plan
 from .limits import dollars
-from .page import FIND_MIN_CHARS, HARNESSES, TOP_DEFAULT, USED_MAX, WINDOW
+from .page import FIND_MIN_CHARS, HARNESSES, LIMIT_HARNESSES, TOP_DEFAULT, USED_MAX, WINDOW
 
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
@@ -851,6 +855,7 @@ def _lane(row: Mapping[str, Any]) -> dict[str, Any]:
            "state": _str(row.get("state")), "reason": _str(row.get("reason")),
            "root": _str(row.get("root")), "listed": _int(row.get("listed")),
            "compressed": _int(row.get("compressed")),
+           "other_root": _int(row.get("other_root")),
            "checked_at": _num(row.get("checked_at")), "unreadable": unreadable,
            "imports_path": _str(row.get("imports_path")),
            "imports_reason": _str(row.get("imports_reason")),
@@ -894,9 +899,52 @@ def status(call: Any) -> dict[str, Any]:
     """`GET /api/status`: the index's lanes, held rows, last pass and note."""
     from moxi.harnesses import display_name
 
-    names = ("claude", "codex", "opencode", "grok", "muse", "antigravity")
     return {**_status(_status_now()),
-            "harness_names": {name: display_name(name) for name in names}}
+            "harness_names": {name: display_name(name) for name in HARNESSES}}
+
+
+# --- skill loads ---------------------------------------------------------------------------
+
+def _skills_now(tz: str | None) -> dict[str, Any]:
+    try:
+        found = api.report("skills", fresh=False, tz=tz)
+    except api.ReportError:
+        raise lb.BadRequest("tz", "not a time zone this system knows") from None
+    except _OWN_WORDS as exc:
+        raise lb.Refused(str(exc)) from None
+    return reports.skills_answer(found)
+
+
+def _skill_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {"harness": str(row.get("harness")), "name": _str(row.get("name")),
+            "dir": _str(row.get("dir")), "via": str(row.get("via")),
+            "counts": [_int(n) or 0 for n in row.get("counts") or ()],
+            "loads": _int(row.get("loads")) or 0, "last_at": _num(row.get("last_at")),
+            "in": [_int(n) or 0 for n in row.get("in") or ()]}
+
+
+def _missing(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {"code": str(row.get("code")), "harness": _str(row.get("harness")),
+            "count": _int(row.get("count")), "date": _str(row.get("date")),
+            "note": _str(row.get("note")), "name": _str(row.get("name")),
+            "dir": _str(row.get("dir"))}
+
+
+async def skill_loads(call: Any) -> dict[str, Any]:
+    """`GET /api/skill-loads`: each skill's loads in the last 30 days, cut in `tz` (the
+    shown zone when none is given), from the index as it is, with `running`. A zone this
+    system doesn't know is a 400."""
+    running = _feed().running()
+    answer = await aio.offload(_skills_now, call.query.get("tz") or None)
+    return {"tz": str(answer["tz"]), "days": _words(answer["days"]),
+            "rows": [_skill_row(row) for row in answer["rows"]],
+            "sessions": [{"harness": str(item.get("harness")),
+                          "session": str(item.get("session"))}
+                         for item in answer["sessions"]],
+            "harnesses": _words(answer["harnesses"]),
+            "complete": bool(answer["complete"]),
+            "missing": [_missing(item) for item in answer["missing"]],
+            "last_pass": _num(answer["last_pass"]), "running": running}
 
 
 # --- limits --------------------------------------------------------------------------------
@@ -907,8 +955,11 @@ _WINDOW_KEYS = frozenset(WINDOW.items)
 def _window(row: Mapping[str, Any]) -> dict[str, Any]:
     extra = row.get("extra")
     return {
-        "harness": str(row.get("harness")), "limit_id": str(row.get("limit_id")),
-        "window_minutes": _int(row.get("window_minutes")), "label": str(row.get("label")),
+        "harness": str(row.get("harness")),
+        "usage_account_id": _str(row.get("usage_account_id")),
+        "usage_account_name": _str(row.get("usage_account_name")),
+        "signin_state": _str(row.get("signin_state")),
+        "limit_id": str(row.get("limit_id")), "window_minutes": _int(row.get("window_minutes")), "label": str(row.get("label")),
         "state": str(row.get("state")), "reason": _str(row.get("reason")),
         "slot": _str(row.get("slot")), "used_percent": _num(row.get("used_percent")),
         "resets_at": _str(row.get("resets_at")), "observed_at": _str(row.get("observed_at")),
@@ -985,29 +1036,40 @@ def _reported(row: Mapping[str, Any]) -> str:
     return row["observed_at"]
 
 
-def _summary_limits(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
-    """The main windows of the harness whose taken rows were reported last.
+def _summary_plans(rows: Iterable[Mapping[str, Any]]) -> tuple[dict[str, Any] | None,
+                                                                 list[dict[str, Any]]]:
+    """Each harness's main windows, and the harness whose taken rows were reported last.
 
-    `observed_at` is when the winning window's figures were first read; `seen_at` is
-    when they were last reported. None when no harness has a taken row.
+    A plan is one harness's taken rows: `observed_at` is when its newest window's figures
+    were first read, `seen_at` when they were last reported. The plans come in the order
+    the limits list harnesses, any other after them by name. The first of the pair is the
+    plan reported last, None when no harness has a taken row.
     """
     by: dict[str, list[Mapping[str, Any]]] = {}
     for row in rows:
         if _taken(row):
             by.setdefault(row["harness"], []).append(row)
     if not by:
-        return None
+        return None, []
     newest = {harness: max(found, key=lambda row: _moment(_reported(row)))
               for harness, found in by.items()}
-    harness = max(newest, key=lambda name: _moment(_reported(newest[name])))
-    winner = newest[harness]
-    found = sorted(by[harness], key=lambda row: row["window_minutes"])
-    return {"harness": harness, "observed_at": winner["observed_at"],
-            "seen_at": _reported(winner),
-            "windows": [{"window": _SUMMARY_WINDOWS[row["window_minutes"]],
-                         "used_percent": row["used_percent"],
-                         "resets_at": row["resets_at"], "full_at": row["full_at"]}
-                        for row in found]}
+    known = list(LIMIT_HARNESSES)
+
+    def plan_of(harness: str) -> dict[str, Any]:
+        winner = newest[harness]
+        found = sorted(by[harness], key=lambda row: row["window_minutes"])
+        return {"harness": harness, "observed_at": winner["observed_at"],
+                "seen_at": _reported(winner),
+                "windows": [{"window": _SUMMARY_WINDOWS[row["window_minutes"]],
+                             "used_percent": row["used_percent"],
+                             "resets_at": row["resets_at"], "full_at": row["full_at"],
+                             "opened": row["opened"]}
+                            for row in found]}
+
+    last = max(newest, key=lambda name: _moment(_reported(newest[name])))
+    order = sorted(by, key=lambda name: (known.index(name) if name in known else len(known),
+                                         name))
+    return plan_of(last), [plan_of(harness) for harness in order]
 
 
 def _summary_cost() -> dict[str, Any] | None:
@@ -1030,7 +1092,8 @@ def summary(call: Any) -> dict[str, Any]:
     pulls: a route the phone polls must not start Codex, so it says what the readings
     store and the newest rollout hold, with when they were read."""
     now, value = _limits(pull=False)
-    return {"now": now, "limits": _summary_limits(value["rows"]), "cost": _summary_cost()}
+    last, plans = _summary_plans(value["rows"])
+    return {"now": now, "limits": last, "plans": plans, "cost": _summary_cost()}
 
 
 def _reading(found: Any) -> dict[str, Any]:

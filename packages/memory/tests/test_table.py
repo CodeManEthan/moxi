@@ -6,6 +6,7 @@ import time
 
 import pytest
 from moxi import store
+from moxi_dev.testing import timed_slack
 
 from moxi_memory import state, table
 
@@ -52,6 +53,47 @@ def test_a_start_writes_the_row_with_its_label_and_the_time(conn):
     row = table.row(conn, "claude", "s1")
     assert row == table.Row("claude", "s1", None, "alpha", None, settled=False, newest=100.0,
                             written=100.0)
+
+
+def test_a_read_writes_the_cwd_and_a_blank_one_keeps_it(conn):
+    table.write_start(conn, "claude", "s1", "alpha", now=100.0)
+    assert table.row(conn, "claude", "s1").cwd is None
+    table.write_read(conn, "claude", "s1", newest=150.0, cwd="/home/you/alpha", now=151.0)
+    assert table.row(conn, "claude", "s1").cwd == "/home/you/alpha"
+    table.write_read(conn, "claude", "s1", newest=160.0, cwd="", now=161.0)
+    assert table.row(conn, "claude", "s1").cwd == "/home/you/alpha"
+    table.write_read(conn, "claude", "s1", newest=170.0, cwd="/home/you/beta-wt",
+                     main_cwd="/home/you/beta", now=171.0)
+    row = table.row(conn, "claude", "s1")
+    assert (row.cwd, row.main_cwd) == ("/home/you/beta-wt", "/home/you/beta")
+    table.write_read(conn, "claude", "s1", newest=180.0, now=181.0)
+    assert table.row(conn, "claude", "s1").main_cwd == "/home/you/beta"
+    table.write_read(conn, "claude", "s1", newest=190.0, cwd="/home/you/beta", now=191.0)
+    row = table.row(conn, "claude", "s1")
+    assert (row.cwd, row.main_cwd) == ("/home/you/beta", None)
+
+
+def test_a_read_of_the_same_cwd_with_no_main_place_keeps_the_stored_one(conn):
+    table.write_read(conn, "claude", "s1", newest=150.0, cwd="/home/you/beta-wt",
+                     main_cwd="/home/you/beta", now=151.0)
+    table.write_read(conn, "claude", "s1", newest=160.0, cwd="/home/you/beta-wt", now=161.0)
+    row = table.row(conn, "claude", "s1")
+    assert (row.cwd, row.main_cwd) == ("/home/you/beta-wt", "/home/you/beta")
+
+
+def test_a_store_from_before_the_cwd_gains_the_column():
+    old_conn = store.connect(state.path())
+    store.migrate(old_conn, state.SCHEMA[:4])
+    old_conn.execute("INSERT INTO sessions (harness, session_id, label, settled, newest, written) "
+                "VALUES ('claude', 's1', 'alpha', 0, 1.0, 1.0)")
+    old_conn.commit()
+    old_conn.close()
+    conn = state.connect()
+    try:
+        assert table.row(conn, "claude", "s1").cwd is None
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(state.SCHEMA)
+    finally:
+        conn.close()
 
 
 def test_a_later_start_keeps_the_label_and_the_newest_time(conn):
@@ -255,7 +297,18 @@ def test_the_list_queries_read_the_listable_index(conn):
 
 # -- the bounds -----------------------------------------------------------------------
 
-def test_a_write_against_a_held_store_gives_up_inside_its_bound(conn):
+# The held-store write is checked twice. The land-check test keeps every behaviour
+# assertion and holds the time to `LOOSE` times `HELD_WRITE_S`, with no factor: a bound
+# that never fired fails it, and load alone doesn't. Its `_in_time` twin is `timed`, holds
+# `HELD_WRITE_S` times `timed_slack()`, and reports its reading.
+HELD_WRITE_S = 1.0
+LOOSE = 5
+
+
+def _held_store_write(conn) -> float:
+    """Write under `state.bounded(conn, 0.25)` while another connection holds the write
+    lock: the write gives up `Late` after its bound, writes nothing, and leaves the
+    connection working with its own busy timeout back. Returns the time it took."""
     holder = state.connect()
     holder.execute("BEGIN IMMEDIATE")
     try:
@@ -264,13 +317,27 @@ def test_a_write_against_a_held_store_gives_up_inside_its_bound(conn):
             with state.bounded(conn, 0.25):
                 table.write_start(conn, "claude", "s1", "alpha")
         took = time.monotonic() - started
-        assert 0.2 <= took < 1.0
+        assert took >= 0.2, took
     finally:
         holder.execute("ROLLBACK")
         holder.close()
     assert table.row(conn, "claude", "s1") is None
     table.write_start(conn, "claude", "s1", "alpha")  # the connection works on afterwards
     assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+    return took
+
+
+def test_a_write_against_a_held_store_gives_up_inside_its_bound(conn):
+    took = _held_store_write(conn)
+    assert took < LOOSE * HELD_WRITE_S, took
+
+
+@pytest.mark.timed
+def test_a_write_against_a_held_store_gives_up_inside_its_bound_in_time(conn,
+                                                                        timed_reading):
+    took = _held_store_write(conn)
+    timed_reading(took, HELD_WRITE_S, "s")
+    assert took < HELD_WRITE_S * timed_slack(), took
 
 
 def test_an_open_with_a_short_timeout_against_a_held_store_is_late(conn):

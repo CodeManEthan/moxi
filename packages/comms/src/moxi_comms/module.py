@@ -8,8 +8,11 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 #: rings (`api.ring_chat` and its answer, `Ringing`); interface 4 is interface 3 plus
 #: granted senders (`api.grant_sender`) and the teller (`api.tell`, `api.retry_told`,
 #: `api.told_records`); interface 5 adds the queue owner route (`api.queue_owner`,
-#: `api.tell(to_queue_owner=True)`).
-INTERFACES = frozenset({2, 3, 4, 5})
+#: `api.tell(to_queue_owner=True)`); interface 6 adds the heads-up for an alert its
+#: recipient hasn't read (`api.tell(heads_up=...)`) and `[policy] heads_up_to`; interface
+#: 7 adds the operator tell, a copy and a ring in one call (`api.tell_operator`);
+#: interface 8 adds the read of the operator's words in a message (`api.operator_words`).
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.
@@ -44,6 +47,8 @@ OPTIONAL = {
 GATED = {"moxi-comms-codex": "codex"}
 #: Each variable of comms' prefix it reads outside moxi.paths and moxi.config, and why.
 INTERNAL_ENV = {
+    "MOXI_COMMS_COMMAND": "wrapper stamp: the shell-formed command for this install's "
+                           "comms",
     "MOXI_COMMS_NAME": "wrapper stamp: the session's chosen identity name",
     "MOXI_COMMS_SCOPE": "wrapper stamp: the session's identity scope",
     "MOXI_COMMS_GLOBAL": "wrapper stamp: the identity is the global one",
@@ -61,6 +66,8 @@ INTERNAL_ENV = {
     "MOXI_COMMS_SHELL_REACH": "wrapper stamp: off when this session's shell can't reach "
                               "comms",
     "MOXI_COMMS_OPERATOR": "wiring: the operator lane's user id for one send",
+    "MOXI_COMMS_PATH_CLASS": "wrapper stamp: whether bare moxi is this install, another "
+                              "install, or unavailable in the agent shell",
     "MOXI_COMMS_SECRET_": "the secrets chain's env step: one credential per variable",
     "MOXI_COMMS_MOCK_BACKEND": "test seam: the mock record's JSON store",
 }
@@ -86,9 +93,10 @@ CONFIG_CHECK = "moxi_comms.config:check_text"
 #: The non-expiring expiry notices comms sends to the configured queue owner.
 RESERVED_NAMES = ["comms-notices"]
 #: What comms keeps, for `moxi paths comms`, the doctor's checks and `moxi uninstall
-#: --purge`. comms.db is the one SQLite store; chat-address.json is the connector
-#: identity's chat address, written when a chat first gives `startup` its session id, and
-#: chat-address.json.lock the lock file its writes take; ring is the empty folder a ring
+#: --purge`. comms.db is the one SQLite store; chat-address.json is the default
+#: connector name's chat address, written when a chat first gives `startup` its session
+#: id, and chat-address.json.lock the lock file its writes take; chat-addresses holds
+#: every other listed name's address file and its lock; ring is the empty folder a ring
 #: runs `claude` in, which holds nothing private; the rest are folders a holder or an
 #: adapter makes on first use.
 STORES = {
@@ -108,6 +116,9 @@ STORES = {
     "chat-address-lock": {"root": "state", "path": "chat-address.json.lock",
                           "kind": "file", "private": True, "retention": "keep",
                           "rebuildable": True, "lazy": True},
+    "chat-addresses": {"root": "state", "path": "chat-addresses", "kind": "dir",
+                       "private": True, "retention": "keep", "rebuildable": False,
+                       "lazy": True},
     "ring": {"root": "state", "path": "ring", "kind": "dir", "private": False,
              "retention": "keep", "rebuildable": True, "lazy": True},
 }

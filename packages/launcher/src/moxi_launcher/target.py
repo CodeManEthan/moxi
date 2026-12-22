@@ -247,17 +247,21 @@ def _with_store(conn: sqlite3.Connection | None, run):
 
 
 def resolve(conn: sqlite3.Connection, session_id: str, *,
-            turns: Any | None = None) -> store.LaunchRow | None:
+            turns: Any | None = None, strict: bool = False) -> store.LaunchRow | None:
     """The launch `session_id` belongs to, with `newest_session_id` the id to act on, or
     None: `store.resolve`, else the Claude launch whose `claude` serves the live session of
     that id (`by_process`). turns is asked only when no launch holds the id; when it is not
     installed or can't answer, the id resolves to None. `turns` stands in for its API.
     For the callers that read a launch before `find`, so they find the launch `find`
-    does."""
+    does.
+
+    With `strict` (cache's timer's asks), a turns that can't answer is not read as an
+    answer: turns not installed still resolves by the log alone, but an installed turns
+    whose API does not load, or whose `find` raises, raises `TurnsFailed`."""
     row = store.resolve(conn, session_id)
     if row is not None:
         return row
-    session = _live(session_id, turns)
+    session = _asked_live(session_id, turns) if strict else _live(session_id, turns)
     if session is None:
         return None
     try:
@@ -307,6 +311,22 @@ def _live(session_id: str, turns: Any | None) -> Any | None:
         return turns.find(session_id=session_id)
     except Exception:  # noqa: BLE001  (no answer: the id resolves to no launch)
         return None
+
+
+def _asked_live(session_id: str, turns: Any | None) -> Any | None:
+    """turns' live session of `session_id`, or None when there is none or turns is not
+    installed. Raises `TurnsFailed` when an installed turns does not load or its `find`
+    raises."""
+    if turns is None:
+        if not first.turns_installed():
+            return None
+        turns = first.turns_api(quiet=True)
+        if turns is None:
+            raise TurnsFailed(RuntimeError("turns is installed but its API does not load"))
+    try:
+        return turns.find(session_id=session_id)
+    except Exception as exc:
+        raise TurnsFailed(exc) from exc
 
 
 def _find(conn: sqlite3.Connection, session_id: str, session: Any | None, turns: Any | None,
@@ -362,8 +382,9 @@ def check_claim(row: store.LaunchRow, session: Any) -> None:
 def replaces(row: store.LaunchRow, endpoint: Any) -> bool:
     """Whether the endpoint process `endpoint` (a `moxi.proc.ProcId`) is one Claude Code
     started for the Claude launch `row`'s session: its parent is the launch's own `claude`
-    (`store.is_launch_parent`), a parent that started before it."""
-    if row.harness != "claude" or endpoint is None:
+    (`store.is_launch_parent`), a parent that started before it. Never on the `acp`
+    target, whose endpoint is turns' ACP host itself, as `store.claim` holds."""
+    if row.harness != "claude" or row.target == "acp" or endpoint is None:
         return False
     parent_pid = proc.parent(endpoint.pid)
     parent = proc.identity(parent_pid) if parent_pid else None

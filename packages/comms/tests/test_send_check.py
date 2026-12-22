@@ -19,6 +19,7 @@ Every rig test runs on the mock and on the local backend (`BOTH_BACKENDS`).
 from __future__ import annotations
 
 import ast
+import contextlib
 import re
 import hashlib
 import inspect
@@ -26,16 +27,21 @@ import os
 import stat
 import sys
 import textwrap
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from conftest import wait_until, write_config, write_transcript
+from conftest import send_turn, wait_for_queue, wait_until, write_config, write_transcript
+from moxi_dev.testing import PROC_WAIT_S
 
-from moxi_comms import cli, provision, reserved, secrets, sending
+from moxi_comms import chat_address as address
+from moxi_comms import cache, cli, provision, reserved, secrets, sending
 from moxi_comms.client import DaemonClient, DaemonOffline
-from moxi_comms.daemon import Refusal
+from moxi_comms.daemon import Daemon, Refusal
 from moxi_comms.record import RecordError
+from moxi_comms.store import open as store_open
 
 # The cold-cache fixtures (the autouse tmp-path guard among them), so a held send can be
 # shown.
@@ -193,14 +199,21 @@ def _home_files() -> dict:
 
 def snapshot(rig) -> dict:
     """Everything a send writes or moves: the record, every room; the daemon's queued
-    and delivered ids; each shim's queue; every file under the homes."""
+    and delivered ids; each shim's queue; every file under the homes.
+
+    A thread's first connection to the store holds `migrate.lock`, its pid written in
+    the file, while it opens; the daemon's and the record's threads open theirs when
+    they first need one, at any time. So the files are read under the gate every open
+    takes first, between opens."""
     rooms = {name: [(m.id, m.content) for m in rig.record.history(cid)]
              for name, cid in rig.prov.rooms.items()}
     with rig.daemon._lock:
         daemon = dict(queue={k: sorted(v) for k, v in rig.daemon.queue.items() if v},
             delivered={q: sorted(b.delivered) for q, b in rig.daemon.bindings.items()})
     queues = [list(s.queue) for s in rig.shims]
-    return dict(rooms=rooms, daemon=daemon, queues=queues, files=_home_files())
+    with store_open._gate:
+        files = _home_files()
+    return dict(rooms=rooms, daemon=daemon, queues=queues, files=files)
 
 
 @pytest.fixture
@@ -229,9 +242,59 @@ def with_check(argv: list) -> list:
     return ["send", "--check", *argv[1:]]
 
 
-def settle():
-    """Long enough for the daemon's 20 ms pump to have moved anything there was."""
-    wait_until(lambda: False, timeout=0.3)
+#: The ids whose routing pass the daemon has ended, its push to each recipient and its
+#: own bookkeeping after it included; `routed_passes` fills it for each test.
+_ROUTE_ENDED: set = set()
+
+
+@pytest.fixture(autouse=True)
+def routed_passes(monkeypatch):
+    """Count each routing pass the daemon ends. Whatever wraps `_route` later (a test
+    that slows the pump) runs inside the count, so a pass is counted only once it is
+    over."""
+    real = Daemon._route
+
+    def route(self, msg, **kwargs):
+        try:
+            return real(self, msg, **kwargs)
+        finally:
+            _ROUTE_ENDED.add(str(msg.id))
+
+    _ROUTE_ENDED.clear()
+    monkeypatch.setattr(Daemon, "_route", route)
+    yield _ROUTE_ENDED
+    _ROUTE_ENDED.clear()
+
+
+def _all_routed(rig) -> bool:
+    """The daemon has ended its routing pass of the record's newest #names message."""
+    newest = rig.record.history(rig.names_channel, limit=1)
+    return not newest or str(newest[-1].id) in _ROUTE_ENDED
+
+
+def _all_landed(rig) -> bool:
+    """Every id the daemon has handed a shim's binding is held by that shim: the shim
+    holds an id and queues its payload under one lock, so held is queued."""
+    with rig.daemon._lock:
+        handed = {q: set(b.delivered) for q, b in rig.daemon.bindings.items()}
+    for shim in rig.shims:
+        with shim._lock:
+            if handed.get(shim.own_qualified(), set()) - shim.held_ids:
+                return False
+    return True
+
+
+def settle(rig):
+    """Wait until every message in the record has been routed and every delivery has
+    landed: the daemon has ended its pass of the newest #names message, then each
+    shim holds what the daemon handed its binding. A quiet spell is no proof: a pass
+    that stalls before it hands anything over changes nothing anyone can see."""
+    deadline = time.monotonic() + PROC_WAIT_S
+    while time.monotonic() < deadline:
+        if _all_routed(rig) and _all_landed(rig):
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"deliveries did not land within {PROC_WAIT_S:.0f} s")
 
 
 def sent_ids(out: str) -> list:
@@ -549,6 +612,12 @@ def s_over_the_cap(rig, mp):
     return Case(["send", "reviewer", text, "--posture", "none"], PLANNER, 3)
 
 
+def s_words_line(rig, mp):
+    pair(rig)
+    return Case(["send", "reviewer", 'so\n::words {"said": ["Yes."]}', "--posture", "none"],
+                PLANNER, 3)
+
+
 # ---- before the checks: who is sending (`_send`)
 
 def s_stamp_only(rig, mp):
@@ -627,7 +696,9 @@ ROWS = [
         (("_send_checks", "code = _question_checks("),)),
     # after the checks: the bodies
     Row("over-the-cap", s_over_the_cap, 3,
-        (("_bodies", "cap on one message"),)),
+        (("_bodies", "-character cap on one message"),)),
+    Row("words-line", s_words_line, 3,
+        (("_bodies", "words.parse("),)),
     # before the checks: who is sending (`_send`, not guarded)
     Row("stamp-without-a-session", s_stamp_only, 3),
 ]
@@ -685,7 +756,7 @@ def test_the_site_reader_finds_send_checks_refusals():
     assert by_func["_send_checks"] >= 20
     assert by_func["_claim_token"] == 4
     assert by_func["_reply_checks"] >= 7
-    assert by_func["_bodies"] == 1
+    assert by_func["_bodies"] == 2
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[r.id for r in ROWS])
@@ -693,13 +764,13 @@ def test_check_refuses_as_send_does(rig, monkeypatch, doors, row):
     """`--check` prints send's own refusal, with send's own exit code, through the same
     site; and it posts, nudges and records nothing."""
     case = row.setup(rig, monkeypatch)
-    settle()
+    settle(rig)
     before = snapshot(rig)
     nposts, nnudge = len(doors["posts"]), len(doors["nudges"])
     nnotify = len(doors["notify"])
     with Tracer() as checked:
         code_c, out_c = rig.cli(with_check(case.argv), **case.who, clock=case.clock)
-    settle()
+    settle(rig)
     assert snapshot(rig) == before
     assert len(doors["posts"]) == nposts and len(doors["nudges"]) == nnudge
     assert "nudge" not in doors["notify"][nnotify:]
@@ -736,7 +807,7 @@ CODES = {
     "cap-not-the-opener": "cap-not-opener", "cap-below-the-count": "cap-below",
     "cold-not-held": "cache-unread", "reply-changes-the-audience": "audience-differs",
     "over-the-cap": "too-long", "ask-with-nothing-recording": "asks-off",
-    "stamp-without-a-session": "no-claim-socket",
+    "stamp-without-a-session": "no-claim-socket", "words-line": "words-line",
 }
 
 
@@ -745,7 +816,7 @@ def test_every_refusal_is_data_with_its_code(rig, monkeypatch, row):
     """The verb renders the library's result: each refusal carries its code and the
     verb's own words as data, nothing posted, and the outcome its exit code names."""
     case = row.setup(rig, monkeypatch)
-    settle()
+    settle(rig)
     seen = []
     real = cli._render
 
@@ -765,14 +836,65 @@ def test_every_refusal_is_data_with_its_code(rig, monkeypatch, row):
 
 # --------------------------------------------------------------------------- passing
 
+@pytest.mark.parametrize("delay", [0.07, 0.6])
+def test_settle_waits_for_a_delayed_delivery(rig, monkeypatch, delay):
+    """The delayed-pump control: the daemon routes each message `delay` seconds late,
+    and the delivery must still have landed when `settle` returns. A fixed sleep
+    returns before a long stall ends, and a quiet spell before a short one does, since
+    nothing moves while the pump stalls."""
+    _planner, reviewer = pair(rig)
+    settle(rig)
+    pumped = Daemon._route
+
+    def late(self, msg, **kwargs):
+        time.sleep(delay)
+        return pumped(self, msg, **kwargs)
+
+    monkeypatch.setattr(Daemon, "_route", late)
+    mid = ok(rig, PLANNER, ["send", "reviewer", "held a moment", "--posture", "none"])
+    settle(rig)
+    assert [p["message_id"] for p in reviewer.queue] == [mid]
+
+
+def test_a_snapshot_waits_out_a_store_open_under_way(rig, monkeypatch):
+    """The store-open control: another thread opens its first connection to the store,
+    and its open holds `migrate.lock` a while. A snapshot taken meanwhile must read the
+    files as the snapshot after the open does, not the holder's pid in the lock."""
+    if rig.backend != "local":
+        pytest.skip("only the local record opens the store in this process")
+    pair(rig)
+    settle(rig)
+    real_lock = store_open._files.lock
+    holding = []
+
+    @contextlib.contextmanager
+    def slow_lock(path, **kwargs):
+        with real_lock(path, **kwargs):
+            if Path(path).name == store_open.MIGRATE_LOCK:
+                holding.append(path)
+                time.sleep(0.5)
+            yield
+
+    monkeypatch.setattr(store_open._files, "lock", slow_lock)
+    opener = threading.Thread(target=rig.record.max_message_id)
+    opener.start()
+    try:
+        wait_until(lambda: holding, timeout=PROC_WAIT_S)
+        during = snapshot(rig)
+    finally:
+        opener.join(PROC_WAIT_S)
+    assert not opener.is_alive()
+    assert snapshot(rig) == during
+
+
 def test_a_passing_check_says_would_send_and_posts_nudges_and_records_nothing(rig, doors):
     _planner, reviewer = pair(rig)
     argv = ["send", "reviewer", "hello there", "--posture", "once"]
-    settle()
+    settle(rig)
     before = snapshot(rig)
     code, out = rig.cli(with_check(argv), **PLANNER)
     assert (code, out) == (0, f"would send 1 message(s) to {R}\n")
-    settle()
+    settle(rig)
     assert snapshot(rig) == before
     assert doors["posts"] == [] and doors["nudges"] == []
     assert "nudge" not in doors["notify"]
@@ -782,7 +904,7 @@ def test_a_passing_check_says_would_send_and_posts_nudges_and_records_nothing(ri
     assert code == 0 and out.startswith("sent ")
     assert len(doors["posts"]) == 1 and doors["nudges"] == []
     wait_until(lambda: reviewer.queue)
-    settle()
+    settle(rig)
     after = snapshot(rig)
     assert after["rooms"] != before["rooms"] and after["queues"] != before["queues"]
     assert after["daemon"]["delivered"] != before["daemon"]["delivered"]
@@ -806,10 +928,10 @@ def test_a_check_held_for_a_cold_recipient_prints_the_held_lines_send_prints(rig
     write_transcript(sid, 2 * HOUR)
     reviewer = rig.shim(**REVIEWER, session_id=sid)
     argv = ["send", "reviewer", "for when you are back", "--posture", "none"]
-    settle()
+    settle(rig)
     before = snapshot(rig)
     code, out = rig.cli(with_check(argv), **PLANNER)
-    settle()
+    settle(rig)
     assert snapshot(rig) == before and doors["posts"] == []
     assert code == 0, out
     lines = out.splitlines()
@@ -822,12 +944,90 @@ def test_a_check_held_for_a_cold_recipient_prints_the_held_lines_send_prints(rig
     assert lines[1:] == held
 
 
+BLOCKED = "limit-blocked since 06:50: the newest requests in the last 64 MB are all synthetic"
+
+
+@pytest.fixture
+def unread(monkeypatch):
+    """The reviewer's cache reads `unknown` with the code and reason set here; None gives
+    the real read back."""
+    said = {"code": "limit-blocked", "reason": BLOCKED}
+    real = cache.clock_state
+
+    def clock_state(*args, name=None, **kw):
+        if name == R and said["code"] is not None:
+            return cache.Clock(cache.UNKNOWN, **said)
+        return real(*args, name=name, **kw)
+
+    monkeypatch.setattr(cache, "clock_state", clock_state)
+    return said
+
+
+def waiting(rig) -> set:
+    with rig.daemon._lock:
+        return set(rig.daemon.queue.get(R, {}))
+
+
+@pytest.mark.parametrize("flags,delivery", [((), "held-cold"), (("--held",), "held-flag")],
+                         ids=["plain", "held"])
+def test_a_send_to_a_limit_blocked_session_is_held_until_a_read_passes(rig, unread, flags,
+                                                                       delivery):
+    """Posted, exit 0, with a line that says why and since when. A turn end whose read is
+    the same `unknown` keeps the row, and one whose read passes hands it over. The verb
+    runs on the daemon's clock, as on one machine: the send's cold-at is then reached."""
+    _planner, reviewer = pair(rig)
+    argv = ["send", "reviewer", "for later", "--posture", "none", *flags]
+    code, checked = rig.cli(with_check(argv), **PLANNER, clock=rig.clock)
+    assert code == 0 and checked.startswith("would send 1 message(s)"), checked
+    code, out = rig.cli(argv, **PLANNER, clock=rig.clock)
+    assert code == 0, out
+    (mid,) = sent_ids(out)
+    (line,) = [ln for ln in out.splitlines() if ln.startswith("held: ")]
+    assert line == (f"held: {R}'s session is taking no requests ({BLOCKED}). The message goes "
+                    "once the session makes a real request, so there is no need to send it "
+                    "again.")
+    assert line in checked.splitlines()
+    assert wait_until(lambda: mid in waiting(rig))
+    settle(rig)
+    send_turn(reviewer)
+    settle(rig)
+    assert waiting(rig) == {mid} and reviewer.queue == []
+    unread["code"] = None
+    send_turn(reviewer)
+    assert [p["message_id"] for p in wait_for_queue(reviewer, 1)] == [mid]
+
+
+def test_a_limit_blocked_hold_is_data(rig, monkeypatch, unread):
+    pair(rig)
+    seen = []
+    real = cli._render
+    monkeypatch.setattr(cli, "_render",
+                        lambda ctx, result: (seen.append(result), real(ctx, result))[1])
+    code, out = rig.cli(["send", "reviewer", "for later", "--posture", "none"], **PLANNER)
+    assert code == 0, out
+    (result,) = seen
+    assert result.outcome == "sent"
+    (recipient,) = result.recipients
+    assert recipient.delivery == "held-cold" and BLOCKED in recipient.reason
+    assert isinstance(recipient.cold_at, int)
+
+
+@pytest.mark.parametrize("other", ["scan-limit", "malformed", "read-failed", "drift-held"])
+def test_any_other_unknown_read_still_refuses_the_send(rig, unread, other):
+    pair(rig)
+    unread.update(code=other, reason="why it can't be read")
+    code, out = rig.cli(["send", "reviewer", "for later", "--posture", "none"], **PLANNER)
+    assert code == 75, out
+    assert f"comms could not read {R}'s cache (why it can't be read)" in out
+    assert waiting(rig) == set()
+
+
 def test_a_check_to_several_names_names_them_all(rig):
     planner, reviewer = pair(rig)
     critic = rig.shim(name="critic")
     code, out = rig.cli(with_check(["send", "reviewer,critic", "hi", "--posture", "none"]), **PLANNER)
     assert (code, out) == (0, f"would send 1 message(s) to {R}, critic\n")
-    settle()
+    settle(rig)
     assert reviewer.queue == [] and critic.queue == []
 
 
@@ -849,7 +1049,7 @@ def test_the_operators_lane_checks_too(rig, doors):
     env = {"MOXI_COMMS_OPERATOR": rig.prov.operator_user_id}
     code, out = rig.cli(["send", "--check", "reviewer", "from the terminal"], env=env)
     assert (code, out) == (0, f"would send 1 message(s) to {R}\n")
-    settle()
+    settle(rig)
     assert doors["posts"] == [] and doors["nudges"] == [] and reviewer.queue == []
 
 
@@ -859,12 +1059,12 @@ def test_reply_takes_check(rig, doors):
     assert cli.build_parser().parse_args(["reply", "1", "x", "--check"]).check
     pair(rig)
     ask = ok(rig, PLANNER, ["send", "reviewer", "q?", "--posture", "once"])
-    settle()
+    settle(rig)
     before, nposts, nnudges = snapshot(rig), len(doors["posts"]), len(doors["nudges"])
     code, out = rig.cli(["reply", ask, "a", "--check"], **REVIEWER)
     assert (code, out.splitlines()) == (0, [f"replying to {P} (chosen, verified) in #names",
                                             f"would send 1 message(s) to {P}"])
-    settle()
+    settle(rig)
     assert snapshot(rig) == before and len(doors["posts"]) == nposts
     assert len(doors["nudges"]) == nnudges
 
@@ -874,3 +1074,82 @@ def test_the_help_names_the_check():
     help_text = s.format_help()
     assert "--check" in help_text and "would send N message(s) to NAMES" in " ".join(
         help_text.split())
+
+
+# --------------------------------------------------------------------------- the Claude apps' chat
+
+CHAT = "claude-app"
+CHAT_ID = "session_" + "a1" * 12
+ASLEEP = sending.CHAT_ASLEEP_NOTE.format(name=CHAT)
+
+
+def send_to_the_chat(rig, monkeypatch, ends=(), *, argv=()):
+    """A send to the chat's name, bound by the connector, after startup gave an id and
+    rings to it ended as `ends` (None: no id was given). Its result and what the verb
+    said."""
+    if ends is not None:
+        address.record_session(CHAT, CHAT_ID, names=(CHAT,))
+        for end in ends:
+            address.update(lambda doc, end=end: (
+                address.ended(doc, CHAT_ID, end, 0, "archived"), doc)[1],
+                name=CHAT, names=(CHAT,))
+    rig.shim(**PLANNER)
+    client = DaemonClient(rig.daemon.socket_path).connect()
+    seen, real = [], cli._render
+    monkeypatch.setattr(cli, "_render",
+                        lambda ctx, result: (seen.append(result), real(ctx, result))[1])
+    try:
+        client.bind(name=CHAT, global_=True, adapter="connector")
+        code, out = rig.cli(["send", CHAT, "are you there?", "--posture", "none", *argv],
+                            **PLANNER)
+        assert code == 0, out
+        settle(rig)
+    finally:
+        client.close()
+    return seen[0], out
+
+
+@pytest.mark.parametrize(("ends", "delivery"), [
+    ((), "live"),                                  # untried: this send's ring settles it
+    ((address.ACCEPTED,), "live"),
+    ((address.ACCEPTED, address.BAD), "live"),
+    ((address.BAD,), "waiting"),
+    ((address.GONE,), "waiting"),
+    ((address.NO_START,), "waiting"),
+    (None, "waiting"),
+])
+def test_a_send_to_the_chat_says_whether_it_can_be_woken(rig, monkeypatch, ends, delivery):
+    result, out = send_to_the_chat(rig, monkeypatch, ends)
+    (recipient,) = result.recipients
+    assert recipient.delivery == delivery
+    assert recipient.reason == (ASLEEP if delivery == "waiting" else None)
+    assert (ASLEEP in out) == (delivery == "waiting")
+    assert CHAT_ID not in out and sent_ids(out)    # posted all the same
+
+
+def test_a_check_of_a_send_to_a_chat_that_cant_be_woken_says_so(rig, monkeypatch):
+    _result, out = send_to_the_chat(rig, monkeypatch, (address.GONE,), argv=("--check",))
+    assert ASLEEP in out and not sent_ids(out)
+
+
+def test_a_held_send_to_the_chat_still_reads_held(rig, monkeypatch):
+    result, out = send_to_the_chat(rig, monkeypatch, (address.GONE,), argv=("--held",))
+    assert result.recipients[0].delivery == "held-flag" and ASLEEP not in out
+
+
+def test_with_ringing_off_a_send_to_the_chat_reads_as_before(rig, monkeypatch):
+    write_config(None, "[connector]\nring_chat = false\n")
+    result, out = send_to_the_chat(rig, monkeypatch, (address.GONE,))
+    assert result.recipients[0].delivery == "live" and ASLEEP not in out
+
+
+def test_the_chats_name_held_by_another_kind_of_session_is_no_chat(rig):
+    address.record_session(CHAT, CHAT_ID, names=(CHAT,))
+    address.update(lambda doc: (address.ended(doc, CHAT_ID, address.GONE, 0, "archived"),
+                                doc)[1], name=CHAT, names=(CHAT,))
+    rig.shim(**PLANNER)
+    rig.shim(name=CHAT, global_=True)
+    code, out = rig.cli(["send", CHAT, "are you there?", "--posture", "none"], **PLANNER)
+    assert code == 0 and sent_ids(out), out
+    assert ASLEEP not in out
+    settle(rig)

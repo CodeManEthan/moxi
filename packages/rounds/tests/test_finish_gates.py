@@ -75,7 +75,7 @@ def verify(path: Path, head: str, *, name: str = "build-report.md",
     """Record a publishable build report of B1 read at `head`."""
     report = path.parent / name
     report.write_text(f"# {name}\n\n```toml rounds\n" + "\n".join([
-        'kind = "build"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
+        'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', 'stage = "B1"', f'head = "{head}"']) + f"\n{findings}```\n",
         encoding="utf-8")
     verdicts.record(ROUND, report, by="critic")
@@ -385,13 +385,13 @@ def test_a_skip_of_the_check_meets_the_check_gate(opened):
     assert gates(path) == ()
 
 
-USER_FLOW = """
+USER_FLOW = f"""
 [flows.gated]
 steps = [
-  { step = "build", by = "builder" },
-  { step = "verify-build", by = "checker" },
-  { step = "staging", does = "command", before = "finish", argv = ["true"] },
-  { step = "finish", by = "builder" },
+  {{ step = "build", by = "builder" }},
+  {{ step = "verify-build", by = "checker" }},
+  {{ step = "staging", does = "command", before = "finish", argv = {json.dumps([sys.executable, "-c", "pass"])} }},
+  {{ step = "finish", by = "builder" }},
 ]
 """
 
@@ -416,6 +416,54 @@ def test_a_user_step_holds_finish_until_done_at_the_tip_and_a_skip_clears_it(
     rule("skip:verify-build:B1")
     assert numbers(gates(path)) == [finish_gates.USER_STEPS]
     rule("skip:staging:B1")
+    assert gates(path) == ()
+
+
+def judge(path: Path, head: str) -> None:
+    """Record the judge's publishable render report of B1 read at `head`."""
+    report = path.parent / "render-B1.md"
+    report.write_text("# render-B1.md\n\n```toml rounds\n" + "\n".join([
+        'kind = "step"', 'step = "render"', 'verdict = "publishable"', 'pass = "full"',
+        'by = "judge"', 'model = "a-model"', 'stage = "B1"', f'head = "{head}"'])
+        + "\n```\n", encoding="utf-8")
+    verdicts.record(ROUND, report, by="judge")
+
+
+def test_the_render_step_holds_finish_until_judged_at_the_tip_and_a_skip_clears_it(
+        opened, monkeypatch):
+    monkeypatch.setattr(own, "has_render_command", lambda _settings, _repo: True)
+    path, tree = opened()
+    tree.commit("page.html", "<p>a page</p>")
+    checking.check(ROUND, "B1", by="coder")
+    verify(path, tree.rev())
+
+    found = gates(path)
+    assert numbers(found) == [finish_gates.USER_STEPS]
+    assert found[0].unmet.reason.startswith(
+        f"the step render of B1 is not done at {tree.rev()[:12]}: 1 commit since ")
+    assert found[0].unmet.reason.endswith(": each changes a path render.paths matches")
+    assert found[0].unmet.fix == (
+        f"moxi rounds render {ROUND} B1, then the judge's report: moxi rounds verdict "
+        f"{ROUND} <your report>; or the operator's skip: moxi rounds rule {ROUND} "
+        "skip:render:B1 --record PTR")
+
+    judge(path, tree.rev())
+    assert gates(path) == ()
+
+    tree.commit("page.html", "<p>the page again</p>")
+    checking.check(ROUND, "B1", by="coder")
+    verify(path, tree.rev(), name="second.md")
+    assert numbers(gates(path)) == [finish_gates.USER_STEPS]
+    rule("skip:render:B1")
+    assert gates(path) == ()
+
+
+def test_a_build_commissioned_with_no_render_command_meets_the_render_gate(opened):
+    path, tree = opened()
+    tree.commit("page.html", "<p>a page</p>")
+    checking.check(ROUND, "B1", by="coder")
+    verify(path, tree.rev())
+
     assert gates(path) == ()
 
 
@@ -602,7 +650,7 @@ def test_verdict_prints_each_unmet_gate_with_its_number(opened, capsys):
     path, tree = opened()
     report = path.parent / "build-report.md"
     report.write_text("```toml rounds\n" + "\n".join([
-        'kind = "build"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
+        'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', 'stage = "B1"', f'head = "{tree.rev()}"']) + "\n```\n",
         encoding="utf-8")
 

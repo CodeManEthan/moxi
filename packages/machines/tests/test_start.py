@@ -132,9 +132,12 @@ def test_turns_cut_drops_machines_and_keeps_the_paragraph(on_linux):
 def test_the_row_is_registered_with_turns_and_answers_a_start(on_linux):
     assert listeners.LISTENERS == ((("start",), "moxi_machines.start:answer"),)
     write_record(RECORD)
-    registry = turns_listeners.load(order=("machines",), limit=0)
-    assert [ls.module for ls in registry.listeners if ls.module == "machines"] == [
-        "machines"]
+    # Machines' own registration, found as turns finds it. Every other module's rows stay
+    # out: a start tells each `ready` row on a thread nobody joins, and such a thread
+    # would run on into the next test.
+    ours = [ep for ep in modules.extensions(turns_listeners.GROUP) if ep.name == "machines"]
+    registry = turns_listeners.load(ours, order=("machines",), limit=0)
+    assert [ls.module for ls in registry.listeners] == ["machines"]
     event = moxi_turns.SessionEvent("start", "claude", "me", env=dict(os.environ))
     assert turns_listeners.ask(registry, event, 10.0) == api.start_line()
     assert start.answer(moxi_turns.SessionEvent("start", "claude", "me", env={})) == (

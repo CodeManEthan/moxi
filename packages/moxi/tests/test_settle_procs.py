@@ -64,26 +64,28 @@ read = "use"
 
 SETUP = """
 import os, time
-from settle_procs import note
+from settle_procs import hold, note
 
 def run():
     how = os.environ.get("MOXITEST_SETUP", "ok")
-    note("setup", begin=how)
-    if how == "sleep":
-        time.sleep(30)
-    elif how == "nap":
-        time.sleep(2)
-    elif how == "catch":
+    if how == "catch":
         from moxi._settle import Interrupted
         try:
+            note("setup", begin=how)
             time.sleep(30)
         except Interrupted:
             note("setup", caught=True)
             return None
-    elif how == "switch":
-        from moxi import config
-        applied = config.set_value("demo", "relay.enabled", True, by="setup")
-        note("setup", applied=[[a.change.name, a.change.action, a.ok] for a in applied])
+    else:
+        note("setup", begin=how)
+        if how == "sleep":
+            time.sleep(30)
+        elif how == "hold":
+            hold()
+        elif how == "switch":
+            from moxi import config
+            applied = config.set_value("demo", "relay.enabled", True, by="setup")
+            note("setup", applied=[[a.change.name, a.change.action, a.ok] for a in applied])
     note("setup", end=how)
 """
 
@@ -92,10 +94,11 @@ import os, time
 from settle_procs import note
 
 def run():
-    note("teardown", begin=True)
     if os.environ.get("MOXITEST_DOWN") == "quick":
+        note("teardown", begin=True)
         return None
     try:
+        note("teardown", begin=True){pause}
         time.sleep(30)
     finally:
         note("teardown", ran_finally=True)
@@ -166,7 +169,7 @@ class Box:
     def module(self, *, listener: bool = False, **names):
         self.site.write("moxi_demo/settings.toml", SETTINGS)
         self.site.write("moxi_demo/setup.py", SETUP)
-        self.site.write("moxi_demo/down.py", TEARDOWN)
+        self.site.write("moxi_demo/down.py", TEARDOWN.format(pause=""))
         names.setdefault("SETTINGS", "'settings.toml'")
         names.setdefault("SETUP", "'moxi_demo.setup:run'")
         self.site.module("demo", **names)
@@ -197,12 +200,16 @@ class Box:
         self.sup.save()
 
     def supervisor(self, **fields):
-        """Change the shared supervisor: `sleep`, `fail` (a list of `[verb, unit, text]`),
+        """Change the shared supervisor: `held`, `fail` (a list of `[verb, unit, text]`),
         `probe`."""
         data = json.loads((self.tmp / "supervisor.json").read_text())
         data.update(fields)
         (self.tmp / "supervisor.json").write_text(json.dumps(data))
         self.sup.load()
+
+    def let_go(self) -> None:
+        """End every `settle_procs.hold` of the real processes, now and later."""
+        settle_procs.gate(self.log).touch()
 
     def legacy(self) -> Path:
         old = self.home / "state" / "oldbox" / "demo"
@@ -256,6 +263,15 @@ def wait_for(check, timeout: float = WAIT, between=None):
             between()
         time.sleep(0.02)
     return check()
+
+
+def has_ended(pid: int) -> bool:
+    """Whether process `pid` has exited, reaped or not. It may go at any moment, also
+    between two looks, so the one read that finds it missing is the answer."""
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
 
 
 def held_elsewhere() -> int | None:
@@ -418,11 +434,12 @@ def test_a_standalone_core_call_waits_for_a_running_install(box, install_running
     end = install_running()
     thread, done = in_thread(fn)
     thread.join(0.5)
-    assert thread.is_alive() and box.sup.calls == []
     if standalone == "config set":
         # The setting is written first; only its units wait, and not under the file's
         # own lock.
-        assert "relay" in moxi.paths._layout("demo").config_file().read_text()
+        file = moxi.paths._layout("demo").config_file()
+        assert wait_for(lambda: file.exists() and "relay" in file.read_text())
+    assert thread.is_alive() and box.sup.calls == []
     end()
     thread.join(WAIT)
     assert not thread.is_alive()
@@ -464,6 +481,42 @@ def test_moxi_install_setup_only_runs_setup_alone_in_a_child_and_records_it(box)
     assert box.events("sup") == []
     assert (old / "data.txt").exists()
     assert held_elsewhere() is None
+
+
+def test_moxi_install_units_only_writes_the_units_alone_in_a_child_under_the_claim(box):
+    """The units alone: the child adopts the parent's claim, so `apply` yields in it, and
+    it writes the unit the plan adds with no move, `SETUP` or restart."""
+    box.installed(DAEMONS=ONE)
+    box.module(DAEMONS=TWO)
+    old = box.legacy()
+    done = parent_run(box, "demo", "--units-only")
+    assert done.returncode == 0, done.stdout + done.stderr
+    started = box.events("child", "started")[0]
+    assert started["variable"] is None and started["claim"] is True
+    assert box.value("parent", "outcome") == 0
+    assert box.calls("stop", "start", "enable", "restart") == [("enable", "--now", AUX)]
+    assert box.events("setup") == [] and (old / "data.txt").exists()
+    assert held_elsewhere() is None
+
+
+def test_ctrl_c_during_the_units_alone_lets_apply_finish_then_exits_1(box, job):
+    box.installed(DAEMONS=ONE)
+    box.module(DAEMONS=TWO)
+    box.supervisor(held=[f"enable --now {AUX}"])
+    j = job("demo", "--units-only")
+    j.wait("sup", "begin", ["enable", "--now", AUX])
+    j.type(b"\x03")
+    j.wait("child", "got")
+    box.let_go()
+    assert j.ended() == 1, j.screen
+    assert box.value("child", "exit") == _settle.INTERRUPTED
+    assert box.value("child", "ignored") == [int(s) for s in _settle.signals()]
+    assert ("enable", "--now", AUX) in box.calls("enable")     # the held write finished
+    assert b"demo: interrupted in its unit step" in j.screen
+    assert (b"interrupted in demo's units. Run `moxi install demo --units-only` again to "
+            b"finish.") in j.screen
+    assert box.events(key="raised") == []
+    assert wait_for(lambda: held_elsewhere() is None)
 
 
 # -- interrupts, on a terminal ---------------------------------------------------------------
@@ -585,6 +638,22 @@ def ended_interrupted(job: Job, box: Box, starts: list[str]) -> None:
     assert box.events(key="raised") == []
 
 
+def ended_teardown_interrupted(job: Job, box: Box) -> None:
+    assert job.ended() == 1, job.screen
+    assert box.value("child", "exit") == _settle.INTERRUPTED
+    assert box.value("child", "ignored") == [int(s) for s in _settle.signals()]
+    assert box.events("teardown", "ran_finally") != []
+    assert box.events("sup") == []
+    assert [e["sent"] for e in box.events("parent", "sent")] == [signal.SIGINT]
+    assert b"teardown demo: interrupted" in job.screen
+    assert (b"interrupted in demo's teardown; the uninstall stopped there and demo stays "
+            b"installed") in job.screen
+    assert b"nothing was removed" not in job.screen and b"--skip-teardown" not in job.screen
+    assert box.events("parent", "ran") == []                # no package step
+    assert (box.root / SERVICE).exists()                    # nor the units
+    assert box.events(key="raised") == []
+
+
 @pytest.mark.parametrize("how", ["ctrl-c", "sigterm to the parent", "sigterm to the child",
                                  "sigquit to the group"])
 def test_an_interrupt_during_setup_starts_the_old_unmarked_unit_again(box, job, how):
@@ -643,7 +712,7 @@ def test_a_parent_started_with_hang_up_ignored_leaves_it_ignored(box):
     """Run as `nohup` runs it, the install's parent never catches a hang-up: the wait
     goes on, nothing is sent to the child, and the step ends as if none came."""
     box.module(DAEMONS=ONE)
-    box.env["MOXITEST_SETUP"] = "nap"
+    box.env["MOXITEST_SETUP"] = "hold"
 
     def ignore_hang_up():
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
@@ -655,6 +724,7 @@ def test_a_parent_started_with_hang_up_ignored_leaves_it_ignored(box):
     try:
         assert wait_for(lambda: box.events("setup", "begin")), box.events()
         os.kill(proc.pid, signal.SIGHUP)
+        box.let_go()
         out, err = proc.communicate(timeout=WAIT)
     finally:
         try:
@@ -668,33 +738,39 @@ def test_a_parent_started_with_hang_up_ignored_leaves_it_ignored(box):
     assert box.value("parent", "signals") == []
     assert box.events("parent", "sent") == []
     assert box.events("child", "got") == []
-    assert box.value("setup", "end") == "nap"
+    assert box.value("setup", "end") == "hold"
 
 
 def test_a_second_ctrl_c_during_resume_still_starts_every_recorded_unit(box, job):
     box.installed(DAEMONS=TWO)
     box.legacy()
-    box.supervisor(sleep={"start": 2})
+    box.supervisor(held=[f"start {SERVICE}"])
     box.env["MOXITEST_SETUP"] = "sleep"
     j = job("demo", "later")
     j.wait("setup", "begin")
     j.type(b"\x03")
     j.wait("sup", "begin", ["start", SERVICE])
+    # Two SIGINTs pending at once are one signal, so the second is typed only once the
+    # parent has caught the first.
+    j.wait("parent", "sent")
     j.type(b"\x03")
+    assert wait_for(lambda: len(box.events("parent", "sent")) == 2, between=j.drain)
+    j.wait("child", "phase", _settle.RESTART)
+    box.let_go()
     ended_interrupted(j, box, [SERVICE, AUX])
     assert box.value("parent", "signals") == [signal.SIGINT, signal.SIGINT]
-    phases = [e["phase"] for e in box.events("child", "got")]
-    assert _settle.RESTART in phases
     assert b"started again 2 of the 2 units the move stopped" in j.screen
 
 
 def test_ctrl_c_during_the_moves_stop_lets_the_stop_and_rename_finish(box, job):
     box.installed(DAEMONS=TWO)
     old = box.legacy()
-    box.supervisor(sleep={f"stop {SERVICE}": 2})
+    box.supervisor(held=[f"stop {SERVICE}"])
     j = job("demo", "later")
     j.wait("sup", "begin", ["stop", SERVICE])
     j.type(b"\x03")
+    j.wait("child", "got")
+    box.let_go()
     ended_interrupted(j, box, [SERVICE, AUX])
     assert box.calls("stop", "start") == [("stop", SERVICE), ("stop", AUX),
                                           ("start", SERVICE), ("start", AUX)]
@@ -734,7 +810,7 @@ def test_a_setup_that_catches_the_interrupt_stops_when_it_returns(box, job):
 def test_a_parent_killed_outright_leaves_the_child_to_finish_holding_the_lock(box, job):
     box.installed(DAEMONS=ONE)
     box.legacy()
-    box.env["MOXITEST_SETUP"] = "nap"
+    box.env["MOXITEST_SETUP"] = "hold"
     j = job("demo", "later")
     j.wait("setup", "begin")
     parent, child = j.parent(), j.child()
@@ -742,9 +818,9 @@ def test_a_parent_killed_outright_leaves_the_child_to_finish_holding_the_lock(bo
     assert j.ended() == -signal.SIGKILL
     assert box.events("child", "exit") == []
     assert held_elsewhere() == parent                # the child's descriptor keeps it
+    box.let_go()
     assert j.wait("child", "exit")["exit"] == 0
-    assert wait_for(lambda: not psutil.pid_exists(child)
-                    or psutil.Process(child).status() == psutil.STATUS_ZOMBIE)
+    assert wait_for(lambda: has_ended(child))
     assert box.events("setup", "end") != []
     assert box.calls("stop", "start") == [("stop", SERVICE), ("start", SERVICE)]
     assert box.events(key="sent") == []
@@ -756,19 +832,17 @@ def test_ctrl_c_during_teardown_abandons_it_and_its_finally_runs(box, job):
     j = job("demo", "--teardown")
     j.wait("teardown", "begin")
     j.type(b"\x03")
-    assert j.ended() == 1, j.screen
-    assert box.value("child", "exit") == _settle.INTERRUPTED
-    assert box.value("child", "ignored") == [int(s) for s in _settle.signals()]
-    assert box.events("teardown", "ran_finally") != []
-    assert box.events("sup") == []
-    assert [e["sent"] for e in box.events("parent", "sent")] == [signal.SIGINT]
-    assert b"teardown demo: interrupted" in j.screen
-    assert (b"interrupted in demo's teardown; the uninstall stopped there and demo stays "
-            b"installed") in j.screen
-    assert b"nothing was removed" not in j.screen and b"--skip-teardown" not in j.screen
-    assert box.events("parent", "ran") == []                # no package step
-    assert (box.root / SERVICE).exists()                    # nor the units
-    assert box.events(key="raised") == []
+    ended_teardown_interrupted(j, box)
+
+
+def test_ctrl_c_in_the_pause_after_teardown_begin_still_runs_its_finally(box, job):
+    box.installed(DAEMONS=ONE, TEARDOWN="'moxi_demo.down:run'")
+    box.site.write("moxi_demo/down.py",
+                   TEARDOWN.format(pause="; time.sleep(0.5)"))
+    j = job("demo", "--teardown")
+    j.wait("teardown", "begin")
+    j.type(b"\x03")
+    ended_teardown_interrupted(j, box)
 
 
 # -- the placer under the lock -----------------------------------------------------------------
@@ -830,7 +904,7 @@ def test_the_settle_child_places_skills_and_a_listener_adopts_them_under_the_cla
     assert box.events(key="raised") == []
     assert box.value("listener", "adopted") == box.targets
     src = box.site.root / "moxi_demo" / "skills" / "moxi-demo-send"
-    assert all(os.readlink(t) == str(src) for t in box.targets)
+    assert all(moxi.paths.link_target(t) == str(src) for t in box.targets)
     assert box.place.status("demo") == []
     assert sorted(str(p.path) for p in box.place.status("loadout")) == box.targets
 

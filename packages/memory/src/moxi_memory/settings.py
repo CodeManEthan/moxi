@@ -7,13 +7,17 @@ again whenever it changed, so an edit takes effect at the next read.
 `check_text(text)` is the module's whole loader over a config text, the announcement's
 `CONFIG_CHECK`: the schema's check, then the rules the schema can't say. `harnesses`
 names only harnesses memory reads, `index.tail_chars` is at least 1, `redact.sets`
-names at least one set, the counts in `FLOORS` are at least their floor, and the chat
-recall's counts lie in their ranges (`RANGES`).
+and `export.sets` each name at least one set, `export.dirs` maps each project folder to
+an export folder, both absolute or starting with `~`, each item of the lists in
+`PATH_LISTS` is absolute or starts with `~`, the counts in `FLOORS` are at least their
+floor, and the chat recall's counts lie in their ranges (`RANGES`).
+`weigh.glue` is the optional replacement for the packaged English glue list.
 
 memory reads no environment variable of its own. Its folders move with the core's root
 variables like every module's (`moxi.paths.Layout`): `state_dir()` holds the session table,
 the writer lock and the rebuild lock; `cache_dir()` holds the index generations, in its
-`index` folder, which can be deleted and rebuilt from the transcripts.
+`index` folder, which can be deleted and rebuilt from the transcripts; `data_dir()` holds
+the memory snapshots, in its `snapshots` folder (`moxi_memory.snapshot`).
 
 Standard library and `moxi.config` only at import.
 """
@@ -29,12 +33,21 @@ MODULE = "memory"
 SCHEMA_RESOURCE = "settings.toml"
 
 #: The harnesses memory can index, by sessions' names for them.
-HARNESSES = ("claude", "codex", "opencode")
+HARNESSES = ("claude", "codex", "opencode", "pi", "grok", "muse", "antigravity")
 #: The least each of these counts may be.
-FLOORS = {"recall.max_points": 1, "recall.prefetch_hits": 0}
+FLOORS = {
+    "recall.max_points": 1,
+    "recall.prefetch_hits": 0,
+    "snapshot.marker_min_words": 1,
+    "snapshot.review_days": 1,
+    "snapshot.review_shown": 1,
+}
+#: The list keys whose every item is a path: absolute, or starting with `~`.
+PATH_LISTS = ("snapshot.marker_files", "snapshot.notes_dirs")
 
-#: The inclusive range each of the chat recall's counts may take.
-RANGES = {"recall.chat.running_max": (1, 5),
+#: The inclusive range each bounded setting may take.
+RANGES = {"prompt_note.wait_ms": (100, 1500),
+          "recall.chat.running_max": (1, 5),
           "recall.chat.drop_after_s": (60, 86400)}
 
 _schema: Schema | None = None
@@ -80,6 +93,23 @@ def _check(settings, file) -> None:
     if not sets or any(not s.strip() for s in sets):
         raise ConfigError(file, "redact.sets", "names no set, or an empty one",
                           "name at least one secrets set, such as credentials")
+    sets = settings["export.sets"]
+    if not sets or any(not s.strip() for s in sets):
+        raise ConfigError(file, "export.sets", "names no set, or an empty one",
+                          "name at least one secrets set, such as credentials")
+    for root, out_dir in settings["export.dirs"].items():
+        for what in (root, out_dir):
+            if not _absolute(what):
+                raise ConfigError(file, "export.dirs",
+                                  f"entry {root!r} names {what!r}, which is not an "
+                                  "absolute folder",
+                                  "give each project folder and export folder as an "
+                                  "absolute path, or one starting with ~")
+    for key in PATH_LISTS:
+        for what in settings[key]:
+            if not _absolute(what):
+                raise ConfigError(file, key, f"names {what!r}, which is not an absolute path",
+                                  "give each as an absolute path, or one starting with ~")
     for key, floor in FLOORS.items():
         if settings[key] < floor:
             raise ConfigError(file, key, f"is {settings[key]}, below {floor}",
@@ -88,6 +118,12 @@ def _check(settings, file) -> None:
         if not low <= settings[key] <= high:
             raise ConfigError(file, key, f"is {settings[key]}, outside {low} to {high}",
                               f"give a whole number from {low} to {high}")
+
+
+def _absolute(text: str) -> bool:
+    import os
+
+    return bool(text.strip()) and (text.startswith("~") or os.path.isabs(text))
 
 
 def layout():
@@ -102,11 +138,16 @@ def state_dir(env: Mapping[str, str] | None = None) -> Path:
     return layout().state_dir(env)
 
 
+def data_dir(env: Mapping[str, str] | None = None) -> Path:
+    """memory's data directory: the memory snapshots, in its `snapshots` folder."""
+    return layout().data_dir(env)
+
+
 def cache_dir(env: Mapping[str, str] | None = None) -> Path:
     """memory's cache directory: the index generations and their pointer, in its `index`
     folder."""
     return layout().cache_dir(env)
 
 
-__all__ = ["MODULE", "HARNESSES", "FLOORS", "RANGES", "schema", "read", "check_text",
-           "layout", "state_dir", "cache_dir"]
+__all__ = ["MODULE", "HARNESSES", "FLOORS", "PATH_LISTS", "RANGES", "schema", "read",
+           "check_text", "layout", "state_dir", "cache_dir", "data_dir"]

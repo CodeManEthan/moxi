@@ -179,6 +179,13 @@ def _config_home(env: Mapping[str, str]) -> str:
     return env.get("XDG_CONFIG_HOME") or _under_home(env, ".config")
 
 
+def _shipped_row(name: str) -> dict:
+    """The core's shipped harness row `name`, which reads no config."""
+    from ._harness_rows import ROWS
+
+    return next(row for row in ROWS if row["name"] == name)
+
+
 def _resolvers(env: Mapping[str, str]) -> Iterable[tuple[Callable[[], object], str, str,
                                                          Callable[[], str | None]]]:
     """Each harness home and unit folder resolver for `env`: the call that gives its
@@ -197,6 +204,9 @@ def _resolvers(env: Mapping[str, str]) -> Iterable[tuple[Callable[[], object], s
     yield (lambda: os.path.join(_config_home(env), "opencode"), "OpenCode's config folder",
            HARNESS, lambda: "XDG_CONFIG_HOME" if env.get("XDG_CONFIG_HOME")
            else home_variable)
+    pi = _shipped_row("pi")
+    yield (lambda: paths.pi_agent_dir(env), "Pi's agent folder", HARNESS,
+           lambda: pi["own_dir_env"] if env.get(pi["own_dir_env"]) else home_variable)
     if not paths._WINDOWS:
         yield (lambda: os.path.join(_config_home(env), "systemd", "user"),
                "the systemd user unit folder", UNITS,
@@ -217,7 +227,8 @@ def resolved(path: object) -> str | None:
 
 def places_of(env: Mapping[str, str], *, account: bool) -> list[Place]:
     """What Moxi's resolvers give from the mapping `env`: Moxi's roots, the anchor, the
-    harness homes and the unit folders. `account` says `env` holds the account's inputs;
+    harness homes, the home of each account the core setting `accounts` in `env`'s config
+    lists, and the unit folders. `account` says `env` holds the account's inputs;
     else it is a clean snapshot, whose places say the variable that placed them. Never
     raises: a resolver that can't place its folder gives no place."""
     found: list[Place] = []
@@ -249,6 +260,34 @@ def places_of(env: Mapping[str, str], *, account: bool) -> list[Place]:
             lambda: paths.ANCHOR_HOME_ENV)
     for get, name, group, variable in _resolvers(env):
         add(get, name, group, "", variable)
+    for path, name in _listed_homes(env):
+        found.append(Place(path, name, _LISTED_WHY, HARNESS))
+    return found
+
+
+_LISTED_WHY = "an account the core setting accounts lists"
+
+
+def _listed_homes(env: Mapping[str, str]) -> list[tuple[str, str]]:
+    """Each configured account's home (`moxi.accounts.configured`) read from `env`'s core
+    config, resolved, with its name for a line. None when the config can't be read or
+    the setting is refused: never raises."""
+    try:
+        from . import accounts, harnesses
+
+        listed = accounts.configured(env)
+        names = harnesses.built_in()
+    except Exception:  # noqa: BLE001 -- building the set never raises
+        return []
+    found = []
+    for account in listed:
+        if account.home_dir is None:
+            continue
+        path = resolved(account.home_dir)
+        facts = names.get(account.harness)
+        shown = facts.display_name if facts is not None else account.harness
+        if path is not None:
+            found.append((path, f"{shown}'s account {account.id}"))
     return found
 
 
@@ -620,7 +659,8 @@ def refusal(call: str, path: str, place: Place, signal: str, *, clean: bool) -> 
                "Moxi root (HOME alone leaves a root that an inherited XDG_* variable "
                "places)")
         if place.group == HARNESS:
-            fix += "; for a harness home, its own variable (CLAUDE_CONFIG_DIR, CODEX_HOME) or HOME"
+            fix += ("; for a harness home, its own variable (CLAUDE_CONFIG_DIR, CODEX_HOME, "
+                    "PI_CODING_AGENT_DIR) or HOME")
         elif place.group == UNITS:
             fix += "; for a unit folder, HOME and XDG_CONFIG_HOME"
         fix += "."

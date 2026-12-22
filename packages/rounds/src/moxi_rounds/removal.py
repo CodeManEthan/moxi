@@ -57,7 +57,8 @@ For both kinds:
 settings and never `--force`, so git's own check refuses one that became dirty or
 locked. A scratch folder is renamed into `<cache dir>/trash/<build id>` and deleted
 there; a rename that fails, in use or across disks, keeps it. The delete follows no link
-and leaves an entry on another device. No branch is deleted here, and nothing in git
+and leaves an entry on another device; the rename and the delete are the core's
+(`moxi.owned`). No branch is deleted here, and nothing in git
 changes but the removed worktree's own entry.
 
 `checkout_removal` removes the checkout of the target a merge added, which has no marker
@@ -72,10 +73,12 @@ from __future__ import annotations
 import fnmatch
 import os
 import stat
-import sys
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+
+from moxi import owned
+from moxi.owned import delete
 
 from . import folders, paths, places, private_files
 from . import settings as own
@@ -85,6 +88,8 @@ from .gitreads import Git, GitError
 #: The two folders of a build.
 WORKTREE = "worktree"
 SCRATCH = "scratch"
+#: The scratch folder of a round's own step.
+STEP = "step"
 #: The folder of the cache directory a scratch folder is renamed into before its delete.
 TRASH_DIR = "trash"
 
@@ -100,8 +105,6 @@ B1_STATUS = ("--no-optional-locks", "status", "--porcelain=v1", "-z",
 OWN_REFS = ("refs/worktree", "refs/bisect", "refs/rewritten")
 #: The refs that stay when a worktree goes.
 STAYING_REFS = ("refs/heads", "refs/tags", "refs/remotes")
-
-_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
 
 
 @dataclass(frozen=True)
@@ -156,6 +159,9 @@ def judge(name: str, commissioned: Mapping, kind: str, *, settings, env=None,
     `Kept` with the first check it fails, None when nothing is at its place. `deletes`
     is the branch the same act deletes, which B4 does not count as a ref that stays.
     The caller has ended the build."""
+    if kind == STEP:
+        return judge_step(name, str(commissioned.get("step") or ""), settings=settings,
+                          env=env, place_override=_step_place_of(commissioned))
     owned = _owned(name, commissioned, kind, settings=settings, env=env)
     if not isinstance(owned, tuple):
         return owned
@@ -233,6 +239,55 @@ def changes(place: Path) -> tuple[str, ...]:
                  if code != "!!")
 
 
+def _step_place_of(commissioned: Mapping) -> Path | None:
+    recorded = commissioned.get("place")
+    return Path(places.expand_home(recorded)) if isinstance(recorded, str) and recorded \
+        else None
+
+
+def judge_step(name: str, step: str, *, settings, env=None,
+               place_override: Path | None = None) -> Proven | Kept | None:
+    """Read the rule for the scratch folder of the round's own step `step` of the round
+    `name`: `Proven` when it may go, `Kept` with the first check it fails, or None when
+    nothing is at its place. A1 and A4 come from its `.rounds-step` marker's host, round
+    and step, A2 is the step place `places` builds, and no repo root is read."""
+    del settings  # a step folder reads no build setting
+    if not step:
+        return None
+    project, slug = folders.split(name)
+    expected = places.step_scratch_place(project, slug, step, env)
+    candidate = expected if place_override is None else Path(place_override)
+    if not os.path.lexists(candidate):
+        return None
+    if place_override is not None and not (
+            candidate.parent == expected.parent
+            and candidate.name.startswith(f"{expected.name}.tmp-")):
+        return Kept(candidate, "A2", "it is not a temporary folder beside the step's place")
+    base = places.step_scratch_root(env)
+    try:
+        relative = candidate.relative_to(base)
+    except ValueError:
+        return Kept(candidate, "A2", f"it is outside rounds' roots: rounds puts this "
+                                     f"step's folder at {expected}")
+    real = Path(os.path.realpath(base))
+    place = real.joinpath(*relative.parts)
+    found = _real_dirs(real, place)
+    if found is not None:
+        return None if found is _ABSENT else found
+    marker = places.read_step_marker(place / places.STEP_MARKER)
+    if marker is None:
+        return Kept(place, "A4", "unmarked: it holds no marker of a step, so rounds "
+                                 "can't tell it made it; look at it and remove it by hand")
+    if not marker.names(round=name, step=step):
+        return Kept(place, "A4", f"its marker names {marker.round} {marker.step}, "
+                                 f"not this step")
+    if marker.host != places.host():
+        return Kept(place, "A1", f"it was made on {marker.host}, not on this machine")  # noqa: MX7 -- marker.host is a host
+    proven = Proven(kind=STEP, place=place, root=None, disposable=(), deletes=None,
+                    build="")
+    return _no_lost_work(proven) or proven
+
+
 # -- A: ownership ------------------------------------------------------------------------
 
 def _owned(name: str, commissioned: Mapping, kind: str, *, settings, env):
@@ -303,7 +358,7 @@ def _real_dirs(root: Path, place: Path):
             return _ABSENT
         except OSError as exc:
             return Kept(place, "A3", f"{at} can't be read: {exc.strerror}")  # noqa: MX7 -- at is a path
-        if stat.S_ISLNK(found.st_mode) or _reparse(found):
+        if stat.S_ISLNK(found.st_mode) or owned.is_reparse_point(found):
             return Kept(place, "A3", f"{at} is a link, not a folder rounds made")  # noqa: MX7 -- at is a path
         if not stat.S_ISDIR(found.st_mode):
             return Kept(place, "A3", f"{at} is not a folder")  # noqa: MX7 -- at is a path
@@ -542,12 +597,12 @@ def _walk(place: Path) -> Kept | None:
             return Kept(place, "B7", f"{walked_dir} can't be read: {exc.strerror}")
         for entry in listed:
             try:
-                found = entry.stat(follow_symlinks=False)
+                found = owned.entry_stat(entry)
             except OSError as exc:
                 return Kept(place, "B7", f"{entry.path} can't be read: {exc.strerror}")
             if found.st_dev != device:
                 return Kept(place, "B7", f"{entry.path} is on another device")
-            if stat.S_ISDIR(found.st_mode) and _reparse(found):
+            if stat.S_ISDIR(found.st_mode) and owned.is_reparse_point(found):
                 return Kept(place, "B7", f"{entry.path} is a junction or mount point")
             if stat.S_ISDIR(found.st_mode):
                 dirs_left.append(Path(entry.path))
@@ -595,12 +650,23 @@ def _unescape(field: str) -> str:
     return "".join(out)
 
 
-def _reparse(found: os.stat_result) -> bool:
-    return sys.platform == "win32" and bool(
-        getattr(found, "st_file_attributes", 0) & _REPARSE_POINT)
 
 
 # -- the removal -------------------------------------------------------------------------
+
+def _in_use(place: Path) -> str:
+    """The words a kept worktree's line adds when this process works inside it: Windows
+    removes no folder a process works in, and a later sweep takes it."""
+    try:
+        here = Path(os.getcwd()).resolve()
+        inside = here == Path(place).resolve() or Path(place).resolve() in here.parents
+    except OSError:
+        return ""
+    if not inside:
+        return ""
+    return ("; this command runs inside it, and the system keeps a folder in use, so a "
+            "later sweep removes it once no process works there")
+
 
 def take(proven: Proven, *, env=None, on_rename: Callable[[Path], None] | None = None,
          on_delete: Callable[[Path, bool], None] | None = None) -> Path | Kept:
@@ -612,23 +678,16 @@ def take(proven: Proven, *, env=None, on_rename: Callable[[Path], None] | None =
         try:
             _B1Git(proven.root)._run("worktree", "remove", str(proven.place))
         except GitError as exc:
-            return Kept(proven.place, "removal", f"git did not remove it: {exc.reason}")
+            return Kept(proven.place, "removal",
+                        f"git did not remove it: {exc.reason}{_in_use(proven.place)}")
         return proven.place
     trash = trash_dir(env)
-    entry = trash / proven.build
-    try:
-        trash.mkdir(parents=True, exist_ok=True)
-        if os.path.lexists(entry):
-            raise FileExistsError(entry)
-        if on_rename is not None:
-            on_rename(entry)
-        os.rename(proven.place, entry)
-    except OSError as exc:
+    entry_name = places.new_build_id() if proven.kind == STEP else proven.build
+    moved = owned.move_to_trash(proven.place, trash, entry_name, on_rename=on_rename,
+                                on_delete=on_delete)
+    if isinstance(moved, owned.NotMoved):
         return Kept(proven.place, "removal", f"it could not be moved into {trash}: "
-                    f"{exc.strerror or exc}")
-    delete(entry)
-    if on_delete is not None:
-        on_delete(entry, not os.path.lexists(entry))
+                    f"{moved.why}")
     return proven.place
 
 
@@ -637,44 +696,7 @@ def trash_dir(env=None) -> Path:
     return paths.cache_dir(env) / TRASH_DIR
 
 
-def delete(target_dir: Path) -> None:
-    """Delete the folder at `target_dir`, following no link and leaving an entry on another
-    device than the folder's, with the folders above it. What can't be deleted stays, and
-    so does a `target_dir` that is a link."""
-    try:
-        found = os.lstat(target_dir)
-    except OSError:
-        return
-    if not stat.S_ISDIR(found.st_mode) or _reparse(found):
-        return
-    _delete(target_dir, found.st_dev)
-
-
-def _delete(target_dir: Path, device: int) -> None:
-    """Delete the folder at `target_dir`, following no link and leaving an entry on another
-    device than `device`, with the folders above it. What can't be deleted stays."""
-    try:
-        with os.scandir(target_dir) as entries:
-            listed = list(entries)
-    except OSError:
-        return
-    for entry in listed:
-        try:
-            found = entry.stat(follow_symlinks=False)
-            if found.st_dev != device:
-                continue
-            if stat.S_ISDIR(found.st_mode) and not _reparse(found):
-                _delete(Path(entry.path), device)
-            else:
-                os.unlink(entry.path)
-        except OSError:
-            continue
-    try:
-        os.rmdir(target_dir)
-    except OSError:
-        pass
-
-
-__all__ = ["WORKTREE", "SCRATCH", "TRASH_DIR", "B1_CONFIG", "B1_STATUS", "OWN_REFS",
-           "STAYING_REFS", "Kept", "Proven", "Removed", "judge", "remove", "removes",
-           "checkout_removal", "changes", "mount_points", "take", "trash_dir", "delete"]
+__all__ = ["WORKTREE", "SCRATCH", "STEP", "TRASH_DIR", "B1_CONFIG", "B1_STATUS",
+           "OWN_REFS", "STAYING_REFS", "Kept", "Proven", "Removed", "judge", "judge_step",
+           "remove", "removes", "checkout_removal", "changes", "mount_points", "take",
+           "trash_dir", "delete"]

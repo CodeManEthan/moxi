@@ -68,9 +68,12 @@ the directory.
 
 One file, `CONFIG/comms/config.toml`. Every key is optional, and so is the whole file.
 `moxi config comms init` writes it with every key commented out at its default, and
-`moxi config comms check` exits non-zero when it does not load. A malformed file, an
-unknown key, a retired key or a value of the wrong type is refused with the file, the
-key and the fix. The daemon refuses to start on such a file. Once it runs, a file that
+`moxi config comms check` exits non-zero when it does not load. A malformed file, a
+retired key or a value of the wrong type is refused with the file, the key and the
+fix. An unknown key is refused the same way, unless another copy of comms installed
+on this machine declares it: then the key is left out with a warning, and this copy
+runs without it. Every other unknown key, a typo included, is still refused. The
+daemon refuses to start on a file it refuses. Once it runs, a file that
 stops loading leaves it on its last good settings: it logs the error once for each
 change of the file, and picks the file up again when it loads.
 
@@ -132,6 +135,8 @@ person_answers = "require"            # require or off
 | `[connector] ring_chat` | `true` | | ring the chat's recorded address when a verified agent's mail reaches the identity: one `claude -p --cloud` run starts a turn in that chat with the mail, at most one a minute (README, "Rings"). A ring is a turn of the chat, counted toward your usage. Off, nothing rings, `startup` shows no `[comms]` note, and the mail waits for `check_messages`. Read at the connector's start; `ring_chat` in comms' API reads it at each call. |
 | `[connector] ring_text` | `true` | | a ring carries the messages' text in comms' frame, redacted and capped. Off, a ring carries only Moxi's fixed notice (how many messages wait and from whom), and the chat reads them with `check_messages`. Read at the connector's start. |
 | `[connector] claude` | `""` | | the `claude` command a ring runs, or its path. Empty: `claude` on PATH, searched at each look. Set it where the connector's service environment has no `claude` on PATH. Read at the connector's start. |
+| `[connector] ring_alert_to` | `[]` | | names told, besides `[policy] queue_owner`, when mail can no longer wake the chat: its session was refused as archived or not found, rings to it fail, or the `claude` command can't be found or started (README, "Rings"). One message each time, and never to `[connector] identity` itself. A bare name is global, `name@scope` names that scope. Read at each alert. |
+| `[words] from` | `[]` | | names, besides the connector's (`[connector] identity` and `identities`), whose messages may carry the operator's own words on a `::words` line (README, "The operator's words in a message"). A name counts only for a message it sent while bound as a standing identity (`moxi-comms-provision --standing NAME`). A bare name is global, `name@scope` names that scope. Read at each use. |
 | `[replay] messages` | `50` | | read only when comms 0.2's files move: a name with no cursor gets at most this many of its messages as waiting mail; 1 or more |
 | `[replay] hours` | `24` | | read only when comms 0.2's files move: a name with no cursor gets none of its messages older than this; 0 or more |
 | `[archive] record` | `""` | | an older comms' record file (its `record.db`), read in place and never written. `moxi comms history` and a session's `history` tool list its `#names` messages before comms.db's (the tool's state for one is `archived`, and its `skip` pages back past the newest messages it reads at once), and `reply` and every read of one message by id find a message whose id comms.db skipped for it: at its start the daemon moves comms.db's message counter past the older record's last id once, and records the range in comms.db. `moxi comms explain <name> <id>` of such a message, once the older record holds it as a `#names` message, reads the older record's queue for the name and the name's cursor file beside it (`cursors/local/<name>.json`, read only), says whether that cursor stood at or past the message or short of it, and says that the older daemon's memory of its delivery is gone. An older id that comms.db had already used before the move names comms.db's own message by id: `reply`, `explain` and every other read by that id reach comms.db's message, and a reply copies its audience. The older message under such an id is reached through `history` only. Read at the daemon's start, and by each verb. |
@@ -184,6 +189,9 @@ model = "opencode/big-pickle"
 cwd  = "/home/me/proj-a"
 ```
 
+On Windows, write a roster folder in single quotes (a TOML literal string) or with
+forward slashes. If its name contains an apostrophe, use forward slashes.
+
 A row's `takes_policy_directors = false` opts that agent out of `[policy] directors`; it
 keeps its own `directors`. A roster launch takes `[policy] directors` from the box's own
 config even when `--config PATH` names another file.
@@ -192,6 +200,11 @@ config even when `--config PATH` names another file.
 that names its own takes none from the defaults. Every other key, `directors` and
 `takes_policy_directors` included, is set on each row: each is one recipient's grant. The key lists are in `adapters/codex_roster.py` and
 `adapters/opencode_roster.py`.
+
+An OpenCode row cannot name `binary`, and the wrapper has no `--opencode` flag. Moxi
+turns finds `opencode` on PATH and then in OpenCode's installer directory. To pin a
+version, put it first on PATH. The OpenCode wrapper's bind wait is fixed; it has no
+`--ready-wait-s` flag.
 
 ## Other variables
 

@@ -8,12 +8,16 @@ file the call writes, and None otherwise. It never refuses a call.
 
 **Which files a call writes** are read by turns' `touched_files`: the entries of kind
 `write`, `add`, `update` and `moved-to`, the files the call leaves at a path. A deleted
-file, and the old path of a moved one, are written by no one.
+file, and the old path of a moved one, are written by no one. Pi's `write` and `edit`
+are read so too, the model's own and each call a `codemode` script makes, which reaches
+the guard as its own call.
 
 **Matching a written file.**
 
 1. The path is made absolute against the call's `cwd` and normalized, without resolving
-   links.
+   links. A Pi path is first read as Pi's tools read it, by the core's reader
+   (`moxi.paths.pi_path`, its tool form, in the call's environment); a path that reader
+   can't place is in no project, said in one debug line, and the call runs.
 2. Its project is `projects.for_path`'s answer; a file in no project is not watched.
 3. The base, the folder the project's patterns are relative to, is the project's root as
    it stands in the tree the file is in, never the git top:
@@ -60,7 +64,7 @@ NAME = "watched-paths"
 SWITCH = own.GUARD_SWITCH
 #: What the guard covers: each harness's file-writing tools.
 CALLS = {"claude": ("Write", "Edit"), "codex": ("apply_patch",),
-         "opencode": ("write", "edit")}
+         "opencode": ("write", "edit"), "pi": ("write", "edit")}
 #: The kinds of `touched_files` entry that leave a file at a path.
 WRITES = ("write", "add", "update", "moved-to")
 
@@ -115,7 +119,9 @@ def said(call) -> str | None:
     cwd = call.cwd or os.getcwd()
     found = []
     for one in touched:
-        found += matches(_absolute(one.path, cwd), settings, added=one.kind == "add")
+        file = _placed(call, one.path, cwd)
+        if file is not None:
+            found += matches(file, settings, added=one.kind == "add")
     agent = call.agent_id
     fresh = []
     for match in found:
@@ -298,6 +304,21 @@ def _part(pattern: str) -> re.Pattern:
 
 
 # -- what it reads ----------------------------------------------------------------------
+
+def _placed(call, path: str, cwd: str) -> str | None:
+    """`path` as the call's harness opens it, absolute and normalized; None for a Pi path
+    the core's reader can't place, which is in no project."""
+    if call.harness != "pi":
+        return _absolute(path, cwd)
+    from moxi.paths import pi_path
+
+    try:
+        return _absolute(pi_path(path, call.env, tool=True), cwd)
+    except LookupError as exc:
+        log.debug("rounds' watched-paths guard read Pi's path %r as in no project: the "
+                  "core's reader can't place it: %s", path, exc)
+        return None
+
 
 def _absolute(path: str, cwd: str) -> str:
     return os.path.normpath(os.path.join(cwd, path))

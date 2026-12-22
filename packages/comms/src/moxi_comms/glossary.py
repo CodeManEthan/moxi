@@ -139,16 +139,18 @@ TERMS: tuple[Entry, ...] = (
     Entry(
         "held",
         "mail that waits instead of arriving at once. Mail is held when its recipient has "
-        "no session running, when its prompt cache has gone cold, or when the sender "
-        "passed `--held`. Held mail waits in one queue with no time limit and goes out at "
-        "the recipient's next chance: a new session starting, `/clear`, a compaction, or "
+        "no session running, when its prompt cache has gone cold, when a usage limit has "
+        "stopped its session, or when the sender passed `--held`. Held mail waits in one "
+        "queue with no time limit and goes out at the recipient's next chance: a new "
+        "session starting, `/clear`, a compaction, or "
         "the end of its next turn, since a turn warms a cold cache again. A Claude Code "
         "turn that ends with an answer has just used the cache, so its held mail goes out "
         "as the turn ends; after any other turn comms reads the cache first and sends the "
         "mail once it reads warm. `--held` mail "
         "to an agent whose cache is warm goes out after its next turn. A send prints a "
-        "`held:` line for each recipient whose cache is cold, `--held` or not, and with "
-        "the launcher installed, when you direct that agent's launch, one more line: the "
+        "`held:` line for each recipient whose cache is cold or whose session a usage "
+        "limit has stopped, `--held` or not, and with the launcher installed, when you "
+        "direct that agent's launch, one more line: the "
         "`moxi launcher relaunch` command that reaches it now from its handoff. A message "
         "that waited arrives marked `[held]`, with when it was sent and how long it "
         "waited.",

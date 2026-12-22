@@ -13,7 +13,9 @@ import tomllib
 
 import pytest
 from moxi import config as core_config
+from moxi import modules
 from moxi.paths import Layout
+from moxi_ui import api as ui_api
 from moxi_ui import settings
 from moxi_ui.loopback.routes import project
 
@@ -23,11 +25,12 @@ from test_settings import SCHEMA, Run, _key, _request, _Shell
 TERMINAL = {"on": "moxi ui gateway enable", "off": "moxi ui gateway disable"}
 
 
-def _save_one(key, value="", *, reset=False, was="null", keys=SCHEMA, run=None, **kwargs):
+def _save_one(key, value="", *, reset=False, was="null", keys=SCHEMA, env=None, run=None,
+              **kwargs):
     run = run or Run(stdout=json.dumps({"changed": True, "problem": None, "fix": None,
                                         "units": []}).encode())
     return settings.save_one("demo", key, value=value, reset=reset, was=was, keys=keys,
-                             cwd="/rt", env=None, run=run, **kwargs), run
+                             cwd="/rt", env=env, run=run, **kwargs), run
 
 
 def _was(name, keys=SCHEMA):
@@ -71,6 +74,21 @@ def test_a_reset_unsets_the_key_and_an_unset_of_a_key_the_file_does_not_hold_is_
                             run=Run(stdout=answer.encode()))
     assert run.writes[-1][0][5:] == ["unset", "--by", "ui", "--json", "--", "demo", "count"]
     assert result["outcome"] == "unchanged"
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "marked"])
+def test_every_set_and_unset_child_used_by_save_gets_only_the_requests_person_mark(marked):
+    base = {"A": "1", ui_api.PERSON_ENV: "forged"}
+    writes = []
+    for reset, value in ((False, "5"), (True, "")):
+        result, run = _save_one("count", value, reset=reset, was=_was("count"), env=base,
+                                person=marked)
+        assert result["outcome"] == "saved"
+        writes.append(run.writes[0][1]["env"])
+    assert base[ui_api.PERSON_ENV] == "forged"
+    assert [env.get(ui_api.PERSON_ENV) for env in writes] == (["1", "1"] if marked else
+                                                               [None, None])
+    assert all(env["A"] == "1" for env in writes)
 
 
 def test_a_key_the_read_does_not_list_is_refused_and_nothing_runs():
@@ -236,6 +254,28 @@ def shell(tmp_path, monkeypatch):
         yield serving
 
 
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "marked"])
+def test_save_passes_the_sessions_person_mark_to_each_change(tmp_path, monkeypatch, marked):
+    site = fixture_kit.install(tmp_path / "site")
+    monkeypatch.setenv("PYTHONPATH", str(site))
+    monkeypatch.delenv(settings.LOCKED_ENV, raising=False)
+    Layout("ui").runtime_dir(create=True)
+    seen = []
+    monkeypatch.setattr(settings, "read_schema", lambda *a, **k: settings.SchemaRead(SCHEMA))
+
+    def save_one(module, key, **kwargs):
+        seen.append((key, kwargs["person"]))
+        return settings._result(key, "saved")
+
+    monkeypatch.setattr(settings, "save_one", save_one)
+    with _Shell(site, person=marked) as serving:
+        status, data = _save(serving, "fixture", [("limit", "2", False, "10"),
+                                                   ("workers", "3", False, "2")])
+    assert status == 200 and _outcomes(data) == [("limit", "saved"),
+                                                  ("workers", "saved")]
+    assert seen == [("limit", marked), ("workers", marked)]
+
+
 def _save(shell, module, changes):
     """POST a save of `changes`, each `(key, value, reset, was)`."""
     body = {"module": module, "keys": [c[0] for c in changes],
@@ -304,6 +344,7 @@ def test_a_value_changed_behind_the_page_is_moved_and_kept(shell):
     assert _file() == {"limit": 20, "tags": ["kept"], "workers": 4}
 
 
+@pytest.mark.skipif(not modules.available("connector"), reason="connector is not installed")
 def test_a_terminal_key_is_refused_on_save_set_and_unset_before_any_write(shell):
     from test_settings import _history
 
@@ -368,10 +409,10 @@ def test_the_body_is_capped_and_its_lists_are_of_one_length(shell):
 
 
 HOLDER = textwrap.dedent("""
-    import sys, time
+    import os, sys, time
     from moxi import files
     with files.lock(sys.argv[1]):
-        print("held", flush=True)
+        print("held", os.getpid(), flush=True)
         time.sleep(60)
 """)
 
@@ -382,13 +423,16 @@ def test_a_write_waiting_on_the_files_lock_answers_busy_not_failed(shell):
     holder = subprocess.Popen([sys.executable, "-c", HOLDER, str(lock)],
                               stdout=subprocess.PIPE, text=True)
     try:
-        assert holder.stdout.readline().strip() == "held"
+        # Its own pid: on Windows a venv's python.exe is a launcher, and the lock is
+        # held by the interpreter it starts.
+        said, own_pid = holder.stdout.readline().split()
+        assert said == "held"
         status, data = _save(shell, "fixture", [("limit", "12", False, "10")])
     finally:
         holder.kill()
         holder.wait()
     assert _outcomes(data) == [("limit", "busy")]
-    assert str(holder.pid) in data["results"][0]["problem"]
+    assert own_pid in data["results"][0]["problem"]
 
 
 def test_the_save_answer_holds_its_declared_shape():

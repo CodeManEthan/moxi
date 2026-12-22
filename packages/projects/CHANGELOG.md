@@ -1,6 +1,37 @@
 # Changelog
 
-## 0.1.5 (unreleased)
+## Unreleased
+
+- Each project row can hold named directories (`project_dirs` table at store schema
+  version 3, migrated by `moxi install projects` and on the next write; version 1 and 2
+  stores continue to read with empty `dirs`).
+- `moxi projects add KEY --dir NAME=PATH` (repeatable) and `moxi projects set KEY --dir
+  NAME=PATH` / `--no-dir NAME` set and clear named directory entries. Names follow the
+  directory-kind spelling (lower-case letter, then lower-case letters, digits, `-` and
+  `_`, at most 32 characters); `notes` is reserved while `notes_root` is its own field.
+  Command-line `--dir` paths expand `~` and must be absolute; stored paths may be
+  absolute or relative with no `..` part.
+- Read API interface 3 adds `Project.dirs`, a read-only mapping of name to stored path
+  (also included in `Project.as_dict()`, `--json` output and page responses with each
+  value marked `path`).
+- Contribution interface 4 lets a module's `prepare(fields)` supply default `dirs`
+  entries (absolute or relative without `..`) at add.
+- A migration the core refuses is shown with that refusal's own words, and exit 3, by
+  `moxi projects`, by `moxi install projects` and by the page. A store a newer projects
+  wrote still says to upgrade it with `moxi install projects`.
+
+## 0.1.5 (2026-12-18)
+
+- The `connector` extra gives the chat apps three read-only tools, `list_files`,
+  `read_file` and `search_files`, over the projects projects' new config names
+  (`chat.read`, empty by default), with per-project blocked globs (`chat.blocked`) and
+  lifted dependency or build-output folders (`chat.unblock`). Dot names, key names,
+  dependency and build-output folders and secrets' paths are blocked in every project; a
+  file under two projects' roots is read only when neither blocks it. Every text is
+  redacted with secrets' chat sets. projects' first config file, `moxi config projects`,
+  holds the three keys; `moxi connector status` shows a `projects` row with what is
+  served and every block that reaches nothing. The extra needs connector 0.1.2 and its
+  provider interface 5.
 
 - Every time projects shows now follows the core time zone and clock settings:
   `moxi projects show`'s `created` line (`2026-11-08 7:33 PM` or `2026-11-08 19:33`,

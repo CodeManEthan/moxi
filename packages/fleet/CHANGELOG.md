@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## Unreleased
+
+## 0.1.0 (2026-12-18)
 
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 The first version.

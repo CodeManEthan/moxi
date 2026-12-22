@@ -147,7 +147,8 @@ def test_a_dead_adapter_no_new_one_can_replace_says_mail_has_stopped(rig, world)
     """A gone adapter is replaced at the session's next prompt (`adapters.respawn`).
     One that no new adapter can replace (this one is not the Claude wrapper's) leaves
     the session told at each prompt that mail has stopped and why, and doctor names the
-    identity."""
+    identity. The claim is not the Claude wrapper's, so on every system the prompt says
+    no new adapter can be started; doctor still names the identity until one binds it."""
     import os
     from types import SimpleNamespace
 

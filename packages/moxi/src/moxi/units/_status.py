@@ -3,7 +3,10 @@
 `status(modules)` reads every declared unit of each module, and every unit carrying its
 mark, in one supervisor call per backend (the backend's `status`, plus one call for the
 units foreign timers trigger), and `status(foreign=[...])` reads foreign units in that
-same call. It only reads, so it takes no lock.
+same call. It changes no unit. The one thing it writes is the core's own record of a hold: a
+placed hold is dropped once a person has enabled the daemon, and an entry whose hold
+was never placed is dropped when the core lock is free. It takes that lock only for
+the second drop, and only when the lock is free, so a status never waits.
 
 What it gives a unit that has no unit file to read:
 
@@ -184,6 +187,7 @@ def _module_rows(module: str, impl) -> list[UnitState | UnitRef]:
     the `UnitRef` the backend reads. Each daemon that declares a `socket` gets its socket
     entry right after its own."""
     from .. import modules as _modules
+    from . import write_fix
 
     found = _modules.load(module)
     declared: list[tuple[str, str, Mapping | None]] = []
@@ -232,8 +236,8 @@ def _module_rows(module: str, impl) -> list[UnitState | UnitRef]:
                                          f"config set {module} {entry['switch']} true")
             else:
                 state = UnitState(module, name, kind, impl.name, "missing",
-                                  detail=f"{unit} is not installed; `moxi install "
-                                         f"{module}` writes it")
+                                  detail=f"{unit} is not installed; `{write_fix(module)}` "
+                                         "writes it")
             out.append(state)
         if not _has_socket(kind, entry):
             out += sockets
@@ -263,9 +267,10 @@ def _socket_row(impl, module: str, name: str, daemon: UnitState | None,
             return UnitRef(module, name, "socket", ref.ids, ref.paths, ref.enabled)
     elif sockets:
         return sockets[0]
+    from . import write_fix
     return UnitState(module, name, "socket", impl.name, "missing",
-                     detail=f"{module}/{name}'s socket is not installed; `moxi install "
-                            f"{module}` writes it")
+                     detail=f"{module}/{name}'s socket is not installed; "
+                            f"`{write_fix(module)}` writes it")
 
 
 class _Switches:
