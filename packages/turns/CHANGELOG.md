@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A Codex that Moxi started keeps its live terminal with a guard on. With a shell-command
+  guard on, Codex's guard table ends with the plain-shell check (`turns.plain-shell`),
+  which refuses a call that opens a plain shell and tells the agent to run each command
+  directly, over ACP, under turns' Codex host and through the guards-only ping. It is there
+  too whenever turns can't tell what is on, and says nothing in a Codex started by hand.
+  turns no longer sets `features.unified_exec_tty`, asks Codex about it or refuses a launch
+  that sets it; a guarded ACP launch and the doctor say what no guard sees.
 - Every long-lived turns process now reports whether it holds Moxi code or a placed
   harness plugin from before an update. The socket `session` answer carries `code`, and
   `moxi doctor turns` warns for old sessions with their changed packages and how to
@@ -59,8 +66,7 @@
 - turns runs Codex over ACP (`codex-acp`, tested on 2.12.1), defaulting to the person's
   installed Codex or the bundled CLI by setting. Its merged `CODEX_CONFIG` carries AIR,
   block-form instructions, token-referenced MCP servers and process-wide trusted hooks.
-  A guarded launch turns terminal shells off only when that Codex confirms the switch,
-  and otherwise reports the uncovered input and offers interaction-point guards only.
+  A guarded launch keeps Codex's live terminal and offers guards at the pre-tool point.
 - A Codex, Claude, OpenCode or ACP host keeps a stop ask that lands during launch, in a
   weak-reference callback or in a Python finalizer, and repeated asks leave cleanup whole.
 - The Codex host offers `clear` on a session with no window: it opens a new thread on the

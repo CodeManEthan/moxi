@@ -26,6 +26,7 @@ from moxi_turns.codex import CodexHarness
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.guards import (NO_NESTED_AGENTS_DENY, WHO, Allow, Deny, Found, Guard, Loaded,
                                On, Prompt, removal)
+from moxi_turns.guards import plain_shell
 from moxi_turns.guards.run import GuardRunner, break_deny, break_line, glob_regex
 from test_codex_host import FakeAppServer, FakeClient
 
@@ -80,9 +81,9 @@ def found(gid: str, calls: dict, *, judge: str | None = None, deny: str = "",
     return Found(gid, g, "module", module="t")
 
 
-def runner(*founds: Found, max_wait: int = 3000) -> GuardRunner:
+def runner(*founds: Found, max_wait: int = 3000, env=None) -> GuardRunner:
     held = list(founds)
-    r = GuardRunner("codex", settings=lambda: ([], max_wait),
+    r = GuardRunner("codex", env=env, settings=lambda: ([], max_wait),
                     load=lambda on: Loaded(on=tuple(On(f, ("list",)) for f in held)),
                     record=lambda *a: None, clear=lambda k: None)
     r.held = held                 # a test may swap what the next reload loads
@@ -1164,5 +1165,52 @@ def test_with_no_after_tool_row_a_post_tool_ping_adds_nothing(monkeypatch, turns
     try:
         assert ping(monkeypatch, harness, "PostToolUse", post("Bash")) is None
         assert ping(monkeypatch, harness, "PreToolUse", pre("Bash")) is None
+    finally:
+        end_endpoint(endpoint)
+
+
+# -- the plain-shell check through the host's hook ---------------------------------------
+
+STAMP = {plain_shell.LAUNCHER_REQUEST_ENV: "req-1"}
+
+
+@pytest.mark.parametrize("on", ["removal", "another module"])
+def test_a_stamped_host_refuses_a_plain_shell_through_its_hook(monkeypatch, turns_env, on):
+    if on == "removal":
+        monkeypatch.setenv(plain_shell.LAUNCHER_REQUEST_ENV, "req-1")
+        write_config(turns_env, "[guards]\nremoval = true\n")
+        guards = None
+    else:
+        guards = runner(found("t.other", {"codex": ["Bash"]}, judge="judge_quiet",
+                              match={"command": "^git "}), env={**os.environ, **STAMP})
+    endpoint, harness, _ = host(turns_env, guards=guards)
+    try:
+        assert harness.guards.entries[-1].id == plain_shell.GUARD_ID
+        [group] = _registered(harness)["groups"]["PreToolUse"]
+        assert group["matcher"] == "Bash"
+        out = ping(monkeypatch, harness, "PreToolUse", pre("Bash", {"command": "bash"}))
+        assert denied(out) == plain_shell.REFUSAL
+        assert ping(monkeypatch, harness, "PreToolUse",
+                    pre("Bash", {"command": "bash -c 'echo one'"})) is None
+        # The check answers only through the host: no row of the refuse table is its.
+        assert all(row.get("match") != {"command": plain_shell.MATCH}
+                   for row in refuse_rows(harness))
+        rows = json.dumps(refuse_rows(harness)) if refuse_rows(harness) else None
+        if rows is not None:
+            assert not codex_hooks.refuses(rows, pre("Bash", {"command": "bash"}))
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_a_host_without_the_stamp_runs_a_plain_shell(monkeypatch, turns_env):
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    endpoint, harness, _ = host(turns_env)
+    try:
+        assert all(e.id != plain_shell.GUARD_ID for e in harness.guards.entries)
+        assert ping(monkeypatch, harness, "PreToolUse",
+                    pre("Bash", {"command": "bash"})) is None
+        out = ping(monkeypatch, harness, "PreToolUse",
+                   pre("Bash", {"command": "cd build && rm -rf *"}))
+        assert denied(out) is not None
     finally:
         end_endpoint(endpoint)
