@@ -2598,7 +2598,8 @@ own terminal. While it is on:
   again later); a no is refused (`declaration-refused`, exit 3) with your words; a request
   past its wait is refused (`declaration-expired`, exit 3: declare again); one that never
   reached you is refused (`declaration-untold`, exit 3). An agent's `run` with no
-  `--declaration` is refused (`no-declaration`) whatever `declare_guard.enabled` says.
+  `--declaration` is refused (`no-declaration`), whether or not comms is installed and
+  whatever `declare_guard.enabled` says.
   `run --machine` reads the answer here, before the machine is reached.
 - An answer counts when it is a reply to the request itself that comms attributes as
   `verified`, written by the door's identity or by a name of comms' operator tier, after
