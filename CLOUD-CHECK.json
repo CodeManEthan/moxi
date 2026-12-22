@@ -1,0 +1,26 @@
+{
+  "tip": "dfd168faf2546f6078ee1323cd0f76d156593668",
+  "base": "59392c274929b811069858065e00d73f024cac3d",
+  "command": "MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=1800 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 59392c274929b811069858065e00d73f024cac3d",
+  "exit": 1,
+  "packages": {
+    "launcher": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_browser_home_options.py::test_a_row_found_and_changed_is_in_the_launch_and_on_its_groups_line"
+  ],
+  "environment_failures": [
+    {
+      "id": "packages/launcher/tests/test_folder_trust.py::test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54 (no `git worktree add --relative-paths`, exit 129)",
+      "rerun": "failed"
+    }
+  ],
+  "duration_s": 2348,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy). npm ci ok; Playwright chromium-1248 symlinked to preinstalled 1243, browser tests ran. All static steps passed; launcher 2 failed / 10652 passed. launcher reads 'failed' only because the old-git env failure also failed its rerun; no real failures.",
+  "failure_text": {
+    "packages/launcher/tests/test_browser_home_options.py::test_a_row_found_and_changed_is_in_the_launch_and_on_its_groups_line": "E           playwright._impl._errors.Error: LocatorAssertions.to_have_value: Route.fetch: Route.fetch: read ECONNRESET\nE           Call log:\nE             - \u2192 GET http://127.0.0.1:45267/m/launcher/api/targets\nE               - user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.112 Safari/537.36\nE               - accept: application/json\nE               - accept-encoding: gzip,deflate,br\nE               - cookie: moxi-ui=-y45CxhRvaW1Bq9OlqysEUhhALuhmTTb0NUMaOpgjNo\nE               - x-moxi-key: qTI_I2A078qrF8thKLBmBZ15G-D27tuOmAO-DYWr9KM\nE               - sec-ch-ua: \"HeadlessChrome\";v=\"159\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"\nE               - sec-ch-ua-mobile: ?0\nE               - sec-ch-ua-platform: \"Linux\""
+  }
+}
