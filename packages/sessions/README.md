@@ -174,7 +174,11 @@ read, a `malformed` record stands in the request's place. A `GENERIC` is a `tool
 The file names no call in an output, but the output of a response's first call is the
 record one step after the response, the next call's two steps after, and so on: the
 `call_id` of both is `step:<the output's step>`. Whether a tool failed is unknown. A
-record's `turn_id` is its step number. Every other record is `unmapped`.
+record's `turn_id` is its step number. Every other record is `unmapped`. A turn of an
+Antigravity session is not one step: it runs from a user message (a `USER_INPUT`, its
+content read or not) to just before the next, and the steps before the first user
+message are a turn of their own. `window`, `moxi sessions read` and the page count its
+turns so.
 
 Pi keeps one JSONL file per session, `<time>_<session id>.jsonl`, in one of two layouts:
 with no session folder set, in its agent dir's `sessions` folder under a folder named for
@@ -280,7 +284,8 @@ from one snapshot of the source:
   Muse Code prompt whose turn hasn't started is left out of a complete batch, and the
   cursor points at it, so it comes with its turn from a later call; `max_bytes` doesn't
   stop a call while a prompt is held.
-- `window` reads the last few turns, and pages back from there.
+- `window` reads the last few turns, and pages back from there. An Antigravity turn runs
+  from one user message to just before the next (above).
 
 A read that cannot open or read its source raises `Unreadable`, never an empty read. A
 read backward gives each field the value a forward read gives it, or `UNKNOWN` where it

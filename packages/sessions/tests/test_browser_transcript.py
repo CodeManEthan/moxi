@@ -22,13 +22,15 @@ from __future__ import annotations
 import re
 import sys
 import time
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
-from test_browser_list import changed_at, count_line, env_of, in_zone, near_words, sid, tid, times_page
+from test_browser_list import changed_at, clock_words, count_line, day_words, env_of, in_zone, sid, tid, times_page
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -123,6 +125,22 @@ def broken_shell(ui_shells, tmp_path_factory):
         unlisted.chmod(0o700)
 
 
+@pytest.fixture
+def page_today(ui_days, ui_times) -> date:
+    """The date the page is about to word days against: midnight is waited out in the
+    page's zone first, by ui's own kit (the `ui_days` fixture's class), so the page opened
+    next and the words worked out from this date fall on one day."""
+    at = type(ui_days)(zone=ui_times.zone).wait_out_midnight()
+    return datetime.fromtimestamp(at, ZoneInfo(ui_times.zone)).date()
+
+
+def moment_words(at: float, today: date, times) -> str:
+    """A moment of the past week as the page words one beside `today`, in the page's zone
+    and the arrangement's clock: `today 6:45 PM`, `yesterday 23:10`."""
+    moment = datetime.fromtimestamp(at, ZoneInfo(times.zone))
+    return f"{day_words((today - moment.date()).days)} {clock_words(times, moment.hour, moment.minute)}"
+
+
 def open_route(page, route: str):
     page.goto(f"/m/sessions/{route}")
     return page.locator(PANEL)
@@ -164,10 +182,12 @@ def test_a_named_session_has_the_way_back_its_name_and_its_facts_on_two_lines(se
     ui_times.check(page)
 
 
-def test_an_unnamed_session_is_named_by_its_dir_and_when_it_started(seeded, ui_shell, ui_contexts, ui_times):
+def test_an_unnamed_session_is_named_by_its_dir_and_when_it_started(seeded, ui_shell, ui_contexts, ui_times,
+                                                                    page_today):
     panel = open_route(times_page(ui_times, ui_shell), f"claude/{sid(2)}")
     top = head(panel)
-    expect(top.locator('[data-line="name"]')).to_have_text(f"proj-b · started {near_words(seeded - 1500, ui_times)}")
+    expect(top.locator('[data-line="name"]')).to_have_text(
+        f"proj-b · started {moment_words(seeded - 1500, page_today, ui_times)}")
     ui_times.check(top)
     expect(top.locator('[data-line="where"]')).to_have_count(0)
     expect(top.locator('[data-line="session"]')).to_have_text(FACTS)

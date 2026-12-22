@@ -414,7 +414,8 @@ def limits_lines(result: Any) -> list[str]:
         named.append((name, rows))
     width = max((len(name) for name, _ in named), default=0)
     for name, rows in named:
-        cells = [f"{name:<{width}}"] + [_cell(row, result.now) for row in rows]
+        cells = [f"{name:<{width}}"] + [_cell(row, result.now, result.projection_minutes)
+                                        for row in rows]
         line = "   ".join(cells)
         ages = [row.age_s for row in rows if row.age_s is not UNKNOWN]
         if ages:
@@ -427,7 +428,7 @@ def limits_lines(result: Any) -> list[str]:
     return lines
 
 
-def _cell(row: Any, now: float) -> str:
+def _cell(row: Any, now: float, projection_minutes: float | None) -> str:
     # The percent is the percent USED, and the word says so: the harnesses' own apps
     # show what is left, and a bare number reads as that.
     # Of what else the reading said, only a spend limit's dollars are worth the line.
@@ -442,12 +443,21 @@ def _cell(row: Any, now: float) -> str:
                 f"{format_reset(row.resets_at, now)}")
         if row.full_at is not None:
             text += f", full by {format_reset(row.full_at, now)}"
+            if projection_minutes is not None:
+                text += f" on a straight line over {_last_minutes(projection_minutes)}"
         return text + extra
     if row.state == "reset":
         if row.reason == NOT_REPORTED:
             return f"{row.label} not reported since {times.near(row.seen_at, now=now)}"
         return f"{row.label} reset since the last reading{extra}"
     return f"{row.label} unavailable ({row.reason}){extra}"
+
+
+def _last_minutes(minutes: float) -> str:
+    """`the last 60 minutes`, or `the last minute` for 1."""
+    if minutes == 1:
+        return "the last minute"
+    return f"the last {minutes:g} minutes"
 
 
 def format_age(seconds: float) -> str:

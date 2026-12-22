@@ -29,6 +29,8 @@
   Antigravity records it with (`gemini-4-neon-low` to `-xhigh`): $3 input, $0.15 cached
   input and $15 output per million tokens. Before, a cost report counted Antigravity's
   Neon tokens as unpriced.
+- `moxi usage limits` says what a window's fill time rests on: `full by 7:40 PM on a
+  straight line over the last 60 minutes`, the minutes being `limits.projection_minutes`.
 - The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
   fast tier and their 1M-token windows. Before, a session on either had no context
   window and no restart point, so its context warning never came.
