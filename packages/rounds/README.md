@@ -616,6 +616,12 @@ release wins over the project's mark, regardless of which came first. Commission
 held stage also releases that stage. A hold refuses no command; only the self-start
 stops at it.
 
+`next` says `on hold: stage's mark, record PTR` or `project's mark`. The list groups
+held stages on the round's line, and `show` gives the same line under the round's
+stages. The list's JSON row and `show --json` have `on_hold`, a list of `stage`,
+`whose`, `record`, `by` and `at`. This mark is separate from a launcher's `job held` and
+a merge queue member that is held; those keep their own words.
+
 **Target systems.** A stage that fixes something on macOS or Windows says so:
 `systems = ["macos"]`, `["windows"]` or both in its `[[stage]]`, or `--system SYSTEM`,
 once for each, on `commission --repo --branch`. The words are the machines record's
@@ -2436,8 +2442,13 @@ fails the same job without naming a test. When the target job reached a result w
 the failure, the failure is new; when the target job did not reach a result, it is not
 compared. A requested comparison remains wanted after the target moves: its head is
 still pushed, or given up after two pushes or, with no `ci.ref`, after reading absent,
-as before the move. If the target moves before an ordinary red candidate requests one,
-the batch ends and is rebuilt.
+as before the move. The one exception is a head no push of which went out: once the
+target has moved past it, every push of it was refused (a `ci/*` ref that takes only the
+target's tip refuses it for good) and the pass reads no run there, the batch ends as
+moved and is rebuilt on the target's tip, keeping its role, so its red compares with a
+run at the new base. A head any push of which went out, or whose run there is pending or
+red awaiting its rerun, stays wanted. If the target moves before an ordinary red
+candidate requests one, the batch ends and is rebuilt.
 
 A member that fails alone twice with a new failure gets one confirmation candidate on
 the target's current head. A green confirmation lands. A red confirmation gets the
@@ -2472,7 +2483,10 @@ the target's), else the head is given up quietly; after a second push with no ru
 head is given up, the director told, and `queue` says so. A repo with no `ci.ref` gives
 up a base a red batch needs once it has shown no run, or a cancelled one, for ten minutes,
 with the reason `no ref`. A head given up is still read, with no push: push it by hand and the lander reads
-that run, and a red batch waiting on it goes on.
+that run, and a red batch waiting on it goes on. A refused push counts as a push; when the
+newest push was refused, the director's notice quotes the refusal's first line, and names
+a push by hand, once what refused it is cleared, only while the target is still at that
+head.
 
 Each pass the lander also reads the full run at the target's head with no push, by the
 workflows not marked `reads_candidates` alone, so a candidate's scoped run at the same
@@ -2853,6 +2867,11 @@ code every page shares, a sample of the other pages up to `{max_pages}`. A page 
 build changes, or one asked for by name, is shot whatever the cap says. The command exits
 0 whenever it wrote an index, whatever its own checks flagged or the shots show, and
 non-zero only when it could take no set.
+
+A project with no shot runner of its own can name `moxi ui shots`, which finds a static
+site's pages from its tracked files, or starts the project's own server, and writes the
+index with no code of the project's. moxi-ui's README, "A generic shot runner", has the
+command line to copy.
 
 **The index**, version 1:
 
@@ -4308,8 +4327,9 @@ path, the entry's note and the skills to load. It never refuses a call. It is of
 asks about it, and `moxi config set rounds watched_paths_guard.enabled true` turns it
 on. A change reaches a running session only at its start or at a `ready` (a resume, a
 clear, a compaction). Each path and entry is named once per agent in a session's
-endpoint process. It sees only the file-writing tools of Claude Code (`Write`, `Edit`),
-Codex (`apply_patch`) and Pi (`write`, `edit`, a `codemode` script's calls among them,
+endpoint process. It sees the file-writing tools of Claude Code (`Write`, `Edit`),
+Codex (`apply_patch`), Copilot (`Write`, `Edit`), Muse (`write_file`, `edit_file`) and
+Pi (`write`, `edit`, a `codemode` script's calls among them,
 each path read as Pi reads it, `moxi.paths.pi_path`; one that can't be placed is in no
 project): a shell command that writes a file is not seen, and neither
 is any OpenCode write, since turns has no point before an OpenCode tool call. In a
@@ -4348,6 +4368,21 @@ takes `level` (required, a configured level), `doc`, `rank` (where a build of th
 starts within its level, -99 to 99, higher first, default 0) and the guards it runs:
 `needs_target_red`, `needs_ruling` and `names_unblocked` (true or false), and
 `unblocks_level` (a level's name, only with `names_unblocked`).
+
+Each guard attaches to what a kind declares, never to its name, and refuses with what is
+wrong and the fix:
+
+| Declares | Refuses |
+|---|---|
+| `needs_target_red` | a repo that lands by finish; a target the lander has read no full run of yet, or whose newest read is green |
+| `names_unblocked` | no `B<n>`, `Q<n>`, `<round>:B<n>` or `<round>:Q<n>` named; a round, stage or question that isn't there; a build that landed or was dropped; a question ruled, withdrawn or moved away |
+| `unblocks_level` | a named build below that level (a build with no level stands at the plain one); a named stage with no build; a question that holds no build at that level or higher |
+| `needs_ruling` | a round whose log holds no standing ruling `kind:<name>` |
+
+Any kind not configured is refused with the list of kinds; a change of a build's kind,
+level or rank needs a reason and is refused to the build's own builder; a rank is a
+whole number from -99 to 99. The guards are in `kind_guards.py`; no command runs them
+yet.
 
 `moxi config rounds check` refuses a table that breaks a rule, naming it: the order
 must read the levels that run alone, then the batched ones, then the one that never

@@ -3676,7 +3676,7 @@ notes	packages/notes/src/moxi_notes/setup.py	_yes	kwonly	default	default
 notes	packages/notes/src/moxi_notes/setup.py	if h.set == "private-names":	keep	set	set
 notes	packages/notes/src/moxi_notes/snapshot.py	backoff=float(spec.push_backoff) if spec else 300.0,	use	.push_backoff	.push_backoff_s
 notes	packages/notes/src/moxi_notes/snapshot.py	interval=float(spec.min_interval) if spec else 0.0,	use	.min_interval	.min_interval_s
-notes	packages/notes/src/moxi_notes/spec.py	__all__ = ["NAME", "PREPARE", "PATHS", "author", "build", "same", "ensure_saved"]	keep	NAME	NAME
+notes	packages/notes/src/moxi_notes/spec.py	__all__ = ["NAME", "PREPARE", "PATHS", "TIMER", "author", "doc", "build", "same",	keep	NAME	NAME
 notes	packages/notes/src/moxi_notes/validate.py	_check	name	handle	fh
 notes	packages/notes/src/moxi_notes/validate.py	walk	name	folder	current_dir
 notes	packages/notes/src/moxi_notes/validate.py	walk	name	unlisted	on_unlisted
@@ -3912,6 +3912,8 @@ repo	packages/repo/tests/conftest.py	done = ctx.git("hash-object", "--stdin", in
 repo	packages/repo/tests/conftest.py	git	name	input	stdin_data
 repo	packages/repo/tests/repo_page_kit.py	done = subprocess.run(list(argv), cwd=cwd or shell.env["HOME"],	keep	HOME	HOME
 repo	packages/repo/tests/repo_page_kit.py	home = Path(shell.env["HOME"])	keep	HOME	HOME
+repo	packages/repo/tests/test_browser_pushing.py	config.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+repo	packages/repo/tests/test_browser_pushing.py	holder.wait(timeout=30)	keep	timeout	timeout
 repo	packages/repo/tests/test_commit_records.py	assert moxi_repo.commit(spec(repo, min_interval=3600)).status == "throttled"	use	min_interval=	min_interval_s=
 repo	packages/repo/tests/test_commit_records.py	deny(bare, on=False)	use	on=	enabled=
 repo	packages/repo/tests/test_commit_records.py	deny(bare, on=True)	use	on=	enabled=
@@ -3935,6 +3937,7 @@ repo	packages/repo/tests/test_doctor.py	moxi_repo.save_spec(spec(repo, min_inter
 repo	packages/repo/tests/test_doctor.py	moxi_repo.save_spec(spec(repo, push="origin", min_interval=600))	use	min_interval=	min_interval_s=
 repo	packages/repo/tests/test_git_hooks.py	blob = git(repo, "hash-object", "--stdin", input="hello\n").stdout.strip()	use	input=	stdin_data=
 repo	packages/repo/tests/test_installs.py	deny(bare, on=True)	use	on=	enabled=
+repo	packages/repo/tests/test_installs.py	holder.wait(timeout=30)	keep	timeout	timeout
 repo	packages/repo/tests/test_page.py	monkeypatch.setenv("HOME", str(tmp_path / "the-home"))	keep	HOME	HOME
 repo	packages/repo/tests/test_page.py	monkeypatch.setenv("HOME", "")	keep	HOME	HOME
 repo	packages/repo/tests/test_projects.py	Projects.held	name	holder	holder_conn
@@ -9256,6 +9259,7 @@ turns	packages/turns/src/moxi_turns/acp/grok.py	TABLE_RULE_KINDS = {"any": ASKED
 turns	packages/turns/src/moxi_turns/acp/grok.py	tool = rule.get("tool", "any")	keep	any	any
 turns	packages/turns/tests/test_shipped_guards.py	{"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",)}, "any",	keep	any	any
 turns	packages/turns/tests/test_shipped_guards.py	"grok": ("ask_user_question",)}, "any",	keep	any	any
+ui	packages/ui/src/moxi_ui/shots.py	CHANGED = "changed"	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/page.py	#: folder a preset pins is offered under an empty id and name, its folder in `folder`; an	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	"folder": None})	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	"chosen": True, "folder": profile_dir})	keep	folder	folder

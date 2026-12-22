@@ -30,6 +30,8 @@ import pytest
 import repo_page_kit as kit
 from playwright.sync_api import expect
 
+from tests.conftest import NEEDS_CONFIG_GIT
+
 pytestmark = kit.MARKS
 
 
@@ -98,6 +100,7 @@ def test_what_needs_him_comes_first_each_with_its_fix(cast, page, ui_shell, ui_t
     ui_times.check(panel)
 
 
+@NEEDS_CONFIG_GIT
 def test_an_opened_repo_says_what_runs_in_its_commits_and_pushes(cast, page, ui_times):
     panel = kit.open_page(page)
     atlas = cast["atlas-api"]
@@ -236,6 +239,7 @@ def test_a_refusal_leaves_no_line_and_a_break_shows_its_last_time(
     ui_times.check(panel)
 
 
+@NEEDS_CONFIG_GIT
 def test_each_repo_says_which_git_runs_its_pieces_and_how(cast, page, ui_times):
     version = kit.git_version()
     panel = kit.open_page(page)
@@ -315,10 +319,11 @@ def test_an_auto_commit_says_what_it_committed_and_what_it_pushed(
     expect(lines).to_have_count(2)
     expect(lines.nth(0)).to_have_text(
         f"last commit {last[:7]} at {kit.shown_when(committed, ui_times)}")
-    expect(lines.nth(1)).to_have_text(f"main pushed {pushed[:7]}")
+    expect(lines.nth(1)).to_have_text(re.compile(rf"^main pushed {pushed[:7]} at .+$"))
     ui_times.check(panel)
 
 
+@NEEDS_CONFIG_GIT
 def test_a_repo_says_what_else_runs_on_its_commits(cast, page, ui_times):
     panel = kit.open_page(page)
     harbor = cast["harbor-infra"]

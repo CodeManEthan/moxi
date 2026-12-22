@@ -29,6 +29,7 @@ file it did not mark unless told to move it aside (`replace=True`).
                                    stop what runs, with a record, and start exactly that
     status(modules, foreign=(), kinds=None)
                                    what the supervisor says (`UnitState` per unit)
+    armed_timers()                 the user's timers that are armed now (`ArmedTimers`)
     definition(ref)                what runs and when for one unit, as its supervisor
                                    holds it (`Definition`)
     written(module, name)          the last complete unit write (`Written`)
@@ -52,12 +53,12 @@ file it did not mark unless told to move it aside (`replace=True`).
     start_in_session(name, argv, env=, cwd=, output=)
                                    one job run once in that session (`SessionJob`)
 
-`plan`, `definition`, `program`, `written`, `last_runs` and `wraps` change no unit and take
-no core lock. `status` changes no unit; it takes the core lock only when that lock is free,
-to drop a hold entry that was never placed. `apply`, `remove`, `put_back`, the acts,
-`resume`, `hold`, `release`, `wrap` and `unwrap` take the core lock with `nested=True`, so a
-module or services may call them alone and the settle step calls them under its install. To
-plan and apply as one step outside an install, hold
+`plan`, `armed_timers`, `definition`, `program`, `written`, `last_runs` and `wraps` change
+no unit and take no core lock. `status` changes no unit; it takes the core lock only when
+that lock is free, to drop a hold entry that was never placed. `apply`, `remove`,
+`put_back`, the acts, `resume`, `hold`, `release`, `wrap` and `unwrap` take the core lock
+with `nested=True`, so a module or services may call them alone and the settle step calls
+them under its install. To plan and apply as one step outside an install, hold
 `moxi.files.lock(moxi.paths.core_lock(), nested=True)` around both, so a plan is never
 applied after an install changed the files.
 
@@ -107,9 +108,9 @@ from ._plan import plan
 from ._status import last_runs, status
 from ._task import Registered, register_task, remove_task
 from ._types import (
-    TASK_STATUS_CODES, Acted, Applied, DeclarationError, Declarations, Definition, Stopped,
-    UnitChange, PathSource, Program, PutBack, SearchPath, TakenPath, UnitState, Wrapped,
-    Written)
+    TASK_STATUS_CODES, Acted, Applied, ArmedTimers, DeclarationError, Declarations,
+    Definition, Stopped, UnitChange, PathSource, Program, PutBack, SearchPath, TakenPath,
+    UnitState, Wrapped, Written)
 from ._session import (SessionJob, SessionStartFailed, SessionUnavailable, has_session,
                        start_in_session)
 from ._wrap import unwrap, wrap, wraps
@@ -168,6 +169,26 @@ def definition(ref: str, *, runner=None) -> Definition:
         return impl.definition(ref, _apply.fence(impl, runner))
     except FenceError as exc:
         return Definition(ref, impl.name, problem=f"{ref}: {exc}; not read")
+
+
+def armed_timers(*, runner=None) -> ArmedTimers:
+    """The user's timers that this system's supervisor currently holds armed.
+
+    A system timer counts only when its file or enable link is on the user's own side.
+    A user-manager timer made without a file counts too. A read that
+    failed, in whole or in part, gives `ArmedTimers.problem`, beside the refs it did read;
+    this call changes nothing and takes no lock.
+    """
+    try:
+        impl = _backend.implementation()
+    except NotImplementedError as exc:
+        return ArmedTimers(_backend.backend(), problem=str(exc))
+    if impl is None:
+        return ArmedTimers(None, problem=NO_SUPERVISOR)
+    try:
+        return impl.armed_timers(_apply.fence(impl, runner))
+    except FenceError as exc:
+        return ArmedTimers(impl.name, problem=f"the timer inventory was not read: {exc}")
 
 
 def written(module: str, name: str) -> Written | None:
@@ -450,6 +471,7 @@ __all__ = [
     # keep-sorted start
     "Acted",
     "Applied",
+    "ArmedTimers",
     "Backend",
     "DeclarationError",
     "Declarations",
@@ -477,6 +499,7 @@ __all__ = [
     "Written",
     "apply",
     "apply_switch",
+    "armed_timers",
     "backend",
     "core_lock",
     "declarations",

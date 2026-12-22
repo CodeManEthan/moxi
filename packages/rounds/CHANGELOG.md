@@ -12,6 +12,9 @@
   install up and starts itself again after one. It needs the new `cloud` extra and the cloud
   release that offers interface 3. The README gives the task's contract and a prompt to fill
   in. With `start` empty, its default, a check does what it did.
+- A project with no shot runner of its own can set `render.command` to `moxi ui shots`
+  (moxi-ui), whose index `moxi rounds render` takes as any command's. The README's "The
+  render index" points to the line to copy.
 - A check in a cloud session whose result says it didn't run to its end is recorded as a
   new `check.unfinished`, never as red: an exit other than 0 and 1 with no failed test
   named, or an exit of 0 or 1 with nothing named that failed. It ends its request, meets
@@ -28,6 +31,9 @@
   `--wait` does, and first yields to a run on record at the tip. It only asked before, and
   exited 1. After a check that didn't finish it says so and asks for nothing. With `--again`
   it does what it did.
+- The watched-paths guard covers Copilot's `Write` and `Edit` and Muse's `write_file`
+  and `edit_file`. It reads the file from `path`, with `file_text`, `new_str`, `content`
+  or `replace`.
 - `moxi rounds check --if-due` runs every part a build's pre-check still owes, then the
   check, so one job takes a build through both. With `wait_for_verdict` in a project's
   check table it runs only the parts `precheck_before_verdict` names until the build's
@@ -42,6 +48,10 @@
   while memory is short. `check_lock.between_checks_s`, also off, gives the parts, plain
   pre-checks and held commands a set time after a whole check ends to start ahead of the
   next whole check waiting, ending early when none of them can use it.
+- The guards each build kind declares (`needs_target_red`, `names_unblocked`,
+  `unblocks_level`, `needs_ruling`), with the checks of an unknown kind, a change's
+  reason and actor, and a rank's range, are in a new module, `kind_guards`. No command
+  runs them yet, so nothing changes.
 - A check in a queued command job of the launcher tells the run queue when it waits
   for the check lock and when it runs (launcher interface 8), so with the launcher's
   `queue.run_waits_max` above 0 it waits outside `queue.commands_max`. It first tries
@@ -56,6 +66,11 @@
   written before `finish.done` in the same write, which now takes the project's lock
   too. A later build under the key opens none, whatever became of the first, and the
   finish prints `render:` with what it did. `question.asked` gains an optional `about`.
+- The lander no longer waits on a red batch's comparison head that it can't push: once
+  the target has moved past it, every push of it was refused and no run shows there, the
+  batch ends as moved and is rebuilt on the target's tip, keeping its role. The notice
+  for a head given up after a refused push quotes the refusal and names a push by hand
+  only while the target is still at that head.
 - Urgency levels and kinds of build are configuration: `[levels]` (shipped: critical,
   priority, normal, low, parked) and `[kinds]` (seven kinds, each giving a level and a
   starting rank), each replaced whole by a table of your own. `moxi config rounds check`
@@ -90,8 +105,11 @@
 - `moxi rounds mark ROUND B<n> --hold|--release --record PTR` records that one
   stage waits on purpose, and the project form covers every stage in the project,
   including ones added later. A stage's own mark wins over the project's, and a
-  commission releases the stage. The new `hold.marked` log event is ignored by
-  older rounds versions, which keep reading the rest of the log and show no hold.
+  commission releases the stage. `next`, the list and `show` show `on hold`, the
+  ruling pointer and whose mark it is, and `show` lists each mark in the round's
+  history.
+  The new `hold.marked` log event is ignored by older rounds versions, which keep
+  reading the rest of the log and show no hold.
 - Open install steps belong to the project's director, or the round lead when no
   director is set, and no longer appear as work waiting on the operator. A Landed line
   leads with its not-installed clause; an installed run sends one `Installed:` summary,

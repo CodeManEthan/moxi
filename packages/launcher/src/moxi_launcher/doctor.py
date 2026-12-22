@@ -43,6 +43,10 @@ file, and `ok` when they agree. Its fix is the system's from `moxi.units.search_
 observed. It is `off` without usage or before the first queue tick, `warn` when they
 differ, and `ok` when they agree.
 
+`muse.api-key` is there only while `muse.use_api_key` is on (`ok`: which runs bill the
+person's Meta API key) or `META_API_KEY` is set with the setting off (`warn`: Muse launches
+don't get it).
+
 With cache installed it adds `keep-warm.timer`: whether cache's watcher asks about the
 launched sessions, without which a session launched with keep-warm is not kept warm. The
 keep-warm subscription asks about every session cache times and needs nothing of a
@@ -117,6 +121,7 @@ from . import joiner
 from . import keepwarm
 from . import live
 from . import notices
+from . import own_key
 from . import presets
 from . import recycle
 from . import rotation
@@ -386,6 +391,8 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
         yield service_row
     if (pass_env_row := account_pass_env_row()) is not None:
         yield pass_env_row
+    if (key_row := own_key_row()) is not None:
+        yield key_row
     cache = joiner.cache_api()
     if cache is not None:
         yield keep_warm_row(cache)
@@ -577,6 +584,31 @@ def account_service_row() -> Row | None:
     return Row(MODULE, "account.service-env", "warn", detail,
                "remove CLAUDE_CONFIG_DIR from the launcher or queue service environment, "
                "then reinstall or restart that service")
+
+
+def own_key_row(env: Mapping[str, str] | None = None) -> Row | None:
+    """Who pays for Muse runs, while `muse.use_api_key` is on or a Meta API key is set
+    here; None with neither. It never shows the key."""
+    from moxi.config import ConfigError
+
+    try:
+        is_on = bool(settings.current()[own_key.SETTING])
+    except (ConfigError, OSError):
+        return None
+    is_set = own_key.has_key(os.environ if env is None else env)
+    if is_on:
+        where = "is set here" if is_set else "is not set here"
+        return Row(MODULE, "muse.api-key", "ok",
+                   f"{own_key.SETTING} is on: a Muse run bills your Meta API key when "
+                   f"{own_key.KEY_NAME} is set where it is launched, even with Muse signed "
+                   f"in to an account, and the account otherwise; {own_key.KEY_NAME} {where}")
+    if is_set:
+        return Row(MODULE, "muse.api-key", "warn",
+                   f"{own_key.KEY_NAME} is set, but the launcher takes it out of every Muse "
+                   "launch, so Muse must be signed in to an account",
+                   f"to have Muse runs bill the key: moxi config set launcher "
+                   f"{own_key.SETTING} true")
+    return None
 
 
 def child_rows() -> Iterator[Row]:

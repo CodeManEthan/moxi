@@ -12,7 +12,7 @@ import type { Times } from "/m/ui/client.js";
 
 import type { EventRow, ProblemRow, RecordRow, RepoRow, Repos, SpecRow } from "./feed.ts";
 import {
-  canRefuse, counted, eventWords, firstLine, homeForm, pieceName, recordSeconds,
+  canRefuse, counted, eventWords, firstLine, homeForm, moduleOf, pieceName, recordSeconds,
   refuseWord, repoName, whenWord,
 } from "./words.ts";
 
@@ -50,7 +50,8 @@ export interface Item {
   fix: Fix | null;
   /** The time at the right in epoch seconds, or null for none. */
   time: number | null;
-  /** The time reads `since <t>` (a run of refused, failed or index-busy passes). */
+  /** The time reads `since <t>` (a run of refused, failed or index-busy passes, a run of
+   * failed pushes, or a piece left since its module was uninstalled). */
   since: boolean;
   /** The record the item was made from or merged, for `Show`; null for none. */
   record: RecordRow | null;
@@ -132,13 +133,19 @@ function problemItem(ctx: Context, problem: ProblemRow): Item | null {
     const event = problem.event ?? "";
     const refusing = canRefuse(event);
     const record = merge(ctx, openRecord(ctx, "piece", (r) => r.piece === problem.piece));
-    const time = record === null ? null : recordSeconds(record.at);
-    const dim = [refusing ? "no installed module declares it" : "no installed module declares it, so it doesn't run"];
-    if (record !== null) dim.push(time === null ? "it broke" : `it broke at ${at(ctx, time)}`);
+    const broke = record === null ? null : recordSeconds(record.at);
+    const left = leftWords(ctx, problem);
+    const why = left ?? "no installed module declares it";
+    const dim = [refusing ? why : `${why}, so it doesn't run`];
+    if (record !== null) dim.push(broke === null ? "it broke" : `it broke at ${at(ctx, broke)}`); // noqa: MX7 -- whenWord calls times.near
     const title = refusing ? `${ctx.name} refuses every ${refuseWord(event)}: ${piece} has no module`
       : `${ctx.name}: ${piece} has no module`;
-    return item(ctx, "need", "no-module", title,
-                { dim, fix: fixOf(problem.fix, { label: "Take the piece out" }), time, record, problem });
+    // Left by a module that was uninstalled, the piece has had no module since then.
+    const since = left !== null;
+    return item(ctx, "need", "no-module", title, {
+      dim, fix: fixOf(problem.fix, { label: "Take the piece out" }), time: since ? problem.uninstalled_at ?? null : broke, since,
+      record, problem,
+    });
   }
   if (problem.code === "gone") {
     return item(ctx, "warn", "gone", `${ctx.name}'s folder is gone`, {
@@ -148,6 +155,15 @@ function problemItem(ctx: Context, problem: ProblemRow): Item | null {
   }
   return item(ctx, problem.state === "fail" ? "need" : "warn", "problem", `${ctx.name}: ${problem.detail}`,
               { fix: fixOf(problem.fix, { refresh: problem.refresh }), problem });
+}
+
+/** `<module> was uninstalled at <t> and left its piece`, for a piece whose module repo
+ * saw go; null when repo noted no time. */
+export function leftWords(ctx: Pick<Context, "today" | "times">, problem: Pick<ProblemRow, "piece" | "uninstalled_at">): string | null {
+  const module = problem.piece === null ? null : moduleOf(problem.piece);
+  const when = problem.uninstalled_at ?? null;
+  if (module === null || when === null) return null;
+  return `${module} was uninstalled at ${whenWord(when, ctx.today, ctx.times)} and left its piece`;
 }
 
 function chainItem(ctx: Context, event: EventRow): Item | null {
@@ -213,9 +229,13 @@ function pushItems(ctx: Context, spec: SpecRow): Item[] {
     if (gap !== undefined && gap.ahead !== null && gap.ahead > 0) {
       dim.push(`${counted(gap.ahead, "commit")} on ${failed.branch} not pushed`);
     }
+    const pushedAt = spec.pushed.find((row) => row.branch === failed.branch)?.at ?? null;
+    if (pushedAt !== null) dim.push(`last pushed ${at(ctx, pushedAt)}`); // noqa: MX7 -- whenWord calls times.near
     const title = `Auto-commit ${spec.name} can't push${failed.error === null ? "" : `: ${failed.error}`}`;
+    // `since` when the run of failed pushes began, else the latest failure, bare.
+    const began = failed.since ?? null;
     return item(ctx, "need", "push", title, {
-      dim, fix: sentence("The next pass pushes."), time: failed.failed_at, record, spec,
+      dim, fix: sentence("The next pass pushes."), time: began ?? failed.failed_at, since: began !== null, record, spec,
     });
   });
 }

@@ -461,17 +461,19 @@ export type LaunchRun = Exclude<Run, { target: "cloud" }>;
 
 /** The value of `/api/targets`: the slots in number order, and the choice a launch starts
  * with. `unread` says slots is there and its slots could not be read; `cloud` that a
- * session may be started in the cloud. */
+ * session may be started in the cloud; `cloudNotes` that a cloud start may pick its notes. */
 export interface Targets {
   slots: Slot[];
   default: LaunchRun;
   unread: boolean;
   cloud: boolean;
+  cloudNotes: boolean;
 }
 
 /** What the button offers when the slots can't be used or read: no slot, and the command
  * to copy as the choice. */
-export const NO_TARGETS: Targets = { slots: [], default: { target: "terminal" }, unread: false, cloud: false };
+export const NO_TARGETS: Targets = { slots: [], default: { target: "terminal" }, unread: false, cloud: false,
+                                     cloudNotes: false };
 
 /** The same offer where slots is there and its slots could not be read. */
 export const UNREAD_TARGETS: Targets = { ...NO_TARGETS, unread: true };
@@ -481,10 +483,12 @@ export const SLOTS_UNREAD = "The slots can't be read right now. Your terminal an
 
 /** `/api/targets`' value. Anything that isn't one, or says the read failed, reads as no
  * slots, unread where the answer says so. The default is a slot only where the answer
- * says a new one can be made. The cloud is offered only where the answer says so. */
+ * says a new one can be made. The cloud, and the notes picked for a cloud start, are
+ * offered only where the answer says so. */
 export function parseTargets(data: unknown): Targets {
   const cloud = isTable(data) && data.cloud_offered === true;
-  return { ...slotTargets(data), cloud };
+  const cloudNotes = isTable(data) && data.cloud_notes_offered === true;
+  return { ...slotTargets(data), cloud, cloudNotes };
 }
 
 function slotTargets(data: unknown): Targets {
@@ -1176,8 +1180,16 @@ export const CLOUD_FAILED = "The cloud start failed: ";
 /** The press of the button set to Cloud: the button goes off, and a line says cloud is at work. */
 export const CLOUD_PRESSED: Flight = { ...PRESSED, lines: [{ name: "starting", tone: "plain", text: CLOUD_STARTING }] };
 
+/** What a cloud start sends of its notes: `notes`, the other projects' notes picked, and
+ * `own_notes` false to leave the project's own out; each only when it is not cloud's
+ * default. */
+export interface NotesSent {
+  notes?: string[];
+  own_notes?: false;
+}
+
 /** A cloud start as `/api/cloud-start` takes it. */
-export interface CloudRequest {
+export interface CloudRequest extends NotesSent {
   project?: string;
   cwd?: string;
   scratch?: boolean;
@@ -1185,16 +1197,163 @@ export interface CloudRequest {
 }
 
 /** What a cloud start sends: the place the line names, as a launch request carries it
- * (`pickValues`), and the box's text (`brief` in `set`) as the task; an empty box sends
- * none. Nothing else the piece sets goes with it. */
-export function cloudRequest(pick: Pick, set: Readonly<Record<string, FormValue>>): CloudRequest {
+ * (`pickValues`), the box's text (`brief` in `set`) as the task, and the notes picked
+ * (`notesSent`'s answer) where they differ from cloud's default; an empty box sends no
+ * task. Nothing else the piece sets goes with it. */
+export function cloudRequest(pick: Pick, set: Readonly<Record<string, FormValue>>,
+                             notes: NotesSent = {}): CloudRequest {
   const place = pickValues(pick);
   const body: CloudRequest = {};
   if (typeof place.project === "string" && place.project !== "") body.project = place.project;
   if (typeof place.cwd === "string" && place.cwd !== "") body.cwd = place.cwd;
   if (place.scratch === "true") body.scratch = true;
   if (typeof set.brief === "string" && set.brief !== "") body.task = set.brief;
+  if (notes.notes !== undefined && notes.notes.length > 0) body.notes = [...notes.notes];
+  if (notes.own_notes === false) body.own_notes = false;
   return body;
+}
+
+// --- the notes a cloud session gets ----------------------------------------------------------
+
+/** The dim line under the box while Cloud is picked and its notes can be picked. */
+export const CLOUD_NOTES_NOTE = "A cloud session gets the place, the text in the box and the notes picked here. Its permission mode is picked on claude.ai when you open the link.";
+/** The Notes line's word, its face while the choices are read, and with nothing picked. */
+export const NOTES_WORD = "Notes";
+export const NOTES_READING = "reading…";
+export const NOTES_NONE = "none";
+/** The own row's words in the menu. */
+export const OWN_NOTES_WORDS = "this project's notes, given by default";
+/** The Notes line after a read of the choices that failed. */
+export const NOTES_UNREAD = "couldn't read the choices; this project's notes go by default";
+
+/** One notes choice, as cloud gives it: the place's own project's (`own`) or another's,
+ * whether it may be picked, and why not when it may not. */
+export interface NotesChoice {
+  name: string;
+  label: string;
+  own: boolean;
+  pickable: boolean;
+  reason: string;
+}
+
+/** What `/api/cloud-notes` answers, as the line reads it. `offered` false is a cloud that
+ * takes no notes pick; `available` false is notes cloud can't give, with its `reason`;
+ * `placeRefused` cloud's refusal of a place in the notes repo. */
+export interface NotesChoices {
+  offered: boolean;
+  available: boolean;
+  reason: string;
+  placeRefused: string | null;
+  choices: NotesChoice[];
+}
+
+/** The picks on the Notes line: whether the own row is picked, and the other names picked,
+ * in the order they were picked, held by name across a place change. */
+export interface NotesPicks {
+  own: boolean;
+  others: string[];
+}
+
+/** Cloud's default: the own row picked, no other. */
+export const NOTES_DEFAULT: NotesPicks = { own: true, others: [] };
+
+function notesText(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/** `/api/cloud-notes`' answer; null for a read that failed, was refused or isn't one. */
+export function parseNotesChoices(result: ApiResult): NotesChoices | null {
+  const data = result.status === 200 && isTable(result.data) ? result.data : null;
+  if (data === null || data.state !== "up" || isTable(data.refused)) return null;
+  const choices: NotesChoice[] = [];
+  for (const row of Array.isArray(data.choices) ? data.choices : []) {
+    if (!isTable(row) || notesText(row.name) === "") continue;
+    choices.push({ name: notesText(row.name), label: notesText(row.label) || notesText(row.name), own: row.own === true,
+                   pickable: row.pickable === true, reason: notesText(row.reason) });
+  }
+  const refused = notesText(data.place_refused);
+  return { offered: data.offered === true, available: data.available === true, reason: notesText(data.reason),
+           placeRefused: refused === "" ? null : refused, choices };
+}
+
+/** The read the Notes line makes for `pick`: `project=<key>` or `cwd=<folder>`, as a cloud
+ * start names the place (`pickValues`); null for any other place, which gets no line. */
+export function notesQuery(pick: Pick | null): string | null {
+  if (pick === null) return null;
+  const place = pickValues(pick);
+  if (typeof place.project === "string" && place.project !== "") return `project=${encodeURIComponent(place.project)}`;
+  if (typeof place.cwd === "string" && place.cwd !== "") return `cwd=${encodeURIComponent(place.cwd)}`;
+  return null;
+}
+
+/** Whether `choice` shows picked: pickable, and the own row while `own` is picked or
+ * another while its name is held. */
+function picked(choice: NotesChoice, picks: NotesPicks): boolean {
+  if (!choice.pickable) return false;
+  return choice.own ? picks.own : picks.others.includes(choice.name);
+}
+
+/** The Notes face: the own row's label first if it is picked, then each other pick in the
+ * answer's order; past two, the first two and `+N`. With nothing picked, `none`. */
+export function notesFace(choices: NotesChoices, picks: NotesPicks): string {
+  const own = choices.choices.filter((choice) => choice.own && picked(choice, picks));
+  const others = choices.choices.filter((choice) => !choice.own && picked(choice, picks));
+  const labels = [...own, ...others].map((choice) => choice.label);
+  if (labels.length === 0) return NOTES_NONE;
+  if (labels.length <= 2) return labels.join(", ");
+  return `${labels.slice(0, 2).join(", ")} +${labels.length - 2}`;
+}
+
+/** One row of the Notes menu: the check, the label and its words; `dim` for a row that
+ * can't be picked, whose words are cloud's reason. */
+export interface NotesRow {
+  name: string;
+  label: string;
+  own: boolean;
+  checked: boolean;
+  dim: boolean;
+  words: string;
+}
+
+/** The Notes menu: one row per choice, in cloud's order. */
+export function notesMenu(choices: NotesChoices, picks: NotesPicks): NotesRow[] {
+  return choices.choices.map((choice) => ({
+    name: choice.name, label: choice.label, own: choice.own, checked: picked(choice, picks), dim: !choice.pickable,
+    words: !choice.pickable ? choice.reason : choice.own ? OWN_NOTES_WORDS : "",
+  }));
+}
+
+/** The picks after a pickable row is clicked: the own row turns `own`, another its name. */
+export function notesToggled(picks: NotesPicks, row: { name: string; own: boolean }): NotesPicks {
+  if (row.own) return { ...picks, own: !picks.own };
+  const others = picks.others.includes(row.name) ? picks.others.filter((name) => name !== row.name)
+    : [...picks.others, row.name];
+  return { ...picks, others };
+}
+
+/** The picks once the place changes: the own row picked again, since each place starts
+ * with its own notes; other names held. */
+export function notesMoved(picks: NotesPicks): NotesPicks {
+  return { ...picks, own: true };
+}
+
+/** The picks a new answer keeps: each held name the answer lists pickable and not own;
+ * every other name is let go. */
+export function notesKept(choices: NotesChoices, picks: NotesPicks): NotesPicks {
+  const others = picks.others.filter((name) => choices.choices.some(
+    (choice) => choice.name === name && choice.pickable && !choice.own));
+  return others.length === picks.others.length ? picks : { ...picks, others };
+}
+
+/** What a press sends of the notes: `notes`, the picked non-own names pickable in the
+ * answer, in its order; `own_notes` false only for an own row listed, pickable and
+ * unpicked. Nothing at cloud's default. */
+export function notesSent(choices: NotesChoices, picks: NotesPicks): NotesSent {
+  const sent: NotesSent = {};
+  const notes = choices.choices.filter((choice) => !choice.own && picked(choice, picks)).map((choice) => choice.name);
+  if (notes.length > 0) sent.notes = notes;
+  if (choices.choices.some((choice) => choice.own && choice.pickable) && !picks.own) sent.own_notes = false;
+  return sent;
 }
 
 /** A cloud line's tone, by its state: `done` plain, `skipped` and `not-checked` dim,
