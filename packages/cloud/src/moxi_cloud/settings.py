@@ -112,7 +112,10 @@ def fire_url_problem(value: object) -> str | None:
         return "is no text"
     if any(ch.isspace() for ch in value):
         return "holds a space"
-    parts = urllib.parse.urlsplit(value)
+    try:
+        parts = urllib.parse.urlsplit(value)
+    except ValueError:
+        return "is no https:// URL"
     if parts.scheme != "https" or not parts.netloc:
         return "is no https:// URL"
     if parts.query or parts.fragment or not parts.path.endswith("/fire"):

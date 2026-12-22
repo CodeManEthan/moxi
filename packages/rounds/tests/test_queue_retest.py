@@ -273,6 +273,165 @@ def test_passing_at_both_commits_records_the_fallback_and_uses_the_old_path_same
     assert queue().member(ROUND, "B1").state == queue_file.HELD
 
 
+def only_the_tip(repo):
+    """The public repo's push rule for the fake: a push to `ci/main` of any commit but
+    main's tip is refused."""
+    def refuse(commit: str, ref: str) -> str | None:
+        tip = repo.rev("main")
+        if ref != "ci/main" or commit == tip:
+            return None
+        return (f"a branch under ci/* goes out only at the tip of refs/heads/main, which "
+                f"is at {tip[:12]}, not {commit[:12]}\nsee the push rule")
+    return refuse
+
+
+MOVE_TABLE = ('move = { jobs = ["mac *"], label = "hosted", slots = 5, after_s = 1200, '
+              'to = "other", route = ["tool", "route"], unroute = ["tool", "unroute"] }')
+
+
+def configure_with_move(configure, setting: str) -> None:
+    """`setting` with a queued-job move added to its `ci` table."""
+    configure(setting[:-2] + ", " + MOVE_TABLE + " }")
+
+
+def a_confirmation_on(repo, ready, fake, lander_pass, configure,
+                      retests: list[dict]) -> queue_file.Batch:
+    """A lone member confirmed: its batch on main `M` is red, its focused retest passes
+    at `M` and fails at the candidate, so a confirmation batch is built on `M` with `M`
+    as its comparison. The confirmation's own retest runs by `retests`."""
+    configure_retest(configure, repo, RETEST_WITH_REF)
+    ready()
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    install_retest(fake, [
+        {IN_SCOPED["test"]: retesting.PASSED},
+        {IN_SCOPED["test"]: retesting.PASSED},
+        {IN_SCOPED["test"]: retesting.FAILED},
+        *retests,
+    ])
+    drive_red(lander_pass)
+    initial, confirmation = queue().batches
+    assert initial.why == batching.CONFIRM_WHY
+    assert confirmation.role == batching.CONFIRMATION
+    assert confirmation.comparison == confirmation.main == repo.rev("main")
+    return confirmation
+
+
+def move_main(repo) -> str:
+    repo.git("checkout", "--quiet", "main")
+    return repo.commit("hand.txt", "a commit made by hand")
+
+
+def head_pushes(fake, head: str) -> list[str]:
+    return [ref for commit, ref in fake.pushes if commit == head and ref == "ci/main"]
+
+
+def test_a_red_batch_whose_comparison_head_is_refused_after_the_target_moved_is_rebuilt_on_the_tip(
+        repo, ready, fake, lander_pass, configure):
+    confirmation = a_confirmation_on(repo, ready, fake, lander_pass, configure, [
+        {IN_SCOPED["test"]: retesting.PASSED}] * 3)
+    head = confirmation.main
+    fake.refuse_push = only_the_tip(repo)
+    tip = move_main(repo)
+    lander_pass(2 * batching.ABSENT_S)
+    assert head_pushes(fake, head) == []
+    said = lander_pass(3 * batching.ABSENT_S)
+    assert head_pushes(fake, head) == ["ci/main"]
+    ended = queue().batch(confirmation.id)
+    assert ended.why == batching.MOVED_WHY
+    retest = next(one for one in ended.runs if one.get("kind") == batching.RETEST)
+    assert retest["why"] == "not reproduced at the candidate"
+    assert any("refused the push" in line and "rebuilt on the target's tip" in line
+               for line in said)
+    rebuilt = queue().running()
+    assert (rebuilt.role, rebuilt.main) == (batching.CONFIRMATION, tip)
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert not any(one.get("kind") == batching.GAVE_UP for one in queue().head_runs)
+
+
+def refuse_every_main_push(commit: str, ref: str) -> str | None:
+    return "the push word is missing" if ref == "ci/main" else None
+
+
+def compared_with(fake, lander_pass, confirmation: queue_file.Batch, now: float) -> None:
+    """`M`'s full run then reads green: the waiting confirmation compares its failure
+    with it, finds it new and ejects the member."""
+    fake.full_word = ci.GREEN
+    lander_pass(now)
+    comparison = next(one for one in queue().batch(confirmation.id).runs
+                      if one.get("kind") == batching.COMPARISON
+                      and one.get("state") == "read")
+    assert comparison["head"] == confirmation.main
+    assert queue().main_at(confirmation.main)["event"] == queue_file.GREEN
+    assert queue().member(ROUND, "B1").state == queue_file.EJECTED
+
+
+def still_waits_on(confirmation: queue_file.Batch) -> None:
+    assert queue().batch(confirmation.id).why is None
+    assert queue().running().id == confirmation.id
+    assert queue().waiting_on["reason"].startswith(
+        f"the full run of main at {confirmation.main[:12]}")
+
+
+def test_a_comparison_head_that_once_went_out_stays_wanted_after_a_later_push_is_refused(
+        repo, ready, fake, lander_pass, configure):
+    confirmation = a_confirmation_on(repo, ready, fake, lander_pass, configure, [
+        {IN_SCOPED["test"]: retesting.PASSED}] * 3)
+    head = confirmation.main
+    lander_pass(2 * batching.ABSENT_S)
+    lander_pass(3 * batching.ABSENT_S)
+    assert head_pushes(fake, head) == ["ci/main"]
+    fake.refuse_push = only_the_tip(repo)
+    move_main(repo)
+    lander_pass(4 * batching.ABSENT_S)
+    assert head_pushes(fake, head) == ["ci/main", "ci/main"]
+    assert [one["code"] for one in queue().head_runs
+            if one.get("head") == head and one.get("kind") == batching.PUSHED] == [0, 1]
+    still_waits_on(confirmation)
+    compared_with(fake, lander_pass, confirmation, 4 * batching.ABSENT_S + 1)
+
+
+def test_a_refused_comparison_head_whose_run_reads_pending_after_the_target_moved_is_waited_for(
+        repo, ready, fake, lander_pass, configure):
+    confirmation = a_confirmation_on(repo, ready, fake, lander_pass, configure, [
+        {IN_SCOPED["test"]: retesting.PASSED}] * 3)
+    head = confirmation.main
+    fake.refuse_push = refuse_every_main_push
+    lander_pass(2 * batching.ABSENT_S)
+    lander_pass(3 * batching.ABSENT_S)
+    assert head_pushes(fake, head) == ["ci/main"]
+    move_main(repo)
+    fake.full_word = ci.PENDING
+    lander_pass(3 * batching.ABSENT_S + 1)
+    still_waits_on(confirmation)
+    compared_with(fake, lander_pass, confirmation, 3 * batching.ABSENT_S + 2)
+
+
+def test_a_refused_comparison_head_whose_run_a_queued_job_move_reads_first_is_waited_for(
+        repo, ready, fake, lander_pass, configure):
+    """The pass that starts moving a job of `M`'s run records no read of it, so its
+    newest recorded reading is still absent: the batch is not rebuilt all the same."""
+    confirmation = a_confirmation_on(
+        repo, ready, fake, lander_pass, partial(configure_with_move, configure), [
+            {IN_SCOPED["test"]: retesting.PASSED}] * 3)
+    head = confirmation.main
+    fake.refuse_push = refuse_every_main_push
+    lander_pass(2 * batching.ABSENT_S)
+    lander_pass(3 * batching.ABSENT_S)
+    assert head_pushes(fake, head) == ["ci/main"]
+    move_main(repo)
+    fake.full_word = ci.PENDING
+    fake.move_checks[head] = queue_ci.MoveCheck(
+        (queue_ci.MoveJob("303", "mac tests", 1260.0),), 5, to_free=True)
+    lander_pass(3 * batching.ABSENT_S + 1)
+    assert fake.cancels == [("303",)]
+    newest = [one for one in queue().head_runs
+              if one.get("head") == head and one.get("kind") == batching.READ][-1]
+    assert newest["reading"] == ci.ABSENT
+    assert queue().batch(confirmation.id).why is None
+    assert queue().running().id == confirmation.id
+    assert not any(one.get("kind") == batching.GAVE_UP for one in queue().head_runs)
+
+
 def test_the_newest_unread_head_a_retest_failed_at_is_pushed_after_one_look_at_each_batch(
         monkeypatch):
     looks: list[str] = []

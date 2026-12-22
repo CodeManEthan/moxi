@@ -206,8 +206,9 @@ For one member, or when the target's full run at `M` is already read (green or r
 main is known red, the failures are compared with the target's full run at `M`
 (`target_failures`) and, for a local failure, one `ci.local` run at `M`. An ordinary
 candidate requests that comparison only after its rerun stays red. Once requested, it
-remains wanted even if the target moves. A comparison records each failure as
-target-own, new or not compared. Target-own failures are excused. A new lone failure
+remains wanted even if the target moves, unless every push of `M` was refused and its
+run reads absent: then the batch is rebuilt on the tip. A comparison records each
+failure as target-own, new or not compared. Target-own failures are excused. A new lone failure
 builds one confirmation candidate; only a new failure after that candidate's rerun and
 its own base comparison ejects the member. A not-compared or unavailable lone comparison
 ends the batch and holds the member aside, out of running batches and queue selection. A
@@ -2100,7 +2101,9 @@ class _Pass:
         read and main is not known red. Otherwise the comparison at `M` is requested
         once the rerun stays red while the target is still at `M`; a source group
         requested it when built. A requested comparison stays wanted after the target
-        moves. A target that moved before either request ends the batch with nothing
+        moves, unless every push of `M` was refused and this pass reads its full run
+        absent: then the batch ends as moved and is rebuilt on the tip, keeping its
+        role. A target that moved before either request ends the batch with nothing
         pushed. A batch whose `M` has its full run read compares with it at once."""
         ci_red = read.word in (ci.RED, queue_ci.CANCELLED)
         rerun = _newest(batch.runs, RERUN, why=RED_WHY)
@@ -2185,13 +2188,21 @@ class _Pass:
         if not moved and not requested:
             self.run_event(batch, COMPARISON, head=batch.main, state="requested")
             requested = True
-        own, stalled = self.target_failures(batch, local=local_red, push=requested)
+        own, stalled, going = self.target_failures(batch, local=local_red,
+                                                   push=requested)
         if stalled:
             return
         if own is None:
             head_runs = [one for one in queue_file.read(self.repo, self.env).head_runs
                          if one.get("head") == batch.main]
-            if _given_up(head_runs):
+            if moved and not going and _never_pushed_out(head_runs):
+                refused = _newest(head_runs, PUSHED)
+                self.say(f"lander of {self.repo}: batch {batch.id}: "
+                         f"{refused.get('ref')} refused the push of "
+                         f"{batch.main[:12]} ({_first_line(refused.get('said'))}) and the "
+                         "target moved past it: rebuilt on the target's tip")
+                self.end_moved(batch)
+            elif _given_up(head_runs):
                 if len(members) == 1:
                     self.hold(batch, members[0], failures, "unavailable")
                 else:
@@ -2839,16 +2850,17 @@ class _Pass:
         return True
 
     def target_failures(self, batch: queue_file.Batch, *, local: bool,
-                        push: bool) -> tuple[list[dict] | None, bool]:
+                        push: bool) -> tuple[list[dict] | None, bool, bool]:
         """The target's failures at the batch's `M`: those of its full run there
-        (`read_head`, which, with `push`, pushes `M` when it has no run), and, with
+        (`head_state`, which, with `push`, pushes `M` when it has no run), and, with
         `local`, `local` when `ci.local` fails at `M`. The failures (None until the
-        full run is known), and whether the local check stalled waiting for the check
-        line and recorded `local wait` for the next pass."""
+        full run is known), whether the local check stalled waiting for the check
+        line and recorded `local wait` for the next pass, and whether this pass's read
+        of `M` found its full run still going."""
         head = batch.main
-        known = self.read_head(head, push=push)
+        known, going = self.head_state(head, push=push)
         if known is None:
-            return None, False
+            return None, False, going
         own = list(known.get("failures") or [])
         if local:
             ran = _newest([one for one in queue_file.read(self.repo, self.env).head_runs
@@ -2856,10 +2868,10 @@ class _Pass:
             if ran is None:
                 ran = self.run_local(batch, head, head=True)
             if ran is None:
-                return None, True
+                return None, True, False
             if ran.get("exit_code") != 0:
                 own.append({"job": LOCAL_JOB, "test": None})
-        return own, False
+        return own, False, False
 
     def waits_for(self, target: str, head: str) -> str:
         """What a red batch whose `M` is `head` waits on, naming `M` as given up when
@@ -2969,13 +2981,8 @@ class _Pass:
             ref = pushes[-1].get("ref")
             queue_file.append(self.repo, {"event": queue_file.RUN, "head": head,
                                           "kind": GAVE_UP, "ref": ref}, self.env)
-            self.tell_director(
-                "main run", f"gave up:{head}",
-                f"{target}'s full run at {head[:12]} never started: {ref} was pushed "
-                f"twice and no run showed {int(ABSENT_S)} s after either push. The "
-                f"lander pushes it no more but still reads that commit: push "
-                f"{head[:12]} to {ref} by hand and the lander reads that run, and a red "
-                "batch waiting on it goes on.")
+            self.tell_director("main run", f"gave up:{head}",
+                               self.gave_up_words(head, target, pushes[-1]))
             return
         if push or self.needed(head):
             self.push_head(head, runs)
@@ -2984,6 +2991,26 @@ class _Pass:
                                       "kind": GAVE_UP, "why": UNNEEDED_WHY}, self.env)
         self.say(f"lander of {self.repo}: {head[:12]}'s push showed no run and no batch "
                  "needs it: no longer waited for")
+
+    def gave_up_words(self, head: str, target: str, pushed: dict) -> str:
+        """The director's notice for `head`, given up after two pushes whose newest is
+        `pushed`. A refused push is quoted; a push by hand is named only while the
+        target is still at `head`, since the ref takes no other commit."""
+        ref = pushed.get("ref")
+        if not _refused(pushed):
+            return (f"{target}'s full run at {head[:12]} never started: {ref} was pushed "
+                    f"twice and no run showed {int(ABSENT_S)} s after either push. The "
+                    f"lander pushes it no more but still reads that commit: push "
+                    f"{head[:12]} to {ref} by hand and the lander reads that run, and a "
+                    "red batch waiting on it goes on.")
+        said = (f"{target}'s full run at {head[:12]} never started: {ref} refused the "
+                f"push ({_first_line(pushed.get('said'))}). The lander pushes it no more "
+                "but still reads that commit")
+        if QueueGit(self.root).branch(target) == head:
+            return (said + f": once what refused it is cleared, push {head[:12]} to "
+                    f"{ref} by hand and the lander reads that run, and a red batch "
+                    "waiting on it goes on.")
+        return said + f"; {target} has moved past it."
 
     def needed(self, head: str) -> bool:
         """Whether the target's full run at `head` is still wanted: main is known red,
@@ -4713,6 +4740,27 @@ def _given_up(runs: list[dict]) -> bool:
     pushes, or for want of a ref, not a quiet one (`UNNEEDED_WHY`)."""
     given_up = _newest(runs, GAVE_UP)
     return given_up is not None and given_up.get("why") != UNNEEDED_WHY
+
+
+def _refused(pushed: dict) -> bool:
+    """Whether a `pushed` run records a push the remote refused; one recorded with no
+    code reads as gone out."""
+    return pushed.get("code") not in (None, 0)
+
+
+def _never_pushed_out(runs: list[dict]) -> bool:
+    """Whether a head's `runs` push it at least once, every push refused, and its
+    newest read finds its full run absent."""
+    pushes = [one for one in runs if one.get("kind") == PUSHED]
+    last = _newest(runs, READ)
+    return (bool(pushes) and all(_refused(one) for one in pushes)
+            and last is not None and last.get("reading") == ci.ABSENT)
+
+
+def _first_line(said) -> str:
+    """The first non-blank line of a refusal's words."""
+    return next((line.strip() for line in str(said or "").splitlines() if line.strip()),
+                "no words given")
 
 
 def _where(name: str, settings) -> write.Where:

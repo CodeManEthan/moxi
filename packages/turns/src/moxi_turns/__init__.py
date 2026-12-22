@@ -95,7 +95,11 @@ out of the harness. This package is turns' whole public API, the announcement's
                                          # keywords; that entry runs the host as a
                                          # process of its own: wait_ready(harness_pid=its pid)
     turns.codex_host_available()         # True when the Codex host can start (the
-                                         # `codex` extra is installed); imports nothing
+                                         # `codex` extra is installed and no refusal
+                                         # stands); imports nothing
+    turns.codex_extra_installed()        # True when the `codex` extra is installed
+    turns.codex_host_refusal(env=None)   # why this system can't run the Codex host
+                                         # (moxi-turns-codex-host exits 1), or None
     lookup = turns.codex_command_lookup(env)   # the model-command shell and its one
                                          # absolute bare-moxi application path, or None
     turns.claude_host_refusal(argv, *, env=None)   # why moxi-turns-claude-host would
@@ -260,7 +264,8 @@ _WHERE = {
                     "client"),
     **dict.fromkeys(("launch_additions", "mcp_server_names", "LaunchAdditions",
                      "Contribution", "AdditionsRequest", "McpServer"), "additions"),
-    "codex_host_available": "codex_host",
+    **dict.fromkeys(("codex_extra_installed", "codex_host_available",
+                     "codex_host_refusal"), "codex_host"),
     "codex_command_lookup": "codex_shell",
     "claude_host_refusal": "claude_host",
     **dict.fromkeys(("codex_rate_limits", "CodexLimits"), "codex_appserver"),
@@ -299,7 +304,9 @@ __all__ = [
     "acp_profile",
     "adapter_capabilities",
     "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex",
+    "codex_extra_installed",
     "codex_host_available", "claude_host_refusal",
+    "codex_host_refusal",
     "codex_command_lookup",
     "opencode",
     "opencode_host_available",

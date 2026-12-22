@@ -51,7 +51,10 @@ launch of that harness composes in each place it may run (`presets.mode_of`), wh
 what a row's `modes` are matched with. A brief or standing
 instructions that `[defaults]` or the preset writes inline is named `withheld`, and its
 text is not sent. A preset that can't be laid for the harness is answered with no rows and
-the resolver's refusal.
+the resolver's refusal. For a harness with several listed accounts (`moxi.accounts`) it
+names each by name, and the one a launch that sends no `account` resolves to, as the
+launch order lays it (`accounts.pin_id`, else the list's default): the form picks another
+by sending its id, and a form that leaves the pick alone sends none.
 
 **The session name** is read from `/api/name`, which renders the name template for the
 project, seat, model and comms name the form holds now, as a launch that sets no `name`
@@ -204,6 +207,7 @@ from moxi.config import ConfigError
 from moxi.paths import Layout
 
 # keep-sorted start
+from . import accounts
 from . import agent_names
 from . import api
 from . import catalog
@@ -859,6 +863,44 @@ def form_rows(laid: presets.Layered) -> list[dict[str, Any]]:
     return out
 
 
+#: The marks of an account the launch form offers, by where the launch's pin came from.
+_PIN_MARKS = {presets.DEFAULTS: "from [defaults]", presets.PRESET: "from preset"}
+
+
+def form_accounts(laid: presets.Layered) -> list[dict[str, Any]]:
+    """The accounts the launch form offers for the harness `laid` was laid for: none when
+    the harness has fewer than two listed accounts, else each by name, in the list's order,
+    marked `default` and with where a pin came from. The one `chosen` is the account the
+    launch resolves to when the form sends none (`accounts.pin_id` of the layers, else the
+    list's default): an unlisted folder a pin names is offered first, under an empty id,
+    and an id it names that the list doesn't hold, marked `not listed`. A list that can't
+    be read offers none, so the form keeps its rows; a launch is still refused by the
+    list's own check."""
+    try:
+        listed = core_accounts.listed(laid.harness)
+    except ConfigError:
+        return []
+    if len(listed) < 2:
+        return []
+    pinned = accounts.pin_id(laid.values, laid.harness)
+    pin_row = accounts.ACCOUNT if laid.values.get(accounts.ACCOUNT) else "profile_dir"
+    pin_mark = _PIN_MARKS.get(laid.sources.get(pin_row, ""), "from preset")
+    out: list[dict[str, Any]] = []
+    for row in listed:
+        marks = (["default"] if row.default else []) + ([pin_mark] if row.id == pinned else [])
+        out.append({"id": row.id, "name": row.name, "marks": marks,
+                    "chosen": row.id == pinned if pinned is not None else row.default,
+                    "folder": None})
+    if pinned == accounts.UNLISTED:
+        profile_dir = str(laid.values.get("profile_dir") or "")
+        out.insert(0, {"id": "", "name": "", "marks": [f"unlisted, {pin_mark}"],
+                       "chosen": True, "folder": profile_dir})
+    elif pinned is not None and all(row.id != pinned for row in listed):
+        out.insert(0, {"id": pinned, "name": pinned, "marks": [f"not listed, {pin_mark}"],
+                       "chosen": True, "folder": None})
+    return out
+
+
 def _form_harness(request: presets.Request, asked: str | None) -> str:
     """The harness a refused form is drawn for: the one asked, else the layers', else the
     shipped default when even that can't be read."""
@@ -915,7 +957,8 @@ def form(seat: str | None = None, project_preset: str | None = None,
     unknown or not laid for `harness`, a presets file that can't be read) is answered
     with no rows and its refusal. The `harness` row holds the layers' harness, which is
     `harness` only when none is asked or the layers name the one asked. `modes` is for
-    the harness the form is drawn for, under the comms name `identity`."""
+    the harness the form is drawn for, under the comms name `identity`; `accounts` is
+    `form_accounts`'s."""
     request = presets.Request(seat=seat or None, project_preset=project_preset or None)
     available = _available()
     try:
@@ -923,9 +966,10 @@ def form(seat: str | None = None, project_preset: str | None = None,
     except REFUSALS as exc:
         drawn = _form_harness(request, harness)
         return _up(harness=drawn, rows=[], modes=modes(drawn, identity, available),
-                   refused=_refusal(exc))
+                   accounts=[], refused=_refusal(exc))
     return _up(harness=laid.harness, rows=form_rows(laid),
-               modes=modes(laid.harness, identity, available), refused=None)
+               modes=modes(laid.harness, identity, available), accounts=form_accounts(laid),
+               refused=None)
 
 
 def read_form(call: Any) -> dict[str, Any]:
@@ -937,7 +981,8 @@ def read_form(call: Any) -> dict[str, Any]:
                         query.get("identity"))
         except Exception as exc:
             return _failed(exc, "reading the launch form failed",
-                           harness=_shipped_harness(), rows=[], modes=[], refused=None)
+                           harness=_shipped_harness(), rows=[], modes=[], accounts=[],
+                           refused=None)
 
 
 # -- the launch log -------------------------------------------------------------------------
@@ -3273,6 +3318,7 @@ __all__ = [
     "field",
     "fields",
     "form",
+    "form_accounts",
     "form_rows",
     "gather_launches",
     "gather_queue",

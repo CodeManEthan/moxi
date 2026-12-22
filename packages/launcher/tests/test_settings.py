@@ -69,6 +69,7 @@ DEFAULTS = {
     "memory.job_swap_mib": 0,
     "memory.session_max_mib": 0,
     "memory.session_swap_mib": 0,
+    "muse.use_api_key": False,
 }
 #: The list settings whose defaults are texts: checked for their count only.
 TEXTS = {"keep_warm.subagent_texts": 3, "keep_warm.director_texts": 2,
@@ -170,6 +171,7 @@ GROUPS = {
               "watch.queue_stop_to"],
     "Memory caps": ["memory.job_max_mib", "memory.job_swap_mib", "memory.session_max_mib",
                     "memory.session_swap_mib"],
+    "Muse": ["muse.use_api_key"],
 }
 #: The keys edited on another page, which carry no label here.
 TEMPLATES = {"name.template", "name.templates"}
@@ -244,14 +246,16 @@ def test_show_json_gives_each_wait_and_count_its_unit(capsys):
             assert key["unit"] is None, name
 
 
-def test_show_json_marks_the_ten_changes_that_can_hurt(capsys):
+def test_show_json_marks_the_eleven_changes_that_can_hurt(capsys):
     keys = show_json(capsys)
     hurts = {name: key["hurts"] for name, key in keys.items() if key["hurts"]}
     assert set(hurts) == {"startup.trust_dialog", "startup.dev_channels_dialog",
                           "startup.bypass_warning", "relaunch.pass_env",
                           "relaunch.director_pass_env", "wake_guard.enabled",
                           "declare_guard.enabled", "scope_guard.enabled",
-                          "queue.enabled", "foreground_guard.enabled"}
+                          "queue.enabled", "foreground_guard.enabled",
+                          "muse.use_api_key"}
+    assert hurts["muse.use_api_key"]["when"] == "on"
     assert hurts["queue.enabled"]["when"] == "on"
     trust = hurts["startup.trust_dialog"]
     assert (trust["when"], trust["stays"]) == ("on", True)

@@ -246,6 +246,7 @@ from . import identity
 from . import key_helper
 from . import live
 from . import names
+from . import own_key
 from . import parks
 from . import presets
 from . import queue_store
@@ -1200,7 +1201,7 @@ def _resolve(request, env: Mapping[str, str] | None = None, *,
 
 _REUSE_JOB_ROWS = frozenset({
     "brief", "brief_file", "handoff", "handoff_to", "posture", "cwd", "warn_at",
-    "stop_at", "max_budget_usd", "name",
+    "stop_at", "max_budget_usd", "name", "hand_in_root", "stop_at_commit",
 })
 _REUSE_OWN_ROWS = frozenset({
     "target", "slot", "session_id", "resume", "append_system_prompt_file", "plugin_dir",
@@ -1386,10 +1387,11 @@ PASSED_WORDS_UNJUDGED = "passed-words-unjudged"
 #: record of the mode and the rows it left out, `--off-posture` and the prompts-off
 #: grant's `needs_guards` mark, which each go back on their own field, a fresh launch's record of what its request gave, a new inbox
 #: one-off's slug, whose folder the row's directory already is, a round step's mark,
-#: which belongs to the launch made for the step, and the name sequence of a drawn name,
-#: which a replay keeps or replaces but never draws.
+#: which belongs to the launch made for the step, the name sequence of a drawn name,
+#: which a replay keeps or replaces but never draws, and the record that a run billed the
+#: person's API key, which each launch works out from its own environment.
 _NOT_REPLAYED = ("mode", "not_applied", "off_posture", "needs_guards", "sources", "filled",
-                 "stamps", presets.INBOX, "round_step", NAME_SEQUENCE)
+                 "stamps", presets.INBOX, "round_step", NAME_SEQUENCE, own_key.RECORD)
 #: What a child's fork does not take from the stored values besides: the children the
 #: session's launch turned on, so a child never fires its parent's children; it takes
 #: the ones its own child preset turns on (`ChildMark.children`) in their place. A fork

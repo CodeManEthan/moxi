@@ -12,11 +12,16 @@ every setting before it writes anything:
 - each typed row (`model`, `effort`, `add_dir`, `max_budget_usd`, `run_limit_s`,
   `run_limit_calls`) by the catalog's own check of that row, on every harness the job may
   run on: each of its list, or for `any` each harness with an entry in rotation that
-  takes the job's work (none checked when no entry does). A row one of them lacks or
-  refuses is refused naming that harness, even when another offers it; a run limit that
-  would not be enforced on a harness at the job's target is refused
-  `run-limit-unreachable`. `--model` and `--preset` take a
+  takes the job's work (none checked when no entry does). A harness that lacks a row,
+  refuses its value, cannot compose it at the job's target or cannot enforce its run
+  limit is skipped. When every harness is skipped, the add is refused naming each;
+  otherwise it is added with one warning per skipped harness. `--model` and `--preset`
+  take a
   one-harness list (`needs-one-harness`);
+- the build rows (`hand_in_root`, `stop_at_commit`): typed rows too, taken only by a job
+  whose brief's rounds line names the role build or fix (`not-a-build-job`, naming the
+  role read), the folder one that exists (`no-hand-in-root`). A run on a harness that
+  doesn't offer one goes without it;
 - the target: `headless` or `slot`; `terminal` is refused (`no-terminal`), since a tick
   has no terminal;
 - the preset: one that exists and launches the job's harness; a rotation entry's own is
@@ -31,8 +36,8 @@ every setting before it writes anything:
   facts for it, the job's folder its worktree or the round's folder (a typed `--cwd`
   refused, `round-cwd`), held alone with `--one-per folder` for a round's own step
   unless `--one-per` is given; its work and its notify name, the round's lead, unless
-  typed; and with no `--model`, its tier's model for every harness the job may run on,
-  else `no-tier-model` naming the tier and the first harness without one. An `--again`
+  typed; and with no `--model`, its tier's model for every harness that can take the
+  job's settings, else `no-tier-model` naming the tier and the first harness without one. An `--again`
   copy of a round step's job reads its step from rounds again, with the same checks; a
   command job takes none of the three flags;
 - the wall clock: `--wall-clock-s`, a whole number of seconds from 60 to 86400, how long
@@ -62,7 +67,8 @@ every setting before it writes anything:
 - an entry to run on: an entry of the presets, in rotation or out of it, that takes the
   job's work on one of its harnesses (every entry, for `any`), else `no-entry-accepts`,
   naming the entries that take the work on another harness or saying none does. A
-  presets file that can't be read is refused as it says. When only entries out of
+  presets file that can't be read is refused as it says. This check and the wall
+  clock's read only the harnesses that can take the job's settings. When only entries out of
   rotation take it, the job is added with a warning naming them (in `--json`, the
   `warnings` list); a job's `--again` copy is checked the same way.
 
@@ -135,7 +141,10 @@ NOTIFY_ON_VALUES = ("failed",)
 HANDOFF_OF = "handoff_of"
 #: The typed rows a job may set, as the launch's rows.
 TYPED_ROWS = ("model", "effort", "add_dir", "max_budget_usd", "run_limit_s",
-              "run_limit_calls")
+              "run_limit_calls", catalog.HAND_IN_ROOT, catalog.STOP_AT_COMMIT)
+#: The typed rows only a build or fix job takes, and the roles of a brief that make one.
+BUILD_ROWS = (catalog.HAND_IN_ROOT, catalog.STOP_AT_COMMIT)
+BUILD_ROLES = ("build", "fix")
 #: Agent-only settings refused when explicitly given to a command job, by field and flag.
 COMMAND_TAKES_NO = {
     "base_brief_file": "--base",
@@ -146,6 +155,7 @@ COMMAND_TAKES_NO = {
     "keep_open": "--keep-open", "declaration": "--declaration", "reuse": "--no-reuse",
     "handoff_of": "--handoff-of",
     "round": "--round", "step": "--step", "stage": "--stage",
+    "hand_in_root": "--hand-in-root", "stop_at_commit": "--stop-at-commit",
 }
 #: Settings an `--again` copy leaves behind: they belong to the job they were given to
 #: (`base` to the fork-base build a base job ran for, the wait clocks to its waits).
@@ -213,6 +223,8 @@ class Asked:
     run_limit_s: int | None = None
     run_limit_calls: int | None = None
     max_budget_usd: float | None = None
+    hand_in_root: str | None = None
+    stop_at_commit: bool | None = None
     keep_open: bool | None = None
     wall_clock_s: int | None = None
     again: str | None = None
@@ -236,6 +248,17 @@ class Asked:
     round: str | None = None  # noqa: A003 -- the flag's own name
     step: str | None = None
     stage: str | None = None
+
+
+@dataclass(frozen=True)
+class _HarnessCannot:
+    """Why one harness cannot carry the first typed setting that rules it out."""
+
+    row: str
+    reason: str
+    hint: str
+    code: str
+    exit_code: int
 
 
 # -- add ----------------------------------------------------------------------------------
@@ -298,6 +321,8 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
             value = getattr(asked, name)
             if name == "add_dir":
                 value = [_absolute(p, here) for p in value] if value else None
+            if name == catalog.HAND_IN_ROOT and value:
+                value = _absolute(value, here)
             if value is not None:
                 settings[name] = value
         preset = asked.preset if asked.preset is not None else settings.get("preset")
@@ -311,12 +336,33 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         may_run_on = harnesses if harnesses is not None else _rotation_harnesses(work, env)
         target = asked.target if asked.target is not None else settings.get("target")
         settings["target"] = _target(target)
+        cannot = [(harness, why) for harness in may_run_on
+                  if (why := _harness_cannot(harness, settings, settings["target"]))]
+        can_run_on = [harness for harness in may_run_on
+                      if not any(one == harness for one, _ in cannot)]
+        if cannot and not can_run_on:
+            code = (run_limit.UNREACHABLE
+                    if all(why.code == run_limit.UNREACHABLE for _, why in cannot)
+                    else "bad-value")
+            exit_code = (cannot[0][1].exit_code
+                         if all(why.exit_code == cannot[0][1].exit_code
+                                for _, why in cannot) else codes.USAGE)
+            raise QueueRefused(
+                code,
+                "no harness the job may run on can take all of its settings: "
+                + "; ".join(why.reason for _, why in cannot),
+                "leave out the settings those harnesses cannot take, or give --harness "
+                "with one that takes them",
+                row=cannot[0][1].row,
+                exit_code=exit_code,
+            )
         for name in TYPED_ROWS:
             if settings.get(name) is not None:
-                settings[name] = check_row(may_run_on, name, settings[name],
+                settings[name] = check_row(can_run_on, name, settings[name],
                                            settings["target"])
+        _build_rows_ok(settings, brief)
         if found_step is not None:
-            _tier_ok(found_step, may_run_on, own_model=settings.get("model"))
+            _tier_ok(found_step, can_run_on, own_model=settings.get("model"))
             settings[round_step.ROUND_STEP] = found_step.mark()
             settings[round_step.ROUND_TIER] = round_step.tier_of(found_step)
         if step_key is not None:
@@ -355,7 +401,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         if preset is not None:
             at_launch = _preset_ok(preset, harnesses[0], env, target=settings["target"])
             settings["preset"] = preset
-        _bound_over_run_limit(settings, harnesses, work, env)
+        _bound_over_run_limit(settings, can_run_on, work, env)
         notify = asked.notify or (found_step.lead if step_led else None) \
             or (base.notify if base else None) \
             or (found_step.lead if found_step is not None else None) or notify_default
@@ -381,7 +427,18 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                 f"give the new job its own id; {asked.handoff_of}'s id would clear "
                 f"{asked.handoff_of}'s hand-off", row=HANDOFF_OF)
         settings["after"] = [_bind(conn, dep) for dep in asked.after]
-        warnings = [*at_launch, *_entries_ok(work, harnesses, env)]
+        harness_warnings = [
+            {"code": "harness-setting-skip",
+             "said": f"{why.reason}; the job will skip {harness}",
+             "harness": harness,
+             "row": why.row,
+             "reason": why.reason}
+            for harness, why in cannot
+        ]
+        # A skipped harness's entry is none this job can run on.
+        warnings = [*at_launch, *harness_warnings,
+                    *_entries_ok(work, can_run_on if harnesses is not None else None, env,
+                                 skipped=cannot)]
         if asked.declaration is not None:
             warnings.append({"code": "declaration-not-used",
                              "said": DECLARATION_WARNING})
@@ -824,11 +881,14 @@ def entry_words(items: Sequence[rotation.Entry]) -> str:
 
 
 def _entries_ok(work: str, harnesses: Sequence[str] | None,
-                env: Mapping[str, str] | None) -> list[dict[str, Any]]:
+                env: Mapping[str, str] | None, *,
+                skipped: Sequence[tuple[str, _HarnessCannot]] = ()
+                ) -> list[dict[str, Any]]:
     """Refuse an agent job no entry of the presets, in rotation or out of it, takes on
     one of its harnesses (`no-entry-accepts`), naming the entries that take its work on
     another harness. When only entries out of rotation take it, the job is added and
-    this returns the warning that says so; else no warning."""
+    this returns the warning that says so; else no warning. `harnesses` are those that
+    can take the job's settings; the refusal names the `skipped` ones and why."""
     from . import presets
 
     found = presets.read(env=env)
@@ -839,7 +899,8 @@ def _entries_ok(work: str, harnesses: Sequence[str] | None,
         if others:
             raise QueueRefused(
                 "no-entry-accepts", f"no entry takes work {work} on {on}; it is taken "
-                f"by {entry_words(others)}",
+                f"by {entry_words(others)}"
+                + "".join(f"; the job skips {one}: {why.reason}" for one, why in skipped),
                 "give --harness with one of those entries' harnesses, or add the work to "
                 "an entry's accepts in the presets file", row="work")
         if not any(item.harness in catalog.HARNESSES
@@ -860,13 +921,13 @@ def _entries_ok(work: str, harnesses: Sequence[str] | None,
              "entries": [{"name": item.name, "harness": item.harness} for item in mine]}]
 
 
-def _tier_ok(found: round_step.Step, may_run_on: Sequence[str], *,
+def _tier_ok(found: round_step.Step, can_run_on: Sequence[str], *,
              own_model: object) -> None:
-    """Refuse a round step whose tier has no model for a harness the job may run on,
-    naming the first; a job with its own `--model` takes that."""
+    """Refuse a round step whose tier has no model for a harness that can take the job's
+    settings, naming the first; a job with its own `--model` takes that."""
     if own_model is not None:
         return
-    for harness in may_run_on:
+    for harness in can_run_on:
         if found.model_for(harness) is None:
             raise round_step.no_tier_model(found, harness)
 
@@ -881,33 +942,114 @@ def _rotation_harnesses(work: str, env: Mapping[str, str] | None) -> list[str]:
     return out
 
 
-def check_row(harnesses: Sequence[str], name: str, value: object,
-              target: str | None = None) -> object:
-    """`value` checked by the catalog's row `name` of each harness of `harnesses`, the
-    harnesses a job may run on. A harness that lacks the row, or refuses the value, refuses
-    it naming that harness; no harness checks nothing. A run limit is checked as the job
-    would run on `target` (headless when None)."""
-    checked = value
-    for one in harnesses:
-        row = catalog.row(one, name)
+def _harness_cannot(harness: str, settings: Mapping[str, object],
+                    target: str | None) -> _HarnessCannot | None:
+    """Why `harness` cannot carry the first typed row in `settings`, or None.
+
+    A target not known yet leaves the modes check until the queue picks an entry. Run
+    limits are still checked as headless, as they were before the queue learned modes.
+    """
+    from . import presets
+
+    for name in TYPED_ROWS:
+        value = settings.get(name)
+        if value is None:
+            continue
+        row = catalog.row(harness, name)
         if row is None:
-            raise QueueRefused("bad-value", f"{one} takes no {name}, and the job may run "
-                               f"on {one}", f"leave out --{name.replace('_', '-')}, give "
-                               "--harness without " + one + ", or set the row in the "
-                               "entry's preset", row=name, exit_code=codes.USAGE)
+            return _HarnessCannot(
+                name,
+                f"{harness} takes no {name}",
+                f"leave out --{name.replace('_', '-')}, give --harness without "
+                f"{harness}, or set the row in the entry's preset",
+                "bad-value",
+                codes.USAGE,
+            )
         try:
             checked = row.check(value)
+            if name == "max_budget_usd" and not (
+                    isinstance(checked, (int, float))
+                    and not isinstance(checked, bool) and checked > 0):
+                raise catalog.BadValue(
+                    name,
+                    f"--max-budget-usd is {value!r}, not above 0",
+                    "give a number of dollars above 0",
+                )
+            if target is not None and row.harness is not None:
+                mode, _, _ = presets.mode_of(harness, target)
+                catalog.fit(harness, mode, {name: checked}, chosen=(name,))
             if name in run_limit.LIMITS:
-                run_limit.refuse(one, {name: checked, "target": target or "headless"})
+                run_limit.refuse(harness, {name: checked,
+                                           "target": target or "headless"})
+        except catalog.NotTaken as exc:
+            return _HarnessCannot(
+                name,
+                f"{harness} takes no {name} in {target}",
+                exc.hint,
+                exc.code,
+                exc.exit_code,
+            )
         except catalog.Refused as exc:
-            raise QueueRefused(exc.code, f"{one}'s {name}: {exc.problem}", exc.hint,
-                               row=name, exit_code=exc.exit_code) from None
-    if name == "max_budget_usd" and not (isinstance(checked, (int, float))
-                                         and not isinstance(checked, bool) and checked > 0):
+            return _HarnessCannot(
+                name,
+                f"{harness}'s {name}: {exc.problem}",
+                exc.hint,
+                exc.code,
+                exc.exit_code,
+            )
+    return None
+
+
+def harness_can(harness: str, settings: Mapping[str, object],
+                target: str | None) -> tuple[str, str] | None:
+    """The first typed row `harness` cannot carry and why, or None."""
+    cannot = _harness_cannot(harness, settings, target)
+    return (cannot.row, cannot.reason) if cannot is not None else None
+
+
+def check_row(harnesses: Sequence[str], name: str, value: object,
+              target: str | None = None) -> object:
+    """`value` checked by each harness's row, preserving the refusal's own code.
+
+    No harness checks only the queue's positive-budget rule. A target not known yet
+    leaves the modes check until the queue picks an entry.
+    """
+    checked = value
+    for one in harnesses:
+        cannot = _harness_cannot(one, {name: value}, target)
+        if cannot is not None:
+            raise QueueRefused(cannot.code, cannot.reason, cannot.hint, row=name,
+                               exit_code=cannot.exit_code)
+        row = catalog.row(one, name)
+        assert row is not None
+        checked = row.check(value)
+    if not harnesses and name == "max_budget_usd" and not (
+            isinstance(checked, (int, float)) and not isinstance(checked, bool)
+            and checked > 0):
         raise QueueRefused("bad-value", f"--max-budget-usd is {value!r}, not above 0",
                            "give a number of dollars above 0", row=name,
                            exit_code=codes.USAGE)
     return checked
+
+
+def _build_rows_ok(settings: Mapping[str, Any], brief: str) -> None:
+    """Refuse a `BUILD_ROWS` row in `settings` unless the brief's rounds line
+    (`round_step.brief_round`) names the role build or fix, and a `hand_in_root` that is
+    not an existing folder."""
+    given = [name for name in BUILD_ROWS if catalog.is_set(settings.get(name))]
+    if not given:
+        return
+    line = round_step.brief_round(brief)
+    if line is None or line.role not in BUILD_ROLES:
+        flag = "--" + given[0].replace("_", "-")
+        read = ("has no rounds line naming a role" if line is None
+                else f"names role {line.role}")
+        raise QueueRefused("not-a-build-job", f"{flag} belongs to a build or fix job, and "
+                           f"this job's brief {read}",
+                           f"leave out {flag}, or give a brief moxi rounds brief wrote for "
+                           "a build or fix; to rerun a job that carries it with another "
+                           "brief, add the job without --again", row=given[0])
+    catalog.refuse_hand_in_root(settings)
 
 
 def _target(value: str | None) -> str | None:

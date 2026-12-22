@@ -5,6 +5,7 @@ import csv
 import hashlib
 import importlib
 import importlib.metadata
+import math
 import os
 import subprocess
 import sys
@@ -156,6 +157,13 @@ class Clock:
         self.monotonic += seconds
 
 
+def psutil_start(monkeypatch, when: float | None) -> None:
+    """Have the process start read as psutil gives it, at `when` (None: unread)."""
+    monkeypatch.setattr(code, "_LINUX", False)
+    monkeypatch.setattr(proc, "identity",
+                        lambda pid: None if when is None else proc.ProcId(pid, when))
+
+
 @pytest.fixture
 def reads(monkeypatch):
     """One entry for each time a comparison read the installed records."""
@@ -304,7 +312,7 @@ def test_a_missing_record_that_returns_can_be_current(install):
 def test_a_process_started_during_an_update_is_old(
         install, monkeypatch, record_after_start_s):
     record = install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 1\n"})
-    monkeypatch.setattr(proc, "identity", lambda pid: proc.ProcId(pid, 100.0))
+    psutil_start(monkeypatch, 100.0)
     record_mtime = 100.0 + record_after_start_s
     os.utime(record, (record_mtime, record_mtime))
     held = code.Held()
@@ -326,7 +334,7 @@ def test_a_record_at_or_before_process_start_waits_then_is_compared(
     record = install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 1\n"})
     record_mtime = now - record_before_start_s
     os.utime(record, (record_mtime, record_mtime))
-    monkeypatch.setattr(proc, "identity", lambda pid: proc.ProcId(pid, now))
+    psutil_start(monkeypatch, now)
     held = code.Held()
     clock = Clock(monkeypatch)
 
@@ -340,7 +348,7 @@ def test_an_update_after_a_start_within_a_minute_of_another_is_old(install, monk
     install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 1\n"}, age_s=30)
     import_fake("moxi_demo")
     now = time.time()
-    monkeypatch.setattr(proc, "identity", lambda pid: proc.ProcId(pid, now))
+    psutil_start(monkeypatch, now)
     held = code.Held()
     clock = Clock(monkeypatch)
     clock.pass_s(600)
@@ -350,10 +358,89 @@ def test_an_update_after_a_start_within_a_minute_of_another_is_old(install, monk
 
 def test_an_unreadable_process_start_is_unknown(install, monkeypatch):
     install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 1\n"})
-    monkeypatch.setattr(proc, "identity", lambda pid: None)
+    psutil_start(monkeypatch, None)
     answer = code.look(code.Held())
     assert answer["state"] == "unknown"
     assert "start time" in answer["why"]
+
+
+def stat_line(ticks: int) -> str:
+    """A /proc/<pid>/stat line whose command name holds spaces and parentheses."""
+    return " ".join(["4242", "(a ) b) (c)", "S", *["0"] * 18, str(ticks), "0", "0"]) + "\n"
+
+
+@pytest.mark.parametrize("ticks_per_s", [100, 250, 1000])
+def test_the_linux_start_is_never_after_the_true_start(ticks_per_s):
+    """To a wall time's float precision: every slack in this grid is above a microsecond."""
+    boot = 1_700_000_000.123456
+    for since_boot in (0.0, 0.004, 0.0099, 12.3456789, 86400.999999):
+        for uptime_after in (0.0, 0.0001, 0.00999, 0.5, 3.141592):
+            for gap in (0.0, 0.0005):
+                true_start = boot + since_boot
+                uptime = since_boot + uptime_after
+                printed = f"{math.floor(uptime * 100) / 100:.2f} 1.00\n"
+                ticks = math.floor(since_boot * ticks_per_s)
+                now = true_start + uptime_after - gap
+                found = code._linux_start(stat_line(ticks), printed, now, ticks_per_s)
+                assert found <= true_start
+                assert found >= true_start - (1 / ticks_per_s + 0.01 + gap) - 1e-6
+
+
+@pytest.mark.parametrize("stat", ["", "4242 (name) S 1 2\n", "4242 (name) " + "x " * 30])
+def test_an_unreadable_proc_start_falls_back_to_psutil(monkeypatch, tmp_path, stat):
+    (tmp_path / "stat").write_text(stat, encoding="utf-8")
+    (tmp_path / "uptime").write_text("503.00 1.00\n", encoding="ascii")
+    monkeypatch.setattr(code, "_LINUX", True)
+    monkeypatch.setattr(code, "_PROC_STAT", str(tmp_path / "stat"))
+    monkeypatch.setattr(code, "_PROC_UPTIME", str(tmp_path / "uptime"))
+    monkeypatch.setattr(os, "sysconf", lambda name: 100, raising=False)
+    monkeypatch.setattr(proc, "identity", lambda pid: proc.ProcId(pid, 123.0))
+    assert code._own_start() == 123.0
+    monkeypatch.setattr(code, "_PROC_STAT", str(tmp_path / "missing"))
+    assert code._own_start() == 123.0
+
+
+@pytest.mark.parametrize(("record_after_start_s", "state"), [
+    (-0.5, "current"),  # psutil's start, a second early, would call it old
+    (-0.005, "old"),    # inside the floor's 10 ms: one restart that wasn't needed
+    (0.001, "old"),
+])
+def test_a_record_is_held_against_the_start_proc_gives_on_linux(
+        install, monkeypatch, tmp_path, record_after_start_s, state):
+    record = install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 1\n"})
+    clock = Clock(monkeypatch)
+    start = clock.wall - 3.0
+    (tmp_path / "stat").write_text(stat_line(500 * 100), encoding="utf-8")
+    (tmp_path / "uptime").write_text("503.00 1.00\n", encoding="ascii")
+    monkeypatch.setattr(code, "_LINUX", True)
+    monkeypatch.setattr(code, "_PROC_STAT", str(tmp_path / "stat"))
+    monkeypatch.setattr(code, "_PROC_UPTIME", str(tmp_path / "uptime"))
+    monkeypatch.setattr(os, "sysconf", lambda name: 100, raising=False)
+    monkeypatch.setattr(proc, "identity", lambda pid: proc.ProcId(pid, start - 0.9))
+    record_mtime = start + record_after_start_s
+    os.utime(record, (record_mtime, record_mtime))
+    held = code.Held()
+
+    if state == "old":
+        assert code.look(held) == {"state": "old", "packages": ["demo"],
+                                   "since": record_mtime, "why": None}
+        return
+    assert settled(held)["state"] == "unknown"
+    clock.pass_s(61)
+    assert settled(held) == {
+        "state": "current", "packages": [], "since": None, "why": None}
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_a_new_process_reads_its_start_within_a_tick_of_its_fork():
+    before = time.time()
+    found = subprocess.run(
+        [sys.executable, "-c",
+         "import time; first = time.time(); from moxi import code;"
+         " print(code._own_start(), first)"],
+        capture_output=True, text=True, check=True, timeout=60).stdout.split()
+    start, first = float(found[0]), float(found[1])
+    assert before - 0.05 <= start <= first
 
 
 def test_an_import_and_a_look_never_wait_for_the_comparison(install, monkeypatch):

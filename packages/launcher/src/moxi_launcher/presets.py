@@ -2870,7 +2870,9 @@ def resolve(request, *, presets: Presets | None = None,
     Then `_settle_recycle`: a relaunch set for a launch that
     can't act on it is warned of; and `_settle_stop`: a `stop_at` on a launch that can't
     relaunch itself is refused, or left out when it came from `[defaults]`, unless it is
-    a queued run's own stop (the request's `queue_stop`). Reads
+    a queued run's own stop (the request's `queue_stop`). Once the mode is known,
+    `_settle_cache_rows`: a `keep_warm` or `recycle_on_expiry` from `[defaults]` that the
+    composer would refuse here is left out with a warning. Reads
     projects when a place needs it. Raises a
     `catalog.Refused`: `UnknownPreset`, `BadPreset`, `OffPosture`, `PostureBrief`,
     `NotYet`, `NeedsProjects`, `UnknownProject`, `ProjectsUnreadable`, `ProjectsBusy`, or the
@@ -2945,6 +2947,7 @@ def resolve(request, *, presets: Presets | None = None,
                                 "comms' wrapper takes it")
 
     _headless_rows(harness, target, named, values, chosen, warnings)
+    warnings += _settle_cache_rows(harness, mode, target, values, sources)
     catalog.refuse_wrapper_flags(harness, named, values.get(catalog.EXTRA) or ())
 
     from . import tool_limit
@@ -3235,6 +3238,46 @@ def _headless_rows(harness: str, target: str, identity: str | None, values: dict
         warnings.append(COLD_GAP)
 
 
+#: The warning of a cache-timer row from `[defaults]` that the launch's composer would
+#: refuse: the row, its value, and the composer's problem.
+CACHE_ROW_LEFT_OUT = "{row} {value} is left out: {problem}"
+
+
+def _cache_row_rule(harness: str) -> Callable[[str, str, str], tuple[str, str] | None] | None:
+    """The composer's rule for where the cache-timer rows can act (`cache_row_problem`),
+    for a harness whose composer refuses them by it; None for any other."""
+    from .compose import codex, opencode
+
+    return {"codex": codex.cache_row_problem,
+            "opencode": opencode.cache_row_problem}.get(harness)
+
+
+def _settle_cache_rows(harness: str, mode: str, target: str, values: dict,
+                       sources: dict) -> list[str]:
+    """Leave out each cache-timer row set in `[defaults]` that the launch's composer
+    would refuse (`_cache_row_rule`): it goes back to `off`, with a warning
+    (`CACHE_ROW_LEFT_OUT`). `[defaults]` serves every launch, so a value there must not
+    stop a windowed one; a value chosen for the launch (a flag, the page or its preset)
+    stays, for the composer to refuse. An ACP launch has a composer of its own, which
+    this leaves alone."""
+    from .compose import common
+
+    rule = _cache_row_rule(harness)
+    if rule is None or mode == "acp":
+        return []
+    warnings = []
+    for row in common.cache_rows_set(values):
+        if sources.get(row) != DEFAULTS:
+            continue
+        found = rule(row, mode, target)
+        if found is None:
+            continue
+        warnings.append(CACHE_ROW_LEFT_OUT.format(row=row, value=values[row],
+                                                  problem=found[0]))
+        values[row], sources[row] = "off", LEFT_OUT
+    return warnings
+
+
 def _one_spelling(layers, rows, values: dict, sources: dict) -> None:
     """Each text given inline or from a file (`TWO_SPELLINGS`) is taken from the latest
     layer that gives it either way, so `instructions` typed on the command line
@@ -3262,9 +3305,12 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     turns, in a terminal, a slot or headless (with no window); without turns
     `interactive`, or `exec` headless. A Codex launch with turns but without turns' host
     installed, or headless where Python has no Unix sockets (Windows), runs as one without
-    turns, with a warning. A Codex launch with an identity runs comms' Codex wrapper, which execs
-    turns' host, so it is `host` and refused where the host can't start or comms has no
-    such wrapper. A headless launch with an identity runs comms' wrapper with its
+    turns, with a warning. Where turns gives a reason its host can't start on this system
+    (`codex_host_refusal`), a launch in a window is refused (`NotYet`) when turns' codex
+    extra is installed, and a headless one is `exec` with the reason as its warning. A
+    Codex launch with an identity runs comms' Codex wrapper, which execs
+    turns' host, so it is `host` and refused where the host can't start, turns gives such a
+    reason, or comms has no such wrapper. A headless launch with an identity runs comms' wrapper with its
     headless flags (Claude in `print` mode, Codex in `host`), and is refused (`NotYet`)
     for a harness comms' `HEADLESS` doesn't name (`comms_headless`). OpenCode: its own
     composer's `mode_of` (`compose.opencode`): `host` with turns when turns'
@@ -3329,11 +3375,16 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
             raise NotYet("harness", f"{harness} runs over ACP only, so it has no "
                          f"{target} launch", "launch with --target acp")
         raise ValueError(f"no composer for harness {harness!r}")
+    from .compose import codex
+
+    refusal = codex_host_refusal() if turns else None
     if identity:
         if not comms_codex():
             raise NotYet("identity", "a Codex launch with an identity needs comms' Codex "
                          "wrapper (moxi comms codex), which this comms does not offer",
                          f"install {needed('comms')}, or launch without an identity")
+        if refusal is not None:
+            raise _refused(codex.refused(refusal, named=True))
         if not turns or not _host_installed():
             raise NotYet("identity", "a Codex launch with an identity runs under turns' "
                          f"Codex host ({CODEX_HOST}), which can't start here",
@@ -3342,6 +3393,10 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
         return "host", True, []
     if not turns:
         return ("exec" if headless else "interactive"), False, []
+    if refusal is not None and headless:
+        return "exec", False, [codex.refused_warning(refusal)]
+    if refusal is not None and _codex_extra_installed():
+        raise _refused(codex.refused(refusal, named=False))
     if not _host_installed():
         return ("exec" if headless else "interactive"), False, [
             f"turns' Codex host ({CODEX_HOST}) can't start here, as it is not installed "
@@ -3544,6 +3599,43 @@ def acp_command(harness: str, env: Mapping[str, str] | None = None) -> tuple[str
                      f"install {command[0]}, put it on PATH, or set a command for "
                      f"{harness} in turns' acp.commands that is installed")
     return command
+
+
+def _refused(refusal: Refused) -> NotYet:
+    """The composer's refusal of a Codex launch, raised as the resolver's `NotYet`."""
+    return NotYet(refusal.row, refusal.problem, refusal.hint)
+
+
+def codex_host_refusal() -> str | None:
+    """turns' reason its Codex host can't start on this system (its `codex_host_refusal`),
+    or None: no reason, no turns at the interface the launcher calls, or a turns older
+    than that call, beside which every Codex launch is composed as before it."""
+    from . import first
+
+    api = first.turns_api(quiet=True)
+    ask = getattr(api, "codex_host_refusal", None) if api is not None else None
+    reason = ask() if ask is not None else None
+    return str(reason) if reason else None
+
+
+def _codex_extra_installed() -> bool:
+    """Whether turns' Codex host script and its codex extra are installed, whether or not
+    the host can start on this system (turns' `codex_extra_installed`; a turns without
+    that call answers `codex_host_available`)."""
+    from moxi import paths
+
+    from . import first
+
+    try:
+        paths.script(CODEX_HOST)
+    except FileNotFoundError:
+        return False
+    api = first.turns_api(quiet=True)
+    if api is None:
+        return False
+    ask = getattr(api, "codex_extra_installed", None) or \
+        getattr(api, "codex_host_available", None)
+    return bool(ask is not None and ask())
 
 
 def _host_installed() -> bool:
@@ -3888,6 +3980,7 @@ __all__ = [
     # keep-sorted start
     "Agent",
     "BadPreset",
+    "CACHE_ROW_LEFT_OUT",
     "CACHE_TIMER_ROWS",
     "CODEX_START_CEILING",
     "COLD_GAP",
@@ -3936,6 +4029,7 @@ __all__ = [
     "check_posture_files",
     "check_preset",
     "check_resume_brief",
+    "codex_host_refusal",
     "comms_api",
     "comms_bind_wait",
     "comms_codex",

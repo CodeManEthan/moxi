@@ -576,7 +576,7 @@ def test_startup_is_told_the_word_while_ringing_is_on_and_nothing_is_rung(rings,
     ran = []
     monkeypatch.setattr(connector.ring_mod, "ring_chat", lambda **kw: ran.append(kw))
     comms, provider = connector.build(_host.api, make_link=fake_link)
-    comms.config = SimpleNamespace(identity=ME, names=NAMES, ring_chat=rings)
+    comms.config = SimpleNamespace(identity=ME, names=(ME,), ring_chat=rings)
     comms.env = dict(os.environ)
     said = [provider.on_chat_session(A)]
     update(lambda old: after(OK_A, doc=old))
@@ -599,7 +599,7 @@ def test_a_connector_without_the_words_gets_no_answer_and_the_id_is_kept():
         "Gate", "NOTE_MAX_CHARS", "Provider", "Reading", "Result", "Section", "StatusRow",
         "Tool")})
     comms, provider = connector.build(older, make_link=fake_link)
-    comms.config = SimpleNamespace(identity=ME, names=NAMES, ring_chat=True)
+    comms.config = SimpleNamespace(identity=ME, names=(ME,), ring_chat=True)
     comms.env = dict(os.environ)
     assert provider.on_chat_session(A) is None
     assert read()["session"] == A
