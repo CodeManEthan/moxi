@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A chat's cloud session id given to the connector's `startup` joins the list of cloud
+  sessions while `cloud.enabled` is on: the provider's `on_chat_session_as` (where the
+  host offers its interface 11; it answers False, not taken, for every grant) starts one
+  detached child, `moxi-sessions-cloud --took SESSION --at TIME`, and waits on nothing.
+  The child records the id and its hand-over (the entry's `handover_at` and
+  `next_handover_at`) and pulls at once the session `startup` was given before. A child
+  that can't start logs a line and gives the provider a `warn` status row. `cloud_add`
+  records nothing for the sources `startup` and `cloud-cli` while `cloud.enabled` is off,
+  and returns None.
 - Cloud sessions: with `cloud.enabled` on (off by default; `moxi install sessions` asks),
   sessions keeps a list of cloud Claude Code sessions and pulls each one's transcript on
   the `cloud` timer (every 5 minutes, backing off to 2 hours while nothing changes, and
