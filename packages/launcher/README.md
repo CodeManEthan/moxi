@@ -295,7 +295,7 @@ a terminal or a slot the first turn is the first word after `grok`, and headless
 written to a run file, `<id>.brief.md` (readable by you only, swept with the run log),
 passed with `--prompt-file`. Grok shares Claude's `permission_mode` row, so your
 `[defaults] permission_mode` serves both, and a Grok launch in a mode other than your
-default needs `--off-posture`. A `[defaults]` value that any harness's row refuses is an
+default needs `--off-posture`; over ACP the row takes fewer values, below. A `[defaults]` value that any harness's row refuses is an
 error in `[defaults]`: a Claude-only value such as `manual`, which Grok's row lacks,
 refuses every launch of every harness, Claude and Codex included, until you change it, and
 `moxi config set` refuses it. `--always-approve`, `--yolo` and the allow-rule flags are
@@ -502,8 +502,17 @@ on, and a resume or relaunch leaves out, with the same warning, one its row hold
 A harness with an `acp` mode in its catalog (Codex, OpenCode, Copilot,
 Grok and Muse) has its other rows checked against it: one you chose that the mode doesn't take is
 refused, and one that is only a default is left out and recorded on the launch.
-Grok's `acp` mode takes the folder alone, and
-keeps a `GROK_SANDBOX` you export. A launch is also refused, without `--off-posture`, when a
+Grok's `acp` mode takes the folder and `permission_mode`, and
+keeps a `GROK_SANDBOX` you export. Its `permission_mode` takes `default`, `auto` or
+`bypassPermissions` over ACP, only when the preset or your flags choose it for the launch:
+another value chosen is refused, and one from `[defaults]` alone is left out and recorded
+(with `--off-posture`, with a warning), since a default you set for Grok's other launches
+never turns its asking off here. `auto` and `bypassPermissions` ask nobody, so they need
+`--off-posture` even where `[defaults]` holds the same value; turns' prompts-off grant never
+lets Grok run in them without it, because a file named with `@` in a message is attached
+without a tool call, so no guard judges it. In `auto` Grok judges each shell command with a
+model call of its own and refuses one it finds unsafe, with no question to you; the launch
+and its preview say so. A resume and a relaunch carry the mode again. A launch is also refused, without `--off-posture`, when a
 file the harness reads would give it another permission mode, as a `defaultMode` in a
 `.claude/settings.json` or a `permission_mode` in Grok's own `config.toml` does for Grok, or
 when that `config.toml` can't be read; the refusal names the file. A resume and a relaunch

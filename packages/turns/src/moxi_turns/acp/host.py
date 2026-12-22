@@ -544,6 +544,7 @@ class AcpHost(Harness):
         v2 = settings["acp.v2_harnesses"] if "acp.v2_harnesses" in settings else []
         if isinstance(v2, (list, tuple)) and self.name in v2:
             raise ValueError(f"{self.name} requests ACP v2, but this turns has only a v1 layer")
+        self._refuse_unproved_no_ask()
         command = self.profile.argv(settings, self.env)
         if not command:
             raise ValueError(f"the {self.profile.title} ACP command is empty")
@@ -737,6 +738,8 @@ class AcpHost(Harness):
             "protocolVersion": 1,
             "clientCapabilities": capabilities,
             "clientInfo": {"name": "moxi", "title": "Moxi", "version": package_version()},
+            **({"_meta": dict(self.profile.initialize_meta)} if self.profile.initialize_meta
+               else {}),
         }
 
     @property
@@ -845,7 +848,8 @@ class AcpHost(Harness):
                 held.append(self.instructions)
             if held:
                 self._first_prompt_context = "\n\n".join(held)
-        if not resume:
+        rules = None if resume else self._session_rules(start_context)
+        if not resume and rules is None:
             pieces = []
             if start_context and way == "session":
                 pieces.append(start_context)
@@ -865,6 +869,7 @@ class AcpHost(Harness):
                 self._first_prompt_context = "\n\n".join(
                     p for p in (self._first_prompt_context, *pieces) if p)
         meta = dict(self.profile.session_meta(self.launch))
+        meta.update(self._opening_meta(rules))
         if meta:
             params["_meta"] = meta
         if resume:
@@ -935,6 +940,8 @@ class AcpHost(Harness):
             offered.add("turn-end")
         if self.profile.steer is not None:
             offered.add("steer")
+        if self.profile.stop_shell is not None and self._sessions.clear:
+            offered.add("stop-shells")
         if self._hooks_registered() and self._pre_tool_complete:
             offered.add("guards")
         else:
@@ -1291,7 +1298,10 @@ class AcpHost(Harness):
         reason = self.endpoint.command_entering(request.id)
         if reason is not None:
             return
-        if request.name == "clear":
+        if request.name == "clear" and request.stop_shells:
+            self._clear_stopping_shells(request)
+        elif request.name == "clear":
+            held = self._open_profile_questions()
             try:
                 self._check_session_files()
                 if self._sessions.close:
@@ -1311,6 +1321,7 @@ class AcpHost(Harness):
                     self._children.clear()
                 self._apply_posture()
                 self._write_agent_record()
+                self._close_profile_questions(held)
                 self.endpoint.ready("clear", session_id)
                 self.endpoint.command_settled(request.id, Ran(session_id))
             except _GuardHooksLost as exc:
@@ -1322,6 +1333,7 @@ class AcpHost(Harness):
             if self.profile.agents:
                 self.exit_warning = ("background work may stop with this session: "
                                      "the harness does not report it")
+            self._close_profile_questions()
             if self._sessions.close:
                 with contextlib.suppress(Exception):
                     self._call("session/close", {"sessionId": self.session_id})
@@ -1330,6 +1342,163 @@ class AcpHost(Harness):
             self.endpoint.on_gone("the ACP session exited")
         else:
             self.endpoint.command_settled(request.id, Refused("unsupported"))
+
+    # -- what a profile sets as a session opens, its questions, and stopping shells ------
+
+    def _refuse_unproved_no_ask(self) -> None:
+        """Refuse `--needs-guards` with a mode in which the harness asks nobody
+        (`no_ask_modes`) where tests haven't shown its guards still see every call with its
+        prompts off (`prompts_off_proved`), before any session opens."""
+        if not self.needs_guards or self.mode not in self.profile.no_ask_modes \
+                or self.profile.prompts_off_proved:
+            return
+        why = self.profile.prompts_off_gap or ("tests haven't shown its guards still see "
+                                               "every call with its prompts off")
+        raise ValueError(f"{self.profile.title} won't run in the {self.mode} mode with "
+                         f"--needs-guards: {why}")
+
+    def _session_rules(self, start_context: str | None) -> str | None:
+        """The text a new session takes in its `_meta` under the profile's `rules_meta_key`:
+        the start context, then the instructions, joined as a first prompt joins them.
+        None where the profile takes none, or where the text is empty."""
+        if self.profile.rules_meta_key is None:
+            return None
+        ways = ("first-prompt", "session")
+        pieces = [one for one, way in ((start_context, self.profile.start_context),
+                                       (self.instructions, self.profile.instructions))
+                  if one and way in ways]
+        return "\n\n".join(pieces) or None
+
+    def _opening_meta(self, rules: str | None) -> dict[str, object]:
+        """What the host adds to the `_meta` of a session it opens: a new session's
+        `rules`, and the launch's mode where the profile sets it there (`modes_at_open`).
+        A mode's field is only ever sent true, and the default mode sends none."""
+        meta: dict[str, object] = {}
+        if rules is not None and self.profile.rules_meta_key is not None:
+            meta[self.profile.rules_meta_key] = rules
+        if self.profile.modes_at_open and self.mode is not None:
+            name = self.profile.modes.get(self.mode)
+            if isinstance(name, str) and name:
+                meta[name] = True
+        return meta
+
+    def _open_profile_questions(self) -> list[str]:
+        """The open questions a profile opened (`profile_question`), by interaction id."""
+        with self._lock:
+            return [interaction for interaction, record in self._interactions.items()
+                    if record.get("closed_at") is None
+                    and interaction in self._profile_answers]
+
+    def _close_profile_questions(self, interactions: Iterable[str] | None = None) -> None:
+        """Close the open profile questions named (every one when None) as a cancel closes
+        an open interaction, with the profile's own answer to a cancel: a clear or an exit
+        leaves no one to answer them."""
+        named = self._open_profile_questions() if interactions is None else interactions
+        for interaction in list(named):
+            with self._lock:
+                record = self._interactions.get(interaction)
+                encoder = self._profile_answers.get(interaction)
+            if record is not None and callable(encoder):
+                self._answer_record(record, encoder("cancel", {}), how="cancelled",
+                                    by="policy")
+
+    def _listed_shells(self) -> list[str] | None:
+        """The ids of the session's background shells that still run, from the profile's
+        live lists; None where a list could not be read, which is never read as empty."""
+        shells: list[str] = []
+        for method, reader in self.profile.agent_lists.items():
+            try:
+                answer = self._call(method, {"sessionId": self.session_id},
+                                    timeout_s=self.live_wait_s)
+                entries = list(reader(answer))
+            except Exception:  # noqa: BLE001 -- a list not read whole is not vouched for
+                return None
+            shells += [entry.id for entry in entries if isinstance(entry, Agent)
+                       and entry.kind == "shell" and not entry.final]
+        return shells
+
+    def _stop_one_shell(self, session_id: str, shell: str, deadline: float) -> str | None:
+        """Stop one background shell of `session_id` through the profile's call: None once
+        it is stopped or gone, else why it is left."""
+        assert self.profile.stop_shell is not None
+        build, read = self.profile.stop_shell
+        left_s = deadline - time.monotonic()
+        if left_s <= 0:
+            return "timeout"
+        method, params = build(session_id, shell)
+        try:
+            answer = self._call(method, params, timeout_s=left_s)
+        except TimeoutError:
+            return "timeout"
+        except Exception as exc:  # noqa: BLE001 -- a stop that failed leaves the shell
+            return str(exc) or type(exc).__name__
+        return read(answer)
+
+    def _clear_stopping_shells(self, request: CommandRequest) -> None:
+        """A `clear` with `stop_shells`: the session's shells are listed, the new session
+        opens, and once the clear has taken effect each listed shell of the session left
+        that still runs is stopped (`SHELL_STOP_S` in all) and that session closed at once;
+        the command then runs with the stop's report. Where a list can't be read, the clear is
+        refused `busy-agents`, since closing the session would end work nobody listed.
+        Where it is refused or the new session doesn't open, nothing is stopped and the old
+        session goes on. Subagents are not stopped."""
+        from moxi_turns import harness
+        from moxi_turns.results import LeftShell, Shells
+
+        if self.profile.stop_shell is None:
+            self.endpoint.command_settled(request.id, Refused("unsupported"))
+            return
+        held = self._open_profile_questions()
+        old, kept = self.session_id, self._first_prompt_context
+        try:
+            self._check_session_files()
+            listed = self._listed_shells()
+            if listed is None:
+                print("moxi-turns-acp-host: the clear is refused: the list of the session's "
+                      "background work couldn't be read, so nothing was stopped or cleared",
+                      file=sys.stderr, flush=True)
+                self.endpoint.command_settled(request.id, Refused("busy-agents"))
+                return
+            self._first_prompt_context = None
+            response = self._open_session(self._start_context, resume=False)
+            self._remember_options(response, replace=True)
+            session_id = response.get("sessionId")
+            if not isinstance(session_id, str) or not session_id:
+                raise ProtocolError("session/new returned no sessionId")
+            with self._lock:
+                self.session_id = session_id
+                self.hook_heard = session_id in self._hooked_sessions
+                # Nothing more is told of the left session's work.
+                self._children.clear()
+            self._apply_posture()
+            self._write_agent_record()
+        except _GuardHooksLost as exc:
+            self.endpoint.command_settled(request.id, Refused(str(exc)))
+            self.endpoint.on_gone(str(exc))
+            return
+        except Exception as exc:  # noqa: BLE001 -- a command failure is its result
+            with self._lock:
+                if self.session_id == old:
+                    self._first_prompt_context = kept
+            self.endpoint.command_settled(request.id, Refused(str(exc)))
+            return
+        self.endpoint.ready("clear", session_id)
+        stopped: list[str] = []
+        left: list[LeftShell] = []
+        if self.endpoint.command_took_effect(request.id) and old is not None:
+            deadline = time.monotonic() + harness.SHELL_STOP_S
+            for shell in listed:
+                why = self._stop_one_shell(old, shell, deadline)
+                if why is None:
+                    stopped.append(shell)
+                else:
+                    left.append(LeftShell(shell, why))
+        if self._sessions.close and old is not None:
+            with contextlib.suppress(Exception):
+                self._call("session/close", {"sessionId": old})
+        self._close_profile_questions(held)
+        self.endpoint.command_ran(request.id, new_session_id=session_id, shells=Shells(
+            tuple(stopped), tuple(left), complete=True))
 
     def close(self) -> None:
         with self._lock:
@@ -1733,15 +1902,19 @@ class AcpHost(Harness):
         return record
 
     def profile_question(self, *, title: str, detail: dict, schema: dict,
-                         session_id: object, answer) -> Reply:
-        """Open a profile's private question with its own answer encoder."""
+                         session_id: object, answer, judged: bool = True) -> Reply:
+        """Open a profile's private question with its own answer encoder. With `judged`
+        False no guard judges it: it waits for an answer."""
         record = self._open_interaction("question", title, detail, None, schema, session_id)
         reply = Reply()
         interaction = str(record["interaction"])
         with self._lock:
             self._replies[interaction] = reply
             self._profile_answers[interaction] = answer
-        self._judge_question(record)
+        if judged:
+            self._judge_question(record)
+        else:
+            self.endpoint.interaction_waits(interaction)
         return reply
 
     def _close_interaction(self, record: dict, *, how: str, by: str) -> dict:
@@ -2481,15 +2654,19 @@ class AcpHost(Harness):
         return {"mode": wanted} if isinstance(wanted, str) else dict(wanted)
 
     def posture(self) -> dict[str, str]:
-        """The options that say what the agent asks about, as it last gave them."""
+        """The options that say what the agent asks about, as it last gave them; none
+        where the modes are set as a session opens (`modes_at_open`), which reads none."""
+        if self.profile.modes_at_open:
+            return {}
         names = {name for wanted in self.profile.modes.values()
                  for name in self._mode_options(wanted)}
         return {str(row["id"]): row["currentValue"] for row in self.options()
                 if row.get("id") in names and isinstance(row.get("currentValue"), str)}
 
     def _apply_posture(self) -> None:
-        """Set the launch's session posture and model, then read both back."""
-        if self.mode is not None:
+        """Set the launch's session posture and model, then read both back. A mode set as
+        the session opens (`modes_at_open`) is neither set nor read here."""
+        if self.mode is not None and not self.profile.modes_at_open:
             wanted = self._mode_options(self.profile.modes[self.mode])
             order = [self._mode_options(one) for one in self.profile.modes.values()]
             now = self.posture()

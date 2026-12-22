@@ -11,6 +11,13 @@
   (the `memory` extra): the launch runs on a memory snapshot, in a new run's clone of the
   repo, its memory, sessions and notes reading only what stood before the snapshot's
   moment, and the run's lock is held while the session runs.
+- A Grok launch over ACP takes `permission_mode` when the preset or your flags choose
+  `default`, `auto` or `bypassPermissions`, and gives it to turns' host for each session it
+  opens, a resume and a relaunch included; `auto` and `bypassPermissions` need
+  `--off-posture`, and the prompts-off grant refuses them for Grok, naming the `@`-attached
+  file no guard sees. Another value chosen is refused, and one from `[defaults]` alone is
+  left out. A launch in `auto`, and its preview, say that Grok refuses calls it finds unsafe
+  without asking you.
 - `moxi launcher queue replace JOB --brief-file FILE` (or `--command -- ARGV`) gives a
   waiting, held or continuing job a new brief or argv and new settings in its own row: it
   keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it

@@ -779,7 +779,8 @@ after it was handed, which frees the slot for the next one (the 60 s rate still 
 
 **`stop_shells`.** With `stop_shells: true`, `clear` or `compact` also stops the session's
 background shells: on Claude Code its Bash-tool background shells and Monitors, on Codex
-its background terminals. Subagents, teammates and workflows are not stopped. The stop and
+its background terminals, on Grok Build (`clear` only) the background tasks its task list
+holds that have not completed. Subagents, teammates and workflows are not stopped. The stop and
 the command are one checked step under the command's consent: they pass one set of checks,
 count once toward the 60 s rate, and take the one command slot. The session's background
 shells do not count in the agent check, at the snapshot or where the command takes effect.
@@ -801,6 +802,15 @@ notice that runs a turn: after a `clear` or a compaction that turn opens in the 
 conversation, reads like the person's own turn (`turn.started` with no deliveries and
 `command` null), and does not delay `ran`. A `deliver` with `only_if_idle` made right after
 `ran` can be refused `busy-turn` by it.
+
+On Grok Build the `clear` opens the new session before the old one is closed. Once the clear
+has taken effect, each task is stopped in the old session through Grok's `_x.ai/task/kill`,
+and only then is the old session closed, which ends whatever it still runs. A task Grok
+answers `not_found` for, or whose session it no longer knows, reads stopped. When the old
+session's list of subagents or of tasks can't be read, the `clear` is refused `busy-agents`:
+closing the session would end work nobody listed, so nothing is stopped or cleared. If
+the new session can't be opened, the clear fails, nothing is stopped and the old session goes
+on.
 
 ### `watch`
 

@@ -3957,7 +3957,8 @@ Reader = Callable[[Sequence[str]], str | None]
 def diff(harness: str, *, read: Reader | None = None) -> Diff:
     """Run each `--help` the catalog of `harness` is checked against and compare the
     flags it lists with the catalog's: each mode's spellings of its rows (hidden rows
-    skipped, and rows whose `since` is newer than the installed version), their
+    skipped, rows whose `since` is newer than the installed version, and an `acp` mode's
+    `--mode`, turns' ACP host's own, where the help's `others` don't name it), their
     aliases, each mode's `prompt_flag`, and the help's `others`. turns' host grammar is
     not diffed.
 
@@ -4006,6 +4007,8 @@ def _diff_one(catalog: Catalog, help_: Help, read: Reader, versions: dict) -> He
                 known.update(row_.aliases)
             if row_.hidden or row_.retired is not None or _newer(row_.since, version):
                 continue
+            if mode == "acp" and spelling.flag == "--mode" and "--mode" not in help_.others:
+                continue  # turns' ACP host's own flag, not the harness's
             expected.add(spelling.flag)
     shapes = help_flag_shapes(text)
     classes = PASSTHROUGH_FLAG_CLASSES.get(catalog.harness, {})
