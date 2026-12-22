@@ -1,0 +1,55 @@
+{
+  "tip": "4f7dfaef684eba8c2f3913dadfd80bd31d75025f",
+  "base": "87d4d69cde5770602a1775846aa4f6ce2ec0c346",
+  "command": "uv run --locked moxi-dev check --base 87d4d69cde5770602a1775846aa4f6ce2ec0c346 (as checker under tini, MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=1800, timeout -s INT -k 30 3600)",
+  "exit": 124,
+  "packages": {
+    "moxi": "passed",
+    "sessions": "passed",
+    "turns": "passed",
+    "cache": "passed",
+    "comms": "passed",
+    "usage": "passed",
+    "moxi-dev": "passed",
+    "launcher": "passed",
+    "repo": "failed",
+    "secrets": "not run",
+    "projects": "not run",
+    "slots": "not run",
+    "services": "not run",
+    "ui": "not run",
+    "notes": "not run",
+    "loadout": "not run",
+    "tunnel": "not run",
+    "connector": "not run",
+    "rounds": "not run",
+    "publishing": "not run",
+    "memory": "not run",
+    "statusline": "not run",
+    "directories": "not run",
+    "fleet": "not run",
+    "cloud": "not run",
+    "machines": "not run",
+    "remote": "not run"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/usage/tests/test_browser_sessions.py::test_a_next_page_that_failed_is_read_again_only_on_a_scroll_or_load_more"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 184,
+    "sessions": 34,
+    "turns": 17,
+    "cache": 8,
+    "comms": 54,
+    "usage": 3,
+    "moxi-dev": 16,
+    "launcher": 1
+  },
+  "duration_s": 3668,
+  "failure_text": {
+    "packages/usage/tests/test_browser_sessions.py::test_a_next_page_that_failed_is_read_again_only_on_a_scroll_or_load_more": ">       expect(table_of(tab)).to_have_attribute(\"aria-rowcount\", \"61\")\nE       AssertionError: Locator expected to have attribute '61'\nE       Actual value: 6 \nE       Call log:\nE         - Expect \"to_have_attribute\" locator(\"#moxi-panel > moxi-usage-page\").locator(\"[data-part=view]\").locator(\"[data-part=sessions-tab]\").locator(\"table[data-table=sessions-tab]\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-usage-page\").locator(\"[data-part=view]\").locator(\"[data-part=sessions-tab]\").locator(\"table[data-table=sessions-tab]\")\nE           43 \u00d7 locator resolved to <table class=\"tbl\" data-part=\"table\" aria-rowcount=\"6\" data-table=\"sessions-tab\">\u2026</table>\nE              - unexpected value \"6\"\nE       \nE       Aria snapshot:\nE       - table:\nE         - rowgroup\nE         - rowgroup\n\ntests/test_browser_sessions.py:283: AssertionError"
+  },
+  "notes": "The 3600 s bound cut the run during the repo suite (33%); its suite and those of secrets, projects, slots, services, ui, notes, loadout, tunnel, connector, rounds, publishing, memory, statusline, directories, fleet, cloud, machines, remote never ran, so there is no summary line. Static steps passed; 8 suites passed (usage's one failure, a Route.fetch ECONNRESET, passed alone). git 2.43.0 (PPA blocked by proxy); Chromium 1243 symlinked as 1248."
+}
