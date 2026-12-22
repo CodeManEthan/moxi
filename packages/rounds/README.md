@@ -619,8 +619,9 @@ stops at it.
 `next` says `on hold: stage's mark, record PTR` or `project's mark`. The list groups
 held stages on the round's line, and `show` gives the same line under the round's
 stages. The list's JSON row and `show --json` have `on_hold`, a list of `stage`,
-`whose`, `record`, `by` and `at`. This mark is separate from a launcher's `job held` and
-a merge queue member that is held; those keep their own words.
+`whose`, `record`, `by` and `at`. The Rounds page shows the same words under the round
+and in the phone sheet. This mark is separate from a launcher's `job held` and a merge
+queue member that is held; those keep their own words.
 
 **Target systems.** A stage that fixes something on macOS or Windows says so:
 `systems = ["macos"]`, `["windows"]` or both in its `[[stage]]`, or `--system SYSTEM`,
