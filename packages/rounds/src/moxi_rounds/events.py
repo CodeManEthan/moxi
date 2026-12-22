@@ -235,8 +235,8 @@ TYPES = _types(
     # where it kept room for the running checks to grow, that room (`reserved_mib`): the
     # sum of each running check's expected peak less its use then, and how many places
     # were held then (`places_held`). A run whose need was
-    # its own by its pick names its estimate (`estimate_mib`), what it was expected to
-    # reach. Beside either figure, the measure of the peaks it came from (`measure`:
+    # its own estimate from recorded peaks names it (`estimate_mib`), what it was expected
+    # to reach; one admitted on its declared memory_mib names none. Beside either figure, the measure of the peaks it came from (`measure`:
     # `pss` or `rss`). A run whose scoped check read a package pick names its packages (`pick`)
     # and the folder template that places each one in the run's root (`pick_folder`).
     # A run on a lane names the lane (`lane`), the name its machine gave (`lane_host`) and the

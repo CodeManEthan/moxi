@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The machine's check line reads each check's own figure: with `check_lock.by_package`,
+  a run with no recorded estimate needs its declared `memory_mib` plus the two headroom
+  figures, and a held run with no `expect_mib` is expected to reach its `memory_mib`
+  (interface 3's `check_runs` reads the same), `need_mib` only standing in for a run that
+  declares none. With more than one place, a whole check that fits starts ahead of runs
+  that wait only on their own memory, workers, disk or pressure (`check_lock.pass`, on as
+  shipped, and `check_lock.pass_max_s`); each waiting ticket writes why
+  (`waiting_on`, `waiting_since`).
 - `moxi rounds check --if-due` runs every part a build's pre-check still owes, then the
   check, so one job takes a build through both. With `wait_for_verdict` in a project's
   check table it runs only the parts `precheck_before_verdict` names until the build's

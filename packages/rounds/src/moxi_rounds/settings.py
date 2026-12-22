@@ -199,6 +199,7 @@ def check(settings):
                         settings["check_lock.hold_spacing_max_s"])
     _check_between_checks(settings.file, "check_lock.between_checks_s",
                           settings["check_lock.between_checks_s"])
+    _check_pass_max(settings.file, "check_lock.pass_max_s", settings["check_lock.pass_max_s"])
     _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
                         settings["check_lock.stall_notice_minutes"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
@@ -1289,6 +1290,19 @@ def _check_between_checks(file, where, value) -> None:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
                           "give the seconds after a whole check ends in which other runs "
                           "may start ahead of a waiting one, or 0 for none")
+
+
+#: The most seconds `check_lock.pass_max_s` may say: a day.
+_PASS_MAX_S = 86400
+
+
+def _check_pass_max(file, where, value) -> None:
+    if (isinstance(value, bool) or not isinstance(value, int)
+            or not 0 <= value <= _PASS_MAX_S):
+        raise ConfigError(file, where, f"is {value!r}, not a whole number from 0 to "
+                          f"{_PASS_MAX_S}",
+                          "give the seconds a run may wait before no check passes it, "
+                          "or 0 for no bound")
 
 
 def _check_stall_notice(file, where, value) -> None:
