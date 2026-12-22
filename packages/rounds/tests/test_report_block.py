@@ -28,6 +28,11 @@ text = "a comment names a file that moved"
 
 BUILD_FINDINGS = FINDINGS.replace('state = "open"', 'state = "no-action"')
 
+OPEN = 'state = "open"\ngoes = "fix"'
+"""An open finding of a build or a step report, sent to a fixer."""
+
+STEP_FINDINGS = FINDINGS.replace('state = "open"', OPEN)
+
 BUILD = f"""
 kind = "build"
 switches = "none"
@@ -55,7 +60,7 @@ forecloses = false
 text = "the index file has another name"
 """
 
-OPEN_BUILD = BUILD.replace('state = "no-action"', 'state = "open"')
+OPEN_BUILD = BUILD.replace('state = "no-action"', OPEN)
 
 DESIGN = f"""
 kind = "design"
@@ -75,7 +80,7 @@ by = "reviewer"
 model = "a-model"
 stage = "B2"
 head = "{HEAD}"
-{FINDINGS}"""
+{STEP_FINDINGS}"""
 
 MAJORS = """
 kind = "majors"
@@ -118,6 +123,7 @@ head = "{HEAD}"
 id = "L1"
 severity = "major"
 state = "open"
+goes = "fix"
 text = "the run button is cut at 390 px"
 page = "rounds:board"
 
@@ -453,8 +459,8 @@ def test_a_publishable_verdict_with_an_open_blocker_or_major_contradicts_itself(
 
 @pytest.mark.parametrize("body", [
     changed(OPEN_BUILD, 'severity = "note"', 'severity = "minor"'),
-    changed(changed(OPEN_BUILD, 'severity = "note"', 'severity = "blocker"'),
-            'state = "open"', 'state = "no-action"'),
+    changed(changed(changed(OPEN_BUILD, 'severity = "note"', 'severity = "blocker"'),
+                    'state = "open"', 'state = "no-action"'), 'goes = "fix"', ""),
     changed(changed(OPEN_BUILD, 'severity = "note"', 'severity = "blocker"'),
             'verdict = "publishable"', 'verdict = "fold-first"'),
 ])
@@ -552,12 +558,12 @@ def test_a_report_of_another_step_lists_no_waiting_item(block):
 
 
 @pytest.mark.parametrize(("old", "new"), [
-    ('state = "open"', 'state = "fixed"'),
+    (OPEN, 'state = "fixed"'),
     ('severity = "major"', 'severity = "minor"'),
 ])
 def test_a_render_report_sent_back_with_no_blocker_or_major_open_is_refused(
         block, old, new):
-    path = block(changed(RENDER, old, new))
+    path = block(RENDER.replace(old, new))
     [problem] = problems(path)
     assert problem.what == ("the render report is fold-first and leaves no blocker or "
                             "major open: a render report sent back owes its re-check "
@@ -577,6 +583,7 @@ FILL = {
     ("[[finding]]", "id"): '"L1"', ("[[finding]]", "severity"): '"blocker"',
     ("[[finding]]", "state"): '"open"', ("[[finding]]", "text"): '"it loses a note"',
     ("[[finding]]", "page"): '"rounds"', ("[[finding]]", "before"): "true",
+    ("[[finding]]", "goes"): '"fix"',
     ("[[wait]]", "id"): '"W1"', ("[[wait]]", "text"): '"look at the page"',
     ("[done_when]", "answer"): '"wait"', ("[done_when]", "ran"): '"the page, opened"',
     ("[done_when]", "saw"): '"it loads"', ("[done_when]", "until"): '"a phone is at hand"',

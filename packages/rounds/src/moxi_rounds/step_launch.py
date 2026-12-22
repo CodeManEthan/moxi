@@ -7,7 +7,9 @@ queuing a stage's check.
   needs: `cwd` (the build's worktree for a stage step, the round's folder for a round's
   own step), `branch` (None for a round's own step), `tier`, `models` (the `models`
   table's model per harness for that tier, plus `default_model` when the tier names one
-  model for every harness), `role`, `lead` and `work`.
+  model for every harness), `role`, `lead` and `work`. The `fix` step of a stage
+  launches in the build's worktree as `work` `build`, its role the flow's own for `fix`,
+  else `builder`.
 - `check_due(name, stage)` says whether a stage's check is due to be run now, after a
   job that builds it ended: due, or the first reason it isn't (`DUE_REASONS`).
 - `stage_build(name, stage)` reads one stage's build: its state (`STAGE_STATES`), its
@@ -95,14 +97,19 @@ def work_of(step: str, found: showing.Shown, group: dict,
             build: builds.Build | None) -> str:
     """The queue `work` label for `step` from `next`'s reads: `build` for `build`,
     `draft` for `design`, `check` for `check` and a first pass of `verify-build` or
-    `verify-design`, `recheck` for a re-check of either, and the step's own name for
-    every other step."""
+    `verify-design`, `recheck` for a re-check of either, `build` for the built-in `fix`
+    (the fixer works in the build's worktree, and the launcher knows no work called
+    `fix`), and the step's own name for every other step, a step of the user's own
+    called `fix` included."""
     if step == steps.BUILD:
         return "build"
     if step == steps.DESIGN:
         return "draft"
     if step == steps.CHECK:
         return "check"
+    if step == steps.FIX and not flows.is_user_step(
+            flows.entry_of(found.state.steps, step) or {"step": step}):
+        return "build"
     if step == steps.VERIFIES:
         pass_ = group.get("pass")
         if pass_ == report_block.FULL:

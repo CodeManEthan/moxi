@@ -2315,7 +2315,7 @@ def _gains_a_finding(tree, tmp_path):
         'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', 'stage = "B1"', f'head = "{tree.rev()}"',
         "[[finding]]", 'id = "L1"', 'severity = "minor"', 'state = "open"',
-        'text = "a name is unclear"']) + "\n```\n", encoding="utf-8")
+        'text = "a name is unclear"', 'goes = "fix"']) + "\n```\n", encoding="utf-8")
     verdicts.record(OTHER, report, by="critic")
 
 

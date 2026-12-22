@@ -45,6 +45,7 @@ def verify(round_dir, head, verdict="publishable", *, findings_=(), name="report
             'model = "a-model"', 'stage = "B1"', f'head = "{head}"']
     listed = "".join(f'\n\n[[finding]]\nid = "{id_}"\nseverity = "{severity}"\n'
                      f'state = "{state_}"\ntext = "a line is unclear"'
+                     + ('\ngoes = "fix"' if state_ == "open" else "")
                      for id_, severity, state_ in findings_)
     path = round_dir / name
     path.write_text(f"# {name}\n\n```toml rounds\n" + "\n".join(keys) + listed
@@ -218,7 +219,9 @@ def test_verify_build_is_ready_with_work_and_no_report(built):
 def test_verify_build_is_done_once_a_publishable_report_read_the_tip(built):
     round_dir, _repo, tree = built
     verify(round_dir, tree.rev(), "fold-first")
-    assert verify_build(round_dir).state == steps.READY
+    held = verify_build(round_dir)
+    assert (held.state, [one.kind for one in held.waits]) == (steps.WAITING,
+                                                              [steps.OWES_FIX])
 
     verify(round_dir, tree.rev(), name="recheck.md")
 

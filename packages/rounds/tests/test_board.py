@@ -1151,3 +1151,26 @@ def test_a_fix_round_with_no_design_serves_when_it_opened_and_no_versions(kit):
     assert value["opened_at"] is not None
     assert (value["versions"], value["version"]) == ([], None)
     assert value["lines"][0]["waits"] == []
+
+
+def test_the_fix_step_has_no_column_and_its_worker_record_breaks_nothing(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    append(round_dir, "verdict.recorded", kind="build", verdict="fold-first", stage="B1",
+           head=TIP, by="checker", model="m", report="report.md", findings=[
+               {"id": "L2", "severity": "major", "state": "open", "text": "a slip",
+                "goes": "fix"}], decisions=[])
+    append(round_dir, step_workers.EVENT, step="fix", stage="B1", worker="fixer-1",
+           role="builder")
+    made = part(seen=seen_of("B1"))
+    columns = board.columns([made.state.steps])
+
+    assert "fix" not in [one["id"] for one in columns]
+    assert cell_of(made, "fix", "B1")["state"] == "owed"
+    value = board.round_value(made, columns, board.Items(), step=None, counts={})
+    assert "fix" not in [one["column"] for line in value["lines"]
+                         for one in line["cells"] if "column" in one]
+    found = board.record(made, "verify-build", "B1", board.Items())
+    assert [one["id"] for one in found["findings"]["open"]] == ["B1.L2"]
+    assert "goes" not in found["findings"]["open"][0]
