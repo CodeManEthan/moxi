@@ -47,7 +47,8 @@ pass on (`passthrough`) and the environment names taken out of the child's
    no control launches as before, and `compose()` adds its warning.
 8. **Environment.** The request stamp and the option rows' stamps (`common.stamps`, with
    no turns), then the control's names. `Composition.unset_env` holds the file's
-   `env_remove`, which `common.child_env` drops after the scrub.
+   `env_remove`, which `common.child_env` drops after the scrub, less the API key a run
+   keeps (`Context.own_key`): such a launch warns that it bills the key and records it.
 9. **Sizes.** `common.check_sizes`, as every composer.
 
     <command> [args] ["<first turn>"] [rows] [control] [extra flags]          prompt = argv
@@ -68,6 +69,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from .. import brief_text, catalog
+from .. import own_key
 from . import common
 from .common import Composition, Context, NoBrief, PromptFile
 
@@ -395,6 +397,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     recorded = common.recorded(harness, values, mode.name, fit.not_applied)
     if reach_record is not None:
         recorded["reach"] = reach_record
+    if ctx.own_key is not None:
+        recorded[own_key.RECORD] = own_key.record(ctx.own_key)
     if ctx.plain_trust is not None:
         trust_record = ctx.plain_trust.recorded()
         if ctx.git_line is not None:
@@ -407,7 +411,10 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     return Composition(harness=harness, mode=mode.name, target=target, argv=tuple(argv),
                        env=env, values=recorded, prompt=prompt, brief=ctx.brief,
                        brief_file=brief_file, not_applied=fit.not_applied,
-                       unset_env=cat.env_remove, compaction_controlled=control is not None)
+                       unset_env=tuple(name for name in cat.env_remove
+                                       if name != ctx.own_key),
+                       warnings=() if ctx.own_key is None else (own_key.LINE,),
+                       compaction_controlled=control is not None)
 
 
 __all__ = [

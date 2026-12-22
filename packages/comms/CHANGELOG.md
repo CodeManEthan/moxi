@@ -9,6 +9,9 @@
   sends its text as the operator's words, one quote per line, unless it is over 8 lines
   or 1,800 characters. `moxi comms send` and `reply` take none. Words that can't go on
   the line, `asked` without `words` among them, are refused (`words-shape`).
+- Comms API interface 8 adds `api.chat_link(identity=None)`, a read of whether the
+  connector holds the identity, an address is recorded and a ring to that chat has
+  worked. Its result contains no session id, rings nothing and writes nothing.
 - Home's Comms row sends the count of messages waiting as its figure `waiting`, in the
   shape ui's `docs/home.md` sets out, and no items.
 - `moxi comms acp` (also `moxi-comms-acp`) starts an ACP session with a comms name,

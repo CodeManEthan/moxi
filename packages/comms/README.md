@@ -315,6 +315,15 @@ chat once. While comms' config can't be read there is no connector identity: not
 sent and the answer says so. While the chat's recorded address is stale the ring reads
 `off`, and the copy waits in the connector identity's mail.
 
+Comms API interface 8 adds `moxi_comms.api.chat_link(identity=None)`. It reads whether
+the connector can reach that identity's chat now, defaulting to `[connector] identity`.
+Its `ChatLink` result says whether the connector holds the identity, whether an address
+is recorded, the address's wake state and whether the chat is linked. A chat is linked
+only while it reads `works` and the last ring to it was accepted, never before one has
+been: `untried`, `fell-back`, `failing`, `missing`, `no-command` and `stale` are not.
+Each name the connector acts for has its own address, and any other name reads as
+`missing`. The read contains no session id, rings nothing and writes nothing.
+
 Comms API interface 5 adds a generic queue-notice owner. `[policy] queue_owner` is a
 qualified standing comms identity; its shipped default is empty, so Moxi builds in no
 agent name. A teller call with `to_queue_owner=True` always includes the configured
