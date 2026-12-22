@@ -11,6 +11,60 @@
   and ends `job-old`, the session untouched, when its own job runs old code. `moxi
   doctor` warns about an old launched session not set to relaunch (`old-code.<session
   id>`). The handoff skill gives the update as a reason to recycle.
+- A launch an agent makes itself that types a seat's comms name without `--seat` is
+  refused (`seat-name`, exit 3), naming the seat's command; a person's launch, a launch
+  asked on Home and one the launcher makes are not. Interface 10 adds `seat_name`, whether
+  a comms name is a seat's and which name a launch took. The hint of a `reserved` comms
+  name reads `no session binds this name`.
+- `--memory-snapshot NAME`, the `memory_snapshot` row, with memory's memory snapshot seat
+  (the `memory` extra): the launch runs on a memory snapshot, in a new run's clone of the
+  repo, its memory, sessions and notes reading only what stood before the snapshot's
+  moment, and the run's lock is held while the session runs.
+- A Grok launch over ACP takes `permission_mode` when the preset or your flags choose
+  `default`, `auto` or `bypassPermissions`, and gives it to turns' host for each session it
+  opens, a resume and a relaunch included; `auto` and `bypassPermissions` need
+  `--off-posture`, and the prompts-off grant refuses them for Grok, naming the `@`-attached
+  file no guard sees. Another value chosen is refused, and one from `[defaults]` alone is
+  left out. A launch in `auto`, and its preview, say that Grok refuses calls it finds unsafe
+  without asking you.
+- The run queue walks its jobs by urgency level, read from rounds' levels (interface 11)
+  once per round each tick: a job tied to a build by its round step's round and stage
+  stands at the build's level and rank, then continuations before waiting jobs, the
+  job's own `--urgent` mark, `queue first` and added order. A job of a build whose level
+  runs `never` is not picked and keeps its place; one whose level can't be read waits,
+  told once per cause as a `levels-unread` event. `queue add --level LEVEL [--rank N]`
+  gives a job with no build a level. `queue list`, `show`, `first` and `add` count by the
+  same order and name a job's level; `stage_jobs` rows carry `level`; `queue show` says
+  `moved first (2nd)` where it said `moved first (rank -3)`. With no level anywhere the
+  walk is unchanged.
+- The `queue` block shows the command count beside its Running heading, and on each running
+  row the words `queue list` prints of that job's place in the count and a `watcher` badge
+  on a watcher. `/api/queue` and the `queue` topic carry each job's `count` and `watcher`
+  and the count's numbers as `counts`.
+- The launcher has an allow list, off as shipped: with `allow.enabled` on, an agent's
+  `moxi launcher declare` of a name not on `allow.agents` records a request and sends it
+  to `allow.door` (`no-door`, exit 3, when nothing can reach you), and the agent's
+  `run --declaration` is held (75), refused or expired until you answer: a verified
+  reply, `moxi launcher answer ID yes|no` at a terminal, or a yes the agent quotes with
+  `run --said` (looked for in a Claude Code session). A reply from your chat in the Claude
+  apps counts only with your own words in quotes (`yes: "Yeah, launch it."`), and is
+  recorded as relayed by the chat. A yes that also says no or wait ("Yeah, no, don't
+  launch it", and "yes, no problem" too) is no answer. An agent's run with no declaration
+  is refused. `allow.enabled`, `allow.agents` and `allow.door` change in an agent's
+  process only through `moxi launcher allow`, which asks you the same way; the queue's
+  tick reads answers and tells the agent once. Adds `allow.wait_hours`. The launch log
+  moves to version 14, which an older launcher can't open. Uses comms interface 9 and
+  sessions interface 7.
+
+- What a plain harness's launch takes is asked by harness and target: a
+  `[catalog.modes.<name>]` table may name its own `links`, which replace the file's for
+  the targets that mode takes (`catalog.linked(harness, target)`). The parser takes a row
+  some target takes; the resolver, the page's launch request and a replay's option rows
+  judge it on the launch's own target, settled before the rows are laid; `presets check`
+  and a save on the target the preset sets, or on any; the composer cuts the modules by
+  the target's links. `moxi launcher catalog <harness> --json` gives each row `targets`,
+  set when only some targets take it. No shipped catalog names such links, so every
+  launch composes as before.
 - `moxi launcher queue replace JOB --brief-file FILE` (or `--command -- ARGV`) gives a
   waiting, held or continuing job a new brief or argv and new settings in its own row: it
   keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it

@@ -34,6 +34,7 @@ members = [
     "packages/cloud",
     "packages/machines",
     "packages/remote",
+    "packages/browsers",
 ]
 
 [tool.uv.sources]
@@ -64,6 +65,7 @@ moxi-fleet = { workspace = true }
 moxi-cloud = { workspace = true }
 moxi-machines = { workspace = true }
 moxi-remote = { workspace = true }
+moxi-browsers = { workspace = true }
 
 # The contributor's tools: `uv sync` installs moxi-dev, whose `moxi-dev check` runs the
 # checks a change must pass.
@@ -86,7 +88,9 @@ dev = ["moxi-dev"]
 # and every full-jobs job must pass. Never excused, whatever it says: check-job, a
 # job still running, and a job missing from the run (a rerun that runs it is the way).
 [tool.moxi-publishing]
-not-ready = []
+not-ready = [
+    "moxi-browsers",
+]
 ready = [
     "moxi",
     "moxi-cache",

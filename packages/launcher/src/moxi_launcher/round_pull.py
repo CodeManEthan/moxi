@@ -49,9 +49,11 @@ def step_key(row: Mapping[str, Any]) -> StepKey:
     return (row.get("round"), row.get("stage"), row.get("step"), row.get("brief_sha256"))
 
 
-def pull(conn, api: Any, *, env: Mapping[str, str] | None = None) -> list[str]:
+def pull(conn, api: Any, *, env: Mapping[str, str] | None = None,
+         levels: Any = None) -> list[str]:
     """One tick's pull from rounds' read API `api` (None: rounds not there). Returns the
-    tick's lines."""
+    tick's lines. `levels` is the tick's read of the levels (`levels_read.Reader`), which
+    each add counts the jobs ahead of it by."""
     if api is None or not hasattr(api, "queue_work"):
         return []
     try:
@@ -66,7 +68,7 @@ def pull(conn, api: Any, *, env: Mapping[str, str] | None = None) -> list[str]:
         listed.add(key)
         if key in made:
             continue
-        line = _add(conn, api, row, key, env=env)
+        line = _add(conn, api, row, key, env=env, levels=levels)
         if line:
             lines.append(line)
     for job in queue_store.jobs(conn, ("waiting", "held")):
@@ -100,7 +102,7 @@ def _pulled_key(job: queue_store.Job) -> StepKey | None:
 
 
 def _add(conn, api: Any, row: Mapping[str, Any], key: StepKey, *,
-         env: Mapping[str, str] | None) -> str | None:
+         env: Mapping[str, str] | None, levels: Any = None) -> str | None:
     """Add `row`'s job, or write and tell its refusal; the tick's line for it."""
     brief = str(row.get("brief") or "")
     found: round_step.Step | None = None
@@ -115,7 +117,7 @@ def _add(conn, api: Any, row: Mapping[str, Any], key: StepKey, *,
             brief_file=brief, harness=row.get("harness"), round=row.get("round"),
             stage=row.get("stage"), step=row.get("step"), by=BY,
             job_id=queue.pulled_id(conn, stem)),
-            env=env, rounds=api, found_step=found, step_key=key)
+            env=env, rounds=api, found_step=found, step_key=key, levels=levels)
     except catalog.Refused as exc:
         return _refused(conn, api, row, key, found, getattr(exc, "code", "refused"),
                         str(exc.problem))

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- A Grok Build session names itself `moxi` to Grok, so an "always allow" given in Moxi is
+  saved apart from Grok's own terminal (those saved before still apply); takes the start
+  context and the instructions as its rules on a new session and a clear; opens in the
+  launcher's `default`, `auto` or `bypassPermissions` mode; asks you an MCP server's question,
+  Grok's plan approval and whether to trust a folder whose MCP servers and hooks would run;
+  and offers `stop-shells`, which stops the old session's background tasks on a clear, and
+  refuses that clear when Grok's list of them can't be read. The
+  host refuses `--needs-guards` in Grok's `auto` and `bypassPermissions` modes.
+- `moxi-turns-terminal-host` opens Grok in your own terminal and puts another agent's
+  message into the conversation shown there by Grok's own way in, never by typing, under
+  the new capability `put-in`: `put_in` answers `taken` or `refused` with a code and a
+  reason, and `shown` says from Grok's evidence whether the text showed. turns' interface
+  12; the socket protocol stays at version 2.
 - Interface 10 adds `OLD_CODE_LINE_ENV` (`MOXI_TURNS_OLD_CODE_LINE`), a per-launch stamp
   with the line a launcher wants an old session's main agent to read. Once the process's
   held code reads old, turns gives it with the next prompt answer or main-agent tool

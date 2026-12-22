@@ -1804,9 +1804,8 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
                             "launcher wrote", "preview the launch again and launch it")
     return api.LaunchRequest(seat=text("seat"), project_preset=text("project_preset"),
                              typed=typed, extra=tuple(str(word) for word in extra),
-                             extra_source="the page",
+                             extra_source="the page", from_page=True,
                              off_posture=bool(data.get("off_posture")),
-                             from_page=True,
                              left_out=tuple(str(name) for name in left_out),
                              filled=tuple(str(name) for name in filled),
                              request_id=request_id)
@@ -1864,8 +1863,24 @@ def placed(request, env: Mapping[str, str] | None = None):
 #: `--off-posture` flag, only its checkbox.
 OFF_POSTURE_HINT = ('tick "Allow a permission posture off your default" to allow it, or '
                     "set it in [defaults]")
+#: The same on an ACP launch, for a row or a file `[defaults]` doesn't change there.
+ACP_OFF_POSTURE_HINT = 'tick "Allow a permission posture off your default" to allow it'
 #: What a refusal record says for an error with no words of its own.
 UNEXPECTED_JOB = "the launch job hit an unexpected error ({}); its log has the details"
+
+
+def _off_posture_hint(error: catalog.Refused) -> str:
+    """An `off-posture` refusal's hint in the page's words. A mode that takes no
+    `[defaults]` value over ACP, or a file the harness reads, isn't told of `[defaults]`,
+    and a value the mode doesn't take keeps the refusal's own hint."""
+    from . import presets
+
+    taken = getattr(error, "taken", None)
+    if taken is not None and error.value not in taken:
+        return str(error.hint)
+    if taken is not None or isinstance(error, presets.OffPostureFile):
+        return ACP_OFF_POSTURE_HINT
+    return OFF_POSTURE_HINT
 
 
 def refused_detail(error: BaseException) -> dict[str, Any]:
@@ -1880,7 +1895,7 @@ def refused_detail(error: BaseException) -> dict[str, Any]:
     from .cli import _OTHER_ERRORS
 
     if isinstance(error, catalog.Refused):
-        hint = OFF_POSTURE_HINT if error.code == "off-posture" else str(error.hint)
+        hint = _off_posture_hint(error) if error.code == "off-posture" else str(error.hint)
         return {"code": error.code, "row": error.row, "problem": str(error.problem),
                 "hint": hint}
     if isinstance(error, ConfigError):
@@ -2049,9 +2064,10 @@ def _words(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
-__all__ = ["ACT", "ACT_OUTCOMES", "ACTED", "ACTS", "ASKS", "BLOCK", "DONE", "FAULT",
-           "QUIET", "QUIET_LINES", "QUIET_WORDS", "ask_class", "ask_exit", "ask_writes",
-           "quiet_lines_on", "GONE", "JOBS", "KINDS", "LAUNCHED", "LOOK",
+__all__ = ["ACP_OFF_POSTURE_HINT", "ACT", "ACT_OUTCOMES", "ACTED", "ACTS",
+           "ASKS", "BLOCK", "DONE", "FAULT", "QUIET", "QUIET_LINES", "QUIET_WORDS",
+           "ask_class", "ask_exit", "ask_writes", "quiet_lines_on",
+           "GONE", "JOBS", "KINDS", "LAUNCHED", "LOOK",
            "HOLD_S", "NOT_SETTLED", "OFF_POSTURE_HINT", "PACED", "PACE_HOLD_OFF_S", "PAGE",
            "POLL_S", "REPAIRABLE",
            "SETTLE_S", "TERMINAL", "TRANSIENT", "UNEXPECTED_JOB", "Choice", "CompactJob", "Ended",

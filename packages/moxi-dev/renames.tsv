@@ -1346,6 +1346,8 @@ connector	packages/connector/tests/test_seam.py	token = CALL.set(scope_[CALL_KEY
 connector	packages/connector/tests/test_signin.py	assert grant["replacement_used"] is False and grant["used"] is not None	keep	used	used
 connector	packages/connector/tests/test_signin.py	assert len(writes) == 3 and d.oauth.store.grant(gid)["used"] == clock()	keep	used	used
 connector	packages/connector/tests/test_signin.py	await d.oauth.stopping(True)	use	stopping(True)	stopping(switch_on=True)
+launcher	packages/launcher/src/moxi_launcher/allow.py	{"outcome": "changed", "steps": left})	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/allow.py	return Said(tuple(lines), {"outcome": "changed", "request": row.declaration_id,	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/api.py	_known	name	environ	env
 launcher	packages/launcher/src/moxi_launcher/api.py	_live_names	name	environ	env
 launcher	packages/launcher/src/moxi_launcher/api.py	_make_files	name	environ	env
@@ -1380,6 +1382,8 @@ launcher	packages/launcher/src/moxi_launcher/cli.py	shown = {"key": key, "folder
 launcher	packages/launcher/src/moxi_launcher/cli.py	signins.add_argument("--machine", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/cli.py	state.add_argument("--machine", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/cli.py	"folder": str(taken.handoff_dir), "request_id": taken.request_id}))	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/cli.py	allow.add_argument("--add", action="append", metavar="NAME",	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/cli.py	allow.add_argument("--remove", action="append", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/compose/__init__.py	`environ` is the caller's environment; `child_environ` the one the child's is built	keep	environ	environ
 launcher	packages/launcher/src/moxi_launcher/compose/__init__.py	`request` gives `request_id`, `session_id` and `actor`, each read as None when it is	keep	actor	actor
 launcher	packages/launcher/src/moxi_launcher/compose/__init__.py	build	name	child_environ	child_env
@@ -6913,6 +6917,7 @@ turns	packages/turns/src/moxi_turns/rpc.py	name, if_turn_number=if_turn_number, 
 turns	packages/turns/src/moxi_turns/rpc.py	params)`, and `rpc.closed(conn)` once a connection has closed."""	use	rpc.closed(	rpc.on_closed(
 turns	packages/turns/src/moxi_turns/rpc.py	self._needs("environ")	keep	environ	environ
 turns	packages/turns/src/moxi_turns/rpc.py	removes kept ends in the state folder on a thread of its own. `environ`	keep	environ	environ
+turns	packages/turns/src/moxi_turns/terminal/host.py	can = frozenset({"environ", "put-in"})	keep	environ	environ
 turns	packages/turns/tests/claude_runner.py	FakeRunner.turn_complete	kwonly	is_aborted	is_aborted
 turns	packages/turns/tests/fake_codex.py	"""Write an executable `codex` into `folder` that runs this stub."""	keep	folder	folder
 turns	packages/turns/tests/fake_codex.py	AppServer.handle	name	f	fh
@@ -7130,6 +7135,8 @@ turns	packages/turns/tests/test_steer_hosts.py	assert isinstance(lost, results.L
 turns	packages/turns/tests/test_steer_hosts.py	facts, took = timed(lambda: R.from_wire(client.call("facts", {}, timeout=5)))	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_steer_hosts.py	timeout=5))	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_steer_hosts.py	watch.call("watch", {}, timeout=5)	use	timeout=	timeout_s=
+turns	packages/turns/tests/test_terminal_grok.py	assert found.capabilities == frozenset({"put-in", "environ"})	keep	environ	environ
+turns	packages/turns/tests/test_terminal_grok.py	assert host.TerminalHost.can == frozenset({"environ", "put-in"})	keep	environ	environ
 turns	packages/turns/tests/test_wire.py	"timeout_ms": 5000}, timeout=10)	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_wire.py	"with files.lock(sys.argv[1], timeout=5):\n"	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_wire.py	-	name	R	results
@@ -9320,3 +9327,5 @@ launcher	packages/launcher/src/moxi_launcher/notices.py	`expired`, `held`, `not-
 launcher	packages/launcher/src/moxi_launcher/notices.py	`expired`, `held`, `not-held`, `stopped`, `changed` for a `/clear`, and `error` before	keep	error	error
 launcher	packages/launcher/tests/test_relaunch_old_code.py	("stopped", "stopped"), ("stopped", oldcode.JOB_OLD), ("changed", "changed"),	keep	changed	changed
 launcher	packages/launcher/tests/test_relaunch_old_code.py	assert rig.ended(run_id) == ("changed", "later-turn")	keep	changed	changed
+usage	packages/usage/tests/test_signin.py	assert core_cli.main(["config", "set", "moxi", "accounts", "--add", row[1]]) == 0	keep	set	set
+rounds	packages/rounds/tests/test_fix_step.py	assert cli.main(["projects", "set", "proj-a", "--notes-root",	keep	set	set

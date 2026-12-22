@@ -31,6 +31,25 @@
   Neon tokens as unpriced.
 - `moxi usage limits` says what a window's fill time rests on: `full by 7:40 PM on a
   straight line over the last 60 minutes`, the minutes being `limits.projection_minutes`.
+- With no accounts list, usage reads the sign-in of the folder the harness's own variable
+  names (`CLAUDE_CONFIG_DIR` for Claude), the one its transcripts and limits readings come
+  from. Before, it read the default folder's.
+- Usage notes who each account's folder is signed in to, as a digest of the name the
+  sign-in read gives, and when a folder is signed in to another account it files the
+  readings and session files of that time under no account, takes no tier from that
+  sign-in, and says so, with what to type, in `moxi usage accounts`, `moxi usage limits`
+  and `moxi doctor usage`. `SigninResult` gains `changed_since` and `same_as`. The readings
+  store takes a step: an older usage refuses the store once this one has opened it.
+- While a session's crossing stands, each end of one of the main session's subagents asks
+  the crossing handlers again, with a `Crossing` whose new keyword-only `is_reminder` is
+  true and whose other fields are the crossing's own, unless a line already went out and
+  nothing since shows a new request of the main session. usage gives no line of its own,
+  and a handler that knows nothing of reminders sees a crossing it already answered. A
+  prompt that tells a subagent's end reads the record first, so a crossing the turn's
+  last request passed gives its first line there. usage's after-tool row now names the
+  tools `Agent` and `Task`, so turns sends it their input and result, up to 4 MiB, in
+  every Claude Code session, and a new `turn` row notes each main-loop turn's end; no
+  mark or stop changes.
 - The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
   fast tier and their 1M-token windows. Before, a session on either had no context
   window and no restart point, so its context warning never came.

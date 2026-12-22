@@ -64,12 +64,14 @@ IDENTITY_KEYS = ("display_name", "programs", "own_dir_env", "own_dir", "tool_mar
 class SigninStatus:
     """The command that says whether a harness's folder is signed in: the program run with
     `args`, its answer a JSON object whose field `signed_in` holds whether it is signed
-    in, `tier` the plan's tier and `plan_id` the provider's plan id."""
+    in, `tier` the plan's tier, `plan_id` the provider's plan id and `who` the field that
+    names the signed-in account (None when the answer names nobody)."""
 
     args: tuple[str, ...]
     signed_in: str
     tier: str
     plan_id: str
+    who: str | None = None
 
 
 @dataclass(frozen=True)
@@ -106,7 +108,7 @@ def _signin_status(given) -> SigninStatus | None:
     if given is None:
         return None
     return SigninStatus(tuple(given["args"]), given["signed_in"], given["tier"],
-                        given["plan_id"])
+                        given["plan_id"], given.get("who"))
 
 
 def table(env: Mapping[str, str] | None = None, *, settings=None
