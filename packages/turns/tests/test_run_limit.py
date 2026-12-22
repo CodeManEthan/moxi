@@ -16,6 +16,7 @@ from moxi_turns.guards.run import GuardRunner, decide
 #: part there only where it finds a bash, so the tests that call `Bash` say where it is.
 GIT_BASH = {"CLAUDE_CODE_GIT_BASH_PATH": os.path.join("Git", "bin", "bash.exe")}
 
+
 @pytest.fixture(autouse=True)
 def fresh_counts(monkeypatch, tmp_path):
     rl._reset()
