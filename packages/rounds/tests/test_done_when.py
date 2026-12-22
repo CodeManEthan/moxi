@@ -464,7 +464,7 @@ def test_done_run_runs_right_after_the_check_passes_with_its_placeholders_filled
     assert (ran["commit"], ran["exit_code"]) == (tree.rev(), 0)
     assert ran["argv"] == [*SAYS_YES[:-1], tree.rev()]
     assert f"done-when {ROUND} B1 at {tree.rev()[:12]}: yes" in out
-    assert f"at {tree.rev()}" in Path(ran["output"]).read_text(encoding="utf-8")
+    assert f"at {tree.rev()}" in Path(ran["output"]).expanduser().read_text(encoding="utf-8")
     assert gate_12(path) == []
 
 
