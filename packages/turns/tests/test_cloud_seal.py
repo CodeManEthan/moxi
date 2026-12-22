@@ -363,7 +363,7 @@ def test_the_seal_compares_the_text_that_was_loaded_not_what_the_file_holds_now(
 
 def test_a_file_loads_from_its_source_as_python_loads_it(machine):
     """A byte-order mark, a coding line, Windows line ends and the module's own names."""
-    more = "HERE = __file__\nNAME = __name__\nWORD = 'é'\n"
+    more = "HERE = __file__\nSELF = __name__\nWORD = 'é'\n"
     for n, raw in enumerate((
             b"\xef\xbb\xbf" + (OWN + more).encode(),
             ("# -*- coding: utf-8 -*-" + OWN + more).replace("\n", "\r\n").encode(),
@@ -373,7 +373,7 @@ def test_a_file_loads_from_its_source_as_python_loads_it(machine):
         plain, = guards.load([str(path)]).on
         read, = guards.load([str(path)], from_source=True).on
         assert plain.found.raw is None and read.found.raw == raw
-        for name in ("HERE", "NAME", "WORD"):
+        for name in ("HERE", "SELF", "WORD"):
             assert getattr(read.found.space, name) == getattr(plain.found.space, name)
     toml = machine.file("own.toml", '[[guard]]\nname = "no"\ndeny = "é"\n'
                                     'calls = { claude = ["Bash"] }\n')
