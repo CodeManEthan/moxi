@@ -1,7 +1,8 @@
-"""The launcher's watch against a fake run record, tick stamp, teller, cache and turns:
-each queue-stop reading and their order, one tell per stop and one clear line, who hears
-it, a broken config read through the settings copied last, the timer declared with no
-switch, and the cold-lead alert once per spell, only for a round's lead with work out."""
+"""The launcher's watch against a fake run record, tick stamp, teller, cache, turns and
+usage: each queue-stop reading and their order, one tell per stop and one clear line, who
+hears it, a broken config read through the settings copied last, the timer declared with
+no switch, the cold-lead alert once per spell, only for a round's lead with work out, and
+the unknown-model tell once per launch and model, with the watch on or off."""
 
 from __future__ import annotations
 
@@ -128,8 +129,9 @@ def test_the_watch_timer_is_declared_at_run_time_with_no_switch():
     assert module.UNITS_FROM == "moxi_launcher.watch:declared"
     assert watch.declared()["timers"]["watch"] == {
         "command": "moxi-launcher-watch", "every": "5m",
-        "doc": "tell when the queue stops, a round's lead goes cold with work out, or "
-               "keep-warm can't read a session's cache"}
+        "doc": "tell when the queue stops, a round's lead goes cold with work out, "
+               "keep-warm can't read a session's cache, or a launch runs on a model "
+               "usage can't price"}
     found = units.declarations("launcher")
     assert dict(found.timers["watch"]) == watch.declared()["timers"]["watch"]
     assert "switch" not in found.timers["watch"] and not found.rejected
@@ -138,7 +140,7 @@ def test_the_watch_timer_is_declared_at_run_time_with_no_switch():
     assert units.switched_timers("launcher", "queue.enabled") == ["queue"]
 
 
-def test_each_help_of_the_watch_names_its_three_checks(capsys):
+def test_each_help_of_the_watch_names_its_four_checks(capsys):
     from moxi_launcher import cli
 
     for call in (lambda: watch.main(["--help"]), lambda: cli.main(["watch", "--help"])):
@@ -147,7 +149,7 @@ def test_each_help_of_the_watch_names_its_three_checks(capsys):
         assert ended.value.code == 0
         said = " ".join(capsys.readouterr().out.split())
         assert "the queue has stopped" in said and "cold with work out" in said
-        assert "keep-warm can't read" in said
+        assert "keep-warm can't read" in said and "a model usage can't price" in said
 
 
 def test_its_console_script_and_stores_are_declared():
@@ -795,20 +797,21 @@ class FakeRounds:
 
 
 def launch(*, identity="rounds-lead", harness="claude", keep_warm="on",
-           directors=("director",)):
+           directors=("director",), request_id="r1", session_id=SID, env=None):
     conn = store.connect()
     try:
-        store.insert(conn, request_id="r1", by="ann", harness=harness, target="slot",
-                     cwd="/work", values={"keep_warm": keep_warm,
-                                           "director": list(directors)}, argv=[harness],
-                     env={}, posture="operator", session_id=SID, slot="3",
-                     identity=identity)
+        store.insert(conn, request_id=request_id, by="ann", harness=harness,
+                     target="slot", cwd="/work",
+                     values={"keep_warm": keep_warm, "director": list(directors)},
+                     argv=[harness], env=env or {}, posture="operator",
+                     session_id=session_id, slot="3", identity=identity)
         conn.execute("UPDATE launches SET endpoint = ? WHERE request_id = ?",
-                     (me(), "r1"))
+                     (me(), request_id))
         conn.commit()
     finally:
         conn.close()
-    return SimpleNamespace(request_id="r1", session_id=SID, identity=identity)
+    return SimpleNamespace(request_id=request_id, session_id=session_id,
+                           identity=identity)
 
 
 def hold(name):
@@ -1170,3 +1173,302 @@ def test_a_reused_pid_left_in_the_lock_file_does_not_read_tick_running():
     assert result.reading.code == watch.NO_TICK
     assert f"the lock's last holder, pid {sleeper.pid}, is gone" in result.reading.words
     assert watch.read_record().holder is None
+
+
+# -- an unknown model --------------------------------------------------------------------
+
+
+SID2 = "6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d"
+WORDS = "estimated from claude-opus-5-5; for the real numbers run moxi usage prices update"
+
+
+class FakeUsage:
+    """usage's interface 18: the models each session was told have estimated marks."""
+
+    def __init__(self, told=None, raises=()):
+        self.told, self.raises, self.asked = dict(told or {}), set(raises), []
+
+    def session_estimates(self, session_id, *, harness=None, env=None):
+        self.asked.append((session_id, harness, dict(env or {})))
+        if session_id in self.raises:
+            raise RuntimeError("the marks file is unreadable")
+        return [SimpleNamespace(model=model, row="claude-opus-5-5", provider=None,
+                                at=NOW, words=WORDS)
+                for model in self.told.get(session_id, ())]
+
+
+class PolicyTeller(FakeTeller):
+    """A teller whose policy directs every launch with a comms name."""
+
+    def policy_directors(self):
+        return ["policy-lead"]
+
+
+def unknown_pass(comms, usage, *, now=NOW, **kw):
+    return watch.run(now=now, comms=comms, rounds_api=None, cache=None, usage=usage,
+                     say=kw.pop("say", lambda line: None), **kw)
+
+
+def unknown_tells(api):
+    return [told for told in api.tells if told.key[0] == watch.UNKNOWN_KEY]
+
+
+def test_an_unknown_model_is_told_once_per_launch_and_model_to_the_directors():
+    config.set_value("launcher", "relaunch.fallback", value="queue-owner", by="test")
+    launch(keep_warm="off", directors=("director", "rounds-lead"))
+    comms = watch.Comms(PolicyTeller(), watch.OPERATOR_INTERFACE)
+    usage = FakeUsage({SID: ["claude-opus-5-6"]})
+    first = unknown_pass(comms, usage)
+    unknown_pass(comms, usage, now=NOW + 300)
+    [told] = unknown_tells(comms.api)
+    assert told.key == ("unknown-model", "r1", "claude-opus-5-6")
+    assert (told.module, told.name) == ("launcher", "console")
+    assert told.to == ["director", "policy-lead", "queue-owner"]
+    assert told.text == (f"Moxi launcher: launch r1 in slot 3 (session {SID}) runs on "
+                         "claude-opus-5-6, which usage's price table lacks. Its context "
+                         f"marks are {WORDS}.")
+    assert comms.api.operators == []
+    assert [t.key for t in first.told] == [told.key]
+    assert first.data()["tells"][0]["state"] == "sent"
+
+    usage.told[SID].append("claude-nobody-9")
+    launch(keep_warm="off", request_id="r2", session_id=SID2)
+    usage.told[SID2] = ["claude-opus-5-6"]
+    unknown_pass(comms, usage, now=NOW + 600)
+    unknown_pass(comms, usage, now=NOW + 900)
+    assert sorted(t.key for t in unknown_tells(comms.api)) == [
+        ("unknown-model", "r1", "claude-nobody-9"), ("unknown-model", "r1", "claude-opus-5-6"),
+        ("unknown-model", "r2", "claude-opus-5-6")]
+
+
+def test_with_no_recipient_the_operator_s_copy_goes_unrung_and_nothing_else():
+    launch(keep_warm="off", directors=())
+    comms = teller(watch.OPERATOR_INTERFACE)
+    usage = FakeUsage({SID: ["claude-opus-5-6"]})
+    unknown_pass(comms, usage)
+    unknown_pass(comms, usage, now=NOW + 300)
+    assert comms.api.tells == []
+    [copy] = comms.api.operators
+    assert copy.key == ("unknown-model", "r1", "claude-opus-5-6") and copy.ring is False
+    assert copy.text.startswith("Moxi launcher: launch r1 in slot 3 ")
+    assert len(copy.ring_line) <= 120 and "\n" not in copy.ring_line
+
+
+def test_with_an_older_comms_and_no_recipient_nobody_is_told():
+    launch(keep_warm="off", directors=())
+    comms = teller(watch.HEADS_UP_INTERFACE)
+    found = unknown_pass(comms, FakeUsage({SID: ["claude-opus-5-6"]}))
+    assert comms.api.tells == comms.api.operators == []
+    assert [t.state for t in found.told] == ["nobody"]
+
+
+class KeptTeller(FakeTeller):
+    """A teller that keeps its first try of each key unsent; `retry_told` sends it."""
+
+    def __init__(self):
+        super().__init__()
+        self.kept = {}
+
+    def tell(self, module_name, name, key, to, text, **options):
+        key = tuple(key)
+        if key not in self._keys:
+            self._keys.add(key)
+            self.kept[key] = (module_name, name, list(to), text, options)
+        return Said(key, state="trying")
+
+    def retry_told(self, module_name, prefix=None):
+        self.retried.append(tuple(prefix or ()))
+        for key in [k for k in self.kept if k[:len(prefix or ())] == tuple(prefix or ())]:
+            module_name, name, to, text, options = self.kept.pop(key)
+            self.tells.append(SimpleNamespace(module=module_name, name=name, key=key,
+                                              to=to, text=text, options=options))
+        return ()
+
+
+def real_or_kept_teller(monkeypatch):
+    """comms' own teller with a send that fails once and then goes, when comms is
+    installed beside the launcher; else `KeptTeller`. Gives the `Comms` and a function
+    that lists who each send went to."""
+    if not modules.available("comms"):
+        comms = watch.Comms(KeptTeller(), watch.OPERATOR_INTERFACE)
+        return comms, lambda: [tuple(t.to) for t in comms.api.tells]
+    # comms is reached only through its loaded API; its teller's send is the seam its
+    # own tests fake, so no daemon is asked.
+    loaded = modules.load("comms", interface=watch.OPERATOR_INTERFACE)
+    assert loaded.ok
+    sending = loaded.api._sending
+    sends, outcomes = [], ["cache-unread", "sent"]
+
+    def send_as(module_name, name, to, text, *, expires, interrupt):
+        word = outcomes.pop(0) if len(outcomes) > 1 else outcomes[0]
+        sends.append((tuple(to), word))
+        if word == "sent":
+            return sending.SendResult("sent", message_id=f"m{len(sends)}", recipients=tuple(
+                sending.Recipient(n, "live") for n in to))
+        return sending.SendResult(word, refusal=sending.Refusal(word, f"{word} said"))
+
+    monkeypatch.setattr(loaded.api._teller, "_send_as", send_as)
+    found = watch.comms_of()
+    assert found is not None and found.level == watch.OPERATOR_INTERFACE
+    return found, lambda: [to for to, word in sends if word == "sent"]
+
+
+@pytest.mark.parametrize("broken", [False, True], ids=["watch-off", "config-unread"])
+def test_a_kept_unsent_tell_goes_out_on_a_later_pass(broken, monkeypatch):
+    if broken:
+        break_config()
+    launch(keep_warm="off")
+    comms, sent = real_or_kept_teller(monkeypatch)
+    usage = FakeUsage({SID: ["claude-opus-5-6"]})
+    first = unknown_pass(comms, usage)
+    assert not first.enabled and first.source == (None if broken else "config")
+    assert sent() == []
+    unknown_pass(comms, usage, now=NOW + 300)
+    assert sent() == [("director",)]
+    unknown_pass(comms, usage, now=NOW + 600)
+    assert sent() == [("director",)]
+
+
+@pytest.mark.parametrize("broken", [False, True], ids=["watch-off", "config-unread"])
+def test_every_pass_retries_the_kept_unknown_model_tells(broken):
+    if broken:
+        break_config()
+    comms = teller()
+    found = unknown_pass(comms, None)
+    assert not found.enabled
+    assert comms.api.retried.count(("unknown-model",)) == 1
+
+
+def test_the_watch_on_keeps_retrying_its_own_prefixes_besides():
+    turn_on()
+    comms = teller()
+    unknown_pass(comms, None)
+    assert comms.api.retried == [("unknown-model",), ("queue-stop",), ("queue-runs",),
+                                 ("cold-lead",)]
+
+
+def test_a_session_usage_gives_no_estimate_for_is_not_told():
+    launch(keep_warm="off", harness="muse")
+    launch(keep_warm="off", request_id="r2", session_id=SID2)
+    comms = teller(watch.OPERATOR_INTERFACE)
+    usage = FakeUsage()
+    found = unknown_pass(comms, usage)
+    assert {(sid, harness) for sid, harness, _env in usage.asked} == {
+        (SID, "muse"), (SID2, "claude")}
+    assert found.told == () and comms.api.tells == comms.api.operators == []
+
+
+@pytest.mark.skipif(not modules.available("usage"), reason="usage is not installed")
+def test_usage_s_own_reading_tells_an_unpriced_model_from_the_launch_s_own_state_home(
+        tmp_path):
+    own = {**os.environ, "MOXI_USAGE_STATE_HOME": str(tmp_path / "own-usage")}
+    launch(keep_warm="off", env=own)
+    # The session's marks file as usage's listener writes it, with the models it told.
+    path = Layout("usage").state_dir(own) / "marks" / f"claude-{SID}.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({
+        "schema": 1, "harness": "claude", "session_id": SID, "readers": [],
+        "told": [{"model": "claude-nobody-9", "from": None, "at": NOW},
+                 {"model": "claude-opus-5-5", "from": None, "at": NOW}]}))
+    assert not (Layout("usage").state_dir() / "marks" / path.name).exists()
+    comms = teller(watch.OPERATOR_INTERFACE)
+    unknown_pass(comms, watch.LOOK)
+    [told] = unknown_tells(comms.api)
+    assert told.key == ("unknown-model", "r1", "claude-nobody-9")
+    assert "Its context marks are estimated from standing ratios; " in told.text
+
+
+def test_a_model_the_table_prices_by_the_pass_is_not_told():
+    launch(keep_warm="off")
+    comms = teller(watch.OPERATOR_INTERFACE)
+    usage = FakeUsage({SID: ["claude-opus-5-6"]})
+    usage.told[SID] = []
+    assert unknown_pass(comms, usage).told == () and comms.api.tells == []
+
+
+def test_usage_is_read_under_the_launch_s_own_env():
+    own = {"MOXI_USAGE_STATE_HOME": "/home/you/own-usage"}
+    launch(keep_warm="off", env=own)
+    usage = FakeUsage()
+    unknown_pass(teller(), usage)
+    [(_sid, harness, env)] = usage.asked
+    assert harness == "claude" and env == own
+
+
+@pytest.mark.parametrize("missing", ["older", "absent"])
+def test_without_usage_at_interface_18_a_pass_ends_as_before(missing, monkeypatch):
+    launch(keep_warm="off")
+    available, load = modules.available, modules.load
+
+    def loaded(name, *, interface=None):
+        if name == "usage":
+            return SimpleNamespace(ok=False, api=None, reason="older", state="older")
+        return load(name, interface=interface)
+
+    if missing == "absent":
+        monkeypatch.setattr(modules, "available",
+                            lambda name: name != "usage" and available(name))
+    monkeypatch.setattr(modules, "load", loaded)
+    comms, said = teller(watch.OPERATOR_INTERFACE), []
+    found = unknown_pass(comms, watch.LOOK, say=said.append)
+    assert found.told == () and comms.api.tells == comms.api.operators == []
+    assert said == [] and found.exit_code == 0
+
+
+def test_without_comms_nothing_is_told_and_a_later_pass_with_comms_tells():
+    launch(keep_warm="off")
+    usage, said = FakeUsage({SID: ["claude-opus-5-6"]}), []
+    found = unknown_pass(None, usage, say=said.append)
+    assert found.told == () and said == []
+    comms = teller(watch.OPERATOR_INTERFACE)
+    unknown_pass(comms, usage, now=NOW + 300)
+    assert [t.key for t in unknown_tells(comms.api)] == [
+        ("unknown-model", "r1", "claude-opus-5-6")]
+
+
+def test_one_launch_that_can_t_be_read_leaves_the_other_told():
+    turn_on()
+    write_runs(*every_minute(30, 0))
+    launch(keep_warm="off")
+    launch(keep_warm="off", request_id="r2", session_id=SID2)
+    comms, said = teller(watch.OPERATOR_INTERFACE), []
+    usage = FakeUsage({SID2: ["claude-opus-5-6"]}, raises={SID})
+    found = unknown_pass(comms, usage, say=said.append)
+    assert [t.key for t in unknown_tells(comms.api)] == [
+        ("unknown-model", "r2", "claude-opus-5-6")]
+    assert [line for line in said if line.startswith("launcher watch:")] == [
+        "launcher watch: launch r1's estimated models can't be read (the marks file is "
+        "unreadable)"]
+    assert found.exit_code == 0 and found.reading is None
+    assert "unknown" not in json.dumps(watch.read_record().as_dict())
+
+
+def test_a_dry_run_says_its_would_tell_and_writes_sends_and_retries_nothing():
+    launch(keep_warm="off")
+    comms, said = teller(watch.OPERATOR_INTERFACE), []
+    usage = FakeUsage({SID: ["claude-opus-5-6"]})
+    found = watch.run(dry_run=True, now=NOW, comms=comms, rounds_api=None, cache=None,
+                      usage=usage, say=said.append)
+    assert said == [f"would tell director: Moxi launcher: launch r1 in slot 3 (session "
+                    f"{SID}) runs on claude-opus-5-6, which usage's price table lacks. Its "
+                    f"context marks are {WORDS}."]
+    assert [(t.key, t.to, t.state) for t in found.told] == [
+        (("unknown-model", "r1", "claude-opus-5-6"), ("director",), "would-tell")]
+    assert found.data()["tells"][0]["key"] == ["unknown-model", "r1", "claude-opus-5-6"]
+    assert comms.api.tells == comms.api.operators == comms.api.retried == []
+    assert not watch.path().exists()
+    unknown_pass(comms, usage)
+    said.clear()
+    again = watch.run(dry_run=True, now=NOW + 300, comms=comms, rounds_api=None,
+                      cache=None, usage=usage, say=said.append)
+    assert again.told == () and said == []
+
+
+def test_a_dry_run_without_comms_or_recipients_says_so():
+    launch(keep_warm="off", directors=())
+    said = []
+    found = watch.run(dry_run=True, now=NOW, comms=None, rounds_api=None, cache=None,
+                      usage=FakeUsage({SID: ["claude-opus-5-6"]}), say=said.append)
+    [line] = said
+    assert line.startswith("would tell the operator, but comms is not available: ")
+    assert [t.state for t in found.told] == ["not-sent"]
