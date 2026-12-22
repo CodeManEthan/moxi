@@ -163,6 +163,11 @@
   rest of a brief and the deliveries `own-and-deliveries` admits do neither, and a prompt
   that starts a new child has no such line. With a turns older than interface
   8 prompts are steered as before, and the feeder's log says so once a run.
+- Two launch rows for a session with a stop mark, also `queue add` flags. `stop_at_commit`
+  holds it to wrapping up from its first commit past its context notice; `hand_in_root`
+  names an existing folder it may still write its `.md` notes in, over the one a queued
+  round job gets by itself. `queue add` takes either only for a rounds brief with role
+  build or fix, and a run on a harness that doesn't offer one goes without it.
 - `declare.names`, a new setting, holds the name patterns `moxi launcher declare`
   admits, with the placeholders `<lane>`, `<lane:new>` and `<n>`. While it holds any, a
   name none matches is refused (`no-name-pattern`), naming the patterns tried, and a name

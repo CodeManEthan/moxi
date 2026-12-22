@@ -18,6 +18,10 @@ every setting before it writes anything:
   otherwise it is added with one warning per skipped harness. `--model` and `--preset`
   take a
   one-harness list (`needs-one-harness`);
+- the build rows (`hand_in_root`, `stop_at_commit`): typed rows too, taken only by a job
+  whose brief's rounds line names the role build or fix (`not-a-build-job`, naming the
+  role read), the folder one that exists (`no-hand-in-root`). A run on a harness that
+  doesn't offer one goes without it;
 - the target: `headless` or `slot`; `terminal` is refused (`no-terminal`), since a tick
   has no terminal;
 - the preset: one that exists and launches the job's harness; a rotation entry's own is
@@ -137,7 +141,10 @@ NOTIFY_ON_VALUES = ("failed",)
 HANDOFF_OF = "handoff_of"
 #: The typed rows a job may set, as the launch's rows.
 TYPED_ROWS = ("model", "effort", "add_dir", "max_budget_usd", "run_limit_s",
-              "run_limit_calls")
+              "run_limit_calls", catalog.HAND_IN_ROOT, catalog.STOP_AT_COMMIT)
+#: The typed rows only a build or fix job takes, and the roles of a brief that make one.
+BUILD_ROWS = (catalog.HAND_IN_ROOT, catalog.STOP_AT_COMMIT)
+BUILD_ROLES = ("build", "fix")
 #: Agent-only settings refused when explicitly given to a command job, by field and flag.
 COMMAND_TAKES_NO = {
     "base_brief_file": "--base",
@@ -148,6 +155,7 @@ COMMAND_TAKES_NO = {
     "keep_open": "--keep-open", "declaration": "--declaration", "reuse": "--no-reuse",
     "handoff_of": "--handoff-of",
     "round": "--round", "step": "--step", "stage": "--stage",
+    "hand_in_root": "--hand-in-root", "stop_at_commit": "--stop-at-commit",
 }
 #: Settings an `--again` copy leaves behind: they belong to the job they were given to
 #: (`base` to the fork-base build a base job ran for, the wait clocks to its waits).
@@ -215,6 +223,8 @@ class Asked:
     run_limit_s: int | None = None
     run_limit_calls: int | None = None
     max_budget_usd: float | None = None
+    hand_in_root: str | None = None
+    stop_at_commit: bool | None = None
     keep_open: bool | None = None
     wall_clock_s: int | None = None
     again: str | None = None
@@ -311,6 +321,8 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
             value = getattr(asked, name)
             if name == "add_dir":
                 value = [_absolute(p, here) for p in value] if value else None
+            if name == catalog.HAND_IN_ROOT and value:
+                value = _absolute(value, here)
             if value is not None:
                 settings[name] = value
         preset = asked.preset if asked.preset is not None else settings.get("preset")
@@ -348,6 +360,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
             if settings.get(name) is not None:
                 settings[name] = check_row(can_run_on, name, settings[name],
                                            settings["target"])
+        _build_rows_ok(settings, brief)
         if found_step is not None:
             _tier_ok(found_step, can_run_on, own_model=settings.get("model"))
             settings[round_step.ROUND_STEP] = found_step.mark()
@@ -1017,6 +1030,26 @@ def check_row(harnesses: Sequence[str], name: str, value: object,
                            "give a number of dollars above 0", row=name,
                            exit_code=codes.USAGE)
     return checked
+
+
+def _build_rows_ok(settings: Mapping[str, Any], brief: str) -> None:
+    """Refuse a `BUILD_ROWS` row in `settings` unless the brief's rounds line
+    (`round_step.brief_round`) names the role build or fix, and a `hand_in_root` that is
+    not an existing folder."""
+    given = [name for name in BUILD_ROWS if catalog.is_set(settings.get(name))]
+    if not given:
+        return
+    line = round_step.brief_round(brief)
+    if line is None or line.role not in BUILD_ROLES:
+        flag = "--" + given[0].replace("_", "-")
+        read = ("has no rounds line naming a role" if line is None
+                else f"names role {line.role}")
+        raise QueueRefused("not-a-build-job", f"{flag} belongs to a build or fix job, and "
+                           f"this job's brief {read}",
+                           f"leave out {flag}, or give a brief moxi rounds brief wrote for "
+                           "a build or fix; to rerun a job that carries it with another "
+                           "brief, add the job without --again", row=given[0])
+    catalog.refuse_hand_in_root(settings)
 
 
 def _target(value: str | None) -> str | None:
