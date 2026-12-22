@@ -16,11 +16,20 @@ The rule, which `acts` and the CLI follow:
 - An off ends an approval in use: the operator's off, the page's, and any off made
   outside `moxi services` (`ended_by_read`). Only another run's own `moxi services
   disable` of a row that is on is a pause, and a paused approval turns the unchanged row
-  on again. No write may turn an off that `ended_by_read` would end into a standing
+  on again. An approval is in use, and a pause of it over, from when its row is on,
+  whoever turned it on: a turn-on outside `moxi services` ends nothing, and the next off
+  outside does. No write may turn an off that `ended_by_read` would end into a standing
   approval: an approval of a row that is on is recorded as used (the person's turn-on
   once it succeeded, an approval of a row that already reads on), and an off by another
-  run settles the end a read works out (`settle`), under the core lock and before it
-  switches, so it pauses only an approval that still stands.
+  run and the page's turn-on record what a read works out (`settle`), under the core
+  lock and before they switch, so a pause is written only over an approval that still
+  stands. The alert pass records it too, for a row that moved with no act (`moved`).
+- An on and an off both made outside `moxi services` during a pause go unseen, and leave
+  the approval standing, when no `enable`, `disable` or alert pass of services came while
+  the row was on: no supervisor keeps a record of a turn-on that was undone, and `list`,
+  `show`, the page and the doctor write nothing of what they saw. The exception is a row
+  behind a settings switch (a module row, an adopted Linux timer): the core's settings
+  history names who changed the switch last, so the off is seen there afterwards.
 
 The digest (`read_digest`) covers what a row runs and when: a written row's kind, argv,
 directory, schedule and `launches_session`; an adopted row's unit definition as the
@@ -42,13 +51,14 @@ import shlex
 import sys
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import moxi.config
 from moxi import units
 
-from . import rows, store
+from . import rows, state, store
 from .errors import Busy, Refused
 from .rows import MODULE, ModuleRow, UserRow
 
@@ -58,6 +68,11 @@ COMMS_INTERFACE = 8
 COMMS_SECONDS = 3.0
 #: Who an approval given at the operator's own terminal is recorded as given by.
 BY_PERSON = "the operator at their terminal"
+#: Who the settings history names for a switch `moxi services` changed: the acts, and the
+#: services page.
+BY_ACTS, BY_PAGE = "moxi services", "services page"
+#: Who an approval's use is recorded by when the row was found on.
+BY_OUTSIDE = "a turn-on outside moxi services"
 #: Who asks when no comms name and no harness names the run.
 NO_SESSION = "no session"
 #: The words of a code. Two of them, drawn from a request's id and the row's digest,
@@ -667,23 +682,80 @@ class State:
 STATES = (NONE, WAITING, DECLINED, APPROVED, UNAPPROVED, CHANGED, ENDED)
 
 
-def reads_off(st, *, flag: bool | None) -> bool:
-    """Whether a row reads off: its flag, key or switch off, or the supervisor's enabled
-    state off. A state that can't be read is not off."""
-    return flag is False or (st is not None and getattr(st, "enabled", None) is False)
+def _switch_of(row) -> tuple[str, str] | None:
+    """The settings key, as `(module, key)`, that is the row's on and off: a module row's
+    switch, an adopted Linux timer's key; None for a row the supervisor turns on and off."""
+    if isinstance(row, ModuleRow):
+        return None if row.switch is None else (row.module, row.switch)
+    return (MODULE, state.key(row.name)) if state.is_wrapped(row) else None
 
 
-def reads_on(st, *, flag: bool | None) -> bool:
-    """Whether a row reads on: its flag, key or switch on, and the supervisor not reading
-    it disabled."""
-    return flag is True and not (st is not None and getattr(st, "enabled", None) is False)
+def reads_on(row, st, *, flag: bool | None) -> bool:
+    """Whether row `row` reads on. Behind a settings switch: the switch on, and the
+    supervisor not reading the unit disabled. Any other row: the supervisor reading it
+    enabled, whatever the store's flag says (a turn-on outside `moxi services` leaves the
+    flag off), or the flag on where the supervisor can't say."""
+    enabled = getattr(st, "enabled", None)
+    if _switch_of(row) is None and enabled is True:
+        return True
+    return flag is True and enabled is not False
 
 
-def ended_by_read(approval: store.Approval, digest: Callable[[], Digest], *,
+def reads_off(row, st, *, flag: bool | None) -> bool:
+    """Whether row `row` reads off: the supervisor reading it disabled, or its settings
+    switch off. A state that can't be read is not off."""
+    return getattr(st, "enabled", None) is False or (
+        flag is False and _switch_of(row) is not None)
+
+
+def _switched_by_another(row) -> bool:
+    """Whether the last change of the row's settings switch, as the core's settings
+    history has it, was made by something other than `moxi services`. False for a row with
+    no such switch, and where the history holds no change of it or can't be read."""
+    switch = _switch_of(row)
+    if switch is None:
+        return False
+    try:
+        changes = moxi.config.history(*switch, tail=1)
+    except (OSError, ValueError):
+        return False
+    return bool(changes) and changes[-1].get("by") not in (BY_ACTS, BY_PAGE)
+
+
+def _off_outside(row, approval: store.Approval, *, flag: bool | None, st) -> bool:
+    """Whether the row was turned off outside `moxi services` while `approval` was in
+    use. Under a pause the row is off already, so only what the pause didn't do counts: a
+    settings switch that reads off and that another changed last, or a timer behind such
+    a switch whose schedule, which the switch leaves armed, reads disabled."""
+    if approval.used is None:
+        return False
+    if approval.paused is None:
+        return reads_off(row, st, flag=flag)
+    if flag is False and _switched_by_another(row):
+        return True
+    return (row.kind == "timer" and _switch_of(row) is not None
+            and getattr(st, "enabled", None) is False)
+
+
+def _taken_up(row, approval: store.Approval, *, flag: bool | None, st) -> bool:
+    """Whether the row reads on while `approval` is on record as unused or paused."""
+    return ((approval.used is None or approval.paused is not None)
+            and reads_on(row, st, flag=flag))
+
+
+def moved(row, ledger: store.Ledger, *, flag: bool | None, st) -> bool:
+    """Whether the row was turned on or off since its standing approval's record was
+    written, so that `settle` has something to record. False with no such approval."""
+    standing = ledger.standing(row.id)
+    return standing is not None and (_off_outside(row, standing, flag=flag, st=st)
+                                     or _taken_up(row, standing, flag=flag, st=st))
+
+
+def ended_by_read(row, approval: store.Approval, digest: Callable[[], Digest], *,
                   flag: bool | None, st) -> str | None:
-    """Why a standing approval no longer counts, as a read sees it, or None: the row
-    changed, or it was used and reads off with no pause on record."""
-    if approval.used and approval.paused is None and reads_off(st, flag=flag):
+    """Why row `row`'s standing approval no longer counts, as a read sees it, or None:
+    the row was turned off outside `moxi services` while it was in use, or changed."""
+    if _off_outside(row, approval, flag=flag, st=st):
         return ENDED_OFF_OUTSIDE
     value = digest().value
     if value is not None and value != approval.digest:
@@ -702,13 +774,15 @@ def state_of(row, ledger: store.Ledger, *, flag: bool | None, st,
     waiting = ledger.waiting(row.id)
     decline = ledger.decline(row.id)
     if standing is not None:
-        why = ended_by_read(standing, digest, flag=flag, st=st)
+        why = ended_by_read(row, standing, digest, flag=flag, st=st)
         if why == ENDED_CHANGED:
             return State(CHANGED, waiting, standing, decline, why)
         if why is not None:
             return State(ENDED, waiting, standing, decline, why)
+        if standing.paused and _taken_up(row, standing, flag=flag, st=st):
+            standing = replace(standing, paused=None, paused_by=None)
         return State(APPROVED, waiting, standing, decline)
-    if reads_on(st, flag=flag):
+    if reads_on(row, st, flag=flag):
         return State(UNAPPROVED, waiting, None, decline)
     if waiting is not None:
         return State(WAITING, waiting, None, decline)
@@ -777,16 +851,19 @@ def state_lines(found: State | None) -> list[str]:
 
 # --- the ledger's writes -----------------------------------------------------------------
 
-def settle(row, ledger: store.Ledger, digest: Digest, *, flag: bool | None,
-           st) -> store.Approval | None:
-    """Record the end a read works out for row `row`'s standing approval (a change, or an
-    off made outside `moxi services`), and return the approval that still stands, or
-    None. The caller holds the core lock."""
+def settle(row, ledger: store.Ledger, digest: Digest, *, flag: bool | None, st,
+           by: str = BY_OUTSIDE) -> store.Approval | None:
+    """Record what a read works out for row `row`'s standing approval: its end (a change,
+    or an off made outside `moxi services`), or, where the row reads on, its use, by
+    `by`, which ends a pause. Returns the approval that still stands, or None. The caller
+    holds the core lock."""
     standing = ledger.standing(row.id)
     if standing is None:
         return None
-    why = ended_by_read(standing, lambda: digest, flag=flag, st=st)
+    why = ended_by_read(row, standing, lambda: digest, flag=flag, st=st)
     if why is None:
+        if _taken_up(row, standing, flag=flag, st=st):
+            mark_used(row, by=by)
         return standing
     store.write(lambda c: [store.end_approval(c, ident, why) for ident in covered(row)])
     return None
@@ -887,6 +964,9 @@ __all__ = [
     # keep-sorted start
     "APPROVE",
     "APPROVED",
+    "BY_ACTS",
+    "BY_OUTSIDE",
+    "BY_PAGE",
     "BY_PERSON",
     "CHANGED",
     "COMMS_INTERFACE",
@@ -922,6 +1002,7 @@ __all__ = [
     "mark_used",
     "message_id",
     "message_refusal",
+    "moved",
     "other",
     "phrase_approves",
     "read_digest",

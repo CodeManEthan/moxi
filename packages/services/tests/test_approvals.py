@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 import moxi.config
-from moxi_services import acts, approvals, cli, doctor, rows, store
+from moxi_services import acts, alerts, approvals, cli, doctor, rows, store
 from moxi_services.rows import MODULE
 
 from fake_units import Unit
@@ -308,25 +308,33 @@ DAEMONS = {"watch": {"command": "moxi-jotter-watch", "switch": "sweep.enabled",
 def jotter(site, fake, monkeypatch):
     """A Moxi module, jotter: a timer and a daemon behind one switch, a daemon behind a
     switch of its own, and one with no switch. `switches` is its settings, which the
-    switch's reads and writes go through."""
+    switch's reads and writes go through, each write leaving its line in the settings
+    history. The timer's schedule stays armed whatever its switch says, as the core's."""
     from moxi_services import state
 
     site.module("jotter", JOTTER)
     for name, kind in (("sweep", "timer"), ("watch", "daemon"), ("relay", "daemon"),
                        ("keep", "daemon")):
-        fake.modules[("jotter", name)] = Unit(kind, enabled=False)
+        fake.modules[("jotter", name)] = Unit(kind, enabled=kind == "timer")
+    changes = []
     switches = {"sweep.enabled": False, "relay.enabled": False}
     covers = {"sweep.enabled": ("sweep", "watch"), "relay.enabled": ("relay",)}
 
     def config_set(module, key, value, *, by):
-        # As the core applies a switch: its units are turned on or off with it.
+        # As the core applies a switch: its daemons are turned on or off with it.
         switches[key] = value
+        changes.append({"module": module, "key": key, "by": by})
         for name in covers[key]:
             unit = fake.modules[("jotter", name)]
-            unit.enabled, unit.active = value, value and unit.kind == "daemon"
+            if unit.kind == "daemon":
+                unit.enabled = unit.active = value
         return []
 
+    def history(module, key=None, *, tail=200):
+        return [c for c in changes if c["module"] == module and c["key"] == key][-tail:]
+
     monkeypatch.setattr(moxi.config, "set_value", config_set)
+    monkeypatch.setattr(moxi.config, "history", history)
     monkeypatch.setattr(state, "switch_on", lambda module, switch: True if switch is None
                         else switches.get(switch))
     return switches
@@ -584,7 +592,7 @@ def test_a_digest_that_moves_when_the_lock_is_taken_turns_nothing_on(
 
 class Form:
     """One row of a form, approved and turned on by an agent: how to change it, turn it
-    off outside `moxi services`, and read whether it is on."""
+    on and off outside `moxi services`, and read whether it is on."""
 
     def __init__(self, form, fake, site, jotter_switches=None):
         self.form, self.fake, self.site = form, fake, site
@@ -618,16 +626,20 @@ class Form:
             moxi.modules.reset()
 
     def off_outside(self):
-        if self.form == "written":
-            self.fake.written["nightly"].enabled = False
-        elif self.form == "daemon":
-            self.fake.written["web"].enabled = False
-            self.fake.written["web"].active = False
-        elif self.form == "adopted":
-            self.fake.foreign["site.service"].enabled = False
-            self.fake.foreign["site.service"].active = False
-        else:
-            moxi.config.set_value("jotter", "relay.enabled", value=False, by="someone")
+        self._outside(on=False)
+
+    def on_outside(self):
+        self._outside(on=True)
+
+    def _outside(self, *, on: bool):
+        """The row's unit, or a module's switch, set without `moxi services`: the store's
+        flag stays as it was."""
+        if self.form == "module":
+            moxi.config.set_value("jotter", "relay.enabled", value=on, by="someone")
+            return
+        unit = (self.fake.foreign["site.service"] if self.form == "adopted"
+                else self.fake.written[self.name])
+        unit.enabled, unit.active = on, on and unit.kind == "daemon"
 
     def is_on(self) -> bool:
         if self.form == "written":
@@ -875,6 +887,158 @@ def test_after_the_persons_turn_on_an_agents_off_is_a_pause(form_off, capsys, pe
     code, _out, err = run(capsys, "enable", row.name)
     assert code == 0, err
     assert row.is_on() and ledger().requests == ()
+
+
+# --- a pause lasts while the row stays off -----------------------------------------------
+
+@pytest.fixture
+def paused(on_approved, capsys):
+    """`on_approved`'s row, turned off by an agent's own disable."""
+    assert run(capsys, "disable", on_approved.name)[0] == 0
+    assert standing(on_approved.id).paused is not None and not on_approved.is_on()
+    return on_approved
+
+
+def alert_pass(**kwargs) -> None:
+    """One alert pass over every row, with no doctor child, comms or operator's chat."""
+    alerts.run(doctor=lambda: ([], None), comms=None, say=lambda text: None, **kwargs)
+
+
+@pytest.mark.parametrize("on_approved", KINDS, indirect=True)
+def test_a_pause_an_on_and_an_off_outside_ends_the_approval(paused, capsys):
+    row = paused
+    row.on_outside()
+    alert_pass()
+    assert standing(row.id).paused is None
+    row.off_outside()
+    assert state_of(capsys, row.name)["state"] == approvals.ENDED
+    _refused_and_asked(capsys, row)
+    assert ledger().last_ended(row.id).end_reason == approvals.ENDED_OFF_OUTSIDE
+
+
+@pytest.mark.parametrize("on_approved", KINDS, indirect=True)
+def test_an_alert_pass_records_an_off_outside_before_the_row_is_on_again(on_approved,
+                                                                         capsys):
+    row = on_approved
+    row.off_outside()
+    alert_pass(dry_run=True)
+    assert standing(row.id) is not None  # a dry run records nothing
+    alert_pass()
+    assert standing(row.id) is None
+    row.on_outside()
+    assert state_of(capsys, row.name)["state"] == approvals.UNAPPROVED
+
+
+@pytest.mark.parametrize("on_approved", KINDS, indirect=True)
+def test_a_pause_with_nothing_done_outside_still_turns_on_twice_over(on_approved, capsys):
+    row = on_approved
+    for _ in range(2):
+        assert run(capsys, "disable", row.name)[0] == 0
+        alert_pass()
+        assert standing(row.id).paused is not None and not row.is_on()
+        code, _out, err = run(capsys, "enable", row.name)
+        assert code == 0, err
+        assert row.is_on()
+    assert len(ledger().requests) == 1
+
+
+@pytest.mark.parametrize("seen", [False, True], ids=["unseen", "seen by a pass"])
+@pytest.mark.parametrize("on_approved", KINDS, indirect=True)
+def test_a_paused_row_on_again_outside_keeps_its_approval_until_the_next_off_outside(
+        paused, capsys, seen):
+    row = paused
+    row.on_outside()
+    if seen:
+        alert_pass()
+    shown = state_of(capsys, row.name)
+    assert shown["state"] == approvals.APPROVED and shown["approval"]["paused"] is None
+    code, _out, err = run(capsys, "enable", row.name)
+    assert code == 0, err
+    assert row.is_on() and len(ledger().requests) == 1
+    row.off_outside()
+    _refused_and_asked(capsys, row)
+
+
+@pytest.mark.parametrize("on_approved", KINDS, indirect=True)
+def test_an_agents_disable_of_a_row_on_again_outside_is_a_pause(paused, capsys):
+    row = paused
+    row.on_outside()
+    assert run(capsys, "disable", row.name)[0] == 0
+    assert standing(row.id).paused is not None
+    assert run(capsys, "enable", row.name)[0] == 0
+
+
+@pytest.mark.parametrize("on_approved", ["module"], indirect=True)
+def test_a_switch_shows_an_on_and_an_off_outside_that_nothing_saw(paused, capsys):
+    row = paused
+    row.on_outside()
+    row.off_outside()
+    assert state_of(capsys, row.name)["reason"] == approvals.ENDED_OFF_OUTSIDE
+    _refused_and_asked(capsys, row)
+
+
+@pytest.mark.parametrize("on_approved", ["written", "daemon", "adopted"], indirect=True)
+def test_an_on_and_an_off_outside_that_nothing_saw_leave_the_pause(paused, capsys):
+    row = paused
+    row.on_outside()
+    row.off_outside()
+    assert run(capsys, "enable", row.name)[0] == 0
+
+
+@pytest.fixture
+def backup_paused(fake, capsys, person, agent):
+    """An adopted Linux timer, turned on by the person and paused by an agent; its key is
+    in services' real config, and the key's changes in the core's real history."""
+    fake.foreign["backup.timer"] = Unit("timer", enabled=True)
+    assert run(capsys, "add", "backup", "--unit", "backup.timer", "--enable")[0] == 0
+    person["answer"], agent["harness"] = False, "claude"
+    assert run(capsys, "disable", "backup")[0] == 0
+    assert standing("services/backup").paused is not None
+    assert state_of(capsys, "backup")["state"] == approvals.APPROVED
+    return fake.foreign["backup.timer"]
+
+
+@LINUX
+def test_an_adopted_timers_key_switched_outside_in_a_pause_ends_the_approval(
+        backup_paused, capsys):
+    for on in (True, False):
+        moxi.config.set_value(MODULE, "adopted.backup", on, by="cli")
+    assert run(capsys, "enable", "backup")[0] == 3
+    assert ledger().last_ended("services/backup").end_reason == approvals.ENDED_OFF_OUTSIDE
+
+
+@LINUX
+def test_an_adopted_timers_schedule_disabled_outside_in_a_pause_ends_the_approval(
+        backup_paused, capsys):
+    backup_paused.enabled = False
+    assert run(capsys, "enable", "backup")[0] == 3
+    assert ledger().last_ended("services/backup").end_reason == approvals.ENDED_OFF_OUTSIDE
+
+
+@LINUX
+def test_an_adopted_timers_pause_with_nothing_done_outside_turns_on_again(
+        backup_paused, capsys):
+    assert run(capsys, "enable", "backup")[0] == 0
+    assert ledger().requests == ()
+
+
+@pytest.mark.parametrize("on_approved", KINDS, indirect=True)
+def test_the_pages_enable_of_a_paused_row_ends_the_pause(paused, capsys):
+    row = paused
+    assert acts.enable(row.name, caller=approvals.PAGE).ok
+    assert row.is_on() and standing(row.id).paused is None
+    row.off_outside()
+    _refused_and_asked(capsys, row)
+
+
+@pytest.mark.parametrize("on_approved", KINDS, indirect=True)
+def test_the_pages_enable_of_a_row_turned_off_outside_leaves_no_approval(on_approved,
+                                                                        capsys):
+    row = on_approved
+    row.off_outside()
+    assert acts.enable(row.name, caller=approvals.PAGE).ok
+    assert row.is_on() and standing(row.id) is None
+    assert ledger().last_ended(row.id).end_reason == approvals.ENDED_OFF_OUTSIDE
 
 
 # --- a decline ---------------------------------------------------------------------------

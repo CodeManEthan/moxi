@@ -43,7 +43,8 @@ Every act on a row terminates in every state. The rules that make it so:
   `enable`) is for the caller its `caller` names (`approvals.Caller`). The person's acts
   at once and records an approval of the row as it then stands, in use, once it
   succeeded. The
-  page's acts as it did before approvals, recording none. Any other caller's, and a call
+  page's acts at once and records none, only what a read works out of one there is
+  (`approvals.settle`), before and after the switch. Any other caller's, and a call
   that names no caller, needs a standing approval of the row's digest as it is now. The
   approval, the digest and the switch are read and made under the one core lock, so
   nothing changes between them. Without an approval it records a request and is refused
@@ -85,7 +86,7 @@ from .errors import Busy, Refused, ServicesError, Usage
 from .rows import MODULE, ModuleRow, UserRow
 
 #: Who a change is recorded as made by, unless the caller says otherwise.
-BY = "moxi services"
+BY = approvals.BY_ACTS
 #: How long an act waits for the core lock (an install, or another act), in seconds.
 LOCK_TIMEOUT = 30.0
 #: The kinds of plan the core may make for a unit that it will write.
@@ -491,13 +492,40 @@ def _switch_body(ident: str, *, enabled: bool, by: str,
     if isinstance(row, UserRow) and row.kind == "triggered":
         raise Refused(f"{row.id} runs when another unit's run ends; turn that unit's "
                       "row off", None)
-    if not approvals.applies(row) or (enabled and caller.kind == approvals.PAGE_KIND):
+    if not approvals.applies(row):
         return _switch_row(row, enabled=enabled, by=by, lines=lines)
     if not enabled:
         return _turn_off(ident, caller, by=by, lines=lines)
+    if caller.kind == approvals.PAGE_KIND:
+        return _page_on(ident, caller, by=by, lines=lines)
     if caller.kind == approvals.PERSON_KIND:
         return _person_on(ident, by=by, lines=lines)
     return _other_on(ident, caller, by=by, lines=lines)
+
+
+def _settle(row: Row, *, by: str = approvals.BY_OUTSIDE) -> None:
+    """Record what a read works out of `row`'s standing approval now
+    (`approvals.settle`). The caller holds the core lock."""
+    ledger = store.read_ledger()
+    if ledger.standing(row.id) is not None:
+        approvals.settle(row, ledger, approvals.read_digest(row), flag=state.flag(row),
+                         st=state.read_one(row), by=by)
+
+
+def settle_seen(views: Sequence[verdict.View]) -> None:
+    """For a pass that has read `views`: each row turned on or off since its standing
+    approval's record was written is read again under the core lock, and what that read
+    works out recorded. A store that can't be read or written, a lock that stays held and
+    a row gone since leave it to the next pass."""
+    try:
+        ledger = store.read_ledger()
+        for view in views:
+            if approvals.applies(view.row) and approvals.moved(
+                    view.row, ledger, flag=view.flag, st=view.st):
+                with between_acts(LOCK_TIMEOUT):
+                    _settle(resolve(view.row.id))
+    except ServicesError:
+        return
 
 
 def _turn_off(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]):
@@ -508,10 +536,7 @@ def _turn_off(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]
     with _locked():
         row = resolve(ident)
         if caller.kind == approvals.OTHER_KIND:
-            ledger = store.read_ledger()
-            if ledger.standing(row.id) is not None:
-                approvals.settle(row, ledger, approvals.read_digest(row),
-                                 flag=state.flag(row), st=state.read_one(row))
+            _settle(row)
         code, fix = _switch_row(row, enabled=False, by=by, lines=lines)
         if code == moxi.exit.OK:
             approvals.turned_off(row, caller)
@@ -527,6 +552,19 @@ def _switch_row(row: Row, *, enabled: bool, by: str, lines: list[str]):
     if state.is_wrapped(row):
         return _switch_wrapped(row, enabled=enabled, by=by, lines=lines)
     return _switch_adopted(row, enabled=enabled, by=by, lines=lines)
+
+
+def _page_on(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]):
+    """The page's turn-on: at once, recording no approval. An end a read works out is
+    recorded before the switch, and the use of an approval that still stands after it
+    (approvals' rule), all under the core lock."""
+    with _locked():
+        row = resolve(ident)
+        _settle(row)
+        code, fix = _switch_row(row, enabled=True, by=by, lines=lines)
+        if code == moxi.exit.OK:
+            _settle(resolve(ident), by=caller.name or by)
+    return code, fix
 
 
 def _person_on(ident: str, *, by: str, lines: list[str]):
@@ -1177,7 +1215,7 @@ def _approve_body(ident: str, *, caller: approvals.Caller, ask, by: str,
             else:
                 # A row that already reads on runs on this approval from now: in use,
                 # so an off made outside moxi services ends it (approvals' rule).
-                on = approvals.reads_on(state.read_one(row), flag=state.flag(row))
+                on = approvals.reads_on(row, state.read_one(row), flag=state.flag(row))
                 approvals.record(row, shown, way="terminal", pointer=None,
                                  by=approvals.BY_PERSON,
                                  used_by=approvals.BY_PERSON if on else None)
@@ -1355,4 +1393,4 @@ def _remove_wrapped(row: UserRow, by: str, lines: list[str]):
 __all__ = [
     "BY", "LOCK_TIMEOUT", "Outcome", "PERSON_ONLY", "resolve", "start", "stop", "restart",
     "enable", "disable", "add_written", "add_adopted", "remove", "between_acts",
-    "approve", "decline", "revoke"]
+    "approve", "decline", "revoke", "settle_seen"]

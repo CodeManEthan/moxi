@@ -126,8 +126,13 @@ than through `moxi services` after it was used (the operator's own turn-on, and 
 approval given while the row is on, are uses), and on `revoke`, `decline` or `remove`. A
 `disable` from any other run of a row that is on is a pause: the unchanged row may be
 turned on again on the same approval. Its `disable` of a row already turned off some other
-way pauses nothing: the approval has ended. Nothing is turned off by itself: a changed row stays as it is, and `show`,
-`list --json` and the doctor read it as changed since approved.
+way pauses nothing: the approval has ended. A pause lasts only while the row stays off: a
+paused row turned on some other way keeps its approval, and the next off made some other way
+ends it. An on and an off both made some other way during a pause go unseen, and leave the
+approval standing, when no `enable`, `disable` or alert pass of services came while the row
+was on, except on a module row and an adopted Linux timer, whose switch's last change the
+settings history names. Nothing is turned off by itself: a changed row stays as it is, and
+`show`, `list --json` and the doctor read it as changed since approved.
 
 An adopted unit that another run adds with `--enable` while the supervisor reads it fully
 on (a timer's schedule armed, a daemon starting at login and running) is registered on

@@ -143,7 +143,7 @@ STATUS_SECONDS = 10.0
 #: Seconds a gather, or one row's read, waits for the core lock while an act holds it.
 ROWS_WAIT_S = 5.0
 #: Who a change from the page is recorded as made by.
-BY = "services page"
+BY = approvals.BY_PAGE
 #: What a status read says of a job this server holds no record of.
 UNKNOWN = "no record of this act; the row's state shows the outcome"
 #: What a key used for another act or row is told, as loopback says it.

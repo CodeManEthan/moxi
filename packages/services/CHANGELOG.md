@@ -15,7 +15,8 @@
   connector's identity, or from the operator with comms' person mark, as the approval.
 - An approval ends when the row changes, the operator turns it off, it is turned off
   outside `moxi services`, or on revoke, decline or remove; another run's `disable` of a
-  row that is on is a pause. `show` and `list --json` give each timer's and daemon's approval state, and
+  row that is on is a pause, which lasts only while the row stays off. The alert pass
+  records a turn-on or an off made outside `moxi services`. `show` and `list --json` give each timer's and daemon's approval state, and
   `moxi doctor services` warns of rows running without approval and rows changed since
   approved. Every row on when this lands reads as running without approval.
 - The store moves to schema version 5, which adds requests, approvals and declines; a
