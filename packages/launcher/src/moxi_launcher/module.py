@@ -37,7 +37,12 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: takes it, else a `SeatName` with the seats, and `same`, `other`, `unlaunched` or
 #: `unknown` for the launch a request id names, with the name it took); it raises `Busy`,
 #: `moxi.store.StoreTooNew` or `moxi.config.ConfigError` when it can't read.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
+#: Interface 11 adds a module's request for one act of the user's (`approvals`):
+#: `ask_approval`, which sends the module's words by the allow list's door, else answers
+#: `no-door`; `read_approval`, its state and answer; `use_approval`, a yes used once, for
+#: that module and digest and in time; and `free_approval`, a use given back. Each
+#: returns an `Approval`, and none reads `allow.enabled`.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"

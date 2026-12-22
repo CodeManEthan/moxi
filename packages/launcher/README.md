@@ -2907,6 +2907,31 @@ up, or when an agent signed in to the same Claude account wrote the reply throug
 connector's tools. Nor does it catch an agent that quotes only part of your answer:
 "Yeah" out of "Yeah, no, don't launch it" turns your no into a yes.
 
+### A module's request
+
+Another Moxi module can ask you for one act of its own through the launcher, and an agent
+then does that act once after your yes. The module calls `ask_approval(module, words,
+digest, command)` (interface 11): `words` is what you are asked, written by the module
+from what it will do, never an agent's text; `digest` is the module's own digest of the
+act and the state it depends on; `command` runs the act after a yes. The request is a
+`declarations` row of kind `request`, sent by the allow list's door as above, starting
+with the module's name and ending with the answer line. With no door it answers `no-door`
+and nothing waits. The same agent asking again for the same act gets its request back.
+
+You answer as above: by a reply, or with `moxi launcher answer ID yes|no` at your own
+terminal. A yes you gave the agent in its session counts when it quotes it with
+`moxi launcher answer ID yes --said "YOUR WORDS"`, checked as `run --said` is; this is the
+only `answer` an agent may run, and a no already at the door wins. The tick tells the
+agent once: `approved: run COMMAND` (with `--request ID`), refused, or expired.
+
+The module reads the answer with `read_approval`, uses a yes once with `use_approval`
+(only for its own request, an equal digest and a yes no older than `allow.wait_hours`),
+and gives a use back with `free_approval` if it was stopped before it changed anything.
+An unanswered request and an unused yes each lapse after `allow.wait_hours`. All of it
+works with `allow.enabled` off. `moxi launcher log --table declarations` shows such a row
+as `request of MODULE: WORDS` with its state, never as a launch, and `run --declaration`
+refuses its ID as unknown.
+
 ## The run queue
 
 With comms installed, every queued job must have either the configured comms queue owner
@@ -4570,6 +4595,7 @@ and the `launcher section` row says so.
 | `moxi launcher allow [--on \| --off] [--add NAME]... [--remove NAME]... [--door DOOR] [--json]` | change the allow list: at once in your own terminal; from an agent, a request for your approval |
 | `moxi launcher allow --request ID [--said WORDS] [--json]` | make an approved change of the allow list, once |
 | `moxi launcher answer ID yes\|no [--words TEXT] [--json]` | answer a request of the allow list at this machine's terminal |
+| `moxi launcher answer ID yes --said WORDS [--json]` | from an agent, quote the yes the user gave in this session to a module's request |
 | `--round R --step S [--stage B<n>]`, on `run`, `preview` and `queue add` | launch a round's step, in its folder on its tier's model (see "A round's step") |
 | `moxi launcher presets [list [child] \| show NAME \| check] [--json]` | list, show (with a project preset's agent names) or check the presets; `list child` includes origins, shadows and attachment counts |
 | `moxi launcher presets set seat\|project\|child NAME [ROW=VALUE ...] [--unset ROW ...] [--json]` | write the rows given to one preset, making it when missing, and remove the rows `--unset` names; child reports use dotted keys such as `report.to` |
