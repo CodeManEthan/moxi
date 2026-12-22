@@ -2266,8 +2266,8 @@ launcher never clears or compacts a session at a context limit.
   your context limit", that asks the agent to start no new subagents, let running ones
   finish, and then hand off and relaunch itself, or finish as usual when its work is
   nearly done. It comes with each such end, and needs no earlier line; none comes while
-  the launch has an open `relaunch` or `exit` run, since the session is already on its way
-  out. It stops nothing and starts nothing: the agent still chooses. A launch's self relaunch is accepted only where
+  the launch has an open `relaunch` or `exit` run that isn't stale, since the session is
+  already on its way out. It stops nothing and starts nothing: the agent still chooses. A launch's self relaunch is accepted only where
   it is set to `relaunch` and its session can recycle itself: a Claude launch in a slot,
   where slots run, not in a scratch folder, with a handoff folder (with notes installed,
   a notes directory for its folder). It is told only where it is also warned at a mark,
