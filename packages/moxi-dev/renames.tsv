@@ -9299,3 +9299,20 @@ launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	"chosen": True, "fo
 launcher	packages/launcher/tests/test_browser_home_options.py	home_dir = str(ui_shell.env["HOME"])	keep	HOME	HOME
 launcher	packages/launcher/tests/test_browser_home_options.py	backup = str(ui_shell.env["HOME"]) + "/backup-account"	keep	HOME	HOME
 launcher	packages/launcher/tests/test_page.py	return [(a["id"], a["name"], a["marks"], a["chosen"], a["folder"])	keep	folder	folder
+comms	packages/comms/src/moxi_comms/cli.py	return moxi_exit.REFUSED if exc.refused else moxi_exit.ERROR	keep	refused	refused
+comms	packages/comms/src/moxi_comms/cli.py	un.add_argument("--as", dest="as_name", metavar="NAME",	keep	NAME	NAME
+comms	packages/comms/src/moxi_comms/daemon.py	ours = mid in b.delivered	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/daemon.py	if b is None or message_id in b.delivered:	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/daemon.py	b.delivered.discard(message_id)	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/daemon.py	"handed": len(b.delivered - b.handled), "asks": b.asks}	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/store/books.py	REFUSED = "refused"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/store/schema.py	HAND_ENDS = ("seen", "refused", "never-had-it", "sent-again", "let-go")	keep	refused	refused
+comms	packages/comms/src/moxi_comms/unseen.py	"refused": hand.refused, "withdrawn_at": hand.withdrawn_at}	keep	refused	refused
+comms	packages/comms/src/moxi_comms/unseen.py	pushed = message_id in b.delivered	keep	delivered	delivered
+comms	packages/comms/tests/test_explain.py	"ended_by": None, "refused": None, "withdrawn_at": None,	keep	refused	refused
+comms	packages/comms/tests/test_store.py	"sent_at", "told_at", "told_to", "ended_at", "ended", "ended_by", "refused",	keep	refused	refused
+comms	packages/comms/tests/test_unseen.py	assert mid not in b.delivered and mid not in b.window	keep	delivered	delivered
+comms	packages/comms/tests/test_unseen.py	assert mid in rig.daemon.bindings[RECIPIENT].delivered	keep	delivered	delivered
+comms	packages/comms/tests/test_unseen.py	assert (answer["state"], answer["refused"]) == ("refused", "the prompt is busy")	keep	refused	refused
+comms	packages/comms/tests/test_unseen.py	code, out = rig.send(RECIPIENT, "take it back", sender=dict(name="planner"))	keep	fail	fail
+comms	packages/comms/tests/test_unseen.py	@pytest.mark.parametrize("outcome", ["refused", "offline"])	keep	refused	refused

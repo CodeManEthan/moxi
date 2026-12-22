@@ -52,6 +52,9 @@ COLUMNS = {
     "expiry_notices": ["message_id", "expired_recipient", "source_author",
                        "source_sent_at", "expired_at", "state", "owner", "attempted_at",
                        "delivery", "reason", "resolved_at", "resolved_by"],
+    "hands": ["id", "message_id", "name", "launch", "adapter", "binding_id", "queued_at",
+              "sent_at", "told_at", "told_to", "ended_at", "ended", "ended_by", "refused",
+              "withdrawn_at"],
 }
 
 
@@ -86,7 +89,7 @@ def test_a_new_store_has_every_table_at_the_current_version():
         assert tables - {OWNER_TABLE} == set(COLUMNS) == set(schema.TABLES)
         for table, columns in COLUMNS.items():
             assert [r[1] for r in conn.execute(f"PRAGMA table_info({table})")] == columns
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(schema.STEPS) == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(schema.STEPS) == 10
         assert conn.execute("SELECT value FROM meta WHERE key = 'next_id'"
                             ).fetchone()[0] == str(2 ** 62)
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
@@ -116,7 +119,7 @@ def test_a_version_one_store_renames_the_operators_kind_at_its_next_open():
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
         assert conn.execute("SELECT id, author_kind FROM messages ORDER BY id").fetchall() \
             == [(1, "operator"), (2, "identity"), (3, "webhook")]
     finally:
@@ -140,7 +143,7 @@ def test_a_version_two_store_gains_the_tool_tokens_table_at_its_next_open():
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
         assert [r[1] for r in conn.execute("PRAGMA table_info(mcp_tokens)")] \
             == COLUMNS["mcp_tokens"]
         assert conn.execute("SELECT COUNT(*) FROM mcp_tokens").fetchone()[0] == 0
@@ -170,7 +173,7 @@ def test_a_version_three_store_says_who_holds_each_reserved_name_at_its_next_ope
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
         assert conn.execute("SELECT name, module, state, holder FROM reserved "
                             "ORDER BY name").fetchall() == [
             ("console", "launcher", "active", "module"),
@@ -200,7 +203,7 @@ def test_a_version_seven_store_gains_pending_notices_for_existing_expiries():
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
         assert [r[1] for r in conn.execute("PRAGMA table_info(expiry_notices)")] \
             == COLUMNS["expiry_notices"]
         assert conn.execute(
@@ -234,9 +237,59 @@ def test_a_version_eight_store_marks_its_existing_granted_posts_as_reports():
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
         assert conn.execute("SELECT invocation, kind FROM grant_posts").fetchall() == [
             ("inv-1", "report")]
+    finally:
+        conn.close()
+
+
+def test_a_version_nine_store_gains_an_empty_hands_table_and_keeps_its_rows():
+    """Its waiting, handed and digest rows, and the digest, open at step 10 as they were."""
+    target = store.path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(target)
+    try:
+        for step in schema.STEPS[:9]:
+            conn.executescript(step)
+        conn.executemany("INSERT INTO queue(name, message_id, queued_at, state, "
+                         "binding_id, digest_id) VALUES ('reviewer', ?, 't', ?, ?, ?)",
+                         [(7, "waiting", None, None), (8, "handed", 3, None),
+                          (9, "in_digest", 3, 1)])
+        conn.execute("INSERT INTO digests(id, name, binding_id, opened_at, ids, text) "
+                     "VALUES (1, 'reviewer', 3, 't', '[9]', '')")
+        conn.execute("PRAGMA user_version = 9")
+        conn.commit()
+    finally:
+        conn.close()
+    conn = store.open_write()
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert [r[1] for r in conn.execute("PRAGMA table_info(hands)")] == COLUMNS["hands"]
+        assert conn.execute("SELECT COUNT(*) FROM hands").fetchone()[0] == 0
+        assert conn.execute("SELECT name, message_id, state, binding_id, digest_id FROM "
+                            "queue ORDER BY message_id").fetchall() == [
+            ("reviewer", 7, "waiting", None, None), ("reviewer", 8, "handed", 3, None),
+            ("reviewer", 9, "in_digest", 3, 1)]
+        assert conn.execute("SELECT id, ids, ended_at FROM digests").fetchall() == [
+            (1, "[9]", None)]
+    finally:
+        conn.close()
+
+
+def test_a_name_holds_one_open_hand_of_a_message_and_one_per_launch():
+    conn = store.open_write()
+    hand = ("INSERT INTO hands(message_id, name, launch, adapter, queued_at, sent_at) "
+            "VALUES (?, 'reviewer', ?, 'grok', 't', 't')")
+    try:
+        conn.execute(hand, (7, "launch-a"))
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(hand, (7, "launch-b"))
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(hand, (8, "launch-a"))
+        conn.execute("UPDATE hands SET ended_at = 't', ended = 'seen' WHERE message_id = 7")
+        conn.execute(hand, (7, "launch-a"))
+        assert conn.execute("SELECT COUNT(*) FROM hands").fetchone()[0] == 2
     finally:
         conn.close()
 
@@ -253,6 +306,10 @@ def test_a_version_eight_store_marks_its_existing_granted_posts_as_reports():
                 "VALUES (1, 'a', 'lost', 't')"),
     ("expiry_notices", "INSERT INTO expiry_notices(message_id, expired_recipient, "
                        "expired_at, state) VALUES (1, 'a', 't', 'lost')"),
+    ("hands", "INSERT INTO hands(message_id, name, launch, adapter, queued_at, sent_at, "
+              "ended_at, ended) VALUES (1, 'a', 'k', 'grok', 't', 't', 't', 'lost')"),
+    ("hands", "INSERT INTO hands(message_id, name, launch, adapter, queued_at, sent_at, "
+              "ended_at) VALUES (1, 'a', 'k', 'grok', 't', 't', 't')"),
     ("mcp_tokens", "INSERT INTO mcp_tokens(token_hash, claim_key, identity, adapter, "
                    "created_at, revoked_at, revoked_why) "
                    "VALUES ('h', 'k', 'a', 'codex', 't', 't', 'expired')"),

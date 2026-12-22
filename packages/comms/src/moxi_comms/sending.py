@@ -3163,9 +3163,12 @@ def delete(ctx: Context, message_id, *, sender=None) -> DeleteResult:
     withdrawn = tuple(data.get("withdrawn") or ())
     delivered = tuple(data.get("delivered") or ())
     expired = tuple(data.get("expired") or ())
+    handed = tuple(data.get("handed") or ())
     lines = ([f"withdrawn from {q}" for q in withdrawn]
              + [f"already delivered to {q}" for q in delivered]
-             + [f"expired before delivery to {q}" for q in expired])
+             + [f"expired before delivery to {q}" for q in expired]
+             + [f"sent into {q}'s terminal and not shown there yet: dropped if it comes "
+                "back from there" for q in handed])
     if code == _OK:
         return DeleteResult(outcome=DELETE_DELETED, message_id=mid, withdrawn=withdrawn,
                             delivered=delivered, expired=expired,
@@ -3233,6 +3236,7 @@ def _delete(ctx: Context, mid: str, *, bound=None):
         return _OFFLINE, None
     except DaemonError as exc:
         names = {k: exc.data.get(k) for k in ("delivered", "expired")}
+        names["handed"] = exc.data.get("handed")
         if exc.refused:
             _refuse(ctx, wire.CODE_NAMES.get(exc.code, "refused"),
                     f"{exc} — nothing was withdrawn.")
