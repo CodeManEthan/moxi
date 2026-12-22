@@ -128,8 +128,9 @@ def logged(state: states.State) -> dict[str, steps.Seen]:
     """What the log alone holds of each open build of the round, by stage, as the step
     function reads it (`steps.Seen`), for counting time with no read of git. The
     build's tip is the commit the newest record of it names; it has work once a record
-    names one; its check is the newest run's command, so the check is done when that
-    run passed at the tip, and a command step of the user's own is done when its newest
+    names one; its check is the command of the run that decides at the tip
+    (`checking.deciding`), else the newest run's, so the check is done when that run
+    passed at the tip, and a command step of the user's own is done when its newest
     run passed at the tip, the run's own argv standing for the filled one (`commands`);
     the commits since a verdict are the ones the log names after
     it, so a lead's mark of them, or a later publishable report, settles the
@@ -142,7 +143,8 @@ def logged(state: states.State) -> dict[str, steps.Seen]:
             continue
         named = _named(state, build)
         tip = named[-1][1] if named else None
-        run = checking.newest(state, build.stage, checking.CHECK)
+        run = (checking.deciding(state, build.stage, tip=tip)
+               or checking.newest(state, build.stage, checking.CHECK))
         found[build.stage] = steps.Seen(
             state=builds.BUILDING if tip else builds.EMPTY, tip=tip, clean=True,
             check=None if run is None else tuple(run.get("argv") or ()), head=tip,

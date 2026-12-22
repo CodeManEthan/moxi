@@ -232,9 +232,10 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
 
     - `build-ended`: the stage has no open build (never commissioned, finished, or
       ended otherwise);
-    - `check-passed-at-tip`: a run of the check passed at the build's tip;
-    - `check-failed-at-tip`: a run of the check at the tip failed, and none passed
-      there (`run` is the newest that failed);
+    - `check-passed-at-tip`: the run that decides at the build's tip
+      (`checking.deciding`) passed, and its green still counts (`checking.met`);
+    - `check-failed-at-tip`: that run failed, or only runs that were cut are there
+      (`run` is it, or the newest of those);
     - `check-not-ready`: `next` reads the stage's check step as other than ready;
     - `check-in-line`: a ticket of the machine's check line, waiting or holding a
       place, names the round, the stage and the check;
@@ -249,7 +250,9 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
     worktree, `lead` the round's lead's name and `tip` the branch's tip, each None where
     it can't be read; `run` is the run at the tip a reason names, as `{"n", "exit",
     "log"}` (the run's event number, its exit code, None for a run ended at its time
-    limit, and its output file), else None. `early` is true with `check-waits-verdict`
+    limit, and its output file), else None. A green here by a command the project no
+    longer declares is no reason. A pass by CI is one whatever it read, and for a build
+    checked by CI any pass at the tip is. `early` is true with `check-waits-verdict`
     where the table's `precheck_before_verdict` names any part, and false on every
     other answer. Takes no lock and writes nothing.
     """
@@ -289,20 +292,33 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
     at_tip = ([] if tip is None else
               [one for one in checking.runs(state, stage, steps.CHECK)
                if one.get("commit") == tip])
-    passed = [one for one in at_tip if one.get("exit_code") == 0]
-    if passed or at_tip:
-        run = (passed or at_tip)[-1]
-        said["run"] = {"n": run["n"], "exit": run.get("exit_code"),
-                       "log": _log_of(run)}
-        if passed:
-            return not_due(CHECK_PASSED_AT_TIP,
-                           f"the check of {stage} passed at its tip {tip[:12]}")
+    by_ci = checking.by_ci(settings, build.repo)
+    if by_ci:
+        run = next((one for one in reversed(at_tip) if one.get("exit_code") == 0), None)
+    else:
+        run = checking.decides(at_tip, tip=tip)
+    run = at_tip[-1] if run is None and at_tip else run
+    seen = None
+    if run is not None and run.get("exit_code") == 0:
+        its = None
+        if not by_ci and run.get("by") != checking.BY_CI:
+            seen = checking.seen_of(state, found.name, settings=settings)
+            its = seen.get(stage)
+        # A pass by CI stands, as does one whose build or command can't be read.
+        if (its is None or its.problem is not None or its.check is None
+                or checking.met(state, stage, its)):
+            return {**not_due(CHECK_PASSED_AT_TIP,
+                              f"the check of {stage} passed at its tip {tip[:12]}"),
+                    "run": _run_said(run)}
+    elif run is not None:
+        said["run"] = _run_said(run)
         code = run.get("exit_code")
         how = "was ended at its time limit" if code is None else f"failed (exit {code})"
         return not_due(CHECK_FAILED_AT_TIP,
                        f"the check of {stage} at its tip {tip[:12]} {how}")
 
-    seen = checking.seen_of(state, found.name, settings=settings)
+    if seen is None:
+        seen = checking.seen_of(state, found.name, settings=settings)
     every = steps.of(state, name=found.name, on_closed=found.on_closed,
                      register=found.register, seen=seen)
     matched = next((one for one in every
@@ -340,6 +356,11 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
                           f"{which}"),
                 "early": bool(table.get("precheck_before_verdict"))}
     return {**said, "due": True}
+
+
+def _run_said(run: dict) -> dict:
+    """A `check.ran` as `check_due` names it: its event number, exit code and output."""
+    return {"n": run["n"], "exit": run.get("exit_code"), "log": _log_of(run)}
 
 
 def _log_of(run: dict) -> str | None:

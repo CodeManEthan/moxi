@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 from test_queue_join import no_lander_process, repo, round_log, verify  # noqa: F401 -- fixtures
 
-from moxi_rounds import (checking, cloud_check, commissioning, finish_gates, joining,
-                         log, steps)
+from moxi_rounds import (api, checking, cloud_check, commissioning, finish_gates, joining,
+                         log, numbers, showing, steps)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.errors import Refused
@@ -141,15 +141,25 @@ class Built:
                     for one in refused.unmet] == [True]
             return False
 
+    def shown(self) -> dict:
+        [build] = showing.data(showing.show(ROUND, refresh=False))["builds"]
+        return build["check"]
+
     def met(self) -> dict[str, bool]:
         """Whether each reader that reads the settings takes the check as met."""
         return {"step": self.step().state == steps.DONE,
                 "finish": finish_gates.CHECKED not in self.gates(),
-                "join": self.joins()}
+                "join": self.joins(),
+                "due": api.check_due(ROUND, "B1")["reason"] == "check-passed-at-tip"}
+
+    def logged(self) -> bool:
+        """Whether the count of time, which reads the log alone, takes it as met."""
+        return steps.one(self.state, "check", "B1", name=ROUND,
+                         seen=numbers.logged(self.state)).state == steps.DONE
 
 
 #: What `Built.met` gives where every reader takes the check as met, and where none does.
-MET = dict.fromkeys(("step", "finish", "join"), True)
+MET = dict.fromkeys(("step", "finish", "join", "due"), True)
 NOT_MET = dict.fromkeys(MET, False)
 
 
@@ -170,10 +180,13 @@ def test_a_green_from_any_place_meets_every_reader_and_a_red_none(built, configu
     configure(by)
 
     getattr(built, kind)(0, old=old)
-    assert built.met() == MET
+    assert built.met() == MET and built.logged()
+    assert built.shown()["exit_code"] == 0
 
     getattr(built, kind)(1, old=old)
-    assert built.met() == NOT_MET
+    assert built.met() == NOT_MET and not built.logged()
+    assert built.shown()["exit_code"] == 1
+    assert api.check_due(ROUND, "B1")["reason"] == "check-failed-at-tip"
 
 
 @BY
@@ -185,11 +198,11 @@ def test_the_newest_whole_check_at_the_tip_decides_wherever_it_ran(built, config
     configure(by)
     getattr(built, first)(0)
     getattr(built, then)(1)
-    assert built.met() == NOT_MET
+    assert built.met() == NOT_MET and not built.logged()
     assert built.step().owes or by == "local"
 
     getattr(built, first)(0)
-    assert built.met() == MET
+    assert built.met() == MET and built.logged()
 
 
 @BY
@@ -218,17 +231,19 @@ CUTS = [{"exit_code": None}, {"exit_code": -9}, {"exit_code": 75},
 def test_a_cut_is_no_green_and_hides_neither_a_green_nor_a_red(built, configure, by, cut):
     configure(by)
     built.here(**cut)
-    assert built.met() == NOT_MET
+    assert built.met() == NOT_MET and not built.logged()
 
     built.here(0)
     built.here(**cut)
     built.cut_in_the_cloud()
-    assert built.met() == MET
+    assert built.met() == MET and built.logged()
+    assert built.shown()["exit_code"] == 0
 
     built.cloud(1)
     built.here(**cut)
     built.cut_in_the_cloud()
-    assert built.met() == NOT_MET
+    assert built.met() == NOT_MET and not built.logged()
+    assert built.shown()["exit_code"] == 1
 
 
 def test_a_run_that_ended_for_memory_with_exit_0_is_a_green(built):
@@ -274,10 +289,13 @@ def test_a_green_outlives_a_change_of_who_checks(built, configure, before, after
     assert built.met() == MET
 
 
-def test_a_green_here_by_another_command_says_both_commands(built, configure):
+def test_a_green_here_by_another_command_leaves_the_check_due(built, configure):
     built.here(0)
     configure(scoped="make other --base {base}")
 
+    found = api.check_due(ROUND, "B1")
+
+    assert (found["due"], found["reason"], found["run"]) == (True, None, None)
     why = checking.why_not(built.state, "B1", "check", tip=built.tree.rev(), argv=(),
                            declared=checking.declared_now(own.load(), "proj-a"))
     assert f"but its command was {shlex.join(SCOPED.split())}, and" in why
@@ -303,26 +321,28 @@ def test_a_new_commit_ends_every_green_and_the_old_tip_keeps_its_own(built):
 
     built.tree.git("reset", "-q", "--hard", before)
     assert built.step().state == steps.DONE
+    assert api.check_due(ROUND, "B1")["reason"] == "check-passed-at-tip"
 
 
 def test_a_project_with_no_queue_goes_by_the_same_rule(built, configure):
     configure(land="finish")
 
-    def met() -> tuple[bool, bool]:
+    def met() -> tuple[bool, bool, str | None]:
         return (built.step().state == steps.DONE,
-                finish_gates.CHECKED not in built.gates())
+                finish_gates.CHECKED not in built.gates(),
+                api.check_due(ROUND, "B1")["reason"])
 
-    passed = (True, True)
+    passed = (True, True, "check-passed-at-tip")
     built.here(0)  # its scoped command is not read there
-    assert met() == (False, False)
+    assert met() == (False, False, None)
     built.here(0, full=True)
     assert met() == passed
     configure(land="finish", workers=8, scoped="make other")
     assert met() == passed
     configure(land="finish", command="make everything")
-    assert met() == (False, False)
+    assert met() == (False, False, None)
     built.lane(0)
     configure(land="finish", command="make everything", lane=None)
     assert met() == passed
     built.here(1, full=True)
-    assert met() == (False, False)
+    assert met() == (False, False, "check-failed-at-tip")
