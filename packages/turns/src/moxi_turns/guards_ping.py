@@ -735,10 +735,10 @@ def run(harness: str, *, wait_s: float = WAIT_S, stream=None, out=None,
                           sealed=sealed, guards=guards, seen_path=seen_path, out=out,
                           point=point)
     else:
-        make = GrokPing if harness == "grok" else Ping
-        ping = make(harness, env=env, guards=guards, seen_path=seen_path,
-                    judge_cap_ms=cap_ms, out=out, point=point, host=host,
-                    host_deadline=started + wait_s - MARGIN_S)
+        ping_class = GrokPing if harness == "grok" else Ping
+        ping = ping_class(harness, env=env, guards=guards, seen_path=seen_path,
+                          judge_cap_ms=cap_ms, out=out, point=point, host=host,
+                          host_deadline=started + wait_s - MARGIN_S)
     worker = threading.Thread(target=ping.work, args=(sys.stdin if stream is None
                                                       else stream,),
                               name="turns-guards-ping", daemon=True)
