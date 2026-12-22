@@ -1,0 +1,17 @@
+{
+  "tip": "730be54b80ef51f3ae07a856b4b9bb3a26831701",
+  "base": "088fc7e45fea773276b686eaeb8b1e67dbaf3bc9",
+  "command": "uv run --locked moxi-dev check --base '088fc7e45fea773276b686eaeb8b1e67dbaf3bc9' (as checker, tini, MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=1800, timeout 3600)",
+  "exit": 0,
+  "packages": {
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "rounds": 5
+  },
+  "duration_s": 1056,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); Chromium from /opt/pw-browsers symlinked as 1248. rounds: 8540 passed, 5 skipped."
+}
