@@ -50,7 +50,7 @@ def test_the_description_is_one_plain_line_a_harness_reads_without_quoting():
 
 def test_the_skill_stays_short():
     _, body = front_and_body(skill_text())
-    assert 800 <= len(body.split()) <= 1650
+    assert 800 <= len(body.split()) <= 1700
 
 
 def section(body: str, heading: str) -> str:

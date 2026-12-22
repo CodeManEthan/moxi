@@ -37,7 +37,8 @@ def block(tmp_path, kind, *listed, verdict="fold-first", name="report.md") -> Pa
            "design": ['kind = "design"']}[kind]
     top += [f'verdict = "{verdict}"', 'pass = "full"', 'by = "critic"',
             'model = "a-model"']
-    top += ["design = 1"] if kind == "design" else ['stage = "B1"', f'head = "{HEAD}"']
+    top += (["design = 1", 'exists = "searched"'] if kind == "design"
+            else ['stage = "B1"', f'head = "{HEAD}"'])
     lines = ["# A report", "", "```toml rounds", *top]
     for one in listed:
         keys = {"text": "a finding", **one}

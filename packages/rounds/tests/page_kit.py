@@ -72,13 +72,14 @@ def append(round_dir: Path, event_type: str, **fields: Any) -> None:
 
 
 def design(round_dir: Path, name: str, entries: str) -> None:
-    (round_dir / "design.md").write_text(design_kit.with_round_line(
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
         f"# A design\n\nQ1 is asked here: which name does the export keep?\n\n"
-        f"```toml rounds\n{entries}\n```\n"), encoding="utf-8")
+        f"```toml rounds\n{entries}\n```\n")), encoding="utf-8")
     freezing.freeze(name, by="lead")
     report = round_dir / "report-1.md"
     report.write_text('# Report\n\n```toml rounds\nverdict = "publishable"\npass = "full"\n'
-                      'by = "checker"\nmodel = "m"\nkind = "design"\ndesign = 1\n```\n',
+                      'by = "checker"\nmodel = "m"\nkind = "design"\ndesign = 1\n'
+                      'exists = "searched"\n```\n',
                       encoding="utf-8")
     verdicts.record(name, report, by="checker")
 
@@ -184,9 +185,9 @@ def seed_small(notes_root: Path) -> str:
     opening.open_round(SMALL, description="a nest on the small flow", by="planner",
                        flow="small")
     nest = notes_root / "rounds" / "nest"
-    (nest / "design.md").write_text(design_kit.with_round_line(
+    (nest / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
         "# A design\n\n```toml rounds\n"
-        + stage("B1", "osprey") + "```\n"),
+        + stage("B1", "osprey") + "```\n")),
         encoding="utf-8")
     freezing.freeze(SMALL, by="lead")
     append(nest, "build.commissioned", stage="B1", repo="osprey", branch="branch-b1",
