@@ -258,7 +258,7 @@ class HarnessAdapter:
         #: `unhandled`.
         self.unhandled_owed: list[str] = []
         #: The `turn_ended` reports of this binding the daemon refused or didn't answer,
-        #: each with its own marks, in order: `reopen` sends them again.
+        #: each with its own marks, the last refused last: `reopen` sends them again.
         self._owed_reports: list[dict] = []
         #: A `ready` whose moment came while the adapter was not bound: its `source`,
         #: sent once right after the next register's answer.
@@ -873,8 +873,10 @@ class HarnessAdapter:
         again the turn ends it refused or didn't answer. Nothing while offline: at a
         reconnect the daemon hands the rows before the new connection is installed.
 
-        The owed reports go first, in order, each with its own marks. Then each copy,
-        one message at a time, is taken into a digest of this binding (`open_digest`),
+        The owed reports go first, in the order they came to be owed, each with its own
+        marks. One refused again holds no other back: it goes to the end, behind those
+        sent meanwhile, and each settles only its own digests. Then each copy, one
+        message at a time, is taken into a digest of this binding (`open_digest`),
         and its message is looked up where it stands now, since its turn may have ended
         meanwhile: still held, the digest is its own and its turn's end acks it;
         answered, `turn_ended` acks the digest at once, marked `hand_in_failed`, which

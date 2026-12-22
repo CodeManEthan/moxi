@@ -349,13 +349,13 @@ settles it by the turn (see "The adapter reports completion"). The new adapter t
 replaces one that ended has nothing in hand, so mail the old one had put in a turn
 whose end it never reported goes in again, and the agent may see it twice. A session
 already running when this version is installed keeps its old adapter, which puts such
-mail in again after a daemon restart, until the session is launched again. On Linux and macOS, the daemon
-replaces one session's adapter at most 3 times in 10 minutes; past that it logs once and
-leaves the session to its next start or prompt, which starts a new adapter itself. On
-Windows the session's wrapper replaces a lost adapter at once, at most 3 times in 10
-minutes by itself. A refused bind starts no new adapter on any system. On Windows, after
-a refusal or past the wrapper's cap, the next start or prompt asks the wrapper for one
-more outside the cap.
+mail in again after a daemon restart, until the session is launched again. On Linux and
+macOS, the daemon replaces one session's adapter at most 3 times in 10 minutes; past
+that it logs once and leaves the session to its next start or prompt, which starts a new
+adapter itself. On Windows the session's wrapper replaces a lost adapter at once, at
+most 3 times in 10 minutes by itself. A refused bind starts no new adapter on any
+system. On Windows, after a refusal or past the wrapper's cap, the next start or prompt
+asks the wrapper for one more outside the cap.
 
 The session is told at its next start or prompt, in one line before the start's layer one
 and roster or the prompt's roster changes, which it gets as it would with its adapter
