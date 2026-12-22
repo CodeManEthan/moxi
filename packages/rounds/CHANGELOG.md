@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The lander reruns alone, at most twice, a job still red after a red run's one rerun
+  that ended cancelled in its attempt before, before it lists failures or halves.
 - The rounds notice pass tells work that started and then sat free, once it has been
   untouched for `defaults.stall_notice_minutes`. A stage nobody has taken up is not a
   stall. The queue owner gets every stall of a pass in one message, and each round's

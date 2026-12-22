@@ -1828,6 +1828,290 @@ def test_the_targets_green_rerun_retries_a_carried_cancelled_job(
     assert going is False and known is not None and known["event"] == queue_file.GREEN
 
 
+# -- a job that has not had its try ------------------------------------------------------
+
+def attempt(name: str, conclusion: str, at: int, run: str = "101") -> dict:
+    """One job's attempt as `latest_jobs` lists it, its id and start time both `at`;
+    still going while `conclusion` is empty."""
+    return {"run": run, "job": str(at), "name": name, "started_at": str(at),
+            "status": "completed" if conclusion else "in_progress",
+            "conclusion": conclusion}
+
+
+def untried_red(ready, fake, lander_pass, *, members: int = 2,
+                second: tuple[str, str] = ("success", "failure")) -> list[str]:
+    """`members` rounds in one batch whose first attempt has `linux` failed and `macos`
+    cancelled before it ran, its one rerun asked and read going, and its jobs then
+    ending as `second` says for `linux` and `macos`, read red (cancelled when neither
+    failed). The names; the next pass reads that red."""
+    names = ready_many(ready, members)
+    fake.word = ci.RED
+    fake.failed = [{"job": "macos", "test": "tests/test_a.py::test_one"}]
+    fake.jobs = [attempt("linux", "failure", 1), attempt("macos", "cancelled", 2)]
+    lander_pass(0.0)
+    lander_pass(0.0)
+    assert fake.reruns == [(("101",), True)]
+    fake.word = ci.PENDING
+    fake.jobs = [attempt("linux", "", 3), attempt("macos", "", 4)]
+    lander_pass(1.0)
+    fake.word = ci.RED if "failure" in second else queue_ci.CANCELLED
+    fake.jobs = [attempt("linux", second[0], 3), attempt("macos", second[1], 4)]
+    return names
+
+
+def untried_reruns(batch_id: str) -> list[dict]:
+    return [one for one in queue().batch(batch_id).runs
+            if one.get("kind") == batching.RERUN and one.get("why") == batching.UNTRIED_WHY]
+
+
+def kinds_of(batch_id: str) -> list[str]:
+    return [one.get("kind") for one in queue().batch(batch_id).runs]
+
+
+def test_a_job_cancelled_before_its_try_is_rerun_alone_and_the_batch_lands(
+        repo, ready, fake, lander_pass):
+    names = untried_red(ready, fake, lander_pass)
+    batch = queue().running()
+    said = lander_pass(2.0)
+    assert fake.job_reruns == [("101", "4")]
+    assert batching.FAILURES not in kinds_of(batch.id)
+    assert (f"lander of proj-a: batch {batch.id}: rerunning job macos by job, 1 of 2: it "
+            "ended cancelled in its attempt before, so it has not had its try") in said
+    (record,) = untried_reruns(batch.id)
+    assert {key: record[key] for key in ("state", "runs", "run", "job", "name",
+                                          "started_at", "conclusion", "code")} == {
+        "state": "asked", "runs": ["101"], "run": "101", "job": "4", "name": "macos",
+        "started_at": "4", "conclusion": "failure", "code": 0}
+
+    # The host has taken the ask, but the job's new attempt does not show yet.
+    lander_pass(3.0)
+    assert fake.job_reruns == [("101", "4")]
+    assert not queue().batch(batch.id).ended
+
+    fake.word = ci.GREEN
+    fake.jobs = [attempt("linux", "success", 3), attempt("macos", "success", 5)]
+    lander_pass(4.0)
+    assert [queue().member(name, "B1").state for name in names] == [
+        queue_file.LANDED, queue_file.LANDED]
+    assert queue().batch(batch.id).why == batching.LANDED_WHY
+    assert batching.FAILURES not in kinds_of(batch.id)
+    assert fake.reruns == [(("101",), True)] and fake.job_reruns == [("101", "4")]
+
+
+def test_red_again_after_the_untried_jobs_rerun_takes_the_red_path(
+        repo, ready, fake, lander_pass):
+    untried_red(ready, fake, lander_pass)
+    batch = queue().running()
+    lander_pass(2.0)
+    fake.jobs = [attempt("linux", "success", 3), attempt("macos", "failure", 5)]
+    lander_pass(3.0)
+    assert fake.job_reruns == [("101", "4")] and fake.reruns == [(("101",), True)]
+    assert batching.FAILURES in kinds_of(batch.id)
+    assert queue().batch(batch.id).why == batching.HALVED_WHY
+
+
+def test_a_job_cancelled_again_and_again_is_rerun_twice_then_takes_the_red_path(
+        repo, ready, fake, lander_pass):
+    untried_red(ready, fake, lander_pass, second=("success", "cancelled"))
+    batch = queue().running()
+    lander_pass(2.0)
+    assert fake.job_reruns == [("101", "4")]
+    fake.jobs = [attempt("linux", "success", 3), attempt("macos", "cancelled", 6)]
+    said = lander_pass(3.0)
+    assert fake.job_reruns == [("101", "4"), ("101", "6")]
+    assert any("rerunning job macos by job, 2 of 2" in line for line in said)
+    fake.jobs = [attempt("linux", "success", 3), attempt("macos", "cancelled", 8)]
+    lander_pass(4.0)
+    assert fake.job_reruns == [("101", "4"), ("101", "6")]
+    assert batching.FAILURES in kinds_of(batch.id)
+    assert queue().batch(batch.id).why == batching.HALVED_WHY
+
+
+def test_a_job_that_failed_twice_beside_one_cancelled_first_reruns_nothing_more(
+        repo, ready, fake, lander_pass):
+    untried_red(ready, fake, lander_pass, second=("failure", "failure"))
+    batch = queue().running()
+    lander_pass(2.0)
+    assert fake.job_reruns == [] and fake.reruns == [(("101",), True)]
+    assert batching.FAILURES in kinds_of(batch.id)
+    assert queue().batch(batch.id).why == batching.HALVED_WHY
+
+
+def test_a_job_that_failed_after_its_cancel_is_rerun_once_and_ends_failed_again(
+        repo, ready, fake, lander_pass):
+    untried_red(ready, fake, lander_pass, second=("success", "failure"))
+    batch = queue().running()
+    lander_pass(2.0)
+    fake.jobs = [attempt("linux", "success", 3), attempt("macos", "cancelled", 5)]
+    lander_pass(3.0)
+    assert fake.job_reruns == [("101", "4")]
+    assert queue().batch(batch.id).why == batching.HALVED_WHY
+
+
+def test_a_lander_restarted_after_the_ask_reads_it_and_asks_nothing_again(
+        repo, ready, fake, lander_pass):
+    names = untried_red(ready, fake, lander_pass)
+    lander_pass(2.0)
+    assert fake.job_reruns == [("101", "4")]
+
+    # A new lander, on the same queue log and the same CI host, before the ask shows.
+    again = FakeCi()
+    again.pushes, again.word, again.jobs = list(fake.pushes), fake.word, fake.jobs
+    for now in (3.0, 4.0):
+        batching.step("proj-a", candidate_ci=again, comms=None, say=lambda _line: None,
+                      clock=lambda now=now: now, lock_wait_s=0)
+    assert again.job_reruns == [] and again.reruns == []
+    assert not any(member.state == queue_file.LANDED
+                   for member in (queue().member(name, "B1") for name in names))
+
+    again.word = ci.GREEN
+    again.jobs = [attempt("linux", "success", 3), attempt("macos", "success", 5)]
+    batching.step("proj-a", candidate_ci=again, comms=None, say=lambda _line: None,
+                  clock=lambda: 5.0, lock_wait_s=0)
+    assert [queue().member(name, "B1").state for name in names] == [
+        queue_file.LANDED, queue_file.LANDED]
+    assert again.job_reruns == [] and fake.job_reruns == [("101", "4")]
+
+
+def test_an_untried_jobs_rerun_is_asked_after_the_cancel_and_never_cancelled(
+        repo, ready, fake, lander_pass):
+    ready()
+    fake.workflows = ({"path": "ci.yml", "id": 11, "reading": ci.RED,
+                       "jobs": [{"name": "linux", "reading": ci.GREEN},
+                                {"name": "macos", "reading": ci.RED}]},)
+    fake.word = ci.RED
+    fake.jobs = [attempt("linux", "failure", 1), attempt("macos", "cancelled", 2),
+                 attempt("docs", "success", 3)]
+    lander_pass(0.0)
+    lander_pass(0.0)
+    assert fake.reruns == [(("101",), True)]
+
+    # Red again with a job that gates nothing still going: the lander cancels it first.
+    fake.going = lambda: True
+    fake.jobs = [attempt("linux", "success", 4), attempt("macos", "failure", 5),
+                 attempt("docs", "", 6)]
+    lander_pass(1.0)
+    assert fake.cancels == [("101",)] and fake.job_reruns == []
+    fake.jobs[2] = attempt("docs", "cancelled", 6)
+    lander_pass(2.0)
+    assert fake.job_reruns == []
+    assert [one["state"] for one in queue().events
+            if one.get("event") == queue_file.CANCEL] == ["asked", "done"]
+    lander_pass(3.0)
+    assert fake.job_reruns == [("101", "5")]
+    batch = queue().running()
+    assert batching.FAILURES not in kinds_of(batch.id)
+    done_at = next(at for at, one in enumerate(queue().events)
+                   if one.get("event") == queue_file.CANCEL and one.get("state") == "done")
+    asked_at = next(at for at, one in enumerate(queue().events)
+                    if one.get("why") == batching.UNTRIED_WHY)
+    assert done_at < asked_at
+
+    # The job's new attempt runs: the read waits on it, past the cancel's bound too.
+    fake.cancelled_runs.clear()
+    fake.jobs[1] = attempt("macos", "", 7)
+    fake.read = lambda _place, _commit: queue_ci.Read(
+        ci.PENDING, ("101",), fake.workflows, going=("101",), running=("101",),
+        waiting=("macos",))
+    for now in (4.0, 1.0 + queue_ci.PUSH_TIMEOUT_S, 2.0 + 2 * queue_ci.PUSH_TIMEOUT_S):
+        lander_pass(now)
+        assert fake.cancels == [("101",)]
+        assert "cancelling" not in [one for one in queue().batch(batch.id).runs
+                                    if one.get("kind") == batching.READ][-1]
+    del fake.read
+    fake.going = None
+    fake.word = ci.GREEN
+    fake.jobs[1] = attempt("macos", "success", 7)
+    lander_pass(3.0 + 2 * queue_ci.PUSH_TIMEOUT_S)
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert fake.cancels == [("101",)] and fake.job_reruns == [("101", "5")]
+
+
+def test_a_log_with_no_untried_rerun_takes_the_steps_it_took(
+        repo, ready, fake, lander_pass):
+    # The one rerun recorded no job list, as one recorded by an older lander may not.
+    names = ready_many(ready, 2)
+    fake.word = ci.RED
+    fake.failed = [{"job": "macos", "test": "tests/test_a.py::test_one"}]
+    lander_pass(0.0)
+    lander_pass(0.0)
+    batch = queue().running()
+    rerun = next(one for one in batch.runs if one.get("kind") == batching.RERUN)
+    assert rerun["before_jobs"] == []
+    fake.jobs = [attempt("linux", "success", 3), attempt("macos", "failure", 4)]
+    lander_pass(batching.ABSENT_S)
+    assert fake.job_reruns == []
+    assert [one.get("why") for one in queue().batch(batch.id).runs
+            if one.get("kind") == batching.RERUN] == [batching.RED_WHY]
+    assert batching.FAILURES in kinds_of(batch.id)
+    assert queue().batch(batch.id).why == batching.HALVED_WHY
+    assert len(names) == 2
+
+
+def test_an_untried_rerun_record_leaves_the_older_readings_as_they_were():
+    # The record as the lander writes it, by its stored words, so the reading of a
+    # lander that has no name for it is held too.
+    built = {"event": queue_file.BATCH, "state": queue_file.BUILT, "id": "b-1", "n": 1,
+             "main": "m" * 40, "branch": "queue-b-1", "members": [],
+             "candidate": "c" * 40}
+    first = {"event": queue_file.RUN, "batch": "b-1", "kind": batching.RERUN,
+             "why": batching.RED_WHY, "runs": ["101"], "before_jobs": [], "at_s": 1.0,
+             "code": 0, "said": ""}
+    head_first = {"event": queue_file.RUN, "head": "h" * 40, "kind": batching.RERUN,
+                  "runs": ["303"], "at_s": 1.0, "code": 0, "said": "",
+                  "before_jobs": []}
+    untried = {"kind": "rerun", "why": "untried", "state": "asked",
+               "runs": ["101"], "run": "101", "job": "4", "name": "macos",
+               "started_at": "4", "conclusion": "failure", "at_s": 2.0, "code": 0,
+               "said": ""}
+    without = queue_file.fold("proj-a", [built, first, head_first])
+    found = queue_file.fold("proj-a", [
+        built, first, {"event": queue_file.RUN, "batch": "b-1", **untried},
+        head_first, {"event": queue_file.RUN, "head": "h" * 40,
+                     **{**untried, "runs": ["303"], "run": "303"}}])
+    runs = found.batch("b-1").runs
+    assert [one.get("why") for one in runs] == [batching.RED_WHY, "untried"]
+    assert batching._newest(runs, batching.RERUN, why=batching.RED_WHY) is runs[0]
+    assert batching._newest(found.head_runs, batching.RERUN, why=None) is \
+        found.head_runs[0]
+    assert found.candidate_runs == without.candidate_runs
+    assert found.mains == without.mains and found.paused == without.paused
+    assert queue_view.lines(found, lander_runs=True, now_s=3.0) == queue_view.lines(
+        without, lander_runs=True, now_s=3.0)
+
+
+def test_a_refused_untried_rerun_is_asked_again_once_then_takes_the_red_path(
+        repo, ready, fake, lander_pass):
+    untried_red(ready, fake, lander_pass)
+    batch = queue().running()
+    fake.job_rerun_refusal = "the host refused"
+    said = lander_pass(2.0)
+    assert (f"lander of proj-a: batch {batch.id}: rerun of untried job macos failed: "
+            "the host refused") in said
+    assert batching.FAILURES not in kinds_of(batch.id)
+    lander_pass(2.0)
+    assert fake.job_reruns == [("101", "4"), ("101", "4")]
+    assert [(one["state"], one["said"]) for one in untried_reruns(batch.id)] == [
+        ("refused", "the host refused"), ("refused", "the host refused")]
+    lander_pass(2.0)
+    assert len(fake.job_reruns) == 2
+    assert queue().batch(batch.id).why == batching.HALVED_WHY
+
+
+def test_an_untried_rerun_that_never_shows_takes_the_red_path_after_absent_s(
+        repo, ready, fake, lander_pass):
+    untried_red(ready, fake, lander_pass)
+    batch = queue().running()
+    lander_pass(2.0)
+    lander_pass(1.0 + batching.ABSENT_S)
+    assert not queue().batch(batch.id).ended
+    said = lander_pass(2.0 + batching.ABSENT_S)
+    assert (f"lander of proj-a: batch {batch.id}: the rerun of untried job macos showed "
+            f"no new attempt in {int(batching.ABSENT_S)} s: the run is read red") in said
+    assert fake.job_reruns == [("101", "4")]
+    assert queue().batch(batch.id).why == batching.HALVED_WHY
+
+
 # -- moving a queued job ----------------------------------------------------------------
 
 def movable(run: str = "101", name: str = "mac tests", wait_s: float = 1260.0
