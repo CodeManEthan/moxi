@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The tick reads the ends of a stage's `build`, `verify-build` and `check` jobs, not only a
+  build's, with rounds' read API at interface 12 (was 4). Where the project's check table
+  waits for a verification's verdict, a build's end queues an early job (`moxi rounds
+  check ROUND B<n> --if-due --early`) and the check job follows the end that first finds
+  the verdict counting; at most one check job is queued per tip (`check-queued-at-tip`,
+  kept by a `check-key` event). A reading that fails to read (`no-rounds`,
+  `rounds-refused`, `no-tip`) is kept and tried again a minute later, up to ten tries,
+  then told. A check job that finds no counting verdict tells the lead once per tip. An
+  open job `--after` a build no longer stands the check aside (`job-after-build` is gone),
+  and the early and check jobs of an urgent job's end are urgent and run with `--first`.
 - The launcher now sweeps owned scratch folders under `<launcher cache dir>/scratch` via
   `moxi.owned`: marker validation, read-only store and owner-end checks, keep and quiet
   windows, process-use checks, a trash log with retry (`scratch-sweep.jsonl`), an
