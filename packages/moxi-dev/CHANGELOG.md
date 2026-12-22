@@ -3,12 +3,17 @@
 ## Unreleased
 
 - `moxi-dev check`'s release step refuses a line a change adds to a `CHANGELOG.md` that
-  would stand under a version the base has released once the change is merged into the
-  base's tip: it merges each CHANGELOG as git will (the file's `union` driver, the work
-  tree's uncommitted lines included), and the problem names the line, the version and
-  the fix, to move the line under the base's `## Unreleased`. A release commit, a
-  package new on the base, a merge with a conflict and a check with no base to merge with
-  (`--full`, `--static`) pass as before.
+  would stand under a version already released on the branch it lands on: it merges each
+  CHANGELOG as git will (the file's `union` driver, the work tree's uncommitted lines
+  included), and the problem names the line, the version and the fix, to move the line
+  under that branch's `## Unreleased`. Correcting or removing a line of a released version
+  passes, and so does a line that could be either. A release commit, a package new there,
+  a merge with a conflict and a check that reads no changed paths (`--full`, `--static`)
+  pass as before.
+- `moxi-dev check` and `moxi-dev precheck show` and `run` take `--target REV`, the branch
+  the change lands on, for a `--base` that names the merge base, where no later release
+  shows. Without it the tip of `--base` is the target. A name that can't be read here, or
+  is an older copy than the base, is said, and the base is used.
 - `--basetemp` refuses the folder of a pytest run still in progress, a numbered
   `pytest-<N>` whose `.lock` names a process that runs, and any path inside it, since
   pytest empties the folder it is given. A test run that a test of that same run starts

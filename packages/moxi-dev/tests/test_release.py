@@ -745,9 +745,45 @@ def test_a_line_only_removed_under_a_released_version_passes(ws, landing):
     assert placed(ws, landing, target) == []
 
 
-def test_a_line_changed_under_a_released_version_fails(ws, landing):
+RELEASED = "## 0.2.0 (2026-01-01)\n\n"
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("- The first release.", "- The first one."),
+    ("- The first release.", "- The first release,\n  now told in two lines."),
+    ("- The first release.\n", "- The first release.\n  With a word on Windows.\n"),
+    ("- The first release.", "- The first one.\n- An entry beside the corrected one."),
+], ids=["changed", "wrapped", "gone on with", "doubtful"])
+def test_a_line_corrected_under_a_released_version_passes(ws, landing, old, new):
     target = on_main(ws, release_alpha_with_bump)
-    edit(ws / "packages/alpha/CHANGELOG.md", "- The first release.", "- The first one.")
-    [said] = placed(ws, landing, target)
-    assert said.startswith("packages/alpha: CHANGELOG.md: the line '- The first one.' lands "
-                           "under ## 0.2.0 (2026-01-01)")
+    edit(ws / "packages/alpha/CHANGELOG.md", old, new)
+    assert placed(ws, landing, target) == []
+    assert placed(ws, landing, landing) == []
+
+
+def test_a_line_moved_between_released_versions_passes(ws, landing):
+    log = ws / "packages/alpha/CHANGELOG.md"
+    older = "\n## 0.1.9 (2025-12-01)\n\n- Older.\n"
+    target = on_main(ws, lambda root: edit(log, "- The first release.\n",
+                                           f"- The first release.\n{older}"))
+    git(ws, "merge", "-q", "--ff-only", "main")
+    edit(log, "- The first release.\n", "- Another line.\n")
+    edit(log, "- Older.\n", "- Older.\n\n- The first release.\n")
+    assert placed(ws, target, target) == []
+
+
+def test_a_correction_both_sides_made_passes(ws, landing):
+    def correct(root, words):
+        edit(root / "packages/alpha/CHANGELOG.md", "- The first release.", words)
+
+    target = on_main(ws, lambda root: correct(root, "- Their words."))
+    correct(ws, "- Our words.")
+    assert placed(ws, landing, target) == []
+
+
+@pytest.mark.parametrize("line", ["- added", "A paragraph added."])
+def test_an_entry_added_under_a_released_version_fails(ws, landing, line):
+    edit(ws / "packages/alpha/CHANGELOG.md", RELEASED, f"{RELEASED}{line}\n\n")
+    [said] = placed(ws, landing, landing)
+    assert said.startswith(f"packages/alpha: CHANGELOG.md: the line {line!r} lands under "
+                           "## 0.2.0 (2026-01-01)")

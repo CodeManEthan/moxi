@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -68,6 +69,8 @@ class Plan:
     passed: tuple[passes.Passed, ...] = ()
     standing: Mapping[str, passes.Standing] = field(default_factory=dict)
     listing: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    #: The revision the change lands on, or None where `base` alone says as much.
+    target: str | None = None
 
     @property
     def linted(self) -> tuple[str, ...]:
@@ -75,10 +78,11 @@ class Plan:
         return tuple(name for name in self.packages if name not in self.standing)
 
     def words(self) -> str:
-        """The options every printed command carries: the base, and the list when one
-        was given."""
+        """The options every printed command carries: the base, the target where it is
+        another commit, and the list when one was given."""
+        target = f" --target {shlex.quote(self.target)}" if self.target else ""
         given = f" --passed {passes.list_text(self.passed)}" if self.passed else ""
-        return f"--base {self.base}{given}"
+        return f"--base {self.base}{target}{given}"
 
 
 class _LoggedRun:
@@ -106,6 +110,9 @@ def _parser() -> argparse.ArgumentParser:
     for name in ("show", "run"):
         one = commands.add_parser(name)
         one.add_argument("--base", default="main", metavar="REV")
+        one.add_argument("--target", metavar="REV",
+                         help="the branch the change lands on, for a --base that names "
+                              "the commit HEAD left it at (default: --base)")
         one.add_argument("--parts", choices=("-",), metavar="-")
         one.add_argument("--json", action="store_true")
         one.add_argument("--passed", metavar="LIST",
@@ -237,14 +244,19 @@ def _test_leaves(entries: Sequence[Mapping[str, Any]], package: str, initial: in
 
 
 def plan(root: Path, revision: str, handed: Sequence[Mapping[str, Any]],
-         bound_s: float | None = None, given: Sequence[passes.Passed] = ()) -> Plan:
-    """Build the ordered plan for the current clean tip; with `given`, the list of line
-    passes, a package standing at the tip owes nothing and one standing at an earlier
-    commit owes its listing test files alone, or nothing when it has none."""
+         bound_s: float | None = None, given: Sequence[passes.Passed] = (),
+         target: str | None = None) -> Plan:
+    """Build the ordered plan for the current clean tip. The base becomes the merge base,
+    so the plan keeps `target`, or `revision` when its tip is another commit, for the
+    release step. With `given`, the list of line passes, a package standing at the tip
+    owes nothing and one standing at an earlier commit owes its listing test files alone,
+    or nothing when it has none."""
     if _dirty(root):
         raise PrecheckError("commit or stash the changes first",
                             "commit or stash the changes, then run the command again")
     tip, base = _tip(root), _base(root, revision)
+    if target is None and check.target_commit(root, revision) != base:
+        target = revision
     packages = check.load_workspace(root)
     chosen = check.pick(packages, _changed_paths(root, revision), with_dependents=False)
     stands, listed = passes.judge(root, tip, base, tuple(given), chosen, packages)
@@ -289,7 +301,7 @@ def plan(root: Path, revision: str, handed: Sequence[Mapping[str, Any]],
         if len(owed) == package_owed:
             owed.append(Part(f"{prefix}1/1", "tests", package.dir, "1/1", files=files))
     return Plan(tip=tip, base=base, packages=names, owed=tuple(owed), passed=tuple(given),
-                standing=stands, listing=listed)
+                standing=stands, listing=listed, target=target)
 
 
 def settings(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
@@ -353,11 +365,12 @@ def _cannot_tell(exc: Exception) -> dict[str, Any]:
 
 
 def show(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], *,
-         json_output: bool = False, given: Sequence[passes.Passed] = ()) -> int:
+         json_output: bool = False, given: Sequence[passes.Passed] = (),
+         target: str | None = None) -> int:
     """Print whether the current tip passed and what it owes, and with a list what
     stands."""
     try:
-        one = plan(root, revision, handed, given=given)
+        one = plan(root, revision, handed, given=given, target=target)
     except (check.CheckError, passes.PartsError, PrecheckError) as exc:
         if json_output:
             print(json.dumps(_cannot_tell(exc), sort_keys=True), flush=True)
@@ -487,6 +500,7 @@ def _execute(context: Mapping[str, Any], deadline: float | None = None) -> dict[
     result = check.Result(packages=[package.dir for package in chosen])
     steps = check._Steps(root, packages, check.worker_args(os.environ), os.environ, run,
                          lint.plan, result, changed=_changed_paths(root, base), base=base,
+                         target=context.get("target"),
                          suite_bound_s=bound_s or check.suite_bound(os.environ))
     entry: dict[str, Any] = {"base": base, "cut": False, "kind": part.kind, "ok": False}
     started = time.monotonic()
@@ -738,7 +752,7 @@ def _print_result(one: Plan, body: Mapping[str, Any], *, json_output: bool,
 
 def _wait(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], *,
           bound_s: float | None, json_output: bool,
-          given: Sequence[passes.Passed] = ()) -> int:
+          given: Sequence[passes.Passed] = (), target: str | None = None) -> int:
     """Print the result of the part this worktree started detached once it has ended:
     the result in the worktree, whichever run wrote it last."""
     started = _read_json(_detached_path(root))
@@ -749,7 +763,7 @@ def _wait(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], *,
     active = _read_json(_active_path(root))
     if active is not None and _alive(active):
         if active.get("detached") and active.get("part") == part_id:
-            one = plan(root, revision, handed, bound_s, given)
+            one = plan(root, revision, handed, bound_s, given, target)
             return _print_result(one, {"entry": None, "part": part_id,
                                        "run": started.get("run")},
                                  json_output=json_output, detached=True)
@@ -767,20 +781,20 @@ def _wait(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], *,
         _detached_path(root).unlink(missing_ok=True)
         raise PrecheckError("the tip or worktree changed while the pre-check part ran",
                             "run the part again at the tip")
-    one = plan(root, revision, handed, bound_s, given)
+    one = plan(root, revision, handed, bound_s, given, target)
     _detached_path(root).unlink(missing_ok=True)
     return _print_result(one, body, json_output=json_output)
 
 
 def run(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], requested: str, *,
         bound_s: float | None, json_output: bool,
-        given: Sequence[passes.Passed] = ()) -> int:
+        given: Sequence[passes.Passed] = (), target: str | None = None) -> int:
     """Run one requested part, or wait for the detached part; `given` is the list of
-    line passes the plan reads."""
+    line passes the plan reads, `target` the revision the change lands on."""
     if requested == "wait":
         return _wait(root, revision, handed, bound_s=bound_s, json_output=json_output,
-                     given=given)
-    one = plan(root, revision, handed, bound_s, given)
+                     given=given, target=target)
+    one = plan(root, revision, handed, bound_s, given, target)
     if not one.owed:
         body = {"entry": None, "part": None, "run": os.environ.get(RUN_ENV)}
         print(f"moxi-dev precheck: nothing owed at {one.tip[:12]}", flush=True)
@@ -802,7 +816,7 @@ def run(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], requeste
                "lint": list(one.linted), "packages": list(one.packages),
                "part": asdict(part),
                "result": str(_result_path(root, part.id)), "root": str(root), "run": run_id,
-               "tip": one.tip}
+               "target": one.target, "tip": one.tip}
     _write_json(context_path, context)
     if part.detached:
         state = _read_json(_active_path(root)) or {}
@@ -833,7 +847,7 @@ def run(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], requeste
                             "run the part again at the tip")
     after = plan(root, revision, [*handed, {"base": one.base, "commit": one.tip,
                                           "entry": body["entry"], "part": part.id}],
-                 bound_s, given)
+                 bound_s, given, target)
     return _print_result(after, body, json_output=json_output)
 
 
@@ -855,10 +869,15 @@ def main(argv: list[str]) -> int:
             return 0
         given = passed_list(args.passed, os.environ)
         handed = _handed(args.parts, sys.stdin)
+        if args.target and check.target_commit(root, args.target) is None:
+            print(f"moxi-dev precheck: --target {args.target} names no commit here; the "
+                  f"release step compares CHANGELOG lines with --base {args.base} instead",
+                  file=sys.stderr, flush=True)
         if args.command == "show":
-            return show(root, args.base, handed, json_output=args.json, given=given)
+            return show(root, args.base, handed, json_output=args.json, given=given,
+                        target=args.target)
         return run(root, args.base, handed, args.part, bound_s=args.bound_s,
-                   json_output=args.json, given=given)
+                   json_output=args.json, given=given, target=args.target)
     except (check.CheckError, passes.PartsError, PrecheckError, scope.ScopeError) as exc:
         if args.command == "show" and args.json:
             print(json.dumps(_cannot_tell(exc), sort_keys=True), flush=True)

@@ -17,7 +17,7 @@ import pytest
 from moxi import proc
 from moxi_dev import cap, check, durations, passes, precheck, scope, testing
 from test_check import (  # noqa: F401 -- the repo fixture
-    Runs, commit_file, git, program, repo, run_check)
+    LOG, Runs, commit_file, git, program, released_since, repo, run_check)
 
 
 def identity(root: Path) -> tuple[str, str]:
@@ -575,6 +575,57 @@ def test_a_hung_single_test_ends_as_a_recorded_failure_and_never_splits(repo, mo
     assert all(one.shard is None or one.shard.endswith("/4") for one in again)
     assert not precheck.passes.tests_passed(
         precheck.passes.at(given, tip, base), "sessions", base)
+
+
+# --- the release part --------------------------------------------------------------------
+
+@pytest.fixture
+def in_process(monkeypatch):
+    """A part runs as its inner command does, in this process."""
+    def execute(context_path, root, selected):
+        context = precheck._read_json(context_path)
+        entry = precheck._execute(context)
+        return capped(0 if entry["ok"] else 1), {
+            "entry": entry, "part": selected.id, "run": context["run"], "tip": context["tip"]}
+
+    monkeypatch.setattr(precheck, "_run_capped", execute)
+
+
+def release_part(repo: Path, base: str, target: str | None) -> tuple[int, int]:
+    """The release part's code, and how many lines it says would land under a release."""
+    code = precheck.run(repo, base, [], "static:release", bound_s=None, json_output=True,
+                        target=target)
+    said = precheck._log_path(repo, "static:release").read_text(encoding="utf-8")
+    return code, said.count(" lands under ## 0.1.1 (2026-02-01) once merged")
+
+
+def test_the_release_part_reads_a_release_cut_on_the_target_since_the_fork(
+        repo, released_since, in_process):
+    entry = "- An entry of its own,\n  wrapped once,\n  and once more.\n"
+    entries = "".join(entry.replace("An", f"Number {n}, an") for n in range(7))
+    commit_file(repo, LOG, (repo / LOG).read_text().replace("- built\n", entries))
+    fork, _ = released_since
+    # The merge base shows no release cut since; the target it is given with does.
+    assert release_part(repo, fork, None) == (0, 0)
+    assert release_part(repo, fork, "main") == (1, 21)
+    # A branch as the base is the target too, though the plan keeps the merge base.
+    assert release_part(repo, "main", None) == (1, 21)
+
+
+def test_the_printed_commands_carry_the_target(repo, released_since):
+    fork, _ = released_since
+    assert precheck.plan(repo, fork, []).words() == f"--base {fork}"
+    for one in (precheck.plan(repo, fork, [], target="main"), precheck.plan(repo, "main", [])):
+        assert one.words() == f"--base {fork} --target main"
+
+
+def test_a_target_that_names_no_commit_is_said_and_the_part_runs(
+        repo, released_since, in_process, monkeypatch, capsys):
+    fork, _ = released_since
+    monkeypatch.chdir(repo)
+    assert precheck.main(["run", "--base", fork, "--target", "gone", "static:release"]) == 0
+    assert (f"moxi-dev precheck: --target gone names no commit here; the release step "
+            f"compares CHANGELOG lines with --base {fork} instead") in capsys.readouterr().err
 
 
 # --- the stamps part --------------------------------------------------------------------

@@ -43,16 +43,17 @@ the fork with the work tree: outside a release no change alters a member's
 dates its version in its CHANGELOG, is exempt, and so is a member new since the fork.
 The release sets both (`moxi publishing bump`).
 
-Given the target as well (`audit(root, fork=..., target=...)`, the commit at the tip of
-the base `moxi-dev check` was given), the step merges each member's CHANGELOG as the
-landing will: the work tree's file into the target's, from the fork's, by git's own merge
-with the driver the file's attributes name (`union` here). A line the merge adds to the
-target's file, a changed one included, that stands under a version heading the target's
-CHANGELOG dates is refused: a release cut on the target since the fork would take it,
-and the union merge leaves no conflict to say so. A release commit dates a heading the
-target hasn't, and a member new on the target has nothing released there, so neither is
-refused. Where the target or the fork can't be read, the merge has a conflict or the
-driver is not one of git's own, the step says nothing of where lines land.
+Given the target as well (`audit(root, fork=..., target=...)`, the commit at the tip the
+change lands on: `moxi-dev check`'s `--target`, else its base), the step merges each
+member's CHANGELOG as the landing will: the work tree's file into the target's, from the
+fork's, by git's own merge with the driver the file's attributes name (`union` here). A
+line the change adds that stands under a version heading the target's CHANGELOG dates is
+refused: a release cut on the target since the fork would take it, and the union merge
+leaves no conflict to say so. A line it corrects or removes there passes, and so does one
+that could be either (`_added`). A release commit dates a heading the target hasn't, and a
+member new on the target has nothing released there, so neither is refused. Where the
+target or the fork can't be read, the merge has a conflict or the driver is not one of
+git's own, the step says nothing of where lines land.
 
 Each problem names the member, the field and the fix. `scan` returns them all.
 """
@@ -125,13 +126,14 @@ def scan(root: Path) -> list[Problem]:
     return problems
 
 
-def audit(root: Path, *, fork: str | None = None, target: str | None = None
-          ) -> tuple[list[Problem], list[ClassifierException]]:
+def audit(root: Path, *, fork: str | None = None, target: str | None = None,
+          target_fork: str | None = None) -> tuple[list[Problem], list[ClassifierException]]:
     """Release problems and the valid operating-system classifier exceptions. Given
     `fork`, the commit a change left its base at, also each version changed and floor
-    raised since then (`raise_problems`); given `target` too, the commit at the base's
-    tip, each CHANGELOG line that would land under a version the target released
-    (`placement_problems`)."""
+    raised since then (`raise_problems`); given `target` too, the commit at the tip the
+    change lands on, each CHANGELOG line that would land under a version the target
+    released (`placement_problems`). `target_fork` is where the change left the target,
+    when that isn't `fork`."""
     try:
         data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
         names = data["tool"]["uv"]["workspace"]["members"]
@@ -157,7 +159,7 @@ def audit(root: Path, *, fork: str | None = None, target: str | None = None
     if fork is not None:
         problems += raise_problems(root, fork)
         if target is not None:
-            problems += placement_problems(root, fork, target)
+            problems += placement_problems(root, target_fork or fork, target)
     return problems, exceptions
 
 
@@ -699,7 +701,8 @@ def _floor_order(floor: tags.Floor) -> tuple[int, Version]:
 #: The merge drivers built into git that `placement_problems` runs itself, by the
 #: `git merge-file` option each takes.
 _DRIVERS = {"text": (), "union": ("--union",)}
-_HUNK = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_BULLET = re.compile(r"\s*(?:[-*+]|\d{1,9}[.)])\s")
 
 
 def placement_problems(root: Path, fork: str, target: str) -> list[Problem]:
@@ -707,8 +710,9 @@ def placement_problems(root: Path, fork: str, target: str) -> list[Problem]:
     target has released once the build is merged with it. The merge is git's, of the
     work-tree file into the target's (`target` as the current side, `fork` as the base),
     with the merge driver the file's attributes name; the build's lines are those the
-    merged file has and the target's hasn't, a changed line among them. A released
-    version is one the target's CHANGELOG dates. Says nothing where the target or the
+    merged file has and the target's hasn't, of the ones it adds to the fork's file and
+    not the ones it corrects there (`_added`). A released version is one the target's
+    CHANGELOG dates. Says nothing where the target or the
     fork can't be read, the target has no CHANGELOG there, the merge has a conflict, or
     the driver is not one of git's own `text` and `union`."""
     git = tags.repo_git(str(root))
@@ -743,7 +747,8 @@ def placement_problems(root: Path, fork: str, target: str) -> list[Problem]:
         merged = _merge(git, driver, at_target, at_fork, tree)
         if merged is None:
             continue
-        problems += _landed(member_path, target, at_target, merged, git)
+        problems += _landed(member_path, target, at_target, merged,
+                            _added(git, at_fork, tree), git)
     return problems
 
 
@@ -790,9 +795,9 @@ def _merge(git, driver: tuple[str, ...], target: str, fork: str, tree: str) -> s
     return done.stdout.decode("utf-8")
 
 
-def _added(git, before: str, after: str) -> list[int]:
-    """The line numbers, from 1, of the lines of `after` that a diff from `before` shows
-    as added: new lines and changed ones."""
+def _hunks(git, before: str, after: str) -> list[tuple[range, range]]:
+    """The line numbers, from 1, each change from `before` to `after` takes out of
+    `before` and puts into `after`."""
     import tempfile
 
     with tempfile.TemporaryDirectory() as diff_dir:
@@ -801,18 +806,53 @@ def _added(git, before: str, after: str) -> list[int]:
         new.write_bytes(after.encode("utf-8"))
         done = git("diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv",
                    "-U0", str(old), str(new))
-    numbers = []
+    found = []
     for line in done.stdout.splitlines():
         match = _HUNK.match(line)
         if match:
-            first, count = int(match.group(1)), int(match.group(2) or 1)
-            numbers += range(first, first + count)
-    return numbers
+            first, count, new_first, new_count = (
+                1 if group is None else int(group) for group in match.groups())
+            found.append((range(first, first + count),
+                          range(new_first, new_first + new_count)))
+    return found
 
 
-def _landed(member: str, target: str, at_target: str, merged: str, git) -> list[Problem]:
-    """Each line `merged` adds to the target's CHANGELOG that stands under a version the
-    target's CHANGELOG dates."""
+def _added(git, fork: str, tree: str) -> set[str]:
+    """The lines a build adds to a CHANGELOG, `fork` its text at the fork and `tree` the
+    build's, without those it may only correct. A change that takes a line of text out
+    where it puts some in corrects it, as does one that starts no entry (a bullet, or a
+    paragraph after a blank line or a heading) and so goes on with one already there. A
+    line it takes out elsewhere is moved. A line that is both added in one place and
+    corrected or moved in another counts as corrected."""
+    old, new = fork.splitlines(), tree.splitlines()
+    added: set[str] = set()
+    corrected: set[str] = set()
+    for gone, put in _hunks(git, fork, tree):
+        taken = {old[number - 1] for number in gone if old[number - 1].strip()}
+        corrected |= taken
+        lines = {new[number - 1] for number in put}
+        if taken or not any(_starts_entry(new, number) for number in put):
+            corrected |= lines
+        else:
+            added |= lines
+    return added - corrected
+
+
+def _starts_entry(lines: list[str], number: int) -> bool:
+    """Whether line `number`, from 1, of a CHANGELOG starts an entry: a bullet, or text at
+    the margin after a blank line, a heading or nothing."""
+    line = lines[number - 1]
+    if not line.strip():
+        return False
+    before = lines[number - 2].strip() if number > 1 else ""
+    return bool(_BULLET.match(line)) or (
+        not line[0].isspace() and (not before or before.startswith("#")))
+
+
+def _landed(member: str, target: str, at_target: str, merged: str, added: set[str],
+            git) -> list[Problem]:
+    """Each line of `added` that `merged` puts into the target's CHANGELOG under a version
+    the target's CHANGELOG dates."""
     from moxi_publishing.release import UNRELEASED
 
     released = tags.read_changelog(at_target)
@@ -821,7 +861,9 @@ def _landed(member: str, target: str, at_target: str, merged: str, git) -> list[
                     + [(number, None) for number in log.unreleased], key=lambda pair: pair[0])
     lines = merged.splitlines()
     problems = []
-    for number in _added(git, at_target, merged):
+    for number in (one for _, put in _hunks(git, at_target, merged) for one in put):
+        if lines[number - 1] not in added:
+            continue
         text = lines[number - 1].strip()
         above = [heading for start, heading in starts if start <= number]
         if not text or not above or above[-1] is None:
