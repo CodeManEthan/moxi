@@ -92,15 +92,20 @@ def test_the_watch_found_missing_is_written_again_and_told(fake, site, capsys, c
     assert len(found) == 1 and "was missing" in found[0].text
 
 
-def test_the_watch_found_off_is_enabled_and_told(fake, site, capsys, clock, person):
+@pytest.mark.parametrize("how", ["disabled", "stopped"])
+def test_the_watch_found_off_is_enabled_and_told(fake, site, capsys, clock, person, how):
     a_timer(fake, on=False)
     assert run(capsys, "enable", "nightly")[0] == 0
-    fake.written["approvals"].enabled = False
+    if how == "disabled":
+        fake.written["approvals"].enabled = False
+    else:
+        fake.written["approvals"].stopped = True
     from moxi_services import doctor as doc
 
     assert [r.state for r in doc._told_rows()] == ["fail"]
     assert run(capsys, "start", "nightly")[0] == 0
     assert fake.written["approvals"].enabled is True
+    assert fake.written["approvals"].stopped is False
     found = unheard()
     assert len(found) == 1 and "was off" in found[0].text
 
@@ -158,6 +163,25 @@ def test_an_approved_timer_removed_by_an_agent_is_told(fake, site, capsys, clock
     assert run(capsys, "remove", "nightly")[0] == 0
     found = unheard()
     assert len(found) == 1 and "was removed by claude" in found[0].text
+
+
+def test_a_row_running_without_approval_is_told_again_once_it_was_approved(
+        fake, site, clock, teller):
+    row = a_timer(fake)
+    a_pass()
+    a_pass()
+    assert len(teller.mails()) == 1
+    assert "you never approved it" in teller.records[teller.mails()[0]].text
+    approve(row)
+    fake.written["nightly"].enabled = False
+    a_pass()
+    assert standing(row.id) is None and len(teller.mails()) == 2
+    # Turned on again outside services, with no approval standing.
+    fake.written["nightly"].enabled = True
+    a_pass()
+    a_pass()
+    assert len(teller.mails()) == 3
+    assert "its approval has ended" in teller.records[teller.mails()[-1]].text
 
 
 def _on_off_between_passes(row_on, row_off):

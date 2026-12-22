@@ -39,6 +39,8 @@ class Unit:
     since: float | None = None
     #: a daemon that is not active reads `failed` rather than `inactive`.
     failed: bool = False
+    #: a timer that is stopped though still enabled: it reads `inactive`.
+    stopped: bool = False
     #: the gate's run lines for a timer, oldest first; the newest is its `last` when
     #: `last` is not given.
     runs: list = field(default_factory=list)
@@ -251,6 +253,7 @@ class FakeUnits:
                     unit.active = False
                 elif act == "enable":
                     unit.enabled, unit.active = True, unit.kind == "daemon"
+                    unit.stopped = False
                 elif act == "disable":
                     unit.enabled, unit.active = False, False
             out.append(Acted(owner, name, act, ok=True, lines=(f"{name} {act}ed",)))
@@ -302,7 +305,7 @@ class FakeUnits:
             return UnitState(module, name, unit.kind, self.supervisor, "unknown",
                              detail="systemctl show failed")
         if unit.kind == "timer":
-            st = "active" if unit.enabled else "inactive"
+            st = "active" if unit.enabled and not unit.stopped else "inactive"
         else:
             st = "active" if unit.active else ("failed" if unit.failed else "inactive")
         triggers = None

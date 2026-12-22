@@ -178,7 +178,7 @@ def _told_rows() -> Iterator[Row]:
     if not done or found is None or found.state == "unknown":
         return
     how = ("missing" if found.state in ("missing", "nobackend")
-           else "off" if found.enabled is False else None)
+           else "off" if watch.is_off(found) else None)
     if how is not None:
         yield Row(MODULE, WATCH_ROW, "fail",
                   f"the approval watch {rows_.row_id(MODULE, name)} is {how} while "

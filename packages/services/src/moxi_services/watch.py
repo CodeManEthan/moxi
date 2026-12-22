@@ -144,6 +144,12 @@ def _state(name: str):
         return None
 
 
+def is_off(st) -> bool:
+    """Whether the watch's written unit won't run at its next time: turned off, or stopped
+    while still enabled, which its `enabled` alone doesn't show."""
+    return st.enabled is False or st.state != "active"
+
+
 def keep_unit(lines: list[str]) -> None:
     """Keep the watch's unit as the store needs it, under the core lock: written when
     it is missing and enabled when it is off while something is watched (each told when
@@ -166,7 +172,7 @@ def keep_unit(lines: list[str]) -> None:
         if st is not None and st.state == "unknown":
             return
         missing = not written_here
-        off = written_here and st.enabled is False
+        off = written_here and is_off(st)
         if missing:
             applied = units.apply(units.plan(MODULE, only=[name]), say=lambda _line: None)
             if not all(a.ok for a in applied):
@@ -256,15 +262,16 @@ def _found_texts(conn, unapproved_rows, unit_refs, digests) -> tuple[str, str] |
     if len(new_rows) == 1 and not new_units:
         row = new_rows[0]
         digest = digests.get(row.id) or approvals.Digest(None, problem="not read")
-        request = None
+        request, ledger = None, store.ledger_of(conn)
         if digest.value is not None:
-            asked = store.ledger_of(conn).waiting(row.id)
+            asked = ledger.waiting(row.id)
             request = asked if asked is not None and asked.digest == digest.value else \
                 approvals._ask(conn, row, digest, asked_by=approvals.BY_CHANGE,
                                asker=store.ASKER_SERVICES)
         subject, text = told.unapproved(row.id, approvals.arg(row), row.kind,
                                         block=list(digest.block) or [row.id],
-                                        code=None if request is None else request.code)
+                                        code=None if request is None else request.code,
+                                        ended=ledger.last_ended(row.id) is not None)
     else:
         subject, text = told.found(len(new_rows), len(new_units))
     ident = told.owe(conn, subject, text,

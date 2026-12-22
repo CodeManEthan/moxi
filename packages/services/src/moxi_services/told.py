@@ -175,11 +175,13 @@ def off_outside(ident: str, arg: str, kind: str, *, given: str | None) -> tuple[
 
 
 def unapproved(ident: str, arg: str, kind: str, *, block: Sequence[str],
-               code: str | None) -> tuple[str, str]:
+               code: str | None, ended: bool = False) -> tuple[str, str]:
     """A row found running, or registered while running, that the operator never
-    approved."""
+    approved, or whose last approval has `ended`."""
+    why = ("its approval has ended, so it runs without one" if ended
+           else "you never approved it")
     return (f"{ident} is running without approval",
-            _finish(f"{ident} is running and you never approved it. It runs:",
+            _finish(f"{ident} is running and {why}. It runs:",
                     _indented(block),
                     "Moxi left it running. You can approve it "
                     f"{approve_way(arg)}, or turn it off with "
@@ -209,8 +211,7 @@ def found(rows_on: int, units_found: int) -> tuple[str, str]:
     what = " and ".join(parts)
     return (f"{what} {'is' if rows_on + units_found == 1 else 'are'} running without "
             "approval",
-            _finish(f"Moxi found {what} running, and you never approved "
-                    f"{'it' if rows_on + units_found == 1 else 'them'}. Moxi left "
+            _finish(f"Moxi found {what} running without your approval. Moxi left "
                     f"{'it' if rows_on + units_found == 1 else 'them'} running.",
                     f"`{LOOK_WITH}` lists each one with what it runs and when. You can "
                     "approve each one at your own terminal with `moxi services approve "

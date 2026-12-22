@@ -169,9 +169,9 @@ services` command that changes something delivers what is owed before and after 
 work, and puts the watch back when it finds it missing or off, telling the operator; a
 delivery that fails never fails the command. `moxi install services` tells, in one
 message, of everything already running without approval, records each as told so it is
-told once, and approves nothing. With the watch stopped from outside Moxi and no `moxi
-services` command run, nothing is checked or delivered until one runs; `moxi doctor`
-shows it.
+told once (a row approved since is told of again), and approves nothing. With the watch
+stopped from outside Moxi and no `moxi services` command run, nothing is checked or
+delivered until one runs; `moxi doctor` shows it.
 
 `moxi services note ID --approval PTR` keeps a pointer to a record of the operator's yes
 beside a row, with who wrote it; `show` and `list --json` give it. It approves nothing.

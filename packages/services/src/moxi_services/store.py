@@ -973,12 +973,14 @@ def insert_approval(conn: sqlite3.Connection, *, row: str, digest: str, way: str
                     units: dict[str, str] | None = None) -> None:
     """Record an approval of row `row` at `digest`, ending the one that stood before.
     `block` is what it approved, and `units` a module row's digest of each unit its
-    switch covers; a store before version 6 keeps neither."""
+    switch covers; a store before version 6 keeps neither. What the operator was told of
+    the row running without approval is dropped, so a later such run is told again."""
     end_approval(conn, row, "replaced by a new approval")
     if _version(conn) < TOLD_VERSION:
         conn.execute("INSERT INTO approvals (row, digest, way, pointer, given, given_by) "
                      "VALUES (?, ?, ?, ?, ?, ?)", (row, digest, way, pointer, now(), by))
         return
+    conn.execute("DELETE FROM told WHERE key = ?", (row,))
     conn.execute("INSERT INTO approvals (row, digest, way, pointer, given, given_by, block, "
                  "units) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                  (row, digest, way, pointer, now(), by, block,
@@ -1121,7 +1123,8 @@ def clear_hold(conn: sqlite3.Connection, row: str) -> None:
 
 
 def told_of(conn: sqlite3.Connection) -> dict[str, str]:
-    """What the operator was told of once, by key: a row id, or `unit:<ref>`."""
+    """What the operator was told of once, by key: a row id (until the row is approved),
+    or `unit:<ref>`."""
     if not is_told_store(conn):
         return {}
     return dict(conn.execute("SELECT key, message FROM told").fetchall())
