@@ -16,6 +16,10 @@
   `snapshot.near_hours` before the moment, and other seat sessions that ran meanwhile.
   It exits 1 for a run with a flag. New settings `snapshot.flag_share` (0.5) and
   `snapshot.near_hours` (24). It needs moxi-sessions' interface 14, as a seat does.
+- memory receives every configured account root from sessions' `corpus()`, which reads
+  the core `accounts` list. memory keeps no account list or harness layout of its own.
+  A seat on a snapshot is refused while that setting is refused, so no listed account's
+  folder is left out of the seat's protected paths.
 - A memory snapshot freezes each repo named by `--repo-dir` or `snapshot.repo_dirs`: a
   clone cut to that folder's last commit before the moment, from its own HEAD by first
   parent and committer date, with no remote, reflog or later commit. The cut refuses a
