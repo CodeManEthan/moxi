@@ -395,6 +395,10 @@ change, what follows from it, and the ways out with what to type:
   `usage_account` is the old id. Don't add a second row for the same folder: two accounts
   of one harness may not share one, and the whole list is refused.
 
+With no row for the harness, the account's folder is the one the harness's own variable
+names where the command runs (`CLAUDE_CONFIG_DIR` for Claude), else the default one. The
+sign-in is read there, and the printed ways out name that folder.
+
 What follows depends on the list. A listed account keeps only its own readings, so a
 queue entry with limit marks finds its last one too old after `limits.max_age_s` and has
 no room (unless its rule says `when_unknown = "go"`) until that window's reset time, when

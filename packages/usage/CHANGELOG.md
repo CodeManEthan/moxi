@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- With no accounts list, usage reads the sign-in of the folder the harness's own variable
+  names (`CLAUDE_CONFIG_DIR` for Claude), the one its transcripts and limits readings come
+  from. Before, it read the default folder's.
 - Usage notes who each account's folder is signed in to, as a digest of the name the
   sign-in read gives, and when a folder is signed in to another account it files the
   readings and session files of that time under no account, takes no tier from that

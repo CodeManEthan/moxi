@@ -450,7 +450,10 @@ def said(who=None, *, signed_in=True, tier="max", plan="max_20x"):
 
 def fake_homes(monkeypatch, answers):
     """Answer each read by the account folder it runs in: `main` for the default folder,
-    else the folder's own name. An answer is text, bytes, or an exception to raise."""
+    else the folder's own name. An answer is text, bytes, or an exception to raise. The
+    variable is taken out of the environment, since the fence sets it and an account no
+    row gives has the folder it names."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setattr("moxi.harnesses.binary", lambda *args, **kwargs: "/bin/claude")
 
     def run(command, **kwargs):
@@ -882,11 +885,11 @@ def moxi_commands(text):
 
 def changed_words(name, monkeypatch):
     """The words and the ways out of account `name` after its folder changed hands."""
-    folder = "backup" if name == "backup" else "main"
-    answers = {"main": said("third.person@example.invalid"), folder: said(ADA)}
+    home_dir = "backup" if name == "backup" else "main"
+    answers = {"main": said("third.person@example.invalid"), home_dir: said(ADA)}
     fake_homes(monkeypatch, answers)
     read(NOW)
-    answers[folder] = said(OTHER)
+    answers[home_dir] = said(OTHER)
     result = read(NOW + HOUR)[name]
     assert result.changed_since == NOW
     ways, line = signin.fix(result), signin.words(result, name="Shown")
@@ -919,6 +922,32 @@ def test_with_no_accounts_list_the_words_give_a_command_that_adds_the_account(
     assert core_cli.main(reread) == 0
     assert capsys.readouterr().out.splitlines() == [
         "Claude Code 2 (claude-2, claude): signed in, tier max, provider plan max_20x"]
+
+
+@pytest.mark.parametrize("dir_name", ["moved", "o'moved"])
+def test_with_no_accounts_list_the_read_and_the_words_follow_the_harness_variable(
+        tmp_path, monkeypatch, dir_name):
+    home = tmp_path / dir_name
+    answers = {"main": said("third.person@example.invalid"), dir_name: said(ADA)}
+    fake_homes(monkeypatch, answers)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    assert read(NOW)["claude"].state == signin.SIGNED_IN
+    answers["main"] = said(OTHER)                  # the default folder is not this account's
+    assert read(NOW + HOUR)["claude"].changed_since is None and spans() == []
+    answers[dir_name] = said(OTHER)
+    result = read(NOW + 2 * HOUR)["claude"]
+    assert result.changed_since == NOW + HOUR
+
+    ways = signin.fix(result)
+    assert f"run `claude auth login` with CLAUDE_CONFIG_DIR set to {home}, then" in ways
+    quote = "'''" if "'" in dir_name else "'"
+    row = re.search(r'--add "(.*?)"`', ways)
+    assert row is not None and f"home = {quote}{home}{quote}}}" in row[1]
+    assert core_cli.main(["config", "set", "moxi", "accounts", "--add", row[1]]) == 0
+    [account] = [found for found in accounts.all_accounts() if found.harness == "claude"]
+    assert (account.id, account.configured) == ("claude-2", True)
+    assert account.source_root == accounts.normalize(home / "projects")
+    assert read(NOW + 3 * HOUR)["claude-2"].changed_since is None
 
 
 @pytest.mark.parametrize("plan_row", [False, True], ids=["no-plan-row", "plan-row"])
@@ -971,6 +1000,19 @@ def test_a_new_id_the_words_give_was_never_an_accounts(monkeypatch):
         {"id": "claude-2", "harness": "codex", "name": "Cx", "home": "default"}], by="test")
     _, ways = changed_words("claude", monkeypatch)
     assert "{id = 'claude-3', harness = 'claude'," in ways
+
+
+def test_the_words_name_the_ids_used_before_that_no_list_has_now(tmp_path, monkeypatch):
+    fake_homes(monkeypatch, {"main": said(ADA)})
+    read(NOW - 3 * HOUR)                           # the harness's own id, named by its rule
+    for old in ("older", "old"):
+        moxi.config.set_value("moxi", "accounts", [
+            {"id": old, "harness": "claude", "name": "Old", "home": "default"}], by="test")
+        read(NOW - 2 * HOUR)
+    core_accounts(tmp_path)
+    _, ways = changed_words("main", monkeypatch)
+    assert ("change the id to a new one: not main, nor one used before (old, older), nor a "
+            "harness's name.") in ways
 
 
 def test_a_harness_with_no_sign_in_command_never_has_the_words():

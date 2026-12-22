@@ -283,13 +283,12 @@ def _account_in_force(usage_account_id: str,
 
 def _sign_in_words(account: accounts.UsageAccount, env: Mapping[str, str] | None) -> str:
     """How to sign the account's folder in, and how to have it read again."""
-    selected = client.account_home(account.harness, account.id, env=env)
+    variable, value = _home_variable(account, env)
     command = _SIGN_IN_COMMANDS.get(account.harness)
     run = (f"run `{command}`" if command is not None
            else f"use {core_harnesses.display_name(account.harness, env)}'s own sign-in")
-    if selected.variable:
-        run += f" with {selected.variable} " + (
-            "not set" if selected.value is None else f"set to {selected.value}")
+    if variable:
+        run += f" with {variable} " + ("not set" if value is None else f"set to {value}")
     return f"{run}, then run `moxi usage accounts`"
 
 
@@ -310,25 +309,58 @@ def _own_account_words(account: accounts.UsageAccount,
     in_force = accounts.all_accounts(env=env)
     if not account.configured:
         used = {row.id for row in in_force} | set(core_harnesses.known(env))
-        used |= {held.result.usage_account_id for held in _stored_rows(env, quiet=True)}
+        used |= _stored_ids(env)
         number = 2
         while f"{account.harness}-{number}" in used:
             number += 1
+        home = _implicit_home(account, env)
         # TOML's single quotes inside double quotes: one line that sh, PowerShell and
-        # cmd.exe all hand over as one argument.
+        # cmd.exe all hand over as one argument. Three hold a folder with one in its name.
+        quote = "'''" if "'" in home else "'"
         row = (f"{{id = '{account.harness}-{number}', harness = '{account.harness}', "
-               f"name = '{account.name} {number}', home = '{account.home}'}}")
+               f"name = '{account.name} {number}', home = {quote}{home}{quote}}}")
         return (f'run `moxi config set moxi accounts --add "{row}"`. The id and the name '
                 f"may be others, but the id not {account.id} again.")
     table, file_command = _row_place(account, env)
     ids = " or ".join(row.id for row in in_force if row.configured)
+    before = sorted(_stored_ids(env) - {row.id for row in in_force}
+                    - set(core_harnesses.known(env)))
+    listed_before = f" ({', '.join(before)})" if before else ""
     said = (f"edit the file `{file_command}` names by hand, and in the {table} row whose "
             f"id is {account.id} change the id to a new one: not {ids}, nor one used "
-            "before, nor a harness's name.")
+            f"before{listed_before}, nor a harness's name.")
     if table != f"[[{accounts.KEY}]]" and account.number:
         said += (f" Change it too in its [[{accounts.KEY}]] row, in the file "
                  "`moxi config usage path` names.")
     return said + f" A queue entry whose usage_account is {account.id} needs the new id too."
+
+
+def _stored_ids(env: Mapping[str, str] | None) -> set[str]:
+    """The id of every account whose sign-in was ever read, one no list has now included."""
+    return {held.result.usage_account_id for held in _stored_rows(env, quiet=True)}
+
+
+def _implicit_home(account: accounts.UsageAccount, env: Mapping[str, str] | None) -> str:
+    """The `home` a new row needs to name the folder of an account no row gives:
+    "default", or the folder this environment's own variable names."""
+    from moxi import accounts as core
+
+    found = core.by_id(account.id, env)
+    if found is None or found.home == core.DEFAULT_HOME or found.home_dir is None:
+        return core.DEFAULT_HOME
+    return str(found.home_dir)
+
+
+def _home_variable(account: Any, env: Mapping[str, str] | None,
+                   ) -> tuple[str | None, str | None]:
+    """The variable that moves the account's harness home, and its value for this
+    account's folder (None: not set). An account no row gives has the folder this
+    environment's own variable names, as its transcripts and readings do."""
+    selected = client.account_home(account.harness, account.id, env=env)
+    if selected.variable and not account.configured:
+        given = (os.environ if env is None else env).get(selected.variable)
+        return selected.variable, given or None
+    return selected.variable, selected.value
 
 
 def _declaration(harness: str) -> core_harnesses.SigninStatus | None:
@@ -338,12 +370,12 @@ def _declaration(harness: str) -> core_harnesses.SigninStatus | None:
 
 def _account_env(account: Any, env: Mapping[str, str] | None) -> dict[str, str]:
     effective = dict(os.environ if env is None else env)
-    selected = client.account_home(account.harness, account.id, env=env)
-    if selected.variable:
-        if selected.value is None:
-            effective.pop(selected.variable, None)
+    variable, value = _home_variable(account, env)
+    if variable:
+        if value is None:
+            effective.pop(variable, None)
         else:
-            effective[selected.variable] = selected.value
+            effective[variable] = value
     return effective
 
 
