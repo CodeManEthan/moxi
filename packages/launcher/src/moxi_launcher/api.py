@@ -833,7 +833,8 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             and reading.state == signin_mod.SIGNED_IN_KEYCHAIN,
             before_exec=None if seat_run is None else seat_run.before_exec))
         if seat_run is not None:
-            seat_run.settle(started)
+            # This terminal returns from its start only once the harness has ended.
+            started = seat_run.settle(started, ended=target.name == "terminal")
         result = _result(composition, rid, session_id, started, warnings, base)
         if reading is not None:
             result = dataclasses.replace(result, signin=reading.as_dict())
