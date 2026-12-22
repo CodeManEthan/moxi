@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `finish_job` runs no index pass for a run with no session id: it has nothing to join,
+  and the pass could wait up to `index.wait_s` for another one to end. Its result is
+  the same, and the next pass indexes what the run wrote.
 - Interface 17 is interface 15 plus `observed_account`: the account a launch's own
   sessions root belongs to, with no home variable, or None when the root is no one
   account's or the launch stamps another account. The launcher uses it to log a queued

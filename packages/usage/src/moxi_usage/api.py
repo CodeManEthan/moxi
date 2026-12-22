@@ -138,7 +138,8 @@ Passive job observations (under interface 12; `moxi_usage.jobs`):
   normalized token vectors and usable window boundaries into the compact job tables.
   The returned `JobResult` names the session and telemetry states and row counts. A
   failed read remains a recorded end and an unavailable or error state; repeating the
-  same call retries safely.
+  same call retries safely. With no `session_id` there is nothing to join, and no index
+  pass runs.
 
 Comparable usage points (under interface 14; `moxi_usage.points`):
 

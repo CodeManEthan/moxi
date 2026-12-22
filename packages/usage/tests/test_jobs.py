@@ -750,6 +750,23 @@ def test_an_observed_run_with_no_session_is_logged_and_its_tokens_stay_with_the_
     assert job_rows() == (held, tokens)
 
 
+def test_a_finish_with_no_session_runs_no_index_pass(tmp_path, monkeypatch):
+    def refuse(**_kwargs):
+        raise AssertionError("an index pass ran")
+
+    observed, _ = observed_row(tmp_path, "grok")
+    monkeypatch.setattr(index, "pass_", refuse)
+    start = jobs.begin_job("run-n", "grok-lane", "grok", observed.usage_account_id,
+                           "review", None, 120)
+    result = jobs.finish_job(start, 180, "done", None)
+    assert (result.session_state, result.telemetry_state, result.error) == (
+        "missing", "unavailable", "no session id")
+    joined = jobs.begin_job("run-j", "grok-lane", "grok", observed.usage_account_id,
+                            "review", None, 120)
+    assert jobs.finish_job(joined, 180, "done", "own-session").error == (
+        "an index pass ran")
+
+
 @pytest.mark.parametrize("harness", ["muse", "grok"])
 def test_an_observed_run_with_its_session_holds_the_tokens_and_no_source_row(
         tmp_path, monkeypatch, harness):

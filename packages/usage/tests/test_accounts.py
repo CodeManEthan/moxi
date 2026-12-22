@@ -487,6 +487,21 @@ def test_a_root_set_in_sessions_config_is_followed_without_a_launch_env(
     assert found.source_root == accounts.normalize(configured_root)
 
 
+def test_a_root_set_in_sessions_config_holds_for_a_launch_env_that_moves_no_root(
+        tmp_path, monkeypatch):
+    import moxi.config
+
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    configured_root = tmp_path / "kept" / "sessions"
+    moxi.config.set_value("sessions", "codex.sessions", str(configured_root), by="test")
+    launch = {**os.environ, client.STATE_HOME_ENV: str(tmp_path / "state")}
+    found = client.observed_account("codex", launch_env=launch)
+    assert found is not None and found.usage_account_id == "codex"
+    assert found.source_root == accounts.normalize(configured_root)
+    moved = {**launch, "CODEX_HOME": str(tmp_path / "elsewhere")}
+    assert client.observed_account("codex", launch_env=moved) is None
+
+
 def test_with_core_rows_the_launch_is_the_account_whose_home_holds_its_root(
         core_list, tmp_path):
     write_config("")

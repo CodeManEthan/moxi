@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -86,7 +87,9 @@ def observed_account(harness: str, *, env: Mapping[str, str] | None = None,
     The root is the one sessions gives ``harness`` under ``launch_env``, the environment
     the harness is started with (None: ``env``), and it is resolved among the accounts
     read under ``env`` (`accounts.resolve`); the account marked default is never
-    evidence. The answer has no home variable and no value: it says which account the
+    evidence. When ``launch_env`` gives the root ``env`` gives, the launch moves nothing,
+    so a root set in sessions' config holds, as it does without a ``launch_env``. The
+    answer has no home variable and no value: it says which account the
     launch's own home is, and never changes it. None when the root belongs to no
     account or to several, when ``launch_env`` stamps another account
     (`ACCOUNT_ENV`), and for a harness usage reads no sessions of. A stamp in ``env``
@@ -97,7 +100,10 @@ def observed_account(harness: str, *, env: Mapping[str, str] | None = None,
     from moxi_sessions import api as sessions
 
     root_env = env if launch_env is None else launch_env
-    root = accounts.normalize(sessions.root(harness, root_env), root_env)
+    found = sessions.root(harness, root_env)
+    if launch_env is not None and env is None and found == sessions.root(harness, os.environ):
+        found = sessions.root(harness)
+    root = accounts.normalize(found, root_env)
     account = accounts.resolve(harness, root, env=env)
     if account is None:
         return None
