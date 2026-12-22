@@ -1,17 +1,18 @@
 """The announcement of Moxi's rounds module, which moxi.modules reads.
 
-It offers interfaces 1 to 9 and 11, the read API in `moxi_rounds.api` (interface 2 adds
+It offers interfaces 1 to 9, 11 and 12, the read API in `moxi_rounds.api` (interface 2 adds
 `queue_work` and `step_launch`, interface 3 `check_runs`, interface 4 `check_due`,
 interface 5 `stage_build`, interface 6 `check_requests`, interface 7 adds an open
 build's `worktree` and `scratch` to `stage_build`, interface 8 adds
 `make_step_scratch`, interface 9 adds `reading`, interface 11 `levels` and
-`build_levels`), the verb `moxi rounds`, with
+`build_levels`, interface 12 adds `check_due`'s `check-waits-verdict` and `early`), the
+verb `moxi rounds`, with
 ui its page in the browser UI shell, and with the connector the questions section of the
 connector's startup tool.
 """
 
 ANNOUNCES = 3
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 11})
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12})
 API = "moxi_rounds.api"
 #: What `moxi rounds` runs, in process, as `main(argv, prog="moxi rounds")`.
 CLI = "moxi_rounds.cli:main"
@@ -103,15 +104,21 @@ SEGMENT = None
 #: sweep's log, its account of each folder it removed, which nothing else holds, kept to a
 #: size; the shots, the screenshots and index of each set `moxi rounds render` takes,
 #: kept while their build is open and removed by its finish or drop, with no age limit
-#: since nothing sweeps them; and the trial merges' kept answers, which a finish runs
-#: again whenever it reads one, kept to a size. The logs themselves are the user's files, in the folders the user
-#: chose, and the lock files hold nothing, so neither is a store.
+#: since nothing sweeps them; the stall record, which the notice pass writes and which
+#: nothing rebuilds; `notices.jsonl`, an old store nothing reads or writes, kept so
+#: uninstalling rounds still removes it; and the trial merges' kept answers, which a
+#: finish runs again whenever it reads one, kept to a size. The logs themselves are the
+#: user's files, in the folders the user chose, and the lock files hold nothing, so
+#: neither is a store.
 STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "private": True,
                        "retention": "keep", "rebuildable": True, "lazy": True},
           "index": {"root": "data", "path": "index.db", "kind": "sqlite", "private": True,
                     "retention": "keep", "rebuildable": True, "lazy": True},
           "shots": {"root": "data", "path": "shots", "kind": "dir", "private": True,
                     "rebuildable": True, "lazy": True},
+          "stalls": {"root": "state", "path": "stalls.jsonl", "kind": "jsonl",
+                     "private": True, "retention": "keep", "rebuildable": False,
+                     "lazy": True},
           "sweeps": {"root": "state", "path": "sweep.jsonl", "kind": "jsonl",
                      "private": True, "retention": "2M", "rebuildable": False,
                      "lazy": True},

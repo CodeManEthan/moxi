@@ -370,7 +370,7 @@ def test_when_a_message_would_be_read_held_for_a_cold_cache_live_for_a_warm_one(
     agent(root, R).locator('[data-action="message"]').click()
     expect(root.locator('[data-line="dry"]')).to_contain_text(
         "Delivered. reviewer reads it at its next turn boundary.")
-    agent(root, P).locator('[data-action="message"]').click()
+    press_past_box(root, agent(root, P).locator('[data-action="message"]'))
     expect(root.locator('[data-part="box"][data-to="planner"]')).to_have_count(1)
     expect(root.locator('[data-line="dry"]')).to_contain_text("Held until planner's next turn.")
     expect(root.locator('[data-part="box"] [data-line="deliver"]')).to_have_text("at its next turn")
@@ -405,6 +405,18 @@ def settled(opened) -> None:
     expect(opened.locator('[data-line="session"]').filter(has_text="Reading…")).to_have_count(0)
 
 
+def press_past_box(root, target) -> None:
+    """Click `target`, a control below the box that has just opened, once that box shows
+    its check's line and the page has settled (`press`). The check is a POST, which the
+    page's reading mark doesn't count, and its line, drawn when the answer comes, moves
+    every row below the box: a click aimed before it comes can land on another row. ui's
+    test kit (`moxi_ui.testing.browser`) gives the press."""
+    press = pytest.importorskip("moxi_ui.testing.browser").press
+
+    expect(root.locator('[data-part="opened"] [data-line="dry"]')).to_have_count(1)
+    press(target)
+
+
 @needs_turns
 def test_the_dry_run_says_a_recipient_is_working_while_its_turn_is_open(page_shell, rig, ui_contexts):
     planner = rig.shim(**PLANNER)
@@ -425,7 +437,7 @@ def test_the_dry_run_says_a_recipient_is_working_while_its_turn_is_open(page_she
     root.locator('[data-part="box"] [data-choice="once"]').click()
     expect(dry).to_contain_text("Delivered. planner reads it at its next turn boundary.")
     # A session whose turn is closed: nothing of it.
-    agent(root, R).locator('[data-action="message"]').click()
+    press_past_box(root, agent(root, R).locator('[data-action="message"]'))
     expect(root.locator('[data-part="box"][data-to="reviewer"]')).to_have_count(1)
     expect(dry).to_contain_text("Delivered. reviewer reads it at its next turn boundary.")
     expect(dry).not_to_contain_text("working")
@@ -1033,7 +1045,7 @@ def test_markup_in_a_message_is_drawn_as_text(page_shell, rig, ui_contexts):
     # The ask quoted in the box, the queue of a name no session holds, and the thread.
     agent(root, "critic").locator('[data-action="reply"]').click()
     expect(root.locator('[data-line="quote"] .msg')).to_have_text(MARKUP)
-    agent(root, "builder-2").locator('[data-action="message"]').click()
+    press_past_box(root, agent(root, "builder-2").locator('[data-action="message"]'))
     expect(root.locator('[data-line="waiting"] .msg')).to_contain_text(MARKUP)
     today.first.locator('[data-action="open-thread"]').click()
     expect(root.locator('[data-part="thread"] .tm p.msg')).to_have_text([MARKUP])
@@ -1193,6 +1205,6 @@ def test_on_the_small_install_mail_reads_not_read_yet_with_no_session_cache_or_l
         expect(opened.locator(f'[data-line="{line}"]')).to_have_count(0)
     expect(opened.locator('[data-action="sessions"], [data-action="cache"]')).to_have_count(0)
     expect(opened.locator('[data-line="dry"]')).to_contain_text("If sent now")
-    opened.locator('[data-action="details"]').click()
+    press_past_box(root, opened.locator('[data-action="details"]'))
     expect(opened.locator('[data-line="address"]').last).to_contain_text("planner")
     expect(opened.locator('[data-action="sessions"], [data-action="cache"]')).to_have_count(0)

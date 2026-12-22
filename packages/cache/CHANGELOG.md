@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A new Codex 0.172.0 thread that has made no request yet reads `fresh`, its
+  `additional_tools` line among those a new thread writes.
 - A Claude session whose newest requests up to the read's bound are all synthetic reads
   `unknown`, code `limit-blocked`, since when, not "no request found"; a read that can't
   finish names the line it couldn't parse.

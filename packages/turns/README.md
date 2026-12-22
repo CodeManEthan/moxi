@@ -120,7 +120,10 @@ calls and its subagents' through turns' plugin (below, "Under turns' OpenCode ho
 object the host lays into its server.
 
 Each long-lived turns process also records the Moxi code it holds and the harness plugin
-copy placed for it. The socket's `session` answer includes `code`: `current`, `old` or
+copy it was handed: the file the harness loaded, which Claude Code's runner and Pi's
+extension name to their endpoint, else the copy placed for it (OpenCode's host, or a
+runner from before that name). That copy reads as old only when a restart would load a
+newer one. The socket's `session` answer includes `code`: `current`, `old` or
 `unknown`, the packages that changed, the update time, why an answer is unknown, and
 `asked`, which stays empty for now. The answer never waits for installed files to be
 compared, so the first read after an update can be `unknown` while they are, and a read a
@@ -264,7 +267,7 @@ cover the call there:
 
 **`read`, `glob`, `grep` and MCP tools aren't judged by a permission request**, because
 theirs carries no usable input or can't be told from one about a folder outside the project.
-**A subagent's calls send no request at all.** Only turns' OpenCode plugin judges those,
+**On 1.19.5 a subagent's calls send no request at all.** Only turns' OpenCode plugin judges those,
 before the call runs, with the whole input and by the guards of that session. The launch and
 `moxi doctor turns` name each tool a guard covers that only the plugin judges, or that
 nothing does.
@@ -283,6 +286,19 @@ plugin is placed can take a minute or more; the launch says so after five second
 needs the network once. A launch that isn't ready within 180 seconds ends and says why.
 The plugin has been seen to stop a subagent's calls on Linux, macOS and Windows, and the
 refusal has been tried on all three.
+
+OpenCode 2 adds two marks of its own to what it sends, read in its source; 1.19.5 sends
+neither. One says that an update or a permission request comes from a subagent, a child
+session: the host then lists the subagent in `agents` with its title, puts its chat items and
+requests under its `agent_id`, keeps its text out of the turn's answer, and judges its
+request as a subagent's call by the tool's own name, so the forced ask's "allow once" is
+never given for it and it reaches the guards, then you. A question goes under the subagent
+whose open call it names. A subagent reads `running` while a prompt runs; once the prompt's
+response comes it reads `unknown`, since OpenCode says nothing of a subagent's end and it may
+still run, and `unknown` doesn't keep the session busy. The other mark says OpenCode is
+retrying a failed model request: the chat shows one line that changes while it retries, and
+says how it ended. OpenCode can change either mark without warning; the session then reads as
+it does without it.
 
 Muse Code runs as `muse acp` (tested on 1.5.1). For each launch the host writes a
 hook file of its own and names it with `-c managed_hooks_path`, beside your hooks and the
@@ -303,6 +319,23 @@ question mode among them, doesn't cover Muse. One that names only ACP kinds of c
 patterns) judges a call only when Muse asks about it, because Muse's hook gives no kind. The
 launch names each such guard that is on. Muse doesn't report its background
 shells and subagents, so a session reads idle once its turn ends.
+
+No ACP harness runs with its permission prompts off by Moxi's word alone yet. A profile's
+`prompts_off_proved` says tests showed, on its pinned version, that the guards see every
+call even where nobody is asked: text sent as from the Sessions page can't drop or bypass
+the guard hook, a call left over from before a clear is judged, a hook or ping program lost
+between turns stops the next prompt, and no covered call runs unjudged when the hook is
+lost in the middle of a turn. With it and `pre_tool_complete`, the launcher lets an
+unattended launch run in one of the profile's `no_ask_modes` without `--off-posture`
+(`acp_call_guards` names the call-step guards it needs), and passes the host
+`--needs-guards`. It is false on every profile turns ships. Muse and Copilot keep their
+prompts because a covered call can still run unjudged when the hook is lost mid-turn: on
+Muse a ping program gone, failing or out of time lets it through, and a ping replaced by a
+broken file that is still there passes the check before a prompt; on Copilot a ping that
+prints nothing before Copilot's own time limit lets it run. Codex keeps its prompts for the
+same reason: a ping lost after the check before a prompt lets a covered call run. Grok's
+mode where nothing asks has no launcher row, and OpenCode has no pre-tool point.
+`moxi doctor turns` says, in its guard coverage row, which harnesses keep their prompts.
 
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
 call that carries `mcpServers`: the new session, a load or resume, and the new session a

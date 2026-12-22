@@ -354,6 +354,9 @@ class Context:
     acp_host: str | None = None
     #: Whether that host is told the launch allows a permission posture off the default.
     acp_off_posture: bool = False
+    #: Whether that host is told the launch needs guards at the pre-tool point: one the
+    #: prompts-off grant let run in a mode where nothing asks, or a replay of one.
+    acp_needs_guards: bool = False
     #: What the launch says of the guards that miss some of the harness's calls over ACP.
     acp_warnings: tuple[str, ...] = ()
     comms_wrapper: bool = False
@@ -929,7 +932,9 @@ def option_stamps(values: Mapping[str, object], *,
     variables; otherwise a stop (`stop_holds`) stamps its mark and the launch's handoff
     folder. `hand_in_root` and `stop_at_commit`, set, stamp the folder and 1 under usage's
     variables, where usage offers them. The lead_fleet row, on, stamps 1 under fleet's
-    variable, which makes the session the fleet lead."""
+    variable, which makes the session the fleet lead. The usage_cli row's level, `off`
+    included, is stamped under usage's `CLI_ENV` on every launch where the installed usage
+    offers it."""
     env: dict[str, str] = {}
     from .. import parent_refuse
 
@@ -963,6 +968,8 @@ def option_stamps(values: Mapping[str, object], *,
                "STOP_AT_COMMIT_ENV", "1")
     if values.get("lead_fleet") is True:
         _stamp(env, "fleet", 1, "LEAD_ENV", "1")
+    _stamp(env, "usage", catalog.CLI_USAGE_INTERFACE, "CLI_ENV",
+           str(values.get(catalog.USAGE_CLI) or "off"))
     return env
 
 

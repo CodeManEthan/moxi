@@ -64,7 +64,8 @@ def test_every_flag_the_table_holds_has_one_reason(harness):
     table = catalog.PASSTHROUGH_FLAG_CLASSES[harness]
     for name, flags in catalog.PASSTHROUGH_REASONS[harness].items():
         for flag in flags:
-            assert flag in table and reasons(harness, flag) == {name}, flag
+            # A flag with a row of its own as well answers `row` beside its one reason.
+            assert flag in table and reasons(harness, flag) - {"row"} == {name}, flag
 
 
 @pytest.mark.parametrize("harness", HARNESSES)
@@ -92,16 +93,35 @@ def test_a_flag_moxi_cannot_judge_needs_the_launchs_word(harness, flag):
 def test_the_flags_nobody_has_shown_harmless_are_named():
     assert {"--restricted", "--safe-mode", "--setting-sources", "--print", "-p"} <= (
         catalog.UNJUDGED_FLAGS["claude"])
-    assert {"--search", "--trust", "--ignore-user-config"} <= catalog.UNJUDGED_FLAGS["codex"]
+    assert {"--trust", "--ignore-user-config"} <= catalog.UNJUDGED_FLAGS["codex"]
+    assert "--search" not in catalog.UNJUDGED_FLAGS["codex"]
     assert "--tools" in catalog.UNJUDGED_FLAGS["grok"]
     assert "--enable-shell-tool" in catalog.UNJUDGED_FLAGS["muse"]
 
 
-def test_the_codex_search_row_needs_the_launchs_word():
+def test_the_codex_search_row_needs_no_launch_word(tmp_path):
     from moxi_launcher import presets
 
     asked = {"harness": "codex", "search": True}
+    got = presets.resolve(presets.Request(typed=asked), available=lambda name: False)
+    assert got.values["search"] is True and not got.off_posture
+    file = tmp_path / "presets.toml"
+    file.write_text('[seat.s]\nharness = "codex"\nsearch = true\n', encoding="utf-8")
+    got = presets.resolve(presets.Request(seat="s"), presets=presets.read(file),
+                          available=lambda name: False)
+    assert got.values["search"] is True and not got.off_posture
+
+
+def test_the_codex_search_flag_passed_on_needs_no_launch_word():
+    collected: list = []
+    catalog.refuse_passthrough("codex", ["--search"], unjudged=collected)
+    assert collected == []
+    assert reasons("codex", "--search") == {"tried", "row"}
+
+
+def test_the_codex_profile_row_still_needs_the_launchs_word():
+    from moxi_launcher import presets
+
+    asked = {"harness": "codex", "profile": "x"}
     with pytest.raises(presets.OffPosture):
         presets.resolve(presets.Request(typed=asked), available=lambda name: False)
-    assert presets.resolve(presets.Request(typed=asked, off_posture=True),
-                           available=lambda name: False).values["search"] is True

@@ -17,11 +17,12 @@ two things here before the removal and does the removal through two steps here:
   and deletes it there; a rename that fails (in use, across devices, or an entry of that
   name already there) keeps the folder. `TrashLog` writes the two lines around it, the
   entry's name before the rename and whether it is gone after the delete, in a JSON lines
-  log the caller names; `TrashLog.retry` deletes again each entry its log names with no
-  second line, which is what a partial delete or a run stopped between the two leaves,
-  and lists anything else in the trash and leaves it.
-- **The tree delete**: `delete` deletes a folder following no link and leaves an entry on
-  another device than the folder's.
+  log the caller names; `TrashLog.retry` deletes again each entry whose log has no delete
+  line or has a delete line saying parts stayed, and lists anything else in the trash and
+  leaves it.
+- **The tree**: `tree_problem` reads a folder following no link and names the first nested
+  mount, other-device entry, reparse point or unreadable entry. `delete` deletes that kind
+  of tree and leaves an entry on another device than the folder's.
 
 The caller proves the folder is its own and its work has ended; nothing here reads that.
 """
@@ -412,11 +413,23 @@ def _delete(target_dir: Path, device: int) -> None:
             if stat.S_ISDIR(found.st_mode) and not is_reparse_point(found):
                 _delete(Path(entry.path), device)
             else:
-                os.unlink(entry.path)
+                _remove(os.unlink, Path(entry.path))
         except OSError:
             continue
+    _remove(os.rmdir, target_dir)
+
+
+def _remove(remove: Callable[[Path], None], path: Path) -> None:
+    """Remove `path`; on Windows clear its read-only attribute and try once more."""
     try:
-        os.rmdir(target_dir)
+        remove(path)
+        return
+    except OSError:
+        if sys.platform != "win32":
+            return
+    try:
+        os.chmod(path, stat.S_IWRITE)
+        remove(path)
     except OSError:
         pass
 
@@ -432,8 +445,75 @@ def entry_stat(entry: os.DirEntry) -> os.stat_result:
 def is_reparse_point(found: os.stat_result) -> bool:
     """Whether the stat `found` is of a reparse point (a junction, a mount point or a
     link) on Windows; False elsewhere."""
-    return sys.platform == "win32" and bool(
-        getattr(found, "st_file_attributes", 0) & _REPARSE_POINT)
+    attributes = getattr(found, "st_file_attributes", 0)
+    return sys.platform == "win32" and bool((attributes or 0) & _REPARSE_POINT)
+
+
+def tree_problem(place: Path, device: int) -> str | None:
+    """The first reason the tree at `place` is unsafe to remove: a nested mount, an
+    unreadable entry, an entry on another device than `device`, or a directory reparse
+    point. None means the full tree passed."""
+    mounted = mount_points(place)
+    if mounted:
+        return f"another filesystem is mounted inside it ({mounted[0]})"
+    dirs_left = [Path(place)]
+    while dirs_left:
+        walked_dir = dirs_left.pop()
+        try:
+            with os.scandir(walked_dir) as entries:
+                listed = list(entries)
+        except OSError as exc:
+            return f"{walked_dir} can't be read: {exc.strerror or exc}"
+        for entry in listed:
+            try:
+                found = entry_stat(entry)
+            except OSError as exc:
+                return f"{entry.path} can't be read: {exc.strerror or exc}"
+            if found.st_dev != device:
+                return f"{entry.path} is on another device"
+            if stat.S_ISDIR(found.st_mode) and is_reparse_point(found):
+                return f"{entry.path} is a junction or mount point"
+            if stat.S_ISDIR(found.st_mode):
+                dirs_left.append(Path(entry.path))
+    return None
+
+
+def mount_points(place: Path) -> list[str]:
+    """Mount points listed by the system strictly inside `place`."""
+    inside = str(place).rstrip(os.sep) + os.sep
+    return sorted(one for one in _mount_table() if one.startswith(inside))
+
+
+def _mount_table() -> list[str]:
+    table = Path("/proc/self/mountinfo")
+    if table.is_file():
+        found = []
+        for line in table.read_text(encoding="utf-8", errors="replace").splitlines():
+            fields = line.split(" ")
+            if len(fields) > 4:
+                found.append(_unescape_mount(fields[4]))
+        return found
+    try:
+        import psutil
+    except ImportError:
+        return []
+    try:
+        return [one.mountpoint for one in psutil.disk_partitions(all=True)]
+    except Exception:  # noqa: BLE001 -- an unreadable mount table leaves the device check standing
+        return []
+
+
+def _unescape_mount(field: str) -> str:
+    """A mount point with the mount table's octal escapes read back."""
+    out, at = [], 0
+    while at < len(field):
+        if field[at] == "\\" and field[at + 1:at + 4].isdigit():
+            out.append(chr(int(field[at + 1:at + 4], 8)))
+            at += 4
+        else:
+            out.append(field[at])
+            at += 1
+    return "".join(out)
 
 
 # -- the trash -----------------------------------------------------------------------------
@@ -543,7 +623,7 @@ class TrashLog:
                                f"it can't be read: {exc}")], False
         lines = files.read_records(self.log_file)
         renamed = {line.get("entry"): line for line in lines if line.get("act") == RENAMED}
-        deleted = {line.get("entry") for line in lines if line.get("act") == DELETED}
+        deleted = {line.get("entry"): line for line in lines if line.get("act") == DELETED}
         fields_of = _deleted_fields if deleted_fields is None else deleted_fields
         found, timed_out = [], False
         for name in names:
@@ -553,7 +633,7 @@ class TrashLog:
                 found.append(TrashEntry(name, path, LEFT, "no line of the sweep's log names "
                                         "it, so it is not the sweep's to delete; look at it "
                                         "and delete it by hand"))
-            elif name in deleted:
+            elif name in deleted and deleted[name].get("gone") is not False:
                 found.append(TrashEntry(name, path, LEFT, "the sweep deleted it once and this "
                                         "stayed: an entry on another device, or one it could "
                                         "not delete; look at it and delete it by hand"))
@@ -561,8 +641,10 @@ class TrashLog:
                 found.append(TrashEntry(name, path, LEFT, "it is not the folder the sweep "
                                         "moved there"))
             elif not removing:
-                found.append(TrashEntry(name, path, WOULD_DELETE, "a sweep moved it there and "
-                                        "stopped before its delete"))
+                why = ("a sweep left parts of it after a delete"
+                       if name in deleted else
+                       "a sweep moved it there and stopped before its delete")
+                found.append(TrashEntry(name, path, WOULD_DELETE, why))
             elif out_of_time():
                 timed_out = True
                 found.append(TrashEntry(name, path, LEFT, f"the run passed {limit_s:g} "
@@ -611,8 +693,10 @@ __all__ = [
     "env_values",
     "is_reparse_point",
     "mapped_files",
+    "mount_points",
     "move_to_trash",
     "open_files",
     "process_table",
+    "tree_problem",
     # keep-sorted end
 ]

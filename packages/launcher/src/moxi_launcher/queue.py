@@ -399,7 +399,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         settings["caller_cwd"] = here
         at_launch = []
         if preset is not None:
-            at_launch = _preset_ok(preset, harnesses[0], env)
+            at_launch = _preset_ok(preset, harnesses[0], env, target=settings["target"])
             settings["preset"] = preset
         _bound_over_run_limit(settings, can_run_on, work, env)
         notify = asked.notify or (found_step.lead if step_led else None) \
@@ -1115,11 +1115,13 @@ def _in_git(path: str) -> bool:
     return found.returncode == 0 and found.stdout.strip() == "true"
 
 
-def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None
-               ) -> list[dict[str, str]]:
+def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None, *,
+               target: str | None = None) -> list[dict[str, str]]:
     """Refuse a preset that is missing, of another harness, a rotation entry's own,
-    or setting posture rows other than `[defaults]`. Returns the warning of a settings
-    file that is left to the launch to judge."""
+    or setting posture rows other than `[defaults]` that the prompts-off grant doesn't
+    cover for a launch on `target` (`rotation.ungranted_rows`; an entry's default target
+    when None). Returns the warning of a settings file that is left to the launch to
+    judge."""
     from . import presets
 
     found = presets.read(env=env)
@@ -1148,7 +1150,8 @@ def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None
     if given is not None and given.problem is not None:
         raise QueueRefused("settings-unread", f"preset {preset}: {given.problem}",
                            catalog.unread_hint(given.value), row="preset")
-    if rotation.off_posture_rows(held, found.defaults, str(own)):
+    if rotation.ungranted_rows(held, found.defaults, str(own),
+                               target or rotation.TARGETS[0], env=env):
         raise off_posture(preset)
     extra = (held.values.get(catalog.EXTRA) if catalog.EXTRA in held.values
              else found.defaults.get(catalog.EXTRA))

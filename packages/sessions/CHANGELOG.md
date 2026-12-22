@@ -11,6 +11,18 @@
   `touched_files`. Copilot's `Read` takes `path`. Muse's `search` takes each of its
   `paths`, or the working folder when it names none. A Copilot `Bash` on Windows is read
   as `sh` and as PowerShell. The transcript-read guard is unchanged.
+- Reads, listings, memory's corpus walk and the transcript-read guard use the reading
+  process's root first, then every configured account root from the core `accounts` list
+  in order, for Claude Code and Codex alike, before Cowork and archive folders. Roots that
+  resolve to the same place are read once, and an earlier root wins when two hold the same
+  session. With no configured account rows the prior one-root behaviour stays.
+  `claude.account_dirs` is retired with the fix to move its folders to the core list.
+- Codex 0.172.0's rollouts read as 0.153.0's do: its new line kinds and line-1 keys are
+  recognised, so cache reads its sessions' clocks. `moxi doctor sessions` warns on the
+  `codex` row when the newest rollout comes from a later Codex that writes a line kind or
+  line-1 key sessions doesn't know, and says to update Moxi. The test kit's
+  `CodexRollout` writes 0.172.0's shape for that version, and a spawned thread's
+  `session_id` is the root thread's at any depth.
 - The transcript-read guard covers Copilot and Muse. On Copilot it judges `Read` by its
   `path`, `Grep`, `Glob` and `Bash` as on Claude Code, and on Windows reads `Bash` as
   PowerShell too. On Muse it judges `read_file` by its `path`, `search` by its `paths`

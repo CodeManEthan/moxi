@@ -15,11 +15,11 @@ from moxi_rounds import ci_times, module, notices, paths, render_step, sweeping,
 
 
 def test_the_module_loads_at_interface_one_with_its_read_api():
-    for iface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 11):
+    for iface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12):
         found = modules.load("rounds", interface=iface)
         assert found.state == modules.PRESENT, found.reason
         assert found.api is moxi_rounds.api
-    for iface in (10, 12):
+    for iface in (10, 13):
         assert modules.load("rounds", interface=iface).state != modules.PRESENT
 
 
@@ -69,7 +69,8 @@ def test_the_announcement_declares_the_queue_run_stamp_and_the_quiet_ticket():
 
 def test_the_stores_are_ci_times_the_index_the_shots_the_logs_and_the_trials():
     found = modules.load("rounds")
-    assert set(found.stores) == {"ci_times", "index", "shots", "sweeps", "notices", "trials"}
+    assert set(found.stores) == {"ci_times", "index", "shots", "stalls", "sweeps",
+                                 "notices", "trials"}
     times = found.stores["ci_times"]
     assert (times["root"], times["path"], times["kind"]) == ("cache", ci_times.CACHE_DIR,
                                                              "dir")
@@ -92,6 +93,10 @@ def test_the_stores_are_ci_times_the_index_the_shots_the_logs_and_the_trials():
     assert (stalled["root"], stalled["path"], stalled["kind"]) == (
         "state", notices.RECORD, "jsonl")
     assert stalled["rebuildable"] is False and stalled["retention"] == "keep"
+    stalls = found.stores["stalls"]
+    assert (stalls["root"], stalls["path"], stalls["kind"]) == (
+        "state", notices.STALLS, "jsonl")
+    assert stalls["rebuildable"] is False and stalls["retention"] == "keep"
     trials = found.stores["trials"]
     assert (trials["root"], trials["path"], trials["kind"]) == ("cache", "trial.jsonl",
                                                                 "jsonl")

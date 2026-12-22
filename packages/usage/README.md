@@ -454,9 +454,9 @@ id = "old-laptop"
 ```
 
 The index reads these lanes and no other. sessions can also list Claude Code transcripts
-in another account's folder (its `claude.account_dirs`) and in Cowork's folders (its
-`cowork.enabled`, off by default). The index does not read those. Their requests are not
-counted, and no report marks them as missing.
+in another account's folder (the core `accounts` list; sessions' `claude.account_dirs`
+is retired) and in Cowork's folders (its `cowork.enabled`, off by default). The index
+does not read those. Their requests are not counted, and no report marks them as missing.
 
 A pass never deletes rows on a listing that came back empty or unreadable. An unplugged
 archive drive, an emptied or remounted projects directory, a directory the pass can't
@@ -581,17 +581,36 @@ The starting growth, its weight and the half are fixed in `thresholds.py`, each 
 measurement it came from; none is a setting. From these, the restart interval is
 `N* = sqrt(2W / (rg))` calls, `W = w(S - P) + rP` being what a restart costs, and the
 marks sit at `S + gN*` (1x), `S + g(1.5 + sqrt(1.25))N*` (1.5x) and
-`S + g(2 + sqrt(3))N*` (2x). A mark is unavailable, with the reason and never guessed,
-when the model table can't price the model (it doesn't know it, has no input price or one
-of 0, or no cache-read price of the row's own), when no call names a model or states its
-cache read (a harness that never says it may not cache at all), or when the numbers give
-no restart point. So OpenCode's free models, priced at 0, never get a warn-at mark:
-restarting a free session saves nothing.
+`S + g(2 + sqrt(3))N*` (2x). The restart point is unavailable, with the reason, when the
+model table can't price the model (it doesn't know it, or has no input price or no
+cache-read price of the row's own), when no call names a model or states its cache read
+(a harness that never says it may not cache at all), or when the numbers give no restart
+point. A model with an input price of 0 is priced: OpenCode's free models never get a
+warn-at mark, since restarting a free session saves nothing.
+
+A model the table can't price still gets marks to fire on, estimated from its reader's own
+S, P and g. The ratios r and w come from the model's own row looked up with the request's
+provider when that prices it (an exact mark, nothing said), else from the row of the
+model's previous version in the table, else from standing ratios, r 0.1 and w 1.25 (the
+medians of the shipped table). The previous version is read from the id: the same words
+in the same places and a lower version (`claude-opus-5-6` takes `claude-opus-5-5`'s,
+`gpt-6.2-luna` takes `gpt-6-luna`'s, `grok-4.8` takes `xai/grok-4.7`'s), the highest one
+the table prices with a cache-read price of its own; an id it can't read for certain, or
+one with no earlier version, takes the standing ratios. Each place that says an estimated
+mark says so, what it rests on and how the real numbers get in:
+`estimated from claude-opus-5-5; for the real numbers run moxi usage prices update`, or
+`estimated from standing ratios; ...`. When the fetched price table is from today or
+yesterday and still lacks the model, the second half names the `[[model]]` row to add
+(`id`, `input`, `output`, `cache_read` and `window`) and the config file to add it to.
+Once a row for the model is in the table, the next reading gives its exact mark and says
+nothing more. An estimate needs calls that state their cache read; with none, there is
+no mark.
 
 `moxi usage restart-point SESSION` prints a session's restart point, or with `--agent ID`
 one of its agents': its context, call and cycle, its own numbers, the restart interval and
-each mark. It finds the session as `context` does, with the same flags, refusals and exit
-codes, and `--json` gives the same as one object. Without SESSION it prints how a restart
+each mark. For a model the table can't price it says `no restart point` and why: it shows
+no estimate. It finds the session as `context` does, with the same flags, refusals and
+exit codes, and `--json` gives the same as one object. Without SESSION it prints how a restart
 point is worked out and the starting growth. Nothing is measured over past sessions, and
 nothing is written.
 
@@ -610,7 +629,17 @@ their own context and their own restart point, worked out afresh as their calls 
 call. Each threshold is capped at 90% of the context window the session reports, or the
 model table's window when the session reports none. If the calls do not give a restart
 point yet, a hard mark uses that window bound while the warn mark stays unavailable. A
-model with neither a restart point nor a known window has no mark. A mark fires once per
+reader with neither a restart point (nor an estimate) nor a known window has no mark.
+
+On a model the table can't price, the notice, the crossing and an agent's notice fire at
+the estimated mark (see "Context and the restart point"), and the line says so:
+`context 215k: past the 2x mark for claude-opus-5-6 (estimated from claude-opus-5-5; for
+the real numbers run moxi usage prices update)`; an agent's line to its parent carries
+the same. An estimated mark is capped at 90% of the reported window, else the model's own
+row's, else the previous version's; with none of them, the notice and the crossing are
+capped at 90% of an assumed 200,000 tokens, so they come by 180,000. `moxi usage marks
+SESSION` shows the words after an estimated threshold, and `--json` gives them as
+`estimated` on that purpose. A mark fires once per
 rise past it: after a compaction brings the context below it,
 the next rise past it warns again. A floor tells turns the context below which the main session's calls
 have nothing for usage to do, so they skip the listener. It sits halfway from S to the
@@ -678,7 +707,14 @@ Either carries, for a run whose launch names one, its round folder as
 
 The first time the main session's context is at or above the stop mark, the stop fires:
 usage writes a latch, `STATE/usage/stop/<harness>-<session>.json`, and tells the model in
-one line (`stop.deny_text`). The stop never re-arms: a compaction leaves it latched, the
+one line (`stop.deny_text`). On a model the table can't price the stop mark is an
+estimate (see "Context and the restart point"), capped at 90% of a known window but never
+by the assumed one, so a refusal doesn't rest on a guessed size. The line then ends with a
+sentence that says so, such as `The mark for claude-opus-5-6 is estimated from
+claude-opus-5-5; for the real numbers run moxi usage prices update.`, and the latch keeps
+what the mark rested on, so every later refusal, in a restarted endpoint too, says the
+same. Once the table prices the model, a refusal says only what the mark rested on; the
+stop stays latched. The stop never re-arms: a compaction leaves it latched, the
 latch outlives the endpoint so a resumed session stays stopped, and the doctor's `marks`
 row deletes latches older than `marks.max_age_days`. Before it judges each Claude call,
 the guard also reads what the session record gained since the previous call. It latches
@@ -743,8 +779,8 @@ allow_commands = [
 ]
 ```
 
-A refusal gives `stop.deny_text`, its `{mark}` and `{folder}` filled in, and the reason
-in brackets. The guard runs only in a session whose launch set a stop mark, on Claude
+A refusal gives `stop.deny_text`, its `{mark}` and `{folder}` filled in, the sentence
+on an estimated mark, and the reason in brackets. The guard runs only in a session whose launch set a stop mark, on Claude
 and on Codex (its shell calls, `apply_patch`, and comms' tools by their `mcp__comms__`
 names; Codex has no `Skill` or `ToolSearch`); a subagent's calls are not stopped, since
 only the main session's calls grow the context the stop measures.
@@ -812,7 +848,8 @@ restart-point multiples such as `1x` and `1.5x`, its own `allow_commands`, and
 `stop_at_commit` (default false), which latches the agent at its first commit after its
 `warn_at`, read from its own record as the stop reads a run's. A matching
 agent uses those marks from its own calls, capped at 90% of its reported or model-table
-window. Every unmatched agent keeps `ceiling.warn_tokens` and `ceiling.hard_tokens`.
+window. On a model the table can't price both marks are estimates, as the stop's are,
+and the warning and each refusal end with the sentence that says so. Every unmatched agent keeps `ceiling.warn_tokens` and `ceiling.hard_tokens`.
 If `match` captures a group named `root`, an existing absolute folder in that group is an
 extra hand-off root for the agent. The list starts empty, so existing installations keep
 the fixed token rule.
@@ -924,10 +961,10 @@ count or a date:
 
 A harness with no transcripts on the machine (its live lane `absent`) is not missing.
 Neither is a Claude Code transcript outside the index's lanes: one in another account's
-folder (sessions' `claude.account_dirs`) or in Cowork's folders (sessions'
-`cowork.enabled`). Its loads are not counted and `missing` does not name it, so with
-either setting on, `complete` can be true while such a transcript holds loads in the
-window.
+folder (the core `accounts` list; sessions' `claude.account_dirs` is retired) or in
+Cowork's folders (sessions' `cowork.enabled`). Its loads are not counted and `missing`
+does not name it, so with either setting on, `complete` can be true while such a
+transcript holds loads in the window.
 Codex deletes no rollout by age. sessions reads no OpenCode retention setting, so the
 count takes OpenCode as keeping its sessions.
 
