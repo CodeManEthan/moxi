@@ -1,0 +1,24 @@
+{
+  "tip": "ec4b16f186aa9de15cb241a3d19c4690169d013f",
+  "base": "a6afb15ee7e56193034b90db7648f156ccc40a96",
+  "command": "uv run --locked moxi-dev check --base 'a6afb15ee7e56193034b90db7648f156ccc40a96'",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed",
+    "slots": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/slots/tests/test_launch_shell_hook.py::test_a_slot_whose_run_ends_shows_its_shell_window"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 1,
+    "slots": 0
+  },
+  "duration_s": 1093.5,
+  "failure_text": {
+    "packages/slots/tests/test_launch_shell_hook.py::test_a_slot_whose_run_ends_shows_its_shell_window": "    def test_a_slot_whose_run_ends_shows_its_shell_window(server, tmp_path):\n...\n>       wait_for(lambda: active_window(1) == homes[1], what=\"slot 1's shell window again\")\n\ntests/test_launch_shell_hook.py:149: \n...\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for slot 1's shell window again\n\ntests/slots_kit.py:108: AssertionError"
+  },
+  "notes": "All static steps and both suites ran to their end; the one slots failure passed its rerun alone (flaky). Sandbox git is 2.43.0 (git-core PPA blocked), older than 2.54; Chromium 1243 symlinked as 1248."
+}
