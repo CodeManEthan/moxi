@@ -89,13 +89,13 @@ def target_red(kind: Kind, repo: str | None, *, settings, env=None) -> Unmet | N
         return Unmet(f"kind {kind.name} needs {repo}'s target red, and {repo} lands each "
                      "build by its own finish, with no lander to read its target", other)
     target = own.build_setting(settings, repo, "into") or "its target"
-    mains = queue_file.read(repo, env).mains
-    if not mains:
+    queue = queue_file.read(repo, env)
+    if not queue.mains:
         return Unmet(f"kind {kind.name} needs {repo}'s target red, and the lander has "
                      f"read no full run of {target} yet", other)
-    newest = mains[-1]
-    if newest.get("event") == queue_file.RED:
+    if queue.is_target_red():
         return None
+    newest = queue.mains[-1]
     head = str(newest.get("head") or "")[:7]
     which = f" at commit {head}" if head else ""
     return Unmet(f"kind {kind.name} needs {repo}'s target red, and the lander's newest read "

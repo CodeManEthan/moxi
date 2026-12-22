@@ -253,12 +253,15 @@ def test_unblocks_a_question_holding_a_priority_build(a_round):
     assert refusals("unblocks", unblocks="Q4") == []
 
 
-def test_unblocks_refuses_a_question_not_there_ruled_or_withdrawn(a_round):
+def test_unblocks_refuses_a_question_not_there_ruled_withdrawn_or_moved(a_round):
     assert refusals("unblocks", unblocks="Q7") == [f"{ROUND} has no question Q7 to unblock"]
     question(a_round, "Q1", blocks="all", state="ruled")
     question(a_round, "Q2", blocks="all", state="withdrawn")
+    question(a_round, "Q3", blocks="all", state="moved")
     assert refusals("unblocks", unblocks="Q1") == [
         f"{ROUND} Q1 is ruled, so there is nothing to unblock"]
+    assert refusals("unblocks", unblocks="Q3") == [
+        f"{ROUND} Q3 is moved, so there is nothing to unblock"]
     assert refusals("unblocks", unblocks="Q2") == [
         f"{ROUND} Q2 is withdrawn, so there is nothing to unblock"]
 
