@@ -452,16 +452,24 @@ NO_SUBAGENTS = ("A cloud copy never holds a subagent's own turns, only the call 
                 "started it and its report.")
 
 
+def gaps_of(entry: Mapping) -> tuple[dict, ...]:
+    """The gaps of `entry` as a row shows them: each one's `since`, `until` and
+    `found_at`."""
+    return tuple({name: gap.get(name) if isinstance(gap.get(name), str) else None
+                  for name in ("since", "until", "found_at")}
+                 for gap in entry.get("gaps") or () if isinstance(gap, dict))
+
+
 def lacks(entry: Mapping) -> list[str]:
     """What the stored copy of `entry` doesn't hold, a sentence or two a line: its gaps,
     one line for them all, then the subagents' turns no copy holds."""
-    gaps = [gap for gap in entry.get("gaps") or () if isinstance(gap, dict)]
+    gaps = gaps_of(entry)
     if not gaps:
         return [NO_SUBAGENTS]
     whole = f"The whole session is at {link(entry['key'])}."
 
     def shown(stamp) -> str:
-        seconds = stamp_seconds(stamp if isinstance(stamp, str) else None)
+        seconds = stamp_seconds(stamp)
         return "an unknown time" if seconds is None else times.moment(seconds)
 
     first = gaps[0]
@@ -487,7 +495,7 @@ __all__ = ["CloudRefused", "FAILED", "FAILING", "FORM_RE", "HARNESS", "INTERVAL_
            "IN_A_ROW", "NO_CHECKOUT", "NO_SUBAGENTS", "REFUSED_IN_A_ROW", "LINK_PREFIX", "LIVE", "MISSES", "NAMESPACE", "NEW", "NOT_FOUND",
            "NO_HISTORY", "OK", "REFUSED", "Refused", "SETTLED", "SOURCES", "STATES",
            "STORE_PROJECT", "UNPULLABLE", "after_pull", "by_store_id", "change",
-           "cloud_add", "cloud_sessions", "entries", "entry_for", "forget", "head_cwd", "is_due",
+           "cloud_add", "cloud_sessions", "entries", "entry_for", "forget", "gaps_of", "head_cwd", "is_due",
            "is_pull_copy", "is_pull_cwd", "is_settled", "lacks", "lacks_of", "link", "list_path",
            "may_be_pull_project", "may_hold_pull_copies", "new_entry",
            "now_stamp", "parse", "pull_dir", "pull_lock_path", "read_list", "revive",

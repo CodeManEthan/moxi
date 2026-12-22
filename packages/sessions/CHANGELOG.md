@@ -4,14 +4,23 @@
 
 - Cloud sessions: with `cloud.enabled` on (off by default; `moxi install sessions` asks),
   sessions keeps a list of cloud Claude Code sessions and pulls each one's transcript on
-  the `cloud` timer (every 15 minutes, backing off to 2 hours while nothing changes, and
+  the `cloud` timer (every 5 minutes, backing off to 2 hours while nothing changes, and
   stopping after `cloud.settle_days`) with `claude -p --teleport --safe-mode
   --strict-mcp-config --tools "" --model haiku` and `/model`, a command Claude Code
   answers itself, using the `claude` and config folder the core's terminal record holds.
   Every pull merges into one stored copy per session under sessions' data folder. No merge
   drops a stored line or puts a shorter version in its place, turns no pull brought are
   recorded as gaps, and the copy Claude Code wrote is removed with `claude purge`.
-- `moxi sessions cloud add|list|pull|remove` and the timer's script
+- No pull starts unless the one before it was proved to have used no model: Claude Code's
+  own turns, cost and model use must all be zero, or it must have refused with no answer
+  and no transcript. Anything else stops every pull, over restarts, until a person runs
+  `moxi sessions cloud enable` in a terminal of their own. `moxi doctor sessions` fails,
+  the commands say why, and with the new `comms` extra comms' queue owner is told once,
+  under the reserved name `sessions`.
+- A pull runs in an empty git repository made anew for each run, with `origin` naming the
+  session's repository and nothing fetched, never in a checkout of yours. It takes the
+  default Claude Code account's folder where the core's `accounts` setting has a row.
+- `moxi sessions cloud add|list|pull|enable|remove` and the timer's script
   `moxi-sessions-cloud --due`. `remove` says the session's rows stay in memory's search
   until `moxi memory reindex`.
 - New settings `cloud.enabled`, `cloud.settle_days` (7), `cloud.pull_wait_s` (120) and
@@ -19,18 +28,20 @@
   refused when the config file is written (`CONFIG_CHECK`).
 - The store is read like a Claude Code folder: lists, `find`, `read`, `corpus` and the page
   show a stored copy by its store id, marked `cloud` (`is_cloud`, `link`), with no resume
-  command. A transcript a pull left in its own folder is never a session. After a pull
+  command. A row's `gaps` are the turns no pull brought, and `moxi sessions read` (`lacks`
+  in its JSON), `read_session` and the page say above a copy what it lacks. A transcript a
+  pull left in its own folder is never a session. After a pull
   that stored lines, each entry point of the group `moxi.sessions.stored` hears the store
   ids that changed, as after an upload.
 - Interface 18: interface 17 plus `cloud_add`, `cloud_sessions`, `cloud_pull` and
   `CloudRefused`.
-- `moxi doctor sessions` has a `cloud` row: `off` while `cloud.enabled` is off; `warn`
-  when there is no terminal record, no `claude` on the `PATH` it holds, `claude auth
+- `moxi doctor sessions` has a `cloud` row: `fail` while copying is stopped; `off` while `cloud.enabled` is off; `warn`
+  when there is no terminal record, no `claude` or no `git` on the `PATH` it holds, `claude auth
   status` doesn't say it is signed in with claude.ai, the `cloud` timer isn't written, the
-  newest pull failed, a session is `failing`, or a pull's copy is still on disk; else `ok`
+  newest pull failed, a session is `failing` or set aside after refusals, or a pull's copy is still on disk; else `ok`
   with the counts by state, the newest pull's time and the sessions with gaps. It checks
   the environment a timed pull uses, never the doctor's own shell's.
-- The announcement declares the stores `cloud` and `cloud-list` and the timer `cloud`.
+- The announcement declares the stores `cloud`, `cloud-list` and `cloud-stop` and the timer `cloud`.
 - The strict reading of a call reads Copilot's `Read`, `Grep` and `Glob` and Muse's
   `read_file` and `search` by their own fields, and both harnesses' writes through
   `touched_files`. Copilot's `Read` takes `path`. Muse's `search` takes each of its

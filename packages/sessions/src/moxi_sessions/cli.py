@@ -566,7 +566,14 @@ def _read_json(args, session: str, source, shown: view.Shown, redactor, *,
         harness=args.harness, session=session, path=str(source.path), header=header,
         redacted=redactor.redact is not None, mode=shown.mode, turns=shown.turns,
         around=shown.around, earlier=shown.earlier, later=shown.later, ended=shown.ended,
-        records=rows), indent=2))
+        lacks=_lacks(args.harness, session), records=rows), indent=2))
+
+
+def _lacks(harness: str, session: str) -> list[str]:
+    """What a stored cloud copy doesn't hold, in words; empty for any other session."""
+    from . import cloud
+
+    return cloud.lacks_of(session) if harness == "claude" else []
 
 
 def _read_text(args, session: str, source, shown: view.Shown, redactor) -> None:
@@ -603,3 +610,5 @@ def _header_lines(out, harness: str, session: str, source, header: dict) -> None
     if isinstance(header.get("parent"), str):
         out.write(f"parent session: {header['parent']}\n")
     out.write(f"read from: {source.path}\n")
+    for line in _lacks(harness, session):
+        out.write(line + "\n")

@@ -251,6 +251,8 @@ class Entry:
     * `held_in`: the kind of root that holds it (`source.HELD_IN`).
     * `link`: a stored copy's claude.ai/code link, from the cloud list; None for any
       other session and for a copy the list does not name.
+    * `gaps`: the turns a stored copy is known to miss, from the cloud list
+      (`moxi_sessions.cloud`, "Gaps"); empty for any other session.
     """
 
     harness: str
@@ -262,6 +264,7 @@ class Entry:
     listed: Listed = field(compare=False, repr=False)
     held_in: str = LIVE
     link: str | None = None
+    gaps: tuple[dict, ...] = field(default=(), compare=False)
 
     @property
     def is_cloud(self) -> bool:
@@ -1290,8 +1293,8 @@ def _claude_entries(listing: Listing) -> list[Entry]:
 
 
 def _cloud_entries(entries: list[Entry]) -> list[Entry]:
-    """A cloud store's entries with each one's link and newest line's time from the cloud
-    list (`cloud.by_store_id`), read once; an entry the list doesn't name keeps its
+    """A cloud store's entries with each one's link, gaps and newest line's time from the
+    cloud list (`cloud.by_store_id`), read once; an entry the list doesn't name keeps its
     mtime and has no link."""
     from . import cloud
 
@@ -1306,7 +1309,7 @@ def _cloud_entries(entries: list[Entry]) -> list[Entry]:
             continue
         newest = cloud.stamp_seconds(item.get("newest_line_at"))
         out.append(dataclasses.replace(
-            entry, link=cloud.link(item["key"]),
+            entry, link=cloud.link(item["key"]), gaps=cloud.gaps_of(item),
             changed_ns=entry.changed_ns if newest is None else round(newest * 1e9)))
     return out
 

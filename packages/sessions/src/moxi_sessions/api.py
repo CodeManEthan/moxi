@@ -48,7 +48,8 @@ Interface 17 is interface 16 plus how a cut list's entries check out now
 Interface 18 is interface 17 plus the cloud sessions' list: `cloud_add(session, *, source)`
 records a cloud Claude Code session (raising `CloudRefused` for a form Moxi can't pull),
 `cloud_sessions()` gives every entry of the list, `cloud_pull(session=None)` pulls one
-session, or every due one, now, and `cloud` is the module that places the store
+session, or every due one, now (raising `moxi_sessions.cloudstop.Stopped` while pulls are
+stopped because one couldn't be shown to have used no model), and `cloud` is the module that places the store
 (`cloud.store_root()`, `cloud.store_path(sid)`) and makes a session's store id
 (`cloud.store_id(key)`).
 A caller loads sessions with the newest interface whose names it uses, or whose readers

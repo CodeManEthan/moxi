@@ -277,3 +277,50 @@ def test_find_read_and_read_session_open_a_stored_copy_by_its_store_id(stored, c
     result, _ = _connector_call("read_session", {"session": stored})
     assert not result.is_error, result.text
     assert "fix the flaky test" in result.text
+
+
+# --- what a copy lacks ------------------------------------------------------------------
+
+@pytest.fixture
+def with_gap(stored) -> str:
+    """The stored copy, with one gap in the list."""
+    def add(doc):
+        doc["sessions"][cloud.HARNESS][KEY]["gaps"].append(
+            {"since": "2026-10-30T09:00:00Z", "until": "2026-10-30T10:00:00Z",
+             "found_at": "2026-10-30T10:06:00Z"})
+    cloud.change(add)
+    return stored
+
+
+def test_a_row_carries_the_gaps_of_its_copy(with_gap):
+    rows = {row["session"]: row for row in _rows(api.sessions_list(recent_s=0.0))}
+    assert rows[with_gap]["gaps"] == [{"since": "2026-10-30T09:00:00Z",
+                                       "until": "2026-10-30T10:00:00Z",
+                                       "found_at": "2026-10-30T10:06:00Z"}]
+    assert rows[LIVE_SID]["gaps"] == []
+
+
+def test_every_reader_says_what_a_copy_lacks_above_it(with_gap, capsys):
+    from types import SimpleNamespace
+
+    from moxi_sessions import pagehandlers
+
+    gap, subagents = cloud.lacks_of(with_gap)
+    assert "are missing" in gap and cloud.link(KEY) in gap and "subagent" in subagents
+    assert cli.main(["read", with_gap, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["lacks"] == [gap, subagents]
+    assert cli.main(["read", with_gap]) == 0
+    text = capsys.readouterr().out
+    assert text.index(gap) < text.index(subagents) < text.index("fix the flaky test")
+    result, _ = _connector_call("read_session", {"session": with_gap})
+    assert result.structured["lacks"] == [gap, subagents]
+    assert result.text.index(gap) < result.text.index("fix the flaky test")
+    call = SimpleNamespace(query={"harness": CLAUDE, "session": with_gap})
+    assert pagehandlers.window(call)["lacks"] == [gap, subagents]
+
+
+def test_no_other_session_says_it_lacks_anything(with_gap, capsys):
+    assert cli.main(["read", LIVE_SID, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["lacks"] == []
+    assert cli.main(["read", LIVE_SID]) == 0
+    assert "cloud" not in capsys.readouterr().out

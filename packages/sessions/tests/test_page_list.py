@@ -181,10 +181,11 @@ def every_leaf() -> dict[str, str | None]:
     return out
 
 
-#: Within one row: the string leaves that are an id, a word of a fixed set, a model's name
-#: or a link sessions makes from a cloud session's id, and so carry no mark; the ones a
-#: person or a model wrote; and the paths.
-ROW_PLAIN = {"harness", "session", "held_in", "link", "model", "activity.who", "project"}
+#: Within one row: the string leaves that are an id, a word of a fixed set, a model's name,
+#: a gap's time or a link sessions makes from a cloud session's id, and so carry no mark;
+#: the ones a person or a model wrote; and the paths.
+ROW_PLAIN = {"harness", "session", "held_in", "link", "model", "activity.who", "project",
+             "gaps[].since", "gaps[].until", "gaps[].found_at"}
 ROW_REDACT = {"name", "activity.text", "prompt.text"}
 ROW_PATH = {"path", "folder"}
 #: Where a row sits in the four answers.

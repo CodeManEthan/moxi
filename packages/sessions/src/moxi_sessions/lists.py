@@ -74,6 +74,8 @@ OpenCode row's `prompt` is None: their records carry no mark sessions reads.
 lists among the Claude Code sessions, placed by its newest line's time. Its row's
 `is_cloud` is true and its `link` is the session's claude.ai/code link (None where the
 cloud list doesn't name it); every other row has `is_cloud` false and `link` None. Its
+`gaps` are the turns no pull brought, each `{since, until, found_at}`, empty on every other
+row. Its
 stored lines carry no `cwd`, so its `folder` is None, and it is opened with no resume
 command.
 
@@ -435,6 +437,7 @@ def _row(cat: Catalog, entry: Entry, cutoff: int, details: Details | None = None
     return {
         "harness": entry.harness, "session": entry.session, "path": entry.path,
         "held_in": entry.held_in, "is_cloud": entry.is_cloud, "link": entry.link,
+        "gaps": list(entry.gaps),
         "changed": entry.changed, "size": entry.size, "subagents": entry.subagents,
         "folder": details.work_dir, "started": details.started,
         "by_program": details.by_program, "name": details.name, "model": details.model,

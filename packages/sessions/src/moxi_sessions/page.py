@@ -93,7 +93,8 @@ again only once the file has changed.
 *A row* (`LIST_ROW`): `harness`, `session`, `path`, `held_in` (the kind of root that holds
 it, `source.HELD_IN`), `is_cloud` (true for a stored copy of a cloud Claude Code session,
 held in the cloud store), `link` (such a copy's claude.ai/code link; null on every other
-row and for a copy the cloud list doesn't name), `changed` (the last change, null for
+row and for a copy the cloud list doesn't name), `gaps` (the turns such a copy misses, each
+`{since, until, found_at}`), `changed` (the last change, null for
 an OpenCode row without one; for a stored copy its newest line's time), `size` (bytes, null for OpenCode), `subagents` (how many;
 null where the session's subagents folder could not be listed),
 `folder`, `started`, `by_program` (true where the record says a program started the
@@ -410,7 +411,8 @@ HEADER = lb.Out("table", items={
 #: (`path`), the header, `last_activity` (the newest record time in the window, null when
 #: none is known), the turns asked for, `has_earlier` with `before` (the position to send
 #: back for the turns before these, null when there are none), `ended` (how the backward
-#: read ended: `start`, `limit` or null) and the records, oldest first.
+#: read ended: `start`, `limit` or null), what a stored cloud copy lacks, in words
+#: (`lacks`, empty for any other session), and the records, oldest first.
 WINDOW = {
     "shape": _INT,
     "harness_names": lb.Out("table", items={name: _TEXT for name in HARNESSES}),
@@ -424,6 +426,7 @@ WINDOW = {
     "has_earlier": _BOOL,
     "before": _MAYBE,
     "ended": _MAYBE,
+    "lacks": _WORDS,
     "records": lb.Out("list", items=RECORD),
 }
 
@@ -512,6 +515,9 @@ SAID = lb.Out("table", nullable=True,
 MESSAGE = lb.Out("table", nullable=True,
                  items={"at": _MAYBE_FLOAT, "text": _SAYS, "truncated": _BOOL})
 
+#: `{since, until, found_at}`: turns a stored cloud copy misses, as the cloud list has them.
+GAP = lb.Out("table", items={"since": _MAYBE, "until": _MAYBE, "found_at": _MAYBE})
+
 _ROW = {
     "harness": _TEXT,
     "session": _TEXT,
@@ -519,6 +525,7 @@ _ROW = {
     "held_in": _TEXT,
     "is_cloud": _BOOL,
     "link": _MAYBE,
+    "gaps": lb.Out("list", items=GAP),
     "changed": _MAYBE_FLOAT,
     "size": _MAYBE_INT,
     "subagents": _MAYBE_INT,
