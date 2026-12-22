@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- memory indexes the copies of cloud sessions that sessions pulls, read from sessions'
+  store as one more Claude Code folder, in every tier and redacted as the rest. The
+  session table records `is_cloud` for such a session (state schema 7), which gets no
+  project label, so no start list or export takes it. A hit from one carries `is_cloud`
+  true in `moxi memory search --json` and `search_memory`, and `cloud` beside the harness
+  in the text. A pull that stores lines starts a catch-up walk through
+  `moxi_memory.start:stored`, as an upload does. A line a cloud session
+  teleported by hand shares with its pulled copy stays one row, under the session read
+  first. A removed copy's rows stay until `moxi memory reindex`.
+- A seat on a snapshot can run its shell commands in an optional OS sandbox, off by
+  default, on Linux and macOS only, which the launcher puts in place. Memory's part:
+  `make_snapshot_run(..., sandboxed=True)` gives the run a canary, the Claude Code settings
+  folders in its clone and a sandbox record, and is refused on Windows, where the
+  snapshot-read guard and the after-run check stand alone; `sandbox_rules(run_dir)` says
+  what a sandboxed command may reach; `probe_sandbox` and the new `moxi memory snapshot
+  probe` try the canary and the run's `state/` and write a line to
+  `sandbox-signs.jsonl`; `record_sandbox_launch` notes the harness version the launch
+  read. These join interface 5. A new session variable, `MOXI_MEMORY_SNAPSHOT_SANDBOXED`:
+  every memory command started with it probes first and refuses, exit 3, when it can read
+  the canary. In a sandboxed seat the guard refuses a Write or Edit of a Claude Code
+  settings file in the run's clone or in Claude Code's own folder, and `snapshot check`
+  flags a sandboxed run's shell calls with no sign of the sandbox, a probe that read the
+  canary, and a shell call that set `dangerouslyDisableSandbox` and ran, and
+  lists the shell calls, the harness versions, protected places made after launch and
+  settings files changed since it.
 - `moxi memory export` and `moxi memory import` run on Windows too; they no longer
   refuse there.
 - On Windows an archive folder that lists nothing is no longer taken as answering when

@@ -100,3 +100,49 @@ def test_the_phone_draws_no_upload_and_reads_no_upload_route(shell, ui_contexts)
     expect(page.locator('button[data-action="upload"]')).to_have_count(0)
     expect(page.locator("moxi-sessions-upload")).to_have_count(0)
     assert not [url for url in asked if "/api/uploads/" in url], asked
+
+
+@pytest.fixture(scope="module")
+def empty_shell(ui_shells, tmp_path_factory):
+    """A shell of the module's own whose list stays empty, so the line with `Upload` stays
+    where it is drawn before the list is read."""
+    return ui_shells(**env_of(tmp_path_factory.mktemp("empty")))
+
+
+#: How long the test waits for the list read it holds to reach its handler.
+HELD_MS = 10_000
+
+
+def test_a_press_on_upload_that_straddles_the_list_answer_still_counts(empty_shell, ui_contexts):
+    """`Upload` is drawn before the list is read. A press that goes down on it before the
+    list answer lands and comes up after it opens the panel: the answer leaves the same
+    button in the same place."""
+    page = ui_contexts(empty_shell).pages[0]
+    held: list = []
+    listed = re.compile(r".*/m/sessions/api/list(\?.*)?$")
+    page.route(listed, lambda route: held.append(route))
+    page.goto("/m/sessions/")
+    view = page.locator(LIST)
+    button = view.locator('button[data-action="upload"]')
+    expect(button).to_be_visible()
+    for _ in range(HELD_MS // 50):
+        if held:
+            break
+        page.wait_for_timeout(50)
+    assert held, "the list read was not held"
+    button.evaluate("element => { window.__sessionsPressed = element; }")
+    box = button.bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+
+    for route in held:
+        route.continue_()
+    page.unroute(listed)
+    expect(view.locator('[data-line="empty"]')).to_be_visible()
+    page.mouse.up()
+    panel = view.locator("moxi-sessions-upload")
+    expect(panel.locator('[data-line="formats"]')).to_contain_text("claude-code")
+    expect(button).to_have_attribute("aria-expanded", "true")
+    assert button.evaluate("element => element === window.__sessionsPressed")
+    assert button.bounding_box() == box

@@ -22,7 +22,7 @@ from conftest import (as_frames, projects_root, put_cursor, store_rows, synced, 
                       warm_session, write_config, write_transcript)
 
 from moxi import doctor as moxi_doctor, exit as moxi_exit
-from moxi_comms import machine_line, pagereads, teller, unseen, wire
+from moxi_comms import machine_line, name_holders, pagereads, teller, unseen, wire
 from moxi_comms.client import DaemonClient, DaemonError
 from moxi_comms.daemon import Daemon
 from moxi_comms.mcp import tools as mcp_tools
@@ -92,12 +92,16 @@ class Terminal:
 
 
 @pytest.fixture
-def terminal(rig):
-    """`terminal(**Terminal's keywords)`: a session that asks, closed at the end."""
+def terminal(rig, monkeypatch):
+    """`terminal(**Terminal's keywords)`: a session that asks, closed at the end. It binds as
+    the daemon lets it without the connector module, so a name the connector acts for binds
+    too."""
     made: list = []
 
     def open_(name: str = RECIPIENT, **kwargs) -> Terminal:
-        t = Terminal(name, **kwargs)
+        with monkeypatch.context() as absent:
+            absent.setattr(name_holders, "connector_installed", lambda: False)
+            t = Terminal(name, **kwargs)
         made.append(t)
         return t
 

@@ -6,8 +6,9 @@ adds `reserved.holder`, which says who holds a send-only name, version 5 adds
 `scoped`, the words modules declare for scoped senders, version 6 adds `spans`, the
 session ids each binding served and when, version 7 adds `grants` and `grant_posts`,
 version 8 adds durable expiry notices, version 9 marks a granted post as a report or
-finding, and version 10 adds `hands`, each time a message was sent into a terminal that
-takes texts itself. Each table names what it holds; the rules
+finding, version 10 adds `hands`, each time a message was sent into a terminal that
+takes texts itself, and version 11 adds `messages.person`, the person mark a message on the
+operator's lane carries. Each table names what it holds; the rules
 about who writes which table live in
 `store/__init__.py`.
 
@@ -382,8 +383,15 @@ CREATE UNIQUE INDEX hands_open_message ON hands(message_id, name) WHERE ended_at
 CREATE UNIQUE INDEX hands_open_launch ON hands(name, launch) WHERE ended_at IS NULL;
 """
 
+#: Version 11: `messages.person`, 1 when the operator's lane sent the message and its
+#: sender said the person test held there (the terminal's `send` and `reply`, or a page
+#: signed in by the person). Older rows, and every other message, keep 0.
+V11 = """
+ALTER TABLE messages ADD COLUMN person INTEGER NOT NULL DEFAULT 0 CHECK (person IN (0, 1));
+"""
+
 #: The steps, oldest first; the store's `user_version` counts those run.
-STEPS = (V1, V2, V3, V4, V5, V6, V7, V8, V9, V10)
+STEPS = (V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11)
 
 #: The tables the steps make, in the order above.
 TABLES = ("meta", "rooms", "messages", "queue", "digests", "cursors", "bindings",
@@ -415,6 +423,7 @@ __all__ = [
     "TABLES",
     "V1",
     "V10",
+    "V11",
     "V2",
     "V3",
     "V4",

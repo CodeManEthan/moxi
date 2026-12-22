@@ -87,6 +87,7 @@ follows it.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping
 
 from .. import brief_text, catalog, run_limit, skills, tool_limit
@@ -213,6 +214,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         values = {**values, "settings": common.settings_arg(str(values["settings"]))}
     fit = catalog.fit(HARNESS, mode_, {**values, "native_name": shown_as, **owned},
                       ctx.chosen)
+    fit = dataclasses.replace(fit, applied=common.with_launch_scratch(HARNESS, mode_,
+                                                                   fit.applied, ctx))
     additions = ctx.additions if (turns and not identity) else None
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_passthrough(HARNESS, extra, mode_,

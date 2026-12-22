@@ -10,6 +10,22 @@
   written, when the cut list holds no entry for ID, a file of it changed since the
   snapshot, the launcher can't resume a session in the seat's harness, or sessions doesn't
   publish the copy. With the row empty the launch is as before.
+- Every launch and queued job now gets a scratch folder of its own under `<launcher cache
+  dir>/scratch`, made last before its harness or command starts and named in
+  `MOXI_LAUNCHER_SCRATCH`; Claude Code, Codex and Antigravity also get it as an added
+  folder, and Codex keeps the variable through its shell policy. A folder that can't be
+  made fails the launch with `no-scratch`, one already taken with `scratch-taken`. The
+  folder takes its name only once its marker is written, and the sweep removes one a crash
+  left half made. Codex's include-only policy warning, `moxi doctor` row and host
+  `writable_roots` read the profile the launch names and a trusted project's own
+  `.codex/config.toml`, and say a file they can't read.
+- Interface 11 adds a module's request for one act of the user's: `ask_approval` sends
+  the module's own words by the allow list's door (or answers `no-door`), `read_approval`
+  gives its state and answer, `use_approval` uses a yes once for that module and digest
+  within `allow.wait_hours`, and `free_approval` gives a use back. The request is a
+  `declarations` row of kind `request` (schema step 15), read at the tick and answered at
+  the terminal whether the allow list is on or off; an agent quotes a yes given in its
+  session with `moxi launcher answer ID yes --said WORDS`.
 - A launch an agent makes itself that types a seat's comms name without `--seat` is
   refused (`seat-name`, exit 3), naming the seat's command; a person's launch, a launch
   asked on Home and one the launcher makes are not. Interface 10 adds `seat_name`, whether
@@ -64,6 +80,17 @@
   the target's links. `moxi launcher catalog <harness> --json` gives each row `targets`,
   set when only some targets take it. No shipped catalog names such links, so every
   launch composes as before.
+- A launch's scrub of a session's `CLAUDE*` stamps uses the core's keep-list and scrub
+  (`moxi.modules.CLAUDE_KEEP`, `scrub_claude`); what it removes is unchanged.
+  `SCRUB_NAMES` and `SCRUB_PREFIXES` left `moxi_launcher.compose`'s `__all__`; they live in
+  `moxi.modules`.
+- A `--recycle-at-limit relaunch` session still past its mark is reminded each time one
+  of its main session's subagents ends: usage asks the crossing handler again with
+  `is_reminder` true, and the launcher answers `recycle.REMINDER_LINE`, which asks the
+  agent to start no new subagents, let running ones finish, then hand off and relaunch
+  itself, and records a `recycle-reminded` event. No reminder goes out while the launch
+  has an open `relaunch` or `exit` run that isn't stale. Home's last telling still means
+  the first line. An older usage, whose crossings carry no `is_reminder`, works as before.
 - `moxi launcher queue replace JOB --brief-file FILE` (or `--command -- ARGV`) gives a
   waiting, held or continuing job a new brief or argv and new settings in its own row: it
   keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it

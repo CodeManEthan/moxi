@@ -18,3 +18,12 @@ doc = "On or off for each adopted Linux timer, by its row's name: the timer's ru
 read = "use"
 label = "Adopted timers"
 line = "An adopted Linux timer runs only while its switch is on. moxi services enable and disable set it."
+
+[schedule_guard.enabled]
+type = "bool"
+default = false
+doc = "Run the schedule guard, which turns enforces where it is installed: an agent's shell command that would turn on a timer, a scheduled job or something that starts at login (systemctl, systemd-run, crontab, at, launchctl, schtasks, a Run key and the like) is refused and sent to the moxi services command that registers it, which asks the operator's approval; so is a shell call that would answer an approval request itself."
+read = "use"
+label = "Schedule guard"
+line = "Agents may not turn on timers or login services from a shell; they are sent to moxi services, which asks your approval."
+hurts = { when = "off", says = "turns this guard off", confirm = "From its next shell call, an agent in any session can turn on a timer or a login service from its shell without your approval." }

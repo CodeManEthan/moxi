@@ -23,7 +23,9 @@ clone of the repo that the launch's live working folder has in the live work tre
 row keeps the live folder and the snapshot's name, so a relaunch, a replay or a fork makes
 a new run from the live folder. Every read composition makes of the folder (trust, skills,
 posture files, the project key, the handoff folder) reads the live one, which the clone
-mirrors and which exists before the run does; what the harness is told of its folder (its
+mirrors and which exists before the run does, except a project's own Codex config, which
+is not read for a seat: Codex starts in the clone and never reads the live folder's. What
+the harness is told of its folder (its
 argv, its identity block, its trust entry) and the folder the session starts in are the
 seat's.
 

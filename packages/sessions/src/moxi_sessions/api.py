@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 17 and 19, the module other Moxi modules import
+"""sessions' interfaces 2 to 19, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -45,7 +45,15 @@ Interface 16 is interface 15 plus uploads (`upload_files`, `uploads`, `remove_up
 `moxi.sessions.stored`), and the upload store as a root of `held_in` `UPLOADED`.
 Interface 17 is interface 16 plus how a cut list's entries check out now
 (`check_cut_list`, `CutListCheck`).
-This version doesn't offer interface 18. Interface 19 is interface 17 plus the end of a
+Interface 18 is interface 17 plus the cloud sessions' list: `cloud_add(session, *, source)`
+records a cloud Claude Code session (raising `CloudRefused` for a form Moxi can't pull),
+`cloud_sessions()` gives every entry of the list, `cloud_pull(session=None)` pulls one
+session, or every due one, now (raising `moxi_sessions.cloudstop.Stopped` while pulls are
+stopped because one couldn't be shown to have used no model), and `cloud` is the module that places the store
+(`cloud.store_root()`, `cloud.store_path(sid)`) and makes a session's store id
+(`cloud.store_id(key)`).
+
+Interface 19 is interface 18 plus the end of a
 Claude Code subagent as a hook reads it (`ended_tasks`, `ended_subagent`), whether a
 plugin started a subagent (`Subagent.plugin_steered`), whether a cut list holds a session
 (`cut_list_holds`), and a copy of a cut session the harness can resume
@@ -71,13 +79,16 @@ Finding sessions:
 * `find(harness, session_id, *, root=None, include_archives=False)`: where a harness keeps
   a session's records, with every root asked and its outcome (`Found`, `Probe`, `Hit`).
   With no root it asks every non-archive root: the reading process's root, then every
-  configured account in the core `accounts` list. `include_archives=True` asks the archive folders
+  configured account in the core `accounts` list, then for Claude each Cowork root and the
+  store of pulled cloud sessions, then the upload store. `include_archives=True` asks the
+  archive folders
   afterwards (interface 6), and `Found.unknown` says a folder didn't answer.
 * `sources(harness, *, root=None, modified_since=None, heads=True)`: every source under a
   root, with its reuse keys (`Listing`, `Listed`).
 * `corpus(harness, *, since=None, heads=True)` (interface 6): every folder of a harness,
-  its live roots and then its archive folders, one `Listing` each, a later folder leaving
-  out the sessions an earlier one holds.
+  its live roots, for Claude its Cowork roots and the cloud store, and then its archive
+  folders, one `Listing` each, a later folder leaving out the sessions an earlier one
+  holds.
 * `subagents(source)`: a session's subagents, `listed`, `none`, `unreadable` or
   `unsupported` (`SubagentListing`, `Subagent`).
 * `ended_tasks(text)` (interface 19): the task ids whose end the Claude Code task
@@ -273,8 +284,9 @@ import importlib
 from typing import Any
 
 #: Each name's home module, under this package. A name whose home is itself a module
-#: (`claude`, `codex`, `opencode`, `testing`) is that module.
+#: (`claude`, `codex`, `opencode`, `testing`, `cloud`) is that module.
 _HOMES: dict[str, str] = {
+    **dict.fromkeys(("cloud",), ""),
     **dict.fromkeys(("claude", "codex", "opencode", "muse", "grok", "antigravity",
                     "pi", "testing"), ""),
     **dict.fromkeys(("projects_root",), "claude"),
@@ -285,6 +297,8 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("read_back",), "reader"),
     **dict.fromkeys(("writer", "WRITERS", "OPENING", "opening", "OUTPUT_WRAPPERS",
                      "opens_with_output", "opens_with_tag"), "writer"),
+    **dict.fromkeys(("CloudRefused", "cloud_add", "cloud_sessions"), "cloud"),
+    **dict.fromkeys(("cloud_pull",), "cloudpull"),
     **dict.fromkeys(("cut_local", "find_loopback"), "pathcut"),
     **dict.fromkeys(("named_under",), "readguard"),
     **dict.fromkeys(("changed_env",), "strictread"),
