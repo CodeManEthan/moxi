@@ -6,14 +6,16 @@ from __future__ import annotations
 import http.server
 import json
 import socket
+import ssl
 import threading
 from contextlib import contextmanager, suppress
 
 import pytest
+from moxi import modules
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from moxi_cloud import api, settings
+from moxi_cloud import api, module, settings
 from moxi_cloud import fire as firing
 
 URL = "https://api.anthropic.com/v1/claude_code/routines/trig_01ABC/fire"
@@ -36,11 +38,12 @@ def put_token(name="check", token=TOKEN):
 
 
 class Endpoint:
-    """A fake endpoint: records each request and answers with `status` and `body`, or
-    raises `raises`."""
+    """A fake endpoint: records each request and answers with `status`, `body` and
+    `retry_after`, or raises `raises`."""
 
-    def __init__(self, status=200, body=None, raises=None):
+    def __init__(self, status=200, body=None, raises=None, retry_after=None):
         self.status = status
+        self.retry_after = retry_after
         self.body = json.dumps({"type": "routine_fire", "claude_code_session_id":
                                 "session_01XYZ", "claude_code_session_url": LINK}
                                ) if body is None else body
@@ -51,7 +54,7 @@ class Endpoint:
         self.calls.append((url, dict(headers), json.loads(body), timeout_s))
         if self.raises is not None:
             raise self.raises
-        return self.status, self.body
+        return self.status, self.body, self.retry_after
 
 
 def test_a_fire_posts_the_text_with_the_token_and_gives_the_session_link():
@@ -253,7 +256,7 @@ def test_the_real_post_reads_a_401_and_fire_refuses_it():
     with serve({"/fire": (401, '{"error": "nope"}', {}, 0.0)}) as base:
         url = base + "/fire"
         assert firing._post(url, {"Authorization": f"Bearer {TOKEN}"}, b"{}", 5) == (
-            401, '{"error": "nope"}')
+            401, '{"error": "nope"}', None)
         started = firing.fire("check", "x", tasks={"check": url})
 
     assert not started.ok and "answered 401:" in started.refused
@@ -308,3 +311,186 @@ def test_the_real_post_wraps_a_bad_answer_as_oserror():
     with pytest.raises(OSError):
         firing._post(f"http://127.0.0.1:{port}/fire", {}, b"{}", 5)
     thread.join(timeout=5)
+
+
+def kind(started):
+    """What kind of answer a fire's `Started` says it got."""
+    return started.sent, started.status, started.retry_after_s
+
+
+@pytest.mark.parametrize(("status", "body", "headers", "ok", "expected"), [
+    (200, json.dumps({"claude_code_session_url": LINK}), {}, True, (True, 200, None)),
+    (200, "{}", {}, False, (True, 200, None)),
+    (202, json.dumps({"claude_code_session_url": LINK}), {}, False, (True, 202, None)),
+    (302, "", {"Location": "/other"}, False, (True, 302, None)),
+    (401, TOKEN, {}, False, (True, 401, None)),
+    (429, TOKEN, {"Retry-After": "120"}, False, (True, 429, 120)),
+    (429, "", {}, False, (True, 429, None)),
+    (500, TOKEN, {}, False, (True, 500, None)),
+    (503, "", {"Retry-After": "7"}, False, (True, 503, 7)),
+])
+def test_a_fire_says_the_status_and_retry_after_it_was_answered(
+        status, body, headers, ok, expected):
+    put_token()
+    with serve({"/fire": (status, body, headers, 0.0)}) as base:
+        started = firing.fire("check", "x", tasks={"check": base + "/fire"})
+
+    assert started.ok is ok and kind(started) == expected
+    assert TOKEN not in (started.refused or "")
+    assert len(_Handler.hits) == 1
+
+
+@pytest.mark.parametrize(("header", "seconds"), [
+    (None, None), ("", None), ("0", 0), (" 60 ", 60), ("1.5", None), ("-5", None),
+    ("soon", None), ("\u00b2", None), ("9" * 5000, None),
+    ("Wed, 21 Oct 2026 07:28:00 GMT", None),
+])
+def test_retry_after_is_whole_seconds_or_none(header, seconds):
+    put_token()
+
+    started = firing.fire("check", "x", tasks={"check": URL},
+                          post=Endpoint(429, "slow down", retry_after=header))
+
+    assert kind(started) == (True, 429, seconds)
+
+
+def test_a_refusal_before_any_request_says_nothing_was_sent():
+    write_config('tasks = { check = "http://example.com/fire" }\n')
+    unread = firing.fire("check", "x")
+    unnamed = firing.fire("check", "x", tasks={})
+    no_token = firing.fire("check", "x", tasks={"check": URL})
+    put_token(token="has space")
+    bad_token = firing.fire("check", "x", tasks={"check": URL})
+
+    for started in (unread, unnamed, no_token, bad_token):
+        assert not started.ok and kind(started) == (False, None, None)
+
+
+def test_a_name_that_does_not_resolve_was_not_sent(monkeypatch):
+    def unresolved(*args, **kwargs):
+        raise socket.gaierror(socket.EAI_NONAME, f"no such name {TOKEN}")
+
+    put_token()
+    monkeypatch.setattr(socket, "getaddrinfo", unresolved)
+
+    started = firing.fire("check", "x", tasks={"check": "http://fire.invalid/fire"})
+
+    assert kind(started) == (False, None, None)
+    assert f"no such name {firing.MASK}" in started.refused and TOKEN not in started.refused
+
+
+@pytest.mark.parametrize(("error", "said"), [
+    (ConnectionRefusedError(f"refused {TOKEN}"), f"refused {firing.MASK}"),
+    (TimeoutError("timed out"), "no connection in 60 s"),
+])
+def test_a_connection_never_made_was_not_sent(monkeypatch, error, said):
+    def unconnected(*args, **kwargs):
+        raise error
+
+    put_token()
+    monkeypatch.setattr(socket, "create_connection", unconnected)
+
+    started = firing.fire("check", "x", tasks={"check": "http://127.0.0.1:9/fire"})
+
+    assert kind(started) == (False, None, None)
+    assert said in started.refused and TOKEN not in started.refused
+
+
+@contextmanager
+def one_connection(answer=b""):
+    """A server that takes one connection, reads what it is sent up to the request's
+    end, sends `answer` and closes: gives its port and the bytes it read."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(10)
+    got = bytearray()
+
+    def take():
+        with suppress(OSError):
+            conn, _ = listener.accept()
+            with conn:
+                conn.settimeout(10)
+                # fire's body is one JSON object, so the request ends at its brace.
+                while not got.endswith(b"}") and (part := conn.recv(4096)):
+                    got.extend(part)
+                conn.sendall(answer)
+
+    thread = threading.Thread(target=take, daemon=True)
+    thread.start()
+    try:
+        yield listener.getsockname()[1], got
+    finally:
+        thread.join(timeout=15)
+        listener.close()
+    assert not thread.is_alive()
+
+
+def test_a_certificate_that_fails_was_not_sent(monkeypatch):
+    def untrusted(self, sock, *args, **kwargs):
+        sock.close()
+        raise ssl.SSLCertVerificationError(1, f"certificate verify failed {TOKEN}")
+
+    put_token()
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", untrusted)
+    with one_connection() as (port, got):
+        started = firing.fire("check", "x", tasks={"check": f"https://127.0.0.1:{port}/fire"})
+
+    assert kind(started) == (False, None, None) and got == b""
+    assert "certificate verify failed" in started.refused and TOKEN not in started.refused
+
+
+@pytest.mark.parametrize("answer", [b"", f"{TOKEN} is not http\r\n\r\n".encode()])
+def test_a_connection_that_breaks_after_the_request_was_sent(answer):
+    put_token()
+    with one_connection(answer) as (port, got):
+        started = firing.fire("check", "x", tasks={"check": f"http://127.0.0.1:{port}/fire"})
+
+    assert not started.ok and kind(started) == (True, None, None)
+    assert b'{"text": "x"}' in got
+    assert "could not be fired:" in started.refused and TOKEN not in started.refused
+
+
+@pytest.mark.parametrize("status", [200, 429])
+def test_an_answer_whose_body_breaks_off_keeps_its_status(status):
+    put_token()
+    answer = f"HTTP/1.1 {status} Said\r\nRetry-After: 9\r\nContent-Length: 50\r\n\r\n{{"
+    with one_connection(answer.encode()) as (port, _):
+        started = firing.fire("check", "x", tasks={"check": f"http://127.0.0.1:{port}/fire"})
+
+    assert not started.ok and kind(started) == (True, status, 9)
+
+
+def test_no_answer_in_time_was_sent(monkeypatch):
+    put_token()
+    monkeypatch.setattr(firing, "FIRE_TIMEOUT_S", 0.3)
+    with serve({"/fire": (200, "{}", {}, 5.0)}) as base:
+        started = firing.fire("check", "x", tasks={"check": base + "/fire"})
+
+    assert kind(started) == (True, None, None) and "no answer in 0.3 s" in started.refused
+
+
+def test_a_start_that_is_no_fire_says_nothing_of_an_answer():
+    assert kind(api.Started(ok=True, how=api.LINK)) == (None, None, None)
+
+
+@pytest.fixture
+def fresh_modules():
+    modules.reset()
+    yield
+    modules.reset()
+
+
+@pytest.mark.parametrize("interface", [1, 2, 3])
+def test_cloud_loads_at_each_interface_it_offers(fresh_modules, interface):
+    found = modules.load("cloud", interface=interface)
+
+    assert not found.reason and found.api is api
+
+
+def test_a_caller_that_asks_for_3_is_refused_by_a_cloud_without_it(fresh_modules, monkeypatch):
+    monkeypatch.setattr(module, "INTERFACES", frozenset({1, 2}))
+
+    found = modules.load("cloud", interface=3)
+
+    assert found.api is None and "the caller speaks 3" in found.reason

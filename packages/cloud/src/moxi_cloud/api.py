@@ -25,6 +25,9 @@ link in `session`. It never raises for a case it refuses.
 
 Interface 2 adds `start(..., notes=(), own_notes=True)`, `Started.notes` and
 `notes_choices(key=None, root=None) -> NotesChoices` for a launch picker.
+
+Interface 3 adds `Started.sent`, `Started.status` and `Started.retry_after_s`: what kind
+of answer a fire got.
 """
 
 from __future__ import annotations
@@ -99,6 +102,12 @@ class Started:
     `session` the first session URL `claude` printed (`how="cli"`), or the run's link
     (`how="fire"`); `output` `claude`'s output as plain lines (`how="cli"`); `refused` the
     refusal line, or None; `code` the exit code the CLI uses.
+
+    The last three are a fire's, and None unless `how` is `fire`: `sent` is false when no
+    connection was made or nothing was sent, and true once the request may have reached
+    the service; `status` is the answer's HTTP status, None when no answer came;
+    `retry_after_s` its `Retry-After` header in whole seconds, None when absent or
+    unreadable.
     """
 
     ok: bool
@@ -112,6 +121,9 @@ class Started:
     refused: str | None = None
     code: int = 0
     notes: tuple = ()
+    sent: bool | None = None
+    status: int | None = None
+    retry_after_s: int | None = None
 
 
 def start(*, key: str | None = None, root: str | os.PathLike | None = None,

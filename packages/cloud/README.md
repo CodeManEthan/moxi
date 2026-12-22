@@ -164,6 +164,15 @@ answer that isn't 200 (with its status and the first 300 characters of its body;
 redirect is answered as its 3xx status and never followed), a request that failed or
 got no answer in time, and a 200 that gives no `https://` session link.
 
+A caller that must know whether to fire again asks for cloud's interface 3 and reads
+three more fields of the `Started`. Each is None on a start that isn't a fire:
+
+| Field | What it says |
+|---|---|
+| `sent` | False when nothing was sent: a refusal before any request, a name that doesn't resolve, a refused connection, a certificate that fails. True once the request may have reached the service, so a run may have started even where `ok` is false |
+| `status` | the answer's HTTP status, or None when no answer came |
+| `retry_after_s` | the answer's `Retry-After` header in whole seconds, or None when it is absent or isn't a whole number of seconds |
+
 Limits: Claude allows 30 runs an hour per task (a run started on the web counts too) and
 100 API fires an hour per account. The API trigger is a research preview: its beta
 header can change.

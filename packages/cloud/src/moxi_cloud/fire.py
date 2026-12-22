@@ -21,11 +21,21 @@ header-safe line (each before any request), an answer that isn't 200 (its status
 the first `SAID_CHARS` characters of its body; a redirect is answered as its 3xx
 status and never followed), a request that failed or ran past the bound, and a 200
 with no session link.
+
+Every `Started` it gives says what kind of answer it got. `sent` is false when nothing
+was sent: a refusal before any request, or a connection never made (a name that doesn't
+resolve, a refused connection, a certificate that fails). It is true once the
+request may have reached the service, so a run may have started even where `ok` is
+false. `status` is the HTTP status, None when no answer came, and `retry_after_s` the
+answer's `Retry-After` in whole seconds, None when it is absent or not a whole number of
+seconds (an HTTP date is not read).
 """
 
 from __future__ import annotations
 
+import http.client
 import json
+import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -47,8 +57,18 @@ MASK = "<token>"
 ROUTINES_URL = "https://claude.ai/code/routines"
 
 #: What `post` is: given the URL, the headers, the body and the bound in seconds, it
-#: returns the answer's status and body text, and raises `OSError` when no answer came.
-Post = Callable[[str, Mapping[str, str], bytes, float], tuple[int, str]]
+#: returns the answer's status, body text and `Retry-After` header (None when absent). It
+#: raises `NotSent` when no connection was made, and another `OSError` when one was and no
+#: answer came.
+Post = Callable[[str, Mapping[str, str], bytes, float], tuple[int, str, str | None]]
+
+
+class NotSent(OSError):
+    """No connection was made, so nothing was sent; `reason` is the error that says why."""
+
+    def __init__(self, reason: Exception):
+        super().__init__(str(reason) or type(reason).__name__)
+        self.reason = reason
 
 
 def token_path(name: str, env: Mapping[str, str] | None = None) -> Path:
@@ -68,35 +88,86 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _post(url: str, headers: Mapping[str, str], body: bytes,
-          timeout_s: float) -> tuple[int, str]:
-    """POST `body` to `url` with `headers`: the answer's status and its body as text."""
-    import http.client
-    import urllib.error
-    import urllib.request
+class _Connects:
+    """Whether a connection was made: `made` turns true when one is ready to send on,
+    after any proxy tunnel and TLS handshake."""
 
-    request = urllib.request.Request(url, data=body, headers=dict(headers), method="POST")
-    opener = urllib.request.build_opener(_NoRedirect())
+    def __init__(self):
+        self.made = False
+
+    def watched(self, http_class):
+        """`http_class`, a connection class, with its `connect` telling this object."""
+        connects = self
+
+        class Watched(http_class):
+            def connect(self):
+                super().connect()
+                connects.made = True
+
+        return Watched
+
+    def handlers(self) -> tuple[urllib.request.BaseHandler, ...]:
+        """The `http` and `https` handlers whose connections this object watches."""
+        connects = self
+
+        class Http(urllib.request.HTTPHandler):
+            def do_open(self, http_class, req, **kwargs):
+                return super().do_open(connects.watched(http_class), req, **kwargs)
+
+        class Https(urllib.request.HTTPSHandler):
+            def do_open(self, http_class, req, **kwargs):
+                return super().do_open(connects.watched(http_class), req, **kwargs)
+
+        return Http(), Https()
+
+
+def _post(url: str, headers: Mapping[str, str], body: bytes,
+          timeout_s: float) -> tuple[int, str, str | None]:
+    """POST `body` to `url` with `headers`; see `Post`. An answer whose body breaks off
+    keeps its status, with an empty body."""
+    connects = _Connects()
     try:
-        with opener.open(request, timeout=timeout_s) as answer_fh:
-            return answer_fh.status, answer_fh.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as exc:
+        request = urllib.request.Request(url, data=body, headers=dict(headers),
+                                         method="POST")
+        opener = urllib.request.build_opener(_NoRedirect(), *connects.handlers())
         try:
-            said = exc.read().decode("utf-8", "replace")
+            answer_fh = opener.open(request, timeout=timeout_s)
+        except urllib.error.HTTPError as exc:
+            answer_fh = exc
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        if not connects.made:
+            raise NotSent(exc) from exc
+        if isinstance(exc, http.client.HTTPException):
+            raise OSError(str(exc) or type(exc).__name__) from exc
+        raise
+    with answer_fh:
+        try:
+            said = answer_fh.read().decode("utf-8", "replace")
         except (OSError, http.client.HTTPException):
             said = ""
-        return exc.code, said
-    except http.client.HTTPException as exc:
-        raise OSError(str(exc) or type(exc).__name__) from exc
+        return answer_fh.status, said, answer_fh.headers.get("Retry-After")
 
 
-def _refused(text: str, token: str = "") -> Started:
+def _whole_seconds(header: str | None) -> int | None:
+    """A `Retry-After` header as whole seconds, or None when it isn't that."""
+    said = (header or "").strip()
+    if not (said.isascii() and said.isdigit()):
+        return None
+    try:
+        return int(said)
+    except ValueError:  # more digits than Python reads
+        return None
+
+
+def _refused(text: str, token: str = "", *, sent: bool = False,
+             status: int | None = None, retry_after_s: int | None = None) -> Started:
     if token:
         text = text.replace(token, MASK)
         escaped = repr(token)[1:-1]
         if escaped != token:
             text = text.replace(escaped, MASK)
-    return Started(ok=False, how=FIRE, refused=text, code=1)
+    return Started(ok=False, how=FIRE, refused=text, code=1, sent=sent, status=status,
+                   retry_after_s=retry_after_s)
 
 
 def _shown(said: str, token: str = "") -> str:
@@ -106,10 +177,12 @@ def _shown(said: str, token: str = "") -> str:
 
 
 def _why(exc: Exception) -> str:
-    reason = getattr(exc, "reason", None)
-    cause = reason if isinstance(reason, BaseException) else exc
+    cause = exc
+    while isinstance(reason := getattr(cause, "reason", None), BaseException):
+        cause = reason
     if isinstance(cause, TimeoutError):
-        return f"no answer in {FIRE_TIMEOUT_S:g} s"
+        missing = "connection" if isinstance(exc, NotSent) else "answer"
+        return f"no {missing} in {FIRE_TIMEOUT_S:g} s"
     return str(cause) or type(cause).__name__
 
 
@@ -150,12 +223,14 @@ def fire(name: str, text: str, *, tasks: Mapping[str, str] | None = None,
                "anthropic-version": API_VERSION, "Content-Type": "application/json"}
     body = json.dumps({"text": text}).encode("utf-8")
     try:
-        status, said = (post or _post)(url, headers, body, FIRE_TIMEOUT_S)
+        status, said, retry_after = (post or _post)(url, headers, body, FIRE_TIMEOUT_S)
     except (OSError, ValueError) as exc:
-        return _refused(f"fire: the task {name!r} could not be fired: {_why(exc)}", token)
+        return _refused(f"fire: the task {name!r} could not be fired: {_why(exc)}", token,
+                        sent=not isinstance(exc, NotSent))
+    retry_after_s = _whole_seconds(retry_after)
     if status != 200:
         return _refused(f"fire: the task {name!r} answered {status}: {_shown(said, token)}",
-                        token)
+                        token, sent=True, status=status, retry_after_s=retry_after_s)
     try:
         data = json.loads(said)
     except ValueError:
@@ -163,9 +238,11 @@ def fire(name: str, text: str, *, tasks: Mapping[str, str] | None = None,
     session = data.get("claude_code_session_url") if isinstance(data, dict) else None
     if not isinstance(session, str) or not session.startswith("https://"):
         return _refused(f"fire: the task {name!r} answered 200 with no session link: "
-                        f"{_shown(said, token)}", token)
-    return Started(ok=True, how=FIRE, session=session, code=0)
+                        f"{_shown(said, token)}", token, sent=True, status=status,
+                        retry_after_s=retry_after_s)
+    return Started(ok=True, how=FIRE, session=session, code=0, sent=True,
+                   status=status, retry_after_s=retry_after_s)
 
 
-__all__ = ["API_VERSION", "BETA", "FIRE_TIMEOUT_S", "MASK", "Post", "ROUTINES_URL",
-           "SAID_CHARS", "TOKENS_DIR", "fire", "token_path"]
+__all__ = ["API_VERSION", "BETA", "FIRE_TIMEOUT_S", "MASK", "NotSent", "Post",
+           "ROUTINES_URL", "SAID_CHARS", "TOKENS_DIR", "fire", "token_path"]
