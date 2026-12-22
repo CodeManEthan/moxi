@@ -59,12 +59,22 @@ that is a harness process itself (killing it ends the session without a turn), a
 target under no listed session are not this guard's.
 
 **Whether that session is cold.** cache's read of the session, under the launch's own
-config folder when the launcher started it (`recycle.cache_read`). `cold` refuses;
-`warm`, `fresh`, `unknown` and `no-cache` pass.
+config folder when the launcher started it (`recycle.cache_read`); a launch log that can't
+be read leaves the session read as one the launcher didn't start. `cold` refuses; `warm`,
+`fresh`, `unknown` and `no-cache` (cache is not installed, or the launch's harness has no
+cache read) pass.
+
+**What raises.** A read that fails (cache raises, or cache is installed and its API doesn't
+load) is no answer. Every owner is looked at first: a cold one refuses the call whatever
+the others' reads did, and only when none reads cold and one couldn't be read does the
+judge raise `CacheUnread`. A command that ends nothing, or only the caller's own
+processes, a harness process itself or processes under no listed session, reads no cache
+and never raises.
 
 **On by default** (`on_for`), where cache loads and the launcher's setting
 `wake_guard.enabled` isn't false; naming `launcher.wake` on turns' `guards.run` turns it
-on too. A judge that breaks or runs late lets the call through (`on_error = "allow"`).
+on too. A judge that raises or runs late lets the call through (`on_error = "allow"`), and
+the model reads turns' one line for a broken guard.
 
 Importing this module imports only the standard library; the core, psutil, turns and the
 launcher's other modules load at the first call that needs them.
@@ -97,6 +107,9 @@ DEADLINE_MS = 2000
 COLD = "cold"
 #: How far up a target's parents are walked before it counts as under no session.
 WALK_LIMIT = 64
+#: What `CacheUnread` says: turns puts it in the line the model reads, so it names no
+#: session.
+UNREAD = "the cache of a session whose processes this call would end could not be read"
 
 _POWERSHELL_TOOLS = frozenset({"PowerShell"})
 #: The platforms whose shells read differently (`sys.platform`'s names).
@@ -105,6 +118,11 @@ WINDOWS, MACOS = "win32", "darwin"
 _MSYS_KILLS = frozenset({"kill", "pkill", "killall"})
 _PID = re.compile(r"\d+")
 _GROUP = re.compile(r"-\d+")
+
+
+class CacheUnread(RuntimeError):
+    """The judge couldn't read the cache of a session whose processes the call would end,
+    and no other such session reads cold: it has no verdict."""
 
 
 # -- the judge ---------------------------------------------------------------------------
@@ -126,7 +144,8 @@ def on_for(env: Mapping[str, str]) -> bool:
 
 
 def judge(call: Any) -> Any:
-    """turns' judge for `launcher.wake`: None, or turns' `Deny(reason)`."""
+    """turns' judge for `launcher.wake`: None, or turns' `Deny(reason)`. Raises
+    `CacheUnread` where `decide` does."""
     reason = decide(call)
     if reason is None:
         return None
@@ -142,7 +161,10 @@ def decide(call: Any, *, procs: Procs | None = None,
     """The refusal for `call`, or None to let it run. `procs` is the process table,
     `sessions` lists the live sessions and `look` reads one's cache and name; each is the
     real one when None. `system` is the platform as `sys.platform` names it, this one's
-    when None."""
+    when None.
+
+    Raises `CacheUnread` when `look` raised for an owner of the processes the call would
+    end and no owner reads cold; a cold one refuses first."""
     tool, harness = getattr(call, "tool", None), getattr(call, "harness", None)
     if tool not in CALLS.get(harness, ()):
         return None
@@ -161,19 +183,24 @@ def decide(call: Any, *, procs: Procs | None = None,
     mine = getattr(call, "session_id", None)
     env = getattr(call, "env", None) or {}
     reader = look if look is not None else look_session
-    cold = []
+    cold, unread = [], []
     for session in owners:
         if mine and (session.session_id == mine or mine in session.earlier):
             continue
         try:
             looked = reader(session, env)
-        except Exception:  # noqa: BLE001 - an unread cache is no verdict: the call runs
+        except Exception as exc:  # noqa: BLE001 - an unread cache waits on the other owners
             log.info("the wake guard could not read session %s's cache",
                      session.session_id, exc_info=True)
+            unread.append(exc)
             continue
         if looked.kind == COLD:
             cold.append((session, looked))
-    return refusal(cold) if cold else None
+    if cold:
+        return refusal(cold)
+    if unread:
+        raise CacheUnread(UNREAD) from unread[0]
+    return None
 
 
 def refusal(cold: Sequence[tuple[Live, Looked]]) -> str:
@@ -266,7 +293,9 @@ def live_sessions() -> list[Live]:
 def look_session(session: Live, env: Mapping[str, str]) -> Looked:
     """cache's read of `session` and its launch's comms name. A session the launcher
     started is read as its launch is (`recycle.cache_read`), one it didn't under cache's
-    own configured places."""
+    own configured places. `no-cache` when cache is not installed, or the launch's
+    harness has no cache read. Raises `recycle.CacheUnloadable` when cache is installed
+    and its API doesn't load, and what cache's read raises."""
     from moxi import modules
 
     from . import recycle, store
@@ -277,12 +306,18 @@ def look_session(session: Live, env: Mapping[str, str]) -> Looked:
             row = None if conn is None else store.resolve(conn, session.session_id)
     except Exception:  # noqa: BLE001 - an unread launch log: read the session as unlaunched
         row = None
+    installed = modules.available("cache")
     if row is not None:
-        clock = recycle.cache_read(recycle.LOOK, row, session.session_id, env)
-    else:
+        clock = recycle.cache_read(recycle.LOOK, row, session.session_id, env,
+                                   strict=installed)
+    elif installed:
         found = modules.load("cache", interface=1)
-        clock = found.api.read(session.harness, session.session_id) \
-            if found.ok and found.api is not None else None
+        if not found.ok or found.api is None:
+            raise recycle.CacheUnloadable(
+                f"cache is installed but its API does not load: {found.reason}")
+        clock = found.api.read(session.harness, session.session_id)
+    else:
+        clock = None
     if clock is None:
         return Looked("no-cache")
     age = getattr(clock, "age_s", None)
@@ -785,6 +820,6 @@ def _ps_command(words: list[Any], procs: Procs) -> list[int]:
     return out
 
 
-__all__ = ["CALLS", "GUARD_ID", "Live", "Looked", "MATCH", "NAME", "Proc", "Procs",
-           "SETTING", "decide", "judge", "look_session", "on_for", "owner_sessions",
-           "refusal", "targets"]
+__all__ = ["CALLS", "CacheUnread", "GUARD_ID", "Live", "Looked", "MATCH", "NAME", "Proc",
+           "Procs", "SETTING", "UNREAD", "decide", "judge", "look_session", "on_for",
+           "owner_sessions", "refusal", "targets"]
