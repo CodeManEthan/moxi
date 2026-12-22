@@ -38,7 +38,7 @@ CODEX_ROWS = {"model", "sandbox", "approval", "access_mode", "profile", "search"
 PI_ROWS = {"model", "thinking", "tools", "exclude_tools", "context_files", "skill_discovery",
            "prompt_templates", "mcp", "session_dir", "session_id", "trust_cwd"}
 LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "profile_dir",
-                 "usage_state_home", "identity", "scope",
+                 "usage_state_home", "memory_snapshot", "identity", "scope",
                  "director", "takes_policy_directors",
                  "instructions", "instructions_file", "brief", "brief_file", "handoff",
                  "handoff_to",
@@ -179,7 +179,8 @@ def test_the_appended_prompt_file_is_hidden():
                                                 ("slot", "slots"),
                                                 ("notes_dir", "notes"),
                                                 ("warn_at", "usage"),
-                                                ("usage_state_home", "usage")])
+                                                ("usage_state_home", "usage"),
+                                                ("memory_snapshot", "memory")])
 def test_the_launcher_rows_that_need_a_module(name, requires):
     assert catalog.launcher()[name].requires == requires
 
@@ -231,6 +232,61 @@ def test_the_account_and_two_root_flags_are_optional(tmp_path):
         assert row.default == "" and row.fork == "copy"
         with pytest.raises(BadValue, match="relative path"):
             row.check("relative")
+
+
+def _memory(monkeypatch, api):
+    """memory as `modules.load` gives it at interface 5: `api`, or not loadable at it."""
+    from types import SimpleNamespace
+
+    from moxi import modules
+
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=api is not None, api=api, state="present", reason="")
+        if name == "memory" else real(name, **kw)))
+
+
+def test_the_memory_snapshot_row_is_an_empty_string_copied_by_a_fork():
+    row = catalog.launcher()["memory_snapshot"]
+    assert (row.type, row.default, row.fork) == ("string", "", "copy")
+    assert (row.group, row.sub, row.label) == ("config", "Roots", "Memory snapshot")
+    assert row.condition == "memory-snapshot" and row.option == "--memory-snapshot"
+
+
+def test_the_memory_snapshot_row_is_refused_without_memory():
+    row = catalog.launcher()["memory_snapshot"]
+    why = row.unoffered(lambda module: module != "memory", "claude")
+    assert why is not None and why[0] == "memory_snapshot needs memory"
+    with pytest.raises(NeedsModule, match="memory"):
+        catalog.parse(["--memory-snapshot", "p5"], "claude",
+                      available=lambda module: module != "memory")
+
+
+def test_the_memory_snapshot_row_is_not_offered_by_a_memory_without_the_seat(
+        monkeypatch):
+    from types import SimpleNamespace
+
+    _memory(monkeypatch, None)
+    row = catalog.launcher()["memory_snapshot"]
+    why = row.unoffered(everything, "claude")
+    assert why is not None and "newer memory" in why[0] and "seat" in why[0]
+    assert "memory_snapshot" not in catalog.offered("claude", everything)
+    _memory(monkeypatch, SimpleNamespace(SNAPSHOT_ENV="MOXI_MEMORY_SNAPSHOT"))
+    assert not row.offered(everything, "claude")
+
+
+def test_the_memory_snapshot_row_is_offered_by_a_memory_with_the_seat(monkeypatch):
+    from types import SimpleNamespace
+
+    _memory(monkeypatch, SimpleNamespace(snapshot_plan=lambda *a, **k: None,
+                                         SNAPSHOT_ENV="MOXI_MEMORY_SNAPSHOT"))
+    row = catalog.launcher()["memory_snapshot"]
+    assert row.offered(everything, "claude") and row.offered(everything, "codex")
+    parsed = catalog.parse(["--memory-snapshot", "p5"], "claude", available=everything)
+    assert parsed.values == {"memory_snapshot": "p5"}
+    assert catalog.forked("claude", {"harness": "claude", "cwd": "/work",
+                                     "memory_snapshot": "p5"})["memory_snapshot"] == "p5"
+    assert not row.offered(everything, "grok")
 
 
 # -- spellings per mode ---------------------------------------------------------------

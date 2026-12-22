@@ -50,7 +50,8 @@ the catalog's own:
              row to be offered, by name (`CONDITIONS`): `cache-timer`, cache's timer
              asks about the harness's sessions;
              `profile-dir`, the selected harness publishes a profile variable;
-             `slots-here`, slots run here; `usage-state-home`, usage publishes its
+             `memory-snapshot`, memory publishes its memory snapshot seat (interface
+             5); `slots-here`, slots run here; `usage-state-home`, usage publishes its
              state-home variable
     retired_values
              on an `enum` row: a table from each value the row no longer takes to what
@@ -2851,10 +2852,19 @@ def _usage_state_home(harness: str | None) -> str | None:
     return "needs a newer usage that publishes its state-home variable"
 
 
+def _memory_snapshot(harness: str | None) -> str | None:
+    """Why `memory_snapshot` cannot be offered here, or None when memory publishes its
+    memory snapshot seat (`memory_seat.condition`)."""
+    from . import memory_seat
+
+    return memory_seat.condition(harness)
+
+
 #: The conditions a row or a value may name, each giving the words for why it does not
 #: hold (after the row's name), or None when it holds.
 CONDITIONS: Mapping[str, Callable[[str | None], str | None]] = MappingProxyType({
     "cache-timer": lambda harness: _cache_timer(harness),
+    "memory-snapshot": lambda harness: _memory_snapshot(harness),
     "profile-dir": lambda harness: _profile_dir(harness),
     "slots-here": lambda harness: _slots_here(harness),
     "usage-state-home": lambda harness: _usage_state_home(harness),

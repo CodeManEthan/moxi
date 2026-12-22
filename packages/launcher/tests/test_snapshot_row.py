@@ -1,0 +1,615 @@
+"""The memory_snapshot row on snapshots memory really cuts in the test's own home: a
+launch on one (a seat) and a recall child that sees only the frozen past; the preview
+and a check making nothing while each launch makes one run; the seat's working folder
+from a linked worktree, a folder below the repo's top and inside a seat; each refusal
+with its fix; the run's lock while the session runs, on each target; a relaunch, a replay
+and a fork child; and the guard's warning line. Every harness is a stand-in."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from moxi import files, modules, proc
+from moxi.paths import Layout
+from moxi_dev.testing import console_script, wait_for
+
+import launcher_fake_slots as fake_slots
+import launcher_fake_turns as fake_turns
+import launcher_starts as starts
+from moxi_launcher import (api, cli, compose, first, firing, memory_seat, presets, relaunch,
+                           slots, store, targets)
+from moxi_launcher.api import LaunchRequest
+
+if sys.platform == "win32":
+    pytest.skip("memory's snapshots and their seats run on Linux and macOS",
+                allow_module_level=True)
+if shutil.which("git") is None:
+    pytest.skip("a seat works in a clone of a git repo, and git is not installed",
+                allow_module_level=True)
+if memory_seat.memory_api() is None:
+    pytest.skip("the installed memory publishes no memory snapshot seat",
+                allow_module_level=True)
+
+#: memory's own parts, which cut the snapshots, and sessions' transcript writers.
+index, ingest, links, snapshot = (importlib.import_module(f"moxi_memory.{part}")
+                                  for part in ("index", "ingest", "links", "snapshot"))
+sessions = importlib.import_module("moxi_sessions.api")
+
+TESTS = Path(__file__).resolve().parent
+T = sessions.testing
+#: When the made-up transcripts start, a day before the test runs.
+START = float(int(time.time()) - 86_400)
+#: The moment the snapshot is cut at.
+AT = START + 100
+#: The session read before the moment, and the one written after it, on the same word.
+SESSION = "0190b000-0000-7000-8000-00000000c001"
+LATER = "0190b000-0000-7000-8000-00000000c002"
+PARENT_SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
+#: A word before the moment, which the seat finds, and one only after it.
+BEFORE, AFTER = "quillabrent", "snorvelith"
+SEAT_NAMES = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "MOXI_MEMORY_CACHE_HOME",
+              "MOXI_MEMORY_CONFIG_HOME", "MOXI_MEMORY_DATA_HOME", "MOXI_MEMORY_RUNTIME_DIR",
+              "MOXI_MEMORY_SNAPSHOT", "MOXI_MEMORY_STATE_HOME", "MOXI_NOTES_CONFIG_HOME",
+              "MOXI_SESSIONS_CONFIG_HOME")
+#: A harness that records what it was started with and runs until its stop file is there.
+WAITING = """\
+import json, os, sys, time
+top = os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0])))
+record = {"argv": sys.argv, "cwd": os.getcwd(), "env": dict(os.environ), "pid": os.getpid()}
+path = os.path.join(top, "seen", "%d.json" % os.getpid())
+with open(path + ".part", "w") as fh:
+    json.dump(record, fh)
+os.replace(path + ".part", path)
+while not os.path.exists(os.path.join(top, "stop")):
+    time.sleep(0.05)
+"""
+
+
+def _git(repo, *args, when=None):
+    env = {**os.environ, "GIT_AUTHOR_NAME": "Seat Test", "GIT_AUTHOR_EMAIL": "seat@example.com",
+           "GIT_COMMITTER_NAME": "Seat Test", "GIT_COMMITTER_EMAIL": "seat@example.com"}
+    if when is not None:
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = f"{when} +0000"
+    done = subprocess.run(["git", "-C", os.fspath(repo), *args], env=env,
+                          capture_output=True, text=True)
+    assert done.returncode == 0, f"git {args[0]} failed: {done.stderr}"
+    return done.stdout
+
+
+def _repo(path: Path) -> Path:
+    path.mkdir(parents=True)
+    _git(path, "init", "-q", "-b", "main")
+    (path / "readme.md").write_text("readme\n")
+    (path / "src").mkdir()
+    (path / "src" / "a.py").write_text("a = 1\n")
+    _git(path, "add", ".")
+    _git(path, "commit", "-q", "-m", "first", when=int(START))
+    return path
+
+
+def _ingest() -> None:
+    config = {"harnesses": ["claude"], "index.include_subagents": True,
+              "index.tail_chars": 1000, "redact.sets": ["credentials", "broad"]}
+    ingest.run("walk", None, None, config=config, launcher=links.Link(links.NONE),
+               then=lambda args: None)
+
+
+def _notes_root() -> Path:
+    root = links.load(links.NOTES, snapshot.NOTES_INTERFACE).api.root()
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def tree(top: Path) -> dict[str, str]:
+    """Every file under `top` with the SHA-256 of its bytes."""
+    out = {}
+    for here, _dirs, names in os.walk(top):
+        for name in names:
+            path = os.path.join(here, name)
+            if os.path.islink(path):
+                continue
+            with open(path, "rb") as fh:
+                out[os.path.relpath(path, top)] = hashlib.sha256(fh.read()).hexdigest()
+    return out
+
+
+@pytest.fixture
+def snap(tmp_path):
+    """A memory snapshot `p5` memory cut of a live index holding one session read before
+    the moment, a notes root with one note, and a repo with one commit; then, in the live
+    places, a later session and a later note on the same word."""
+    with index.writer() as w:
+        conn = w.connect()
+        index.meta_set(conn, "first_read", 1)
+        conn.close()
+    repo = _repo(tmp_path / "proj")
+    root = _notes_root()
+    notes = root / "proj"
+    notes.mkdir()
+    (notes / "early.md").write_text(f"{BEFORE} noted before the moment\n")
+    # The notes root is a work tree, so the cut takes its last commit before the moment.
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "add", ".")
+    _git(root, "commit", "-q", "-m", "early", when=int(START))
+    t = T.ClaudeTranscript(sessions.root("claude"), session_id=SESSION, start=START,
+                           cwd=str(repo))
+    t.user(f"{BEFORE} is the word before the moment")
+    t.clock = AT + 30
+    t.user(f"{AFTER} came after the moment")
+    t.write()
+    _ingest()
+    added = snapshot.add(snapshot.Ask(name="p5", at=AT, repo_dirs=(str(repo),)))
+    later = T.ClaudeTranscript(sessions.root("claude"), session_id=LATER,
+                               start=time.time() - 10, cwd=str(repo))
+    later.user(f"{BEFORE} again, long after the moment")
+    later.write()
+    _ingest()
+    (notes / "later.md").write_text(f"{BEFORE} noted after the moment\n")
+    return SimpleNamespace(path=added.path, repo=repo, notes=notes, name="p5")
+
+
+@pytest.fixture
+def harness(tmp_path, monkeypatch):
+    """The stand-in `claude` and `codex` on PATH, each run recorded in `seen` beside their
+    `bin` and lasting until `stop` is made there."""
+    top = tmp_path / "harness"
+    bin_dir, out = top / "bin", top / "seen"
+    bin_dir.mkdir(parents=True)
+    out.mkdir()
+    for name in ("claude", "codex"):
+        console_script(bin_dir, name, WAITING)
+    stop = top / "stop"
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    def runs():
+        return [json.loads(p.read_text()) for p in sorted(out.glob("*.json"))]
+
+    return SimpleNamespace(out=out, stop=stop, runs=runs, end=lambda: stop.touch())
+
+
+@pytest.fixture(autouse=True)
+def holders(monkeypatch):
+    """Every lock holder a test starts, ended with the test: one watching this process,
+    as a stood-in exec leaves it, would hold its run's lock until the worker ends."""
+    started: list[int] = []
+    real = memory_seat._spawn
+
+    def spawn(argv, **kwargs):
+        pid = real(argv, **kwargs)
+        started.append(int(pid))
+        return pid
+
+    monkeypatch.setattr(memory_seat, "_spawn", spawn)
+    yield started
+    for pid in started:
+        found = proc.identity(pid)
+        if found is not None and proc.alive(found):
+            proc.end_tree(found)
+
+
+@pytest.fixture
+def recorded(monkeypatch):
+    """This terminal's start, stood in for: what it was handed, recorded."""
+    seen: list[dict] = []
+    starts.stand_in(monkeypatch, lambda command, argv, env, cwd: seen.append(
+        {"argv": argv, "env": dict(env), "cwd": cwd}))
+    return seen
+
+
+def runs_of(snap) -> list[str]:
+    runs_dir = snap.path / snapshot.RUNS_DIR
+    return sorted(os.listdir(runs_dir)) if runs_dir.is_dir() else []
+
+
+def row(rid: str) -> store.LaunchRow | None:
+    conn = store.connect()
+    try:
+        return store.get(conn, rid)
+    finally:
+        conn.close()
+
+
+def request(cwd, rid="r1", *, sid=None, children=(), **typed) -> LaunchRequest:
+    typed = {"memory_snapshot": "p5", **typed}
+    return LaunchRequest(cwd=str(cwd), request_id=rid, session_id=sid, actor="ann",
+                         typed={k: v for k, v in typed.items() if v is not None},
+                         children=children)
+
+
+def launch(cwd, rid="r1", *, env=None, **typed):
+    return api.launch(request(cwd, rid, **typed), env=env)
+
+
+# -- reading and making -----------------------------------------------------------------
+
+def test_the_preview_and_a_check_make_nothing_and_each_launch_makes_one_run(
+        snap, recorded, harness):
+    before = tree(snap.path)
+    asked = request(snap.repo)
+    shown = api.preview(asked)
+    assert api.check(asked) == []
+    assert cli.main(["presets", "check"]) in (0, 1)
+    assert runs_of(snap) == [] and tree(snap.path) == before
+    seat_dir = snap.path / snapshot.RUNS_DIR / "r1" / "work" / "proj"
+    assert shown.seat is not None and shown.seat.seat_dir == str(seat_dir)
+    for name in SEAT_NAMES:
+        assert name in shown.env
+    launch(snap.repo, "r1")
+    launch(snap.repo, "r2")
+    assert runs_of(snap) == ["r1", "r2"]
+    after = {k: v for k, v in tree(snap.path).items()
+             if not k.startswith(snapshot.RUNS_DIR + os.sep)}
+    assert after == before
+    first_run, second = recorded
+    assert first_run["cwd"] == str(seat_dir) and (seat_dir / "readme.md").is_file()
+    assert second["env"]["MOXI_MEMORY_SNAPSHOT"] == str(snap.path / snapshot.RUNS_DIR / "r2")
+    stored = row("r1")
+    assert stored.cwd == str(snap.repo) and stored.values["cwd"] == str(snap.repo)
+    assert stored.values["memory_snapshot"] == "p5"
+
+
+# -- the end-to-end proof -----------------------------------------------------------------
+
+class _Session:
+    def __init__(self, turns):
+        self.turns = turns
+
+    def launched(self, invocation, launch, *, session_id=None):
+        self.turns.calls.append(("launched", invocation, launch))
+        return {"taken": True, "state": "open", "end": None}
+
+    def report_ended(self, invocation, end, reason=None, *, by=None):
+        self.turns.calls.append(("ended", invocation, end, reason))
+        return {"taken": True, "state": "ended", "end": end}
+
+    def close(self):
+        pass
+
+
+class _Turns:
+    """turns as the firing reaches it: the parent's endpoint, recording what it is told,
+    and turns' own report duty and its stamp."""
+
+    def __init__(self, real):
+        self.calls: list = []
+        self.REPORT_ENV = real.REPORT_ENV
+        self.Duty = real.Duty
+
+    def find(self, *, session_id=None, pid=None):
+        return _Session(self)
+
+
+class _Comms:
+    def __init__(self):
+        self.calls: list = []
+
+    def grant_sender(self, recipient, word, launch, *, unclaimed_s):
+        self.calls.append((recipient, word, launch))
+        return "g-1"
+
+    def revoke_grant(self, grant):
+        self.calls.append(("revoke", grant))
+
+
+CHILD_PRESET = """\
+[child.recall]
+target = ["headless"]
+trigger = "prompt-submit"
+lifetime = "until-report"
+brief_from = "memory.recall"
+"""
+
+
+def test_a_seat_fires_a_recall_child_that_sees_only_the_frozen_past(
+        snap, recorded, harness, monkeypatch):
+    real_turns = first.turns_api(quiet=True)
+    if real_turns is None:
+        pytest.skip("turns is not installed, and a child reports through it")
+    path = presets.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(CHILD_PRESET, encoding="utf-8")
+    parent = launch(snap.repo, "p1", sid=PARENT_SID, children=("recall",),
+                    notes_dir=str(snap.notes))
+    assert parent.state == "started"
+    [parent_start] = recorded
+    parent_run = snap.path / snapshot.RUNS_DIR / "p1"
+    assert parent_start["env"]["MOXI_MEMORY_SNAPSHOT"] == str(parent_run)
+    frozen_notes = parent_start["env"]["MOXI_NOTES_DIR"]
+    assert frozen_notes.startswith(str(snap.path))
+    assert sorted(os.listdir(frozen_notes)) == ["early.md"]
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE launches SET identity = ? WHERE request_id = ?",
+                     ("lead@acme", "p1"))
+        conn.commit()
+    finally:
+        conn.close()
+    stored = row("p1")
+    # The launch took no comms name, which a comms report needs at its trigger: the
+    # child fires here as one that reports to its parent, its parent given a name.
+    kid = {**stored.values["children"][0]}
+    kid["report"] = {**kid["report"], "to": "parent"}
+    # The firing runs in the parent session's environment, as turns starts it.
+    for name in (*SEAT_NAMES, "MOXI_NOTES_DIR", "MOXI_LAUNCHER_REQUEST"):
+        monkeypatch.setenv(name, parent_start["env"][name])
+    turns, comms = _Turns(real_turns), _Comms()
+    job = firing.Job(invocation="inv-1", parent=PARENT_SID, parent_request="p1",
+                     harness="claude", cwd=stored.cwd,
+                     prompt=f"what did we settle about {BEFORE}?",
+                     child=kid, launch_s=60.0, flight_s=10.0)
+    firing.write_job(job)
+    code = firing.fire("inv-1", turns=turns, launch=lambda j, text: firing.launch_child(
+        j, text, turns=turns, comms=comms))
+    assert code == 0
+    [(said, invocation, child_rid)] = [c for c in turns.calls if c[0] == "launched"]
+    assert invocation == "inv-1"
+    child_run = wait_for(lambda: [r for r in harness.runs()
+                                  if r["env"].get("MOXI_LAUNCHER_REQUEST") == child_rid],
+                         timeout=30)[0]
+    brief = " ".join(child_run["argv"])
+    assert SESSION in brief and BEFORE in brief and "early.md" in brief
+    assert LATER not in brief and AFTER not in brief and "later.md" not in brief
+    # The child runs on the parent's snapshot, in a run of its own, in the parent's clone.
+    child_dir = snap.path / snapshot.RUNS_DIR / child_rid
+    assert child_run["env"]["MOXI_MEMORY_SNAPSHOT"] == str(child_dir)
+    assert child_run["cwd"] == parent_start["cwd"]
+    # notes_dir is dropped by a fork, and worked out again: never a live folder.
+    assert child_run["env"].get("MOXI_NOTES_DIR", str(snap.path)).startswith(str(snap.path))
+    child_row = row(child_rid)
+    assert child_row.values["memory_snapshot"] == "p5" and child_row.cwd == str(snap.repo)
+    # It reports to its parent: turns' duty names the parent and the invocation, and the
+    # parent's comms name was granted the child's report.
+    duty = child_run["env"][real_turns.REPORT_ENV]
+    assert PARENT_SID in duty and "inv-1" in duty
+    assert comms.calls == [("lead@acme", "recall", child_rid)]
+    assert files.lock_held(child_dir / "run.lock")
+    harness.end()
+    wait_for(lambda: not files.lock_held(child_dir / "run.lock"), timeout=30)
+
+
+# -- the working folder -------------------------------------------------------------------
+
+def test_a_linked_worktree_works_in_the_snapshots_clone_of_it(snap, recorded, harness,
+                                                               tmp_path):
+    worktree = tmp_path / "wt"
+    _git(snap.repo, "worktree", "add", "-q", "-b", "feature", str(worktree))
+    snapshot.add(snapshot.Ask(name="p6", at=AT, repo_dirs=(str(worktree),)))
+    launch(worktree, "r1", memory_snapshot="p6")
+    [started] = recorded
+    assert started["cwd"].endswith(os.path.join(snapshot.RUNS_DIR, "r1", "work", "wt"))
+    assert os.path.isfile(os.path.join(started["cwd"], "readme.md"))
+    assert row("r1").cwd == str(worktree)
+
+
+def test_a_subdir_below_the_repos_top_works_in_the_same_place_in_the_clone(
+        snap, recorded, harness):
+    launch(snap.repo / "src", "r1")
+    [started] = recorded
+    assert started["cwd"] == str(snap.path / snapshot.RUNS_DIR / "r1" / "work" / "proj" / "src")
+    assert os.path.isfile(os.path.join(started["cwd"], "a.py"))
+    assert row("r1").cwd == str(snap.repo / "src")
+
+
+def test_inside_a_seat_a_launch_takes_the_callers_snapshot_and_clone(snap, recorded, harness):
+    snapshot.add(snapshot.Ask(name="p6", at=AT, repo_dirs=(str(snap.repo),)))
+    launch(snap.repo, "outer", notes_dir=str(snap.notes))
+    [outer] = recorded
+    caller = outer["env"]
+    outer_clone = outer["cwd"]
+    # A live folder the caller's clone mirrors, and a folder in that clone, both work in
+    # the caller's clone; the snapshot is the caller's, named on the row.
+    launch(snap.repo, "inner", env=caller, memory_snapshot=None,
+           notes_dir=caller["MOXI_NOTES_DIR"])
+    launch(outer_clone, "inner2", env=caller, memory_snapshot=None)
+    inner, inner2 = recorded[1:]
+    assert inner["cwd"] == outer_clone and inner2["cwd"] == outer_clone
+    assert inner["env"]["MOXI_MEMORY_SNAPSHOT"] == str(snap.path / snapshot.RUNS_DIR / "inner")
+    assert inner["env"]["MOXI_NOTES_DIR"] == caller["MOXI_NOTES_DIR"]
+    assert row("inner").values["memory_snapshot"] == "p5"
+    assert runs_of(snap) == ["inner", "inner2", "outer"]
+    with pytest.raises(memory_seat.SeatRefused) as caught:
+        launch(snap.repo, "other", env=caller, memory_snapshot="p6")
+    assert "its own memory snapshot" in caught.value.problem
+    assert row("other") is None
+
+
+# -- refusals -----------------------------------------------------------------------------
+
+def _refused(cwd, rid="x1", **typed) -> memory_seat.catalog.Refused:
+    with pytest.raises(memory_seat.catalog.Refused) as caught:
+        launch(cwd, rid, **typed)
+    assert caught.value.problem and caught.value.hint
+    assert row(rid) is None
+    return caught.value
+
+
+def test_a_memory_without_the_seat_calls_is_refused_before_anything_is_written(
+        snap, harness, monkeypatch):
+    monkeypatch.setattr(memory_seat, "memory_api", lambda: None)
+    typed = _refused(snap.repo)
+    assert "newer memory" in typed.problem or "memory snapshot seat" in typed.problem
+    # A stored row read again (a replay) meets the composer's own refusal.
+    with pytest.raises(compose.common.NotYet) as caught:
+        memory_seat.plan({"memory_snapshot": "p5", "cwd": str(snap.repo)}, request_id="x",
+                         env={}, links=frozenset({"memory"}), harness="claude")
+    assert "upgrade" in caught.value.hint
+    assert runs_of(snap) == []
+
+
+def test_a_snapshot_that_isnt_there_is_refused_with_its_cut(snap, harness):
+    refused = _refused(snap.repo, memory_snapshot="nope")
+    assert "no memory snapshot named nope" in refused.problem
+    assert "snapshot add nope" in refused.hint
+
+
+def test_a_snapshot_whose_schema_this_memory_cant_read_is_refused(snap, harness):
+    manifest = snap.path / snapshot.MANIFEST
+    os.chmod(manifest.parent, 0o700)
+    os.chmod(manifest, 0o600)
+    text = manifest.read_text()
+    manifest.write_text(text.replace(f"schema = {len(index.SCHEMA)}",
+                                     f"schema = {len(index.SCHEMA) + 1}"))
+    refused = _refused(snap.repo)
+    assert "this memory can't read" in refused.problem
+
+
+def test_a_notes_dir_the_snapshot_holds_no_copy_of_names_its_fix(snap, harness, tmp_path):
+    elsewhere = tmp_path / "elsewhere-notes"
+    elsewhere.mkdir()
+    refused = _refused(snap.repo, notes_dir=str(elsewhere))
+    assert "holds no copy of the notes folder" in refused.problem
+    assert "--notes-dir" in refused.hint
+    assert runs_of(snap) == []
+
+
+def test_a_repo_the_snapshot_holds_no_clone_of_names_repo_dir(snap, harness, tmp_path):
+    other = _repo(tmp_path / "other")
+    refused = _refused(other)
+    assert "holds no clone of the work tree" in refused.problem
+    assert "--repo-dir" in refused.hint
+
+
+def test_a_cwd_in_no_git_repo_is_refused_as_a_limit(snap, harness, tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    refused = _refused(plain)
+    assert "in no git repository" in refused.problem
+    assert "limit of this version" in refused.hint and "--repo-dir" not in refused.hint
+
+
+def test_a_run_that_cant_be_made_after_the_row_ends_it_failed(snap, recorded, harness):
+    (snap.path / snapshot.RUNS_DIR / "r1").mkdir(parents=True)
+    got = launch(snap.repo, "r1")
+    assert got.state == "failed" and recorded == []
+    stored = row("r1")
+    assert stored.state == "failed" and stored.reason == targets.SPAWN_FAILED
+    assert "already there" in got.line
+
+
+# -- the run's lock -----------------------------------------------------------------------
+
+def _lock(snap, rid):
+    return snap.path / snapshot.RUNS_DIR / rid / "run.lock"
+
+
+def test_the_lock_is_held_while_a_terminal_session_runs_and_free_after(
+        snap, harness, tmp_path, monkeypatch):
+    fake_turns.hide(monkeypatch)
+    spec = tmp_path / "spec.json"
+    out = tmp_path / "out.json"
+    asked = request(snap.repo, "t1")
+    spec.write_text(json.dumps({"out": str(out), "request": {
+        "cwd": asked.cwd, "request_id": "t1", "actor": "ann", "typed": dict(asked.typed)}}))
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(
+        [str(TESTS), os.environ.get("PYTHONPATH", "")])}
+    child = subprocess.Popen([sys.executable, "-m", "launcher_child", str(spec)], env=env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.PIPE)
+    try:
+        [seen] = wait_for(harness.runs, timeout=60)
+        assert seen["pid"] == child.pid
+        assert seen["cwd"] == str(snap.path / snapshot.RUNS_DIR / "t1" / "work" / "proj")
+        assert files.lock_held(_lock(snap, "t1"))
+        held = (first.run_log("t1", None)).read_text()
+        assert "holds the run lock" in held
+    finally:
+        harness.end()
+        child.wait(timeout=60)
+    wait_for(lambda: not files.lock_held(_lock(snap, "t1")), timeout=30)
+
+
+def test_the_lock_is_held_while_a_headless_session_runs_and_free_after(
+        snap, harness, monkeypatch):
+    fake_turns.hide(monkeypatch)
+    got = launch(snap.repo, "h1", target="headless", brief="go")
+    assert got.state in ("started", "ready")
+    wait_for(harness.runs, timeout=30)
+    assert files.lock_held(_lock(snap, "h1"))
+    harness.end()
+    wait_for(lambda: not files.lock_held(_lock(snap, "h1")), timeout=30)
+
+
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    """slots stood in for behind the launcher's seam, really running what it starts."""
+    slots_dir = tmp_path / "fake-slots"
+    slots_dir.mkdir()
+    monkeypatch.setenv(slots.SLOTS_ENV, "launcher_fake_slots")
+    monkeypatch.setenv(fake_slots.DIR, str(slots_dir))
+    fake_slots.reset()
+    script = slots_dir / "script.json"
+
+    def plan(**keys):
+        script.write_text(json.dumps(keys))
+
+    return SimpleNamespace(plan=plan)
+
+
+def test_the_lock_is_held_while_a_slot_session_runs_and_free_after(
+        snap, harness, rig, monkeypatch):
+    fake_turns.hide(monkeypatch)
+    rig.plan(run=True, placed=2)
+    got = launch(snap.repo, "s1", target="slot")
+    assert got.state != "failed", got.line
+    [seen] = wait_for(harness.runs, timeout=30)
+    assert seen["cwd"] == str(snap.path / snapshot.RUNS_DIR / "s1" / "work" / "proj")
+    assert files.lock_held(_lock(snap, "s1"))
+    harness.end()
+    wait_for(lambda: not files.lock_held(_lock(snap, "s1")), timeout=30)
+
+
+def test_a_start_that_fails_lets_the_lock_go(snap, harness, rig, monkeypatch, holders):
+    fake_turns.hide(monkeypatch)
+    rig.plan(start="error")
+    got = launch(snap.repo, "s1", target="slot")
+    assert got.state == "failed"
+    assert (snap.path / snapshot.RUNS_DIR / "s1").is_dir()
+    assert not files.lock_held(_lock(snap, "s1")) and holders == []
+
+
+# -- again, and from the row --------------------------------------------------------------
+
+def test_a_relaunch_and_a_replay_make_a_new_run_from_the_live_cwd(
+        snap, recorded, harness):
+    launch(snap.repo, "r1")
+    api.launch(api.ReplayRequest(row("r1"), relaunch_of="r1", request_id="r2", actor="ann"))
+    api.launch(api.ReplayRequest(row("r1"), request_id="r3", actor="ann"))
+    assert runs_of(snap) == ["r1", "r2", "r3"]
+    for got, rid in zip(recorded, ("r1", "r2", "r3"), strict=True):
+        assert got["cwd"] == str(snap.path / snapshot.RUNS_DIR / rid / "work" / "proj")
+        assert row(rid).cwd == str(snap.repo)
+        assert row(rid).values["memory_snapshot"] == "p5"
+
+
+def test_a_resume_of_a_claude_seat_from_a_new_run_is_refused(snap, recorded, harness):
+    launch(snap.repo, "r1", sid=PARENT_SID)
+    with pytest.raises(memory_seat.SeatRefused) as caught:
+        api.launch(api.ReplayRequest(row("r1"), resume_of="r1", request_id="r2",
+                                     actor="ann"))
+    assert "can't find the session" in caught.value.problem
+    assert row("r2") is None and runs_of(snap) == ["r1"]
+
+
+
+
+# -- the guard's line ---------------------------------------------------------------------
+
+def test_a_seat_on_a_harness_the_guard_reads_in_part_says_so_in_one_line(
+        snap, recorded, harness):
+    shown = api.preview(request(snap.repo, harness="codex"))
+    lines = [w for w in shown.warnings if w.startswith("memory snapshot:")]
+    assert len(lines) == 1 and "shell and apply_patch" in lines[0]
+    got = launch(snap.repo, "r1", harness="codex")
+    assert [w for w in got.warnings if w.startswith("memory snapshot:")] == lines
+    whole = api.preview(request(snap.repo))
+    assert not [w for w in whole.warnings if w.startswith("memory snapshot:")]

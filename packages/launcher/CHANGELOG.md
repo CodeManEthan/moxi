@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `--memory-snapshot NAME`, the `memory_snapshot` row, with memory's memory snapshot seat
+  (the `memory` extra): the launch runs on a memory snapshot, in a new run's clone of the
+  repo, its memory, sessions and notes reading only what stood before the snapshot's
+  moment, and the run's lock is held while the session runs.
 - `moxi doctor` has a row `session.clock`, with cache installed: it fails when a live launch
   with keep-warm on or a clear or compact at expiry set has a session cache's watcher
   doesn't cover, naming the launch, the setting and the folder. It warns when the launch log

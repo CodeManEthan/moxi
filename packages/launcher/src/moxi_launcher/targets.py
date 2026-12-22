@@ -350,6 +350,9 @@ class Launch:
     respawn: bool = False
     chain: str | None = None
     desktop: bool = False
+    #: Called with the pid the harness keeps just before this terminal execs it (Linux
+    #: and macOS); the reason it returns ends the row `failed` with nothing started.
+    before_exec: Callable[[int], str | None] | None = None
 
     @property
     def first_owed(self) -> bool:
@@ -428,6 +431,11 @@ class Terminal(Target):
                             f"{launch.argv[0]} was not started: {exc}")
             command = shutil.which(argv[0], path=launch.env.get("PATH")) or argv[0]
         pid = os.getpid()
+        if launch.before_exec is not None:
+            why = launch.before_exec(pid)
+            if why is not None:
+                return fail(launch.conn, rid, SPAWN_FAILED,
+                            f"{launch.argv[0]} was not started: {why}")
         _on_started(launch.conn, rid, pid)
         if launch.first_owed or _wrapped(launch.composition):
             failed = _start_deliverer(launch, pid)
