@@ -4125,6 +4125,9 @@ rounds	packages/rounds/src/moxi_rounds/doctor.py	found = [index.read(home.projec
 rounds	packages/rounds/src/moxi_rounds/doctor.py	git_version	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/doctor.py	rows	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/doctor.py	yield from _folders(len(homes), unresolved)	use	_folders	_round_dirs
+rounds	packages/rounds/src/moxi_rounds/done_when.py	if stage.round is not None or not is_tests(stage.done_when):	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/done_when.py	if stage.round is None and stage.id not in recorded]	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/done_when.py	if have is None or stage.id in left or have.round or stage.round:	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/dropping.py	-	name	_remove_folders	_remove_dirs
 rounds	packages/rounds/src/moxi_rounds/dropping.py	-	name	his_acts	operator_acts
 rounds	packages/rounds/src/moxi_rounds/dropping.py	`drop("<project>/<slug>", by=..., record=..., actor=...)` withdraws a round. From then	use	actor=	run_by=

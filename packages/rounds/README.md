@@ -566,6 +566,9 @@ after = []
 files = 6               # optional: the files it adds or changes, as the design counts them
 packages = ["search"]   # optional: the packages it changes, as the design names them
 render_pages = ["search", "search:results"]   # optional: pages its build's shots always take in
+done_when = "a search for an archived note lists it first"   # what is run or seen once it is done
+touches = ["harness"]   # optional: what outside it reaches: fleet, harness, outside
+done_run = ["./scripts/search-probe.sh", "{tip}"]   # optional: the command that answers it
 
   [[stage.slice]]
   id = "1a"
@@ -607,6 +610,51 @@ round ended without finishing it, never is met. One call (a command, a call of t
 API, a notice-timer pass or a page gather) reads a needed round's log once while it is
 unchanged, however many needs, steps or past events ask about it; a log that changed is
 read again, and nothing is kept past the call.
+
+**Done-when lines.** Every build stage a design first declares says, in `done_when`,
+what can be run or seen once it does what it is for, in one line; `fold` refuses a new
+build stage without one, naming the key. A stage on record before, by an earlier version
+or by `commission --repo --branch`, is not asked for one; a later design may give it
+one, which the freezing records (`added: B1 now has the done-when line its block gives
+it`). `done_when = "tests"` is the plain form: the tests passing is all it shows. Read
+with case, punctuation and the words "the", "all", "are" and "green" left out, a line
+that says `tests`, `tests pass` or `tests passed` is that form, and a stage that names
+`touches` (`fleet`, `harness` or `outside`: the running fleet, a real harness, an
+outside program) or `systems` may not use it: `fold` refuses it, naming `done_when`,
+the key that reaches outside and `done_run`. A stage that stands for a child round
+(`round = ...`) takes none of the three keys. A stage's line, `touches` and `done_run`
+are recorded with it. Until the stage has a build (it was never commissioned, or its
+build was dropped) a later design may give it others, which the freezing records and
+prints (`changed: B1 done_when 'old line' to 'new line'`); a later design never drops
+its line. From its commission on, like its repo and branch, they never change: a later
+design that gives it others is refused, so no changed line is left unread.
+
+Who answers the line:
+
+- a stage that names `done_run`, an argv whose words may hold a command step's
+  placeholders (`{round}`, `{stage}`, `{repo}`, `{root}`, `{branch}`, `{tip}`,
+  `{into}`): code. The stage has a command step of its own, `done-when`, which `check`
+  runs at the tip right after the stage's check passes there and records as a
+  `check.ran` of step `done-when`; exit 0 is yes. Its answer never changes `check`'s
+  exit code; `check ROUND B<n> --step done-when` runs it alone. A check that passed by
+  CI, in a cloud session or in a lane runs it here once the result is read, and where
+  it cannot run here (a worktree not clean, or elsewhere) prints that it is left for
+  `--step done-when`. `check --if-due` with the check already passed at the tip runs it
+  only when it has no run there. A stage without `done_run` has no such step. A flow
+  that declares its own command step named `done-when` keeps it, and a stage with
+  `done_run` runs its own argv under that name;
+- the tests form on a stage with neither `touches` nor `systems`: the check step, which
+  finish's gate 3 already holds. Nothing more is asked;
+- any other line: the checker, in the build report's `[done_when]` (see Verifying a
+  build).
+
+A round of two or more build stages has a line of its own, the block's top
+`done_when`: `fold` asks for it where the version first declares a build stage and the
+plan then holds two or more. Once a line is on record, a later design that has no top
+`done_when` is refused, naming the line to put back; one that gives another line
+changes it, and the freezing records and prints the change (`changed: the round's
+done-when line ...`). The close reads the newest line on record. Its retrospective
+answers it (see Closing).
 
 **Putting work on hold.** `mark ROUND B<n> --hold --record PTR` records that a stage
 waits on purpose under a ruling. `--release --record PTR` takes it off hold. The project
@@ -885,11 +933,13 @@ its findings is open, so `finish` cannot rely on that earlier run alone.
 `verdict` prints the build's findings and what its finish still waits for; `show` and
 the round note give each build's newest verdict and its findings.
 
-A build's `finish` waits for eleven gates, read at the tip being finished, and names each
+A build's `finish` waits for twelve gates, read at the tip being finished, and names each
 one that does not hold with its number and the command that meets it:
 
 1. its verification counts at the tip, or the operator skipped it, or the flow has none;
-2. no finding of the build is open;
+2. no finding of the build is open, and no decision of it that a ruling rejected still
+   owes its fix (`decision B3.M1 was rejected and its fix is owed`, fixed by `moxi
+   rounds mark ROUND B3.M1 --done --record SHA`);
 3. the repo's check passed at the tip, or CI's form of it is met there, or the operator
    skipped it;
 4. no question holds the stage;
@@ -904,9 +954,45 @@ one that does not hold with its number and the command that meets it:
 9. the build has work: it reads `building` or `merged`;
 10. it shares no commits with another build, unless one of the two is stacked inside
     the other and this one goes first (below);
-11. no commit it would bring into the target holds a private file of the repo (below).
+11. no commit it would bring into the target holds a private file of the repo (below);
+12. the stage's done-when line is answered at the tip by its owner (below).
 
 No skip meets gates 9, 10 and 11, and `finish` itself is never skipped.
+
+Gate 2's hold on a rejected decision ends once the fix is marked done, the ruling is
+taken back, or a later ruling accepts the decision; `finish` reads it again after its
+actions, and the lander at the landing. A decision ruled after the build landed holds
+only the round's close, as its waiting item.
+
+Gate 12 reads the owner of the stage's done-when line (see Stages). A `done_run` is met
+by its run at the tip that said yes; else the refusal names code as the owner and
+`moxi rounds check ROUND B<n> --step done-when`. The tests form is the check's, which
+gate 3 holds, so gate 12 passes. A checker's line is met by the newest build report's
+answer, `yes` or `wait`, in a verification that counts at the tip; else the refusal
+names the checker and `moxi rounds verdict ROUND <your report>`. Where the flow has no
+`verify-build`, or the operator skipped it for the stage, nobody is asked, and the gate
+passes, so a build that could land before still lands. A stage with no line passes.
+
+**A build report's `[done_when]`.** Where the stage's line is the checker's, every
+build report of it, a re-check too, answers it:
+
+```toml
+[done_when]
+answer = "wait"            # yes | no | wait
+ran = "the search page, opened on the build"
+saw = "the archived note is listed, but only a phone shows its layout"
+until = "a phone is at hand to look at the page"   # with a wait only
+```
+
+`verdict` refuses a build report without it where it is asked for, and one with it
+where nothing asked (no line, the tests form, or a `done_run`); `no` on a publishable
+report, a `wait` without `until` and an `until` without a wait are refused. A report
+recorded before the table existed is read again without one. A `wait` is one more
+waiting item of the build, `B<n>.W<k>` beside the report's own `[[wait]]`s, the next id
+free, its text the `until` line: the build may finish, and the round's close waits
+until `moxi rounds mark ROUND B<n>.W<k> --done --record PTR`. A re-check that restates
+the same `until` adds none. `next --schema build` and `next --schema retro` print the
+table with the rest of the block.
 
 Gate 10 reads each other open build of the repo and target that shares commits with
 this one by the two spans, each the commits in `target_before..head`. This build is
@@ -1763,7 +1849,12 @@ is under the decision in `show`). The operator's skip of `ratify`, the project's
 `ratify = "off"`, or a flow with no `ratify` step puts no decision to the operator; the
 lead's settlements are waited for in every flow. It waits as well for every open
 waiting item and every open switch, due or not, with a stage or without one (see
-Switches). While a decision that is the
+Switches). Where the round has a done-when line of its own (see Stages), the close
+waits, once a retro report is recorded, for its answer in that report's `[done_when]`:
+`yes`, or `wait`, whose `until` stays shown with the round (`show`'s `done when: ...
+waits until: ...` line). A retro report of a round with no line is refused the table. A
+round whose flow has no `retro` step, or whose `retro` the operator skipped, has nobody
+to answer the line, and its close does not wait on it. While a decision that is the
 operator's is unruled, `next`, `show` and `list` give the round's `ratify` step as
 ready and the operator's, with the command that rules each.
 

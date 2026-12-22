@@ -249,9 +249,9 @@ from typing import TYPE_CHECKING
 
 from moxi import proc
 
-from . import (builds, check_line, check_temp, check_wait, findings, flows, folders,
-               gitreads, log, open_builds, paths, places, proof_gate, queue_count, quiet,
-               render_step, report_block, skips, write)
+from . import (builds, check_line, check_temp, check_wait, done_when, findings, flows,
+               folders, gitreads, log, open_builds, paths, places, proof_gate,
+               queue_count, quiet, render_step, report_block, skips, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -564,11 +564,26 @@ def step_entry(state: states.State, step: str) -> Mapping | None:
     return None
 
 
+def stage_entry(state: states.State, step: str, stage: str | None) -> Mapping | None:
+    """The entry of the command step `step` for the stage `stage`: for `done-when` of a
+    stage that names `done_run`, the entry made of it, read from the stage's record
+    (`done_when.entry`); else the flow's (`step_entry`)."""
+    if step == done_when.STEP:
+        made = done_when.entry(done_when.of_stage(state, stage))
+        if made is not None:
+            return made
+    return step_entry(state, step)
+
+
 def command_steps(state: states.State) -> tuple[str, ...]:
     """The names of the command steps of the user's own in the round's recorded flow,
-    in the flow's order."""
-    return tuple(str(entry.get("step")) for entry in state.steps
-                 if flows.is_user_step(entry) and entry.get("does") == flows.COMMAND)
+    in the flow's order, and `done-when` last where a stage names `done_run` and the
+    flow has no step of that name."""
+    found = tuple(str(entry.get("step")) for entry in state.steps
+                  if flows.is_user_step(entry) and entry.get("does") == flows.COMMAND)
+    if done_when.runs_anywhere(state) and done_when.STEP not in found:
+        found += (done_when.STEP,)
+    return found
 
 
 def report_steps(state: states.State) -> tuple[str, ...]:
@@ -1288,9 +1303,89 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
           env=None, wait: bool = True, say=None, urgent: bool = False,
           lane: str | None = None, if_due: bool = False, ask_again: bool = False,
           wait_for_result: bool = False, local: bool = False, early: bool = False,
-          first: bool = False
+          first: bool = False, on_done_when: Callable | None = None
           ) -> (Ran | CiChecked | NotRun | cloud_check.CloudChecked
                 | precheck_owed.Stopped):
+    """Run the check as `_check_run` says, and give what it gives; then, for a check
+    with no `step` whose pass at the tip it ran, read or yielded to, run the stage's
+    `done-when` step (`done_when_after`). `on_done_when` gets that run's `Ran`, or the
+    `Refused` that kept it from running. The result is the check's own, whatever the
+    `done-when` run gives."""
+    settings = own.load() if settings is None else settings
+    found = _check_run(
+        name, stage, by=by, step=step, full=full, timeout_s=timeout_s, settings=settings,
+        wait_s=wait_s, at=at, env=env, wait=wait, say=say, urgent=urgent, lane=lane,
+        if_due=if_due, ask_again=ask_again, wait_for_result=wait_for_result,
+        local=local, early=early, first=first)
+    if step is None:
+        done_when_after(found, by=by, settings=settings, wait_s=wait_s, at=at, env=env,
+                        wait=wait, say=say, on_done_when=on_done_when)
+    return found
+
+
+def _passed_at(found) -> tuple[str | None, bool]:
+    """The tip a check's result says the check passed at, None where it says no pass;
+    and whether the check ran or read it now, not only found it run."""
+    from . import cloud_check
+
+    if isinstance(found, Ran):
+        return (found.commit if found.passed and found.step == CHECK else None), True
+    if isinstance(found, NotRun):
+        passed = (not found.finished and found.run is not None
+                  and found.run.get("commit") == found.commit
+                  and found.run.get("exit_code") == 0)
+        return (found.commit if passed else None), False
+    if isinstance(found, (CiChecked, cloud_check.CloudChecked)):
+        # A pass read before, not now, is yielded to as a check with `if_due` is.
+        return (found.commit if found.passed else None), not found.already
+    return None, False
+
+
+def done_when_after(found, *, by: str, settings, wait_s: float = write.WAIT_S,
+                    at: str | None = None, env=None, wait: bool = True, say=None,
+                    on_done_when: Callable | None = None):
+    """Run the `done-when` step of the stage a check's result `found` is of, right after
+    the check passed at the tip, where the stage's record names `done_run`: at once
+    after a run, a read of CI or of a cloud session, or a run on a lane that passed
+    there; and after a check with `if_due` that yielded to a pass at the tip, only
+    while no `done-when` run is recorded at that tip. It runs here, as `check --step
+    done-when` does, so it takes a command step's worktree, scratch, moved-tip rules,
+    time limit and output file; where those refuse it (a worktree on another machine,
+    one that is not clean), nothing runs, and it is left to be run by hand. Gives
+    the `Ran`, or the `Refused`, also passed to `on_done_when`; None where nothing was
+    due."""
+    tip, now = _passed_at(found)
+    if tip is None:
+        return None
+    project, slug = folders.split(found.name)
+    home = folders.home(project, settings)
+    state = write.look(write.Where(home.project, home.rounds_dir, slug), wait_s=wait_s,
+                       env=env).state
+    if done_when.entry(done_when.of_stage(state, found.stage)) is None:
+        return None
+    if not now and any(one.get("commit") == tip
+                       for one in runs(state, found.stage, done_when.STEP)):
+        return None
+    try:
+        ran = _check_run(found.name, found.stage, by=by, step=done_when.STEP,
+                         settings=settings, wait_s=wait_s, at=at, env=env, wait=wait,
+                         say=say)
+    except Refused as exc:
+        ran = exc
+    if on_done_when is not None:
+        on_done_when(ran)
+    return ran
+
+
+def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
+               full: bool = False, timeout_s: float | None = None, settings=None,
+               wait_s: float = write.WAIT_S, at: str | None = None,
+               env=None, wait: bool = True, say=None, urgent: bool = False,
+               lane: str | None = None, if_due: bool = False, ask_again: bool = False,
+               wait_for_result: bool = False, local: bool = False, early: bool = False,
+               first: bool = False
+               ) -> (Ran | CiChecked | NotRun | cloud_check.CloudChecked
+                     | precheck_owed.Stopped):
     """Run the repo's check for the build of `stage` in the round `name` at its tip,
     and record the run; with `step`, run that command step of the user's own instead,
     and record the run under its name. In a repo that declares `ci`, with neither
@@ -2747,7 +2842,7 @@ def _command(state: states.State, build: builds.Build, step: str | None, *, name
                 f'set check = {{ command = "...", timeout_s = N }} in '
                 f"[projects.{build.repo}] of {paths.LAYOUT.config_file()}")
         return words, own.build_setting(settings, build.repo, "check").get("timeout_s"), None
-    entry = step_entry(state, step)
+    entry = stage_entry(state, step, build.stage)
     if entry is None:
         commands = [str(one.get("step")) for one in state.steps if flows.is_user_step(one)
                     and one.get("does") == flows.COMMAND]
@@ -3414,7 +3509,8 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "newest_by_ci",
            "argv_now", "run_lane", "runs", "newest", "why_not", "passes",
            "finding_waits", "recorded_argv",
-           "step_entry", "report_steps", "verdict_steps", "first_commit_at",
+           "step_entry", "stage_entry", "done_when_after", "report_steps", "verdict_steps",
+           "first_commit_at",
            "committed_stamp",
            "check_from_at",
            "commission_of", "run_held", "hold",
