@@ -295,6 +295,71 @@ def test_with_no_row_of_the_kind_nobody_is_told(monkeypatch, body):
                for firing in notices.read_record()["firings"])
 
 
+def test_a_reset_is_told_once_though_the_readings_outlive_the_notice_record(monkeypatch):
+    write_config("[limits]\nhistory_days = 30\n[notices]\nenabled = true\n" + ROW)
+    teller = Teller()
+    monkeypatch.setattr(notices, "_comms", lambda: teller)
+    base = utc("2026-12-01T00:00:00")
+    notices.run(now=base)
+    two_resets(base)
+    for day in range(1, 29):
+        notices.run(now=base + day * DAY)
+    assert len(teller.calls) == 2
+    assert notices.read_record()["firings"] == []     # dropped, with the resets still stored
+    assert len(resets()) == 2
+
+
+def test_a_reset_first_met_after_the_record_would_have_dropped_it_is_not_told(monkeypatch):
+    write_config("[limits]\nhistory_days = 30\n[notices]\nenabled = true\n" + ROW)
+    teller = Teller()
+    monkeypatch.setattr(notices, "_comms", lambda: teller)
+    base = utc("2026-12-01T00:00:00")
+    notices.run(now=base)
+    for day in (3, 6, 9):                             # the row's check stays in the record
+        notices.run(now=base + day * DAY)
+    two_resets(base)                                  # stored late, seen on the first day
+    notices.run(now=base + 2 * HOUR + notices.KEEP_DAYS * DAY + 1)
+    assert [call["key"][3] for _, _, call in teller.calls] == ["codex-other"]
+
+
+def test_a_reading_stored_again_after_the_rows_first_check_previews_one_line(
+        monkeypatch, capsys):
+    before = codex(88, utc("2026-12-19T21:51:15"), utc("2026-12-23T00:52:00"))
+    after = codex(0, utc("2026-12-19T22:01:17"), utc("2026-12-26T22:01:17"))
+    later = codex(4, utc("2026-12-20T09:00:00"), utc("2026-12-26T23:10:00"))
+    conn = moxi.store.connect(readings.path())        # a store from before the resets
+    try:
+        moxi.store.migrate(conn, readings.STEPS[:8])
+        for reading in (before, after, later):
+            conn.execute(readings._INSERT, tuple(reading))
+        conn.commit()
+    finally:
+        conn.close()
+    conn = readings.open_store()
+    try:
+        with moxi.store.transaction(conn):
+            conn.execute("DELETE FROM readings WHERE observed_at = ?", (after.observed_at,))
+    finally:
+        conn.close()
+    teller = Teller()
+    monkeypatch.setattr(notices, "_comms", lambda: teller)
+    now = utc("2026-12-22T12:00:00")
+    configured(ROW)
+    notices.run(now=before.observed_at + 60)          # a real pass, before the reset
+    put(after, now=now)
+    assert [(r.before_percent, r.observed_at) for r in resets()] == [
+        (88.0, after.observed_at)]
+    assert teller.calls == [] and capsys.readouterr().out == ""
+    notices.run(now=now, dry_run=True)
+    assert capsys.readouterr().out == "preview\n"
+    ((_, _, call),) = teller.calls
+    assert call["to"] == ("operator",) and "from 88% used" in call["text"]
+    assert notices.read_record()["firings"] == []     # a dry run records nothing
+    configured("")
+    notices.run(now=now, dry_run=True)
+    assert capsys.readouterr().out == "" and len(teller.calls) == 1
+
+
 # --- the views ------------------------------------------------------------------------
 
 def test_limits_text_json_and_page_show_the_reset_of_the_current_period(tmp_path):
@@ -317,6 +382,62 @@ def test_limits_text_json_and_page_show_the_reset_of_the_current_period(tmp_path
     assert any("reset early at" in line and "88% used before" in line for line in lines)
     page = pagehandlers._limits_value(result.as_dict())
     assert [r["unscheduled_reset"] for r in page["rows"]] == [None, shown]
+
+
+def codex_week():
+    """Codex's week reset early at the time returned, its new reset time then moving
+    2 h 01 m later over 200 readings in three days."""
+    moxi.config.set_value("moxi", "accounts", [
+        {"id": "codex-main", "harness": "codex", "name": "Main", "home": "default",
+         "default": True}], by="test")
+    seen = utc("2026-12-19T22:01:17")
+    drift = 2 * HOUR + 60
+    put(codex(88, seen - 602, utc("2026-12-23T00:52:00")), codex(0, seen, seen + 7 * DAY),
+        *(codex(n // 10, seen + n * 3 * DAY / 200, seen + 7 * DAY + n * drift / 200)
+          for n in range(1, 201)), now=seen + 3 * DAY)
+    return seen
+
+
+def week_of(result):
+    (row,) = [row for row in result.rows if row.window_minutes == WEEK]
+    return row
+
+
+def test_a_reset_time_that_drifts_during_the_period_keeps_its_reset():
+    seen = codex_week()
+    now = seen + 3 * DAY + 60
+    result = limits.limits(harness="codex", now=now, pull=False)
+    row = week_of(result)
+    assert row.resets_at == seen + 7 * DAY + 2 * HOUR + 60
+    assert row.unscheduled_reset.observed_at == seen
+    assert any("reset early at" in line and "88% used before" in line
+               for line in cli.limits_lines(result))
+    shown = [r["unscheduled_reset"] for r in json.loads(json.dumps(result.as_dict()))["rows"]
+             if r["window_minutes"] == WEEK]
+    assert [reset["observed_at"] for reset in shown] == [limits.iso(seen)]
+    page = pagehandlers._limits_value(result.as_dict())
+    assert [r["unscheduled_reset"] for r in page["rows"]
+            if r["window_minutes"] == WEEK] == shown
+
+
+def test_the_period_after_the_drifted_one_does_not_show_its_reset():
+    seen = codex_week()
+    after = seen + 7 * DAY + 3 * HOUR                 # past the drifted, scheduled reset
+    put(codex(2, after, after + 7 * DAY), now=after)
+    result = limits.limits(harness="codex", now=after + 60, pull=False)
+    assert len(resets()) == 1
+    assert week_of(result).used_percent == 2 and week_of(result).unscheduled_reset is None
+    assert not any("reset early" in line for line in cli.limits_lines(result))
+
+
+def test_a_reset_seen_in_a_reading_with_no_reset_time_goes_by_the_next_that_gives_one(
+        tmp_path):
+    core_accounts(tmp_path)
+    now = utc("2026-12-18T12:00:00")
+    put(claude(88, now - 2 * HOUR, now + DAY), claude(0, now - HOUR, None),
+        claude(3, now - 10, now + 7 * DAY), now=now)
+    row = week_of(limits.limits(harness="claude", now=now, pull=False))
+    assert row.unscheduled_reset.observed_at == now - HOUR
 
 
 def test_a_reset_of_an_earlier_period_is_not_shown(tmp_path):

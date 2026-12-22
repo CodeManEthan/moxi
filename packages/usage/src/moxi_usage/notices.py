@@ -4,10 +4,11 @@ Each pass reads the limits store without a pull. A mark uses room's window-key p
 and mark-over test. A reset uses limits' period and opened rules. An `unscheduled-reset`
 row fires once for each reset ahead of schedule that the readings store recorded for its
 window and account (every account of the harness without one), observed after the row's
-first check; before any row is decided, an account with such a reset observed since its
-last sign-in read is read again at once, so a reading filed under the wrong account
-(`readings.unattribute_span`) tells nobody. The firing is written under a lock before
-delivery, so a process that stops after the write never sends that firing again.
+first check and no longer ago than the record keeps a firing (`KEEP_DAYS`); before any
+row is decided, an account with such a reset observed since its last sign-in read is read
+again at once, so a reading filed under the wrong account (`readings.unattribute_span`)
+tells nobody. The firing is written under a lock before delivery, so a process that stops
+after the write never sends that firing again.
 """
 
 from __future__ import annotations
@@ -303,7 +304,9 @@ def _reset_candidate(row: Notice, *, minutes: int, limit_id: str, now: float,
 
 def _early_resets(row: Notice, *, now: float, env: Mapping[str, str] | None) -> list[Any]:
     """The recorded unscheduled resets of an `unscheduled-reset` row's window and
-    account, under the history cap, the oldest first."""
+    account, the oldest first: those under the history cap observed no longer ago than
+    `KEEP_DAYS`. A firing is never older than its reset, so a reset whose firing the
+    record dropped is always too old to be here, and is told once."""
     from . import readings
 
     parsed = limits._window_limit(row.window)
@@ -311,7 +314,7 @@ def _early_resets(row: Notice, *, now: float, env: Mapping[str, str] | None) -> 
         return []
     minutes, limit_id = parsed
     limit_id = limit_id if limit_id is not None else limits.MAIN_LIMIT.get(row.harness)
-    since = readings.cutoff(now, readings.history_days(env))
+    since = readings.cutoff(now, min(readings.history_days(env), KEEP_DAYS))
     return [reset for reset in readings.stored_unscheduled_resets(since=since, env=env)
             if (reset.harness, reset.limit_id, reset.window_minutes) == (
                 row.harness, limit_id, minutes)

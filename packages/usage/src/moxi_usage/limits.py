@@ -48,11 +48,11 @@ Then one row per window, a window being `(harness, limit_id, window_minutes)`:
 
 * **An unscheduled reset.** A row carries `unscheduled_reset`, the newest reset its
   account window had ahead of schedule in the row's period (`readings` records them),
-  or None. It is of the row's period when it was observed no later than the row's
-  reading and, for a window of known length with a reset time, no earlier than one
-  window and `EARLY_RESET_SLACK_S` before that reset time (a window that reset early
-  resets again a window after it, or keeps its reset time), else no earlier than one
-  window before the row's reading.
+  or None. A reset counts only when it was observed no later than the row's reading.
+  It is of the row's period when the first reading from it on that gives a reset time is
+  one of `period`'s, so a reset time that drifts during the period keeps it. A row with
+  no period, its reading giving no reset time or no length, takes a reset observed no
+  earlier than one window before that reading, or any when the length is unknown.
 
 Readings older than `limits.history_days` are pruned here when the last prune is over an
 hour old. `room()` answers whether a harness has room under a limit rule, from these
@@ -124,10 +124,6 @@ DAY_S = 86_400.0
 #: An older reading never wins on percent, since a counter can be cleared mid-window
 #: without its reset time moving.
 TIE_WINDOW_S = 15 * 60.0
-#: Seconds before a window's start, as its reset time gives it, at which a reset ahead of
-#: schedule still counts as the start of the row's period: a window that reset early
-#: names its next reset a window after the reset, give or take a little.
-EARLY_RESET_SLACK_S = 3600.0
 #: Where a key splits into words: an underscore, a hyphen, or a lower-case letter
 #: followed by a capital.
 _WORDS = re.compile(r"[_-]|(?<=[a-z])(?=[A-Z])")
@@ -501,29 +497,46 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
                 if row.usage_account_id in signin_by_account else row
                 for row in rows]
     if resets:
-        rows = [_with_unscheduled_reset(row, resets) for row in rows]
+        rows = [_with_unscheduled_reset(row, resets, found.get(row.usage_account_id, []),
+                                        now=now) for row in rows]
     return Limits(now=now, rows=tuple(rows), pull=pulled, notes=tuple(notes),
                   projection_minutes=projection_minutes)
 
 
-def _with_unscheduled_reset(row: Row, resets: list[store.UnscheduledReset]) -> Row:
-    """``row`` with the newest of ``resets`` that is of its period (module doc)."""
+def _with_unscheduled_reset(row: Row, resets: list[store.UnscheduledReset],
+                            found: list[Reading], *, now: float) -> Row:
+    """``row`` with the newest of ``resets`` that is of its period (module doc); ``found``
+    is the stored readings of the row's account."""
     if row.observed_at is UNKNOWN:
         return row
     minutes = None if row.window_minutes is UNKNOWN else row.window_minutes
-    if minutes is not None and row.resets_at is not UNKNOWN:
-        since = row.resets_at - minutes * 60 - EARLY_RESET_SLACK_S
-    elif minutes is not None:
-        since = row.observed_at - minutes * 60
-    else:
-        since = float("-inf")
-    found = [reset for reset in resets
-             if reset.account_window == (row.usage_account_id, row.harness, row.limit_id,
-                                         minutes)
-             and since <= reset.observed_at <= row.observed_at]
-    if not found:
+    seen = [reset for reset in resets
+            if reset.account_window == (row.usage_account_id, row.harness, row.limit_id,
+                                        minutes)
+            and reset.observed_at <= row.observed_at]
+    if not seen:
         return row
-    return replace(row, unscheduled_reset=max(found, key=lambda reset: reset.observed_at))
+    if minutes is not None and row.resets_at is not UNKNOWN:
+        group = [reading for reading in found
+                 if reading.window == (row.harness, row.limit_id, minutes)]
+        winner = pick(row.harness, group, now)
+        seen = [reset for reset in seen
+                if period(_first_timed(group, since=reset.observed_at), winner)]
+    elif minutes is not None:
+        seen = [reset for reset in seen
+                if reset.observed_at >= row.observed_at - minutes * 60]
+    if not seen:
+        return row
+    return replace(row, unscheduled_reset=max(seen, key=lambda reset: reset.observed_at))
+
+
+def _first_timed(found: list[Reading], *, since: float) -> list[Reading]:
+    """The first of ``found`` observed at ``since`` or later that gives a reset time, with
+    any others observed at that same moment."""
+    timed = [reading for reading in found
+             if reading.resets_at is not None and reading.observed_at >= since]
+    first = min((reading.observed_at for reading in timed), default=None)
+    return [reading for reading in timed if reading.observed_at == first]
 
 
 def window(harness: str, limit_id: str, minutes: int, *, now: float | None = None,

@@ -40,7 +40,7 @@ export interface LimitRow {
   /** `resets Wed 23:58`; on a `reset` row `reset 21:34`, or `reset` when the reading
    * gave no time. */
   resets: string | null;
-  /** `reset early Fri 22:01 from 88%, ahead of Tue 00:52`: the window's period began
+  /** `reset early Fri 22:01 from 88% used, ahead of Tue 00:52`: the window's period began
    * with a reset ahead of schedule. */
   early: string | null;
   /** `read 18:40`, the row's last words, when it was read at another minute than the
@@ -195,7 +195,7 @@ export function earlyWords(source: Window, today: string | null, clock: Clock): 
   const seen = seconds(early.observed_at);
   const scheduled = seconds(early.scheduled_reset_at);
   if (seen === null || scheduled === null) return null;
-  return `reset early ${whenWord(seen, today, clock)} from ${percentWords(early.before_percent)}, `
+  return `reset early ${whenWord(seen, today, clock)} from ${percentWords(early.before_percent)} used, `
     + `ahead of ${whenWord(scheduled, today, clock)}`;
 }
 

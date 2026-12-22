@@ -370,7 +370,6 @@ export interface Status {
   index: IndexFacts;
 }
 
-/** One limits window. */
 /** A window's reset ahead of schedule: when it was seen and at what percent, the reading
  * before it and the reset it came ahead of, times ISO 8601 in UTC. */
 export interface UnscheduledReset {
@@ -381,6 +380,7 @@ export interface UnscheduledReset {
   scheduled_reset_at: string;
 }
 
+/** One limits window. */
 export interface Window {
   harness: string;
   /** The usage account the reading belongs to; null when it names none. */

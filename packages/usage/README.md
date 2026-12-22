@@ -319,9 +319,10 @@ window's current period: when it was seen, the percent before and the reset it c
 of. The row takes no `percent` and an optional `usage_account` (without it, every account
 of the harness); its `text` may use `{account}`, `{window}`, `{percent}` (used before the
 reset), `{seen}` and `{reset}`. It fires once for each reset seen after the row's first
-check. Before telling, the timer reads at once the sign-in of an account with a reset seen
-since its last read, so a reading filed under the wrong account, which can look like a
-reset, is taken off it with its reset and nobody is told. With no such row nobody is told.
+check, as long as it was seen within the eight days a firing is kept. Before telling, the
+timer reads at once the sign-in of an account with a reset seen since its last read, so a
+reading filed under the wrong account, which can look like a reset, is taken off it with
+its reset and nobody is told. With no such row nobody is told.
 
 `to` names comms recipients. `tell_live_agents` adds every live agent holding a session,
 `tell_directors` adds comms' policy directors, and `tell_queue_owner` adds comms' queue
@@ -1266,7 +1267,9 @@ limits' own pieces.
 - The head names the leading window, `38% left of Claude's week`, then `Resets today at
   11:00 PM, in 16 h 51 m. Fills at 6:20 PM at the last hour's pace. Read today 6:06 AM from
   <session>.` (the fill clause only when its row has a fill time before the reset; `Read`
-  is when those figures were last reported), and
+  is when those figures were last reported; before it, in a period that began with an
+  unscheduled reset, `Reset early Fri 10:01 PM from 88% used, ahead of Tue 12:52 AM.`,
+  which another window's line says too), and
   `how this is worked out`, which opens the window's working under it: its start and
   reset, its readings and the session the last one came from, why it has no fill time,
   and, on a harness's main limit, this machine's sessions that used it (the ten dearest,

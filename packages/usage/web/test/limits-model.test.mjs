@@ -293,7 +293,7 @@ test("a window whose period began with a reset ahead of schedule says when, from
                   before_percent: 88, scheduled_reset_at: "2026-11-11T00:52:00Z" };
   const found = model([codexWeek({ unscheduled_reset: early }), codex()]);
   const week = found.groups[0].rows.find((item) => item.minutes === 10080);
-  assert.equal(week.early, "reset early 18:01 from 88%, ahead of Wed 00:52");
+  assert.equal(week.early, "reset early 18:01 from 88% used, ahead of Wed 00:52");
   assert.equal(found.groups[0].rows.find((item) => item.minutes === 300).early, null);
   assert.equal(model([codexWeek({ unscheduled_reset: null })]).groups[0].rows[0].early, null);
 });
