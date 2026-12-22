@@ -21,6 +21,12 @@ on a guessed size. A mark from the model's own row keeps the window rule of a pr
 model. Where the ratios give no restart point (a reader that doesn't grow), nothing is
 estimated.
 
+A percent mark `<n>%` rests on no ratios, and `apply` skips it. Its window is the one the
+harness reported, else the model's own row's (`moxi_usage.mark.bound_thresholds` looks
+both up); when neither gives one, `percent_window` gives the previous version's
+(`previous`), else `thresholds.ASSUMED_WINDOW_TOKENS`, and the words that say the percent
+is an estimate.
+
 **The previous version** (`previous`) is read from the id, and any doubt means nothing is
 borrowed. A bracket suffix and a date are taken off (`thresholds.base_model`), on the
 table's ids as on the one asked for. Everything up to the last `/` is the prefix: a bare
@@ -39,7 +45,9 @@ borrowed. Prefix rows are never borrowed from; a user's exact `[[model]]` rows a
 of the table's ids is built once per table.
 
 **The words** (`words`): `estimated from claude-opus-5-5; for the real numbers run moxi
-usage prices update`, or `estimated from standing ratios; ...`. The second half is
+usage prices update`, or `estimated from standing ratios; ...`. A percent mark on a
+borrowed window says the first, and on the assumed one `estimated from an assumed
+200,000-token window; ...` (`percent_window`), never the standing ratios. The second half is
 `remedy`'s: when the snapshot layer in effect is dated today or yesterday (UTC), it names
 the `[[model]]` row to add to usage's config instead, and for more than one model, a row
 for each. A stop's latch and a scope's marker keep `record`, from which a later refusal
@@ -303,6 +311,29 @@ def _window(own: Any, row: str | None, reported: Any, table: Any, now: float, *,
     return ASSUMED_WINDOW_TOKENS, True
 
 
+def percent_window(model: Any, *, table: Any, provider: Any = None,
+                   env: Mapping[str, str] | None = None) -> tuple[int, str]:
+    """The window a percent mark is measured against when neither the harness nor
+    `model`'s own row gives one, and the words that say it is an estimate: the window of
+    the row of its previous version (`previous`) with `words` for that row, else
+    `thresholds.ASSUMED_WINDOW_TOKENS` with `estimated from an assumed <n>-token window;`
+    and `remedy`. `model` may be None, for a call that names none."""
+    from moxi_sessions.api import UNKNOWN
+
+    from .thresholds import ASSUMED_WINDOW_TOKENS
+
+    now = time.time()
+    row = previous(model, table=table, provider=provider, at=now)
+    if row is not None:
+        window = table.lookup(row, at=now).window
+        if (isinstance(window, (int, float)) and not isinstance(window, bool)
+                and window is not UNKNOWN and window > 0):
+            return int(window), words(model, row, table=table, env=env, now=now)
+    said = (f"estimated from an assumed {ASSUMED_WINDOW_TOKENS:,}-token window; "
+            f"{remedy(table, env=env, now=now)}")
+    return ASSUMED_WINDOW_TOKENS, said
+
+
 # --- the words --------------------------------------------------------------------------
 
 def words(model: str, row: str | None, *, table: Any = None,
@@ -500,6 +531,7 @@ __all__ = [
     "line_of",
     "names_config",
     "parse",
+    "percent_window",
     "previous",
     "record",
     "remedy",

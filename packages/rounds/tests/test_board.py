@@ -71,7 +71,7 @@ def question(id_: str, blocks: str | None = None) -> str:
 def fold(round_dir, *entries, prose: str = "") -> None:
     text = (f"# A design\n\nDraft {next(_drafts)}.\n\n{prose}```toml rounds\n"
             + "\n\n".join(entries) + "\n```\n")
-    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
     freezing.freeze(ROUND, by="lead")
 
 
@@ -82,6 +82,8 @@ def verdict(round_dir, word: str = "publishable", **keys) -> None:
     count = next(_reports)
     lines = [f'verdict = "{word}"', 'pass = "full"', 'by = "checker"', 'model = "m"']
     lines += [f"{key} = {value}" for key, value in keys.items()]
+    if keys.get("kind") == '"design"':
+        lines.append('exists = "searched"')
     path = round_dir / f"report-{count}.md"
     path.write_text(f"# Report {count}\n\n```toml rounds\n" + "\n".join(lines) + "\n```\n",
                     encoding="utf-8")

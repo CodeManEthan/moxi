@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 
+import design_kit
 import pytest
 from moxi import files
 from moxi_dev.testing import toml_string
@@ -817,7 +818,8 @@ def folded_with(tmp_path, *size):
     block = "\n".join(['[[stage]]', 'id = "B1"', 'repo = "proj-a"', 'branch = "work"',
                        'done_when = "tests"', "after = []", *size])
     (tmp_path / "notes" / "rounds" / "a-round" / "design.md").write_text(
-        f"# A design\n\n```toml rounds\n{block}\n```\n", encoding="utf-8")
+        design_kit.with_rows(f"# A design\n\n```toml rounds\n{block}\n```\n"),
+        encoding="utf-8")
     freezing.freeze(ROUND, by="planner")
 
 
