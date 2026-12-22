@@ -57,6 +57,9 @@ INTERNAL_ENV = {
                              "judges a call",
     "MOXI_TURNS_CODEX_ACP_HOST": "the hook server's name the ACP host sets for a Codex "
                                  "launch, where the same hook asks the same",
+    "MOXI_TURNS_GROK_HOST": "the mark the ACP host sets on a Grok launch, so turns' "
+                            "user-level Grok guards hook lets a call run unless a guard's "
+                            "own judge refuses it",
     "MOXI_TURNS_CLAUDE_HOST": "the pid a headless Claude host sets in each run's "
                               "environment, so the endpoint turns' runner spawns in the "
                               "run serves the guards alone",
@@ -82,6 +85,7 @@ SESSION_ENV = {
                           "launch",
     "MOXI_TURNS_GUARDS_SEEN": "the record of the last guard table one Claude or Pi "
                               "launch names, stamped per launch",
+    "MOXI_TURNS_GROK_HOST": "the mark of one Grok launch over ACP, set per launch",
     "MOXI_TURNS_PI_MCP": "the MCP servers one Pi launch adds, stamped per launch",
     "MOXI_TURNS_REFUSE": "the calls one launch reserves for its children, stamped per "
                          "launch",

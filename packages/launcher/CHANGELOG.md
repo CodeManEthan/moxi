@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A Grok launch in a terminal, a slot or headless asks turns whether its Grok hook is in
+  place and warns, still starting, when no guard runs there or a guard that is on isn't
+  named. The catalog's new `trust_env` key gives Grok `GROK_FOLDER_TRUST=0` in a slot
+  launch alone, so it doesn't ask whether to trust the folder; the launch record and the
+  preview's `folder trust:` line say so.
 - The launcher now sweeps owned scratch folders under `<launcher cache dir>/scratch` via
   `moxi.owned`: marker validation, read-only store and owner-end checks, keep and quiet
   windows, process-use checks, a trash log with retry (`scratch-sweep.jsonl`), an

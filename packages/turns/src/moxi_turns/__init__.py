@@ -175,6 +175,11 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # of that harness
     turns.report_flight_s(env=None)   # the flight bound (report.flight_s), in seconds
     turns.CODEX_HOOK_LIMIT_S  # the most Codex lets a turns hook run, in seconds
+    turns.grok_points(env=None)   # {"pre", "after", "reason"}: whether turns' Grok hook
+                              # judges calls for env's environment, read from the files
+                              # placed there (pre true when the hook, its script and the
+                              # ping it runs are there; reason then lists the ids of the
+                              # guards on whose tools its matcher lacks); starts no process
     turns.opencode_points(env=None)   # {"pre", "after", "reason"}: whether turns acts
                               # at OpenCode's calls for env's environment, read from the
                               # plugin placed there (both true only for this turns' own
@@ -272,6 +277,7 @@ _WHERE = {
     "FORK_OF_ENV": "fork_context",
     **dict.fromkeys(("start_plan", "StartPlan", "StartEntry", "SMALLEST_START_CHARS"),
                     "listeners"),
+    "grok_points": "grok_user",
     "opencode": "opencode",     # a host's namespace (`turns.opencode.launch`): the module
     "opencode_host_available": "opencode_host",
     "opencode_command_lookup": "opencode_shell",
@@ -308,6 +314,7 @@ __all__ = [
     "codex_host_available", "claude_host_refusal",
     "codex_host_refusal",
     "codex_command_lookup",
+    "grok_points",
     "opencode",
     "opencode_host_available",
     "opencode_command_lookup",

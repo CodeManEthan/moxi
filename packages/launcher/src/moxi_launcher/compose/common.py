@@ -300,6 +300,9 @@ class Context:
     wrappers take `--no-policy-directors` (`presets.comms_has_policy`). `pi_leg` is
     turns' answer to whether it can serve a Pi run's endpoint here
     (`pi_leg_available()`), asked for a headless Pi launch with turns, else None.
+    `grok_points` is turns' answer to whether its hook judges a Grok launch's calls
+    (`turns.grok_points`, `{"pre", "after", "reason"}`), asked for a Grok launch that
+    isn't over ACP, else None.
     `is_windows` picks the command line limit.
 
     A replay of a stored launch sets the rest. `posture` is the start posture the
@@ -365,6 +368,7 @@ class Context:
     comms_headless: bool = False
     comms_has_policy: bool = False
     pi_leg: bool | None = None
+    grok_points: Mapping[str, object] | None = None
     windows: bool = os.name == "nt"
     posture: str | None = None
     resume: bool = False

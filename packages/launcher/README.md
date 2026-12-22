@@ -324,6 +324,22 @@ command line of a command found as a Windows `.cmd` or `.bat` file is refused
 non-batch form of its command. `moxi launcher preview` prints a `removes:` line naming the
 environment names a launch takes out.
 
+**Grok's guards and folder trust.** turns judges Grok's calls through a hook it places in
+Grok's own hooks folder (turns' README, "Grok's hook"), not through the launch, so a Grok
+launch in a terminal, a slot or headless asks turns whether that hook is in place, with
+the environment the launch gives Grok (its `GROK_HOME` counts). The launch and its preview
+warn, and still start, when no guard runs there ("No Moxi guards run in this Grok launch:
+<reason>. Run moxi install turns."), when turns isn't installed or is too old to say, and
+when a guard that is on isn't named by the hook ("The <name> guard doesn't run in this
+Grok launch: ..."). A launch over ACP isn't asked and never warns: turns' ACP host judges
+its calls. With turns' hook in place Grok asks once in each new folder whether you trust
+it, and a slot has nobody to answer, so a slot launch sets `GROK_FOLDER_TRUST=0` (the
+catalog's `trust_env`), over a value of your own too: Grok trusts that folder for this
+launch alone and writes nothing. The launch record's `trust` and the preview's
+`folder trust:` line say so, and that any Grok started from the session's shell inherits
+it, trusting its folder's project hooks and MCP servers too. A terminal, headless or ACP
+launch never sets it. Where an administrator locks folder trust on, Grok still asks.
+
 **Muse.** Muse is a plain harness too. `moxi launcher run --harness muse --model
 muse-wonder-1.0` starts it in this terminal, its first turn (from `--brief`) the first
 word after `muse`; `moxi launcher run --harness muse --target headless --brief-file

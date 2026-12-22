@@ -93,6 +93,10 @@ and `COMMANDS` are read from them. Its other fields, each optional:
                  false any flag passed on is refused (`NoPassthrough`), and
                  `[defaults] extra_flags` is left out of the harness's launches
     env_remove   environment names taken out of the child's environment, after the scrub
+    trust_env    a plain harness's table of environment names and values that trust a
+                 slot launch's folder for that launch alone, set only in a slot (Grok's
+                 `GROK_FOLDER_TRUST = "0"`); a terminal, headless or ACP launch never sets
+                 them
     search       `[catalog.search]`: per system (`linux`, `macos`, `windows`), the folders
                  the harness's own installers use, tried in order after `PATH` for a
                  launch or a sign-in read asked from another machine (`targets.locate`)
@@ -1576,7 +1580,8 @@ class Catalog:
     launch runs; `links`, the Moxi modules its launches use (None for every one);
     `passthrough`, whether unknown flags pass on; `reach`, the path-list row that takes
     folders the launcher tells a plain harness it may write;
-    `env_remove`, the names taken out of the child's environment; `search`, per system,
+    `env_remove`, the names taken out of the child's environment; `trust_env`, the names
+    and values a plain harness's slot launch sets to trust its folder; `search`, per system,
     the folders its installers use; `background_stop_line`, the compiled pattern of the
     line it logs when it stops background work at its run's end; `signin`, how its
     sign-in is read; `traits`, what the launcher does with its launched session
@@ -1595,6 +1600,7 @@ class Catalog:
     passthrough: bool = True
     reach: str | None = None
     env_remove: tuple[str, ...] = ()
+    trust_env: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     search: Mapping[str, tuple[str, ...]] = field(
         default_factory=lambda: MappingProxyType({}))
     background_stop_line: re.Pattern[str] | None = None
@@ -1801,7 +1807,7 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
 #: The `[catalog]` table's fields.
 META_FIELDS = ("harness", "checked", "help", "composer", "command", "links",
                "passthrough", "reach", "env_remove", "background_stop_line", "modes",
-               "search", "signin", "traits", "trust")
+               "search", "signin", "traits", "trust", "trust_env")
 #: The keys of `[catalog.traits]`, each with the values it takes; an absent key takes
 #: its first value (`Traits`, whose fields document each one).
 TRAITS: Mapping[str, tuple[object, ...]] = MappingProxyType({
@@ -2046,6 +2052,14 @@ def _meta(meta, harness, source, mode_names: Sequence[str], rows: Mapping[str, R
     env_remove = meta.get("env_remove", [])
     if not _str_list(env_remove) or not all(_ENV_NAME.fullmatch(n) for n in env_remove):
         raise bad("[catalog] env_remove is not a list of environment names")
+    trust_env = meta.get("trust_env", {})
+    if not isinstance(trust_env, dict) or not all(
+            isinstance(n, str) and _ENV_NAME.fullmatch(n) and isinstance(v, str)
+            for n, v in trust_env.items()):
+        raise bad("[catalog] trust_env is not a table of environment names and their "
+                  "values")
+    if trust_env and composer != PLAIN:
+        raise bad("[catalog] trust_env is only for a plain harness")
     stop_line = meta.get("background_stop_line")
     if stop_line is not None:
         if not isinstance(stop_line, str) or not stop_line.strip():
@@ -2081,6 +2095,7 @@ def _meta(meta, harness, source, mode_names: Sequence[str], rows: Mapping[str, R
             "modes": MappingProxyType(tables), "composer": composer, "command": program,
             "links": None if links is None else tuple(links),
             "passthrough": passthrough, "reach": reach, "env_remove": tuple(env_remove),
+            "trust_env": MappingProxyType(dict(trust_env)),
             "background_stop_line": stop_line,
             "search": _search(meta.get("search"), bad),
             "signin": _signin(meta.get("signin"), bad),

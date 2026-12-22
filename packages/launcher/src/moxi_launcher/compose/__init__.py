@@ -18,8 +18,9 @@ parent session file (`fork.recorded_file`) and full model window
 from its models cache, the skills a launch with a `skills` row would see
 (`skills.installed`), the handoff
 folder, turns' Codex host and OpenCode host, for a Claude launch without comms and for a Pi launch,
-turns' launch additions, which write nothing, and for a headless Pi launch with turns,
-whether turns can serve its endpoint here (`pi_leg`).
+turns' launch additions, which write nothing, for a headless Pi launch with turns,
+whether turns can serve its endpoint here (`pi_leg`), and for a Grok launch that isn't
+over ACP, whether turns' Grok hook judges its calls (`grok_points`).
 
 `build(request, resolved)` is the two together, and is what both `preview` and the launch
 call, so for one request, its ids given, `preview` shows the argv that runs. A replay of a
@@ -247,6 +248,10 @@ def context(values: Mapping[str, object], *, request_id: str,
     pi_leg = None
     if harness == "pi" and "turns" in links and values.get("target") == "headless":
         pi_leg = pi_leg_available()
+    grok_guards = None
+    if harness == "grok" and not acp_launch:
+        # Grok's links leave turns out, so turns is asked whatever they say.
+        grok_guards = grok_points(scrub(launch_env, moxi_modules.session_env()))
 
     return Context(request_id=request_id, session_id=session_id, mode=mode, actor=who,
                    modules=links, chosen=frozenset(chosen), project_key=project_key,
@@ -278,7 +283,7 @@ def context(values: Mapping[str, object], *, request_id: str,
                                        and presets.comms_codex_resume()),
                    comms_headless=comms and harness in presets.comms_headless(comms_api),
                    comms_has_policy=comms and presets.comms_has_policy(comms_api),
-                   pi_leg=pi_leg, **dict(replay or {}))
+                   pi_leg=pi_leg, grok_points=grok_guards, **dict(replay or {}))
 
 
 def pi_leg_available() -> bool:
@@ -288,6 +293,34 @@ def pi_leg_available() -> bool:
     api = first.turns_api(quiet=True)
     available = getattr(api, "pi_leg_available", None) if api is not None else None
     return bool(available()) if callable(available) else False
+
+
+def grok_points(env: Mapping[str, str]) -> dict[str, object]:
+    """turns' answer to whether its hook judges a Grok launch's calls, asked with `env`,
+    the environment the launch gives Grok (`turns.grok_points`): `{"pre", "after",
+    "reason"}`. With no turns that can be used, a turns too old to say, or one that fails
+    to answer, `pre` is false and `reason` says so. Never raises: a launch is never refused
+    for the answer."""
+    def off(reason: str) -> dict[str, object]:
+        return {"pre": False, "after": False, "reason": reason}
+
+    try:
+        api = first.turns_api(quiet=True)
+    except Exception as exc:  # noqa: BLE001 - a turns that fails to load is no answer
+        return off(f"turns can't be used here ({exc})")
+    if api is None:
+        return off("turns is not installed here, or can't be used")
+    read = getattr(api, "grok_points", None)
+    if not callable(read):
+        return off("this turns is too old to say whether its Grok hook is in place")
+    try:
+        answer = read(env)
+    except Exception as exc:  # noqa: BLE001 - turns' failure is no answer
+        return off(f"turns couldn't say whether its Grok hook is in place ({exc})")
+    if not isinstance(answer, Mapping):
+        return off("turns gave no answer on its Grok hook")
+    return {"pre": bool(answer.get("pre")), "after": bool(answer.get("after")),
+            "reason": str(answer.get("reason") or "")}
 
 
 def launch_additions(*, cwd: str, env: Mapping[str, str], session_id: str | None,

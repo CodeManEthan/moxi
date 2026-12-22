@@ -784,8 +784,8 @@ warns once a session, in the host's log and the session's trouble line, and
 `moxi doctor turns` shows the last version that left the mark, or `not seen yet` when
 none has.
 
-`moxi-turns-ping --guards-only --harness codex` (or `opencode`) judges one tool call with
-no host, for a Codex or OpenCode run nobody watches. It reads the hook's call on stdin
+`moxi-turns-ping --guards-only --harness codex` (or `opencode`, or `grok`) judges one
+tool call with no host, for a Codex, OpenCode or Grok run nobody watches. It reads the hook's call on stdin
 (Codex's `PreToolUse` fields: `tool_name`, `tool_input`, `agent_id` for a subagent,
 `session_id`, `cwd`), loads the guards that are on in its own process, unwatched as above,
 and prints the answer: for Codex its `PreToolUse` refusal, or the guards' lines as context,
@@ -933,6 +933,77 @@ reports failed fails the row with OpenCode's reason, and when OpenCode can't be 
 the row warns that activation is unconfirmed at best, never passes. On OpenCode 2,
 turns' guard plugin loads and refuses covered calls; turns' host doesn't run on
 OpenCode 2 yet, and the doctor's OpenCode binary row fails there.
+
+### Grok's hook
+
+`moxi install turns` places one hook of its own in Grok's hooks folder, `hooks` under
+`GROK_HOME` (else `~/.grok`), so every Grok run on the machine is judged: one typed by
+hand, a headless `grok -p`, one over ACP, and a subagent's calls. Grok runs it before each
+shell command (`run_terminal_command`, `monitor`), each subagent start (`spawn_subagent`)
+and each call a guard of your own names. It writes two files there and nothing else of
+Grok's: `moxi-turns.json`, which Grok reads, and beside it `moxi-turns.sh`
+(`moxi-turns.cmd` on Windows), the script it runs, which holds the ping's path and the
+record's path. On Linux and macOS the hook runs `/bin/sh`, which runs the script; on
+Windows it runs the `.cmd` file, written in ASCII alone so a folder name that isn't
+English is found whatever the console's code page. The script asks `moxi-turns-ping
+--guards-only --harness grok` about the call, and the ping's answer stands. A guard you
+turn on or off in turns' config counts at the next call, with no file rewritten and no
+restart; a guard added later is named from the next `moxi install turns`. Its matcher
+names the Grok tools of every available guard, on or off. It doesn't touch Grok's
+borrowing of Claude Code's hooks.
+
+It does this only where Grok is installed (`grok` on PATH, or in the `bin` folder under
+Grok's own) or a file of turns' is there already; it makes no Grok folder, so a Grok you
+haven't run yet gets the hook from the next `moxi install turns` after its first run.
+Setup then runs the hook as Grok would, on a call to a made-up tool, and fails the step
+when that doesn't end with 0.
+
+**Grok now asks about each new folder.** Once any hook of your own is in that folder,
+Grok's terminal asks once in each new folder "Do you trust the contents of this
+directory?"; `n` quits. If you had no hook before, this is new. Headless Grok doesn't
+ask. A slot launch trusts its folder for that launch alone (the launcher's
+`GROK_FOLDER_TRUST=0`), and nothing is written.
+
+**When the ping can't run.** If the ping is missing or fails (a broken or half-removed
+Moxi), the script decides by the record of the last guard table: while it says the
+removal or no-nested-agents guard was on, the call is refused; otherwise the call goes on
+unchecked. Either way the first line Grok shows (all it shows, about 250 characters) says
+Moxi's guards can't run and names the one file to delete to end it: `moxi-turns.json` in
+Grok's hooks folder. The record is the last working ping's, so a guard you have turned off
+since may still refuse: delete that file, or run `moxi install turns` to check again. With
+no record, an unreadable one, the hook file gone or the script gone, the call runs. A guard
+of your own isn't in the record, so it doesn't hold while the ping can't run. A refusal the
+ping makes because turns itself is broken (a guard on that didn't load, a config that
+doesn't read, the ping's 8 s wall) names the same file as the way out.
+
+**What doesn't run there.** Question mode, tool lists, run limits and the kill guard don't
+run in Grok's terminal hook. Grok's other tool names, its Cursor preset's `Shell` and its
+daemon route's `Execute`, are not judged.
+
+**On Moxi's own screen.** turns' ACP host sets `MOXI_TURNS_GROK_HOST` in Grok's
+environment, so there the hook never makes a session worse: only a guard's own refusal
+stops a call, and a missing or failing ping, a judge that breaks, a guard that didn't load
+and the ping's wall let it go. A `grok` typed in the shell of such a session inherits the
+mark, so there a call also passes where a judge breaks, and not only while the ping is
+broken. An inherited run limit, tool list or reserved-calls list belongs to the session
+whose shell started that Grok, and refuses nothing in it.
+
+**Removal.** `moxi uninstall turns` takes the hook file, then the script, then the record,
+whether or not Grok is still installed. With two Moxi installs on the machine, uninstalling
+either removes the one hook, script and record, and the other's `moxi install turns` puts
+them back. Files placed under another `GROK_HOME` stay after an uninstall; with no record
+they refuse nothing.
+
+`moxi_turns.grok_points(env)` reads, without starting a process, whether the hook is in
+place for an environment: `{"pre", "after", "reason"}`, `pre` true when both files are in
+that environment's hooks folder and the ping the script runs is there, `reason` then empty
+or listing the guards on whose tools the matcher lacks. `moxi doctor turns` shows two rows:
+"Grok hook", which asks Grok (`grok inspect --json`, in an empty folder) whether it lists
+the hook, fails when a file is missing, Grok doesn't list it, a guard on isn't named, or a
+policy lets Grok run managed hooks only (which no install fixes), and warns when the files
+are out of date; it can't see a hook you switched off in Grok's `/hooks`. "Grok hook runs"
+runs the hook as setup does. Where an administrator allows managed hooks only, or locks
+folder trust on, those settings win.
 
 ## A child's report
 

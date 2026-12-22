@@ -1,8 +1,8 @@
 """`moxi-turns-ping --guards-only`: one tool call judged in this process, for a run
 nobody watches.
 
-It reads one hook payload on stdin, loads the guards that are on for `--harness` (`codex`
-or `opencode`) with a `GuardRunner` made with `watched` false, so the removal,
+It reads one hook payload on stdin, loads the guards that are on for `--harness` (`codex`,
+`grok` or `opencode`) with a `GuardRunner` made with `watched` false, so the removal,
 no-nested-agents and ask-step entries refuse when their judge doesn't answer
 (`on_error = "deny"`) and question mode is left out. It matches the call against that
 table (`guards.run.decide`), runs the judges it names, and prints the answer in the
@@ -21,6 +21,19 @@ The answer:
   allow lines and the break lines as `additionalContext`; nothing when the call runs.
 - OpenCode: one JSON line, `{"deny": reason}` or `{}`. A ping that prints no line has
   not answered.
+- Grok: Codex's form, which Grok reads at exit 0.
+
+A Grok call (`grok_user`). Grok's payload carries each field in camel case too, and a
+subagent's call carries `subagentType` (or `agent_type`) and the child's own `session_id`,
+which is then the call's agent id; there is never an `agent_id`. The ping drops an
+inherited `MOXI_TURNS_RUN_LIMIT`, `MOXI_TURNS_TOOLS` and `MOXI_TURNS_REFUSE` before any
+guard reads them: they belong to the session whose shell started this Grok. A payload
+with no tool name ends the ping with a non-zero code and no answer, so the hook's script
+decides. A refusal made because turns itself is broken (a stand-in's, a broken guard's
+`on_error = "deny"`, the wall's) keeps its reason and adds the one way out: the hook file
+to delete. With `grok_user.HOST_ENV` set (turns' ACP host) the ping still judges, but
+passes every call no judge refused: no stand-in, no `on_error` refusal and no
+`CANNOT_CHECK`, whether the guard is turns' or the person's own.
 
 The wall. Everything (the read, the load, the judging) runs on a thread of its own, and
 the ping waits for it at most `--wait-s` seconds from its start, which is held under the
@@ -66,10 +79,13 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from .run_limit import RUN_LIMIT_ENV
+from .tool_list import REFUSE_ENV, TOOLS_ENV
+
 log = logging.getLogger("moxi.turns.guards.ping")
 
 #: The harnesses the guards-only ping answers for.
-HARNESSES = ("codex", "opencode")
+HARNESSES = ("codex", "grok", "opencode")
 #: The ping's wall by default, in seconds: under the OpenCode plugin's 10 s wall.
 WAIT_S = 8.0
 #: How much of the wall a judge's bound leaves for the load and the answer, in seconds.
@@ -85,10 +101,28 @@ POINTS = ("pre", "after")
 POINT_EVENTS = {"after": "PostToolUse", "pre": "PreToolUse"}
 #: The hook event Codex's output names.
 CODEX_EVENT = "PreToolUse"
+#: The exit code of a Grok ping that didn't answer: its hook's script decides.
+NO_ANSWER = 1
+
+
+class _NoTool(Exception):
+    """A Grok payload with no tool name: no answer, a non-zero exit."""
 
 
 def _text(value) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+def grok_dropped() -> tuple[str, ...]:
+    """The stamps a Grok ping drops from what it inherits: a run limit, a tool list and a
+    parent's reserved calls, which belong to the session whose shell started that Grok."""
+    return (REFUSE_ENV, RUN_LIMIT_ENV, TOOLS_ENV)
+
+
+def _grok_host_env() -> str:
+    from .grok_user import HOST_ENV
+
+    return HOST_ENV
 
 
 def codex_deny(reason: str) -> str:
@@ -132,6 +166,13 @@ class Ping:
         #: The monotonic time the host's answer must come by; None for no bound.
         self.host_deadline = host_deadline
         self.env = dict(os.environ if env is None else env)
+        if harness == "grok":
+            for name in grok_dropped():
+                self.env.pop(name, None)
+        #: Whether turns' ACP host marked this Grok (`grok_user.HOST_ENV`).
+        self.marked = harness == "grok" and bool(self.env.get(_grok_host_env()))
+        #: The exit code: `NO_ANSWER` for a Grok payload with no tool name.
+        self.code = 0
         self.seen_path = Path(seen_path) if seen_path is not None \
             else seen.record_path(self.env)
         self.judge_cap_ms = judge_cap_ms
@@ -196,8 +237,11 @@ class Ping:
         from .guards import ToolCall
         from .guards.run import decide
 
+        data = self.fields(data)
         tool = _text(data.get("tool_name"))
         if tool is None:
+            if self.harness == "grok":
+                raise _NoTool
             return render(self.harness, deny=CANNOT_CHECK)
         runner = self._runner()
         runner.reload()
@@ -205,6 +249,8 @@ class Ping:
         agent_id = _text(data.get("agent_id"))
         given = data.get("tool_input")
         given = dict(given) if isinstance(given, Mapping) else {}
+        if self.harness == "grok":
+            return self._judge_grok(runner, data, tool, agent_id, given)
         decision = decide(self.entries, tool, agent_id, given)
         if decision.deny is not None:
             from . import run_limit
@@ -224,6 +270,85 @@ class Ping:
         if answer.deny is not None:
             return render(self.harness, deny=answer.deny)
         return render(self.harness, lines=[*answer.lines, *answer.broken])
+
+    def fields(self, data: Mapping[str, Any] | None) -> dict:
+        """The payload with Codex's field names: Grok's read in either case, its
+        subagent's `session_id` as the agent id. Others' as they are."""
+        if not isinstance(data, Mapping):
+            return {}
+        if self.harness != "grok":
+            return dict(data)
+        out = {}
+        for snake, camel in (("tool_name", "toolName"), ("tool_input", "toolInput"),
+                             ("session_id", "sessionId"), ("tool_use_id", "toolUseId"),
+                             ("cwd", "cwd"), ("transcript_path", "transcriptPath")):
+            value = data.get(snake)
+            out[snake] = value if value is not None else data.get(camel)
+        child = _text(data.get("subagentType")) or _text(data.get("agent_type")) \
+            or _text(data.get("agentType"))
+        out["agent_id"] = _text(out.get("session_id")) if child else None
+        return out
+
+    def way_out(self, reason: str) -> str:
+        """A Grok refusal made because turns is broken, with the one way out: the hook
+        file to delete."""
+        from . import grok_user
+
+        try:
+            path = grok_user.hook_path(self.env)
+        except LookupError:
+            return reason
+        return (f"{reason} Moxi's guards can't fully run here: to go on, the person here "
+                f"deletes {path} or runs moxi install turns to check again.")
+
+    def _judge_grok(self, runner, data: Mapping[str, Any], tool: str,
+                    agent_id: str | None, given: Mapping[str, Any]) -> str | None:
+        """A Grok call's answer. A refusal by a stand-in or a broken guard gets the way
+        out (`way_out`); with the mark, neither refuses, and only a judge's own refusal
+        stops the call."""
+        from .guards import ToolCall
+        from .guards.run import break_line, decide
+        from .guards.seen import STAND_IN_PREFIX
+
+        entries = self.entries or ()
+        if self.marked:
+            entries = tuple(e for e in entries if not e.id.startswith(STAND_IN_PREFIX))
+        decision = decide(entries, tool, agent_id, given)
+        if decision.deny is not None:
+            stand_in = next((e for e in entries if e.id in decision.covering
+                             and not e.judge), None)
+            if stand_in is not None and stand_in.id.startswith(STAND_IN_PREFIX):
+                return render(self.harness, deny=self.way_out(decision.deny))
+            return render(self.harness, deny=decision.deny)
+        if not decision.ask:
+            return render(self.harness)
+        cwd = data.get("cwd")
+        cwd = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else os.getcwd()
+        call = ToolCall(self.harness, _text(data.get("session_id")), agent_id, tool,
+                        _text(data.get("tool_use_id")), dict(given), cwd,
+                        _text(data.get("transcript_path")), self.env)
+        if not self.marked:
+            answer = runner.ask(call, decision.ask)
+            if answer.deny is None:
+                return render(self.harness, lines=[*answer.lines, *answer.broken])
+            if any(b.denied for b in answer.breaks):
+                from .guards.run import break_deny
+
+                if answer.deny in {break_deny(b.id, b.why) for b in answer.breaks
+                                   if b.denied}:
+                    return render(self.harness, deny=self.way_out(answer.deny))
+            return render(self.harness, deny=answer.deny)
+        # Marked: each judge asked alone, so a break's refusal never hides a judge's own.
+        lines: list[str] = []
+        broken: list[str] = []
+        for gid in decision.ask:
+            answer = runner.ask(call, [gid])
+            denied = [b for b in answer.breaks if b.denied]
+            if answer.deny is not None and not denied:
+                return render(self.harness, deny=answer.deny)
+            lines += answer.lines
+            broken += [*answer.broken, *(break_line(b.id, b.why) for b in denied)]
+        return render(self.harness, lines=[*lines, *broken])
 
     def record(self, last: Mapping[str, Any] | None) -> bool:
         """Write the record when turns' config read and its facts differ from `last`'s
@@ -260,6 +385,10 @@ class Ping:
                 return
             last = seen.read_record(self.seen_path)
             line = self.judge(data)
+        except _NoTool:
+            self.code = NO_ANSWER
+            self.say(None)
+            return
         except Exception:  # noqa: BLE001 - a failure is no answer; the wall's rule decides
             log.exception("the guards-only ping failed")
             return
@@ -325,10 +454,15 @@ class Ping:
 
         if self.point == "after":
             return render(self.harness)
-        data = self.data
-        tool = _text(data.get("tool_name")) if isinstance(data, dict) else None
+        data = self.fields(self.data)
+        tool = _text(data.get("tool_name"))
+        if tool is None and self.harness == "grok":
+            self.code = NO_ANSWER
+            return None
         if tool is None:
             return render(self.harness, deny=CANNOT_CHECK)
+        if self.marked:
+            return render(self.harness)
         entries = self.entries
         if entries is None:
             facts = seen.facts(None, seen.read_record(self.seen_path), config_ok=False)
@@ -337,6 +471,8 @@ class Ping:
         given = data.get("tool_input")
         given = given if isinstance(given, Mapping) else {}
         if any(e.on_error == "deny" and e.covers(tool, agent_id, given) for e in entries):
+            if self.harness == "grok":
+                return render(self.harness, deny=self.way_out(CANNOT_CHECK))
             return render(self.harness, deny=CANNOT_CHECK)
         return render(self.harness)
 
@@ -350,7 +486,7 @@ def run(harness: str, *, wait_s: float = WAIT_S, stream=None, out=None,
         started: float | None = None, point: str = "pre", host: bool = False) -> int:
     """One ping: answer the payload on `stream` (default stdin) on `out` (default stdout)
     within `wait_s` of `started` (default now), at `point`; with `host`, OpenCode's host
-    is asked first. Returns 0."""
+    is asked first. Returns 0, or `NO_ANSWER` for a Grok payload with no tool name."""
     started = time.monotonic() if started is None else started
     # What the wall's refusal needs is imported here, not on the thread that may hang.
     from .guards import run as _guards_run, seen as _seen  # noqa: F401 -- loaded early
@@ -374,7 +510,7 @@ def run(harness: str, *, wait_s: float = WAIT_S, stream=None, out=None,
         # The thread failed before answering.
         ping.say(ping.unanswered())
     ping.close()
-    return 0
+    return ping.code
 
 
 def main(argv=None) -> int:
@@ -398,9 +534,14 @@ def main(argv=None) -> int:
         parser.error("only --harness opencode asks a host; use --guards-only")
     if args.point == "after" and args.harness != "opencode":
         parser.error("--point after is OpenCode's")
+    if args.harness == "grok":
+        # A Grok started in a stamped session's shell inherits that session's stamps.
+        os.environ.pop(REFUSE_ENV, None)
+        os.environ.pop(RUN_LIMIT_ENV, None)
+        os.environ.pop(TOOLS_ENV, None)
     return run(args.harness, wait_s=args.wait_s, started=started, point=args.point,
                host=not args.guards_only)
 
 
-__all__ = ["CANNOT_CHECK", "HARNESSES", "MARGIN_S", "POINTS", "POINT_EVENTS", "Ping", "RECORD_WAIT_S", "WAIT_S",
-           "codex_deny", "main", "render", "run"]
+__all__ = ["CANNOT_CHECK", "HARNESSES", "MARGIN_S", "NO_ANSWER", "POINTS", "POINT_EVENTS", "Ping", "RECORD_WAIT_S", "WAIT_S",
+           "codex_deny", "grok_dropped", "main", "render", "run"]
