@@ -143,20 +143,20 @@ timer services or a module writes also a unit whose program is no longer the one
 wrote; a module timer is compared with what the core last wrote for it, so an install
 that kept the old unit ends nothing. A changed daemon they adopted keeps its running
 process, and its new definition is held back (`moxi.units.hold`) until they approve it
-and it is turned on, or the row is removed. A daemon that a Moxi module ships is left
-as it is and reads changed since approved. They are told too when an approved row is
-turned off outside Moxi (not by them, and not by an agent's pause), when an approved
-row is removed by any run but theirs, when a row or a timer no row holds is found
-running without approval, and when the approval watch was off or missing while
-something was approved; never of their own off, removal or decline, or of an agent's
-pause or resume. What they must hear is recorded with the approval's end, before
-anything is turned off, and is owed until it is delivered: as comms mail to the
+and it is turned on, or the row is removed. A daemon that a Moxi module ships is left as
+it is and reads changed since approved, and nobody is told of it yet. They are told too
+when an approved row is turned off outside Moxi (not by them, and not by an agent's
+pause), when an approved row is removed by any run but theirs, when a row or a timer no
+row holds is found running without approval, and when the approval watch was off or
+missing while something was approved; never of their own off, removal or decline, or of
+an agent's pause or resume. What they must hear is recorded with the approval's end,
+before anything is turned off, and is owed until it is delivered: as comms mail to the
 connector identity through comms' teller, then a ring of their chat ("a message about
 your timers is in your comms mail (check_messages)"), tried again with no end date until
 a ring is accepted. The agent that asked under a comms name gets a copy. Each message
-gives the row's code ("Its code is amber fox") and never the words of an approval, so
-a message quoted back approves nothing. A setting that changes what an approved timer
-does is in neither its declaration nor its unit, so it isn't seen.
+gives the row's code ("Its code is amber fox") and never the words of an approval, so a
+message quoted back approves nothing. A setting that changes what an approved timer does
+is in neither its declaration nor its unit, so it isn't seen.
 
 **The approval watch**, `services/approvals` (or the first free `approvals-2` and on,
 when a row of yours already has that name), runs every 15 minutes while any approval, a
