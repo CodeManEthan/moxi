@@ -1270,6 +1270,134 @@ def test_a_round_s_lock_that_is_held_is_waited_for_and_ends_with_75(waits, monke
     assert main(["check", ROUND, "B1", "--wait"]) == 75
 
 
+def held_from(waits, monkeypatch, for_s: float) -> dict:
+    """The round's lock as another process holds it for `for_s` seconds from the time
+    `held["from"]` is set to; each ask in that time takes the whole of its wait."""
+    held = {"from": None, "asks": 0}
+
+    def behind(real):
+        def act(where, **options):
+            began = held["from"]
+            if began is not None and waits.passed[0] < began + for_s:
+                held["asks"] += 1
+                assert held["asks"] < 400, "the lock is asked for without end"
+                waits.passed[0] += options["wait_s"]
+                raise Locked(waits.path, 1, options["wait_s"])
+            return real(where, **options)
+        return act
+
+    monkeypatch.setattr(write, "look", behind(write.look))
+    monkeypatch.setattr(write, "record", behind(write.record))
+    return held
+
+
+def hold_after_push(waits, monkeypatch, for_s: float, *, nth: int = 1) -> dict:
+    """`held_from`, from the last look of the `nth` try, just after its push."""
+    held, tries = held_from(waits, monkeypatch, for_s), [0]
+    real = cloud_send.Checked._look_before_start
+
+    def look(self, *args, **options):
+        tries[0] += 1
+        if tries[0] == nth:
+            held["from"] = waits.passed[0]
+        return real(self, *args, **options)
+
+    monkeypatch.setattr(cloud_send.Checked, "_look_before_start", look)
+    return held
+
+
+@pytest.mark.parametrize("for_s", [400, 900])
+def test_a_lock_held_long_after_the_push_and_then_free_gives_one_start(
+        waits, monkeypatch, for_s):
+    hold_after_push(waits, monkeypatch, for_s)
+    waits.on_sleep = at_sleep(1, waits.answer)
+
+    assert waits.run().state == "green"
+
+    assert len(waits.cloud.fires) == 1 and waits.passed[0] < for_s + 100
+    assert waits.kinds() == ["check.requested", "check.sending", "check.sent", "check.ran"]
+    assert len([line for line in waits.said if "not started yet" in line]) == 1
+
+
+def test_a_lock_held_after_the_push_until_wait_s_ends_with_75_and_says_nothing_started(
+        waits, monkeypatch, capsys):
+    held = hold_after_push(waits, monkeypatch, 10_000)
+
+    assert main(["check", ROUND, "B1", "--wait"]) == 75
+
+    said = capsys.readouterr().err
+    assert "no session was started" in said and "waiting for the result" not in said
+    assert waits.cloud.fires == [] and waits.sleeps == []
+    assert 1000 <= waits.passed[0] <= 1030
+    assert check_line.holder(cloud_send.turn_lock("proj-a")) is None
+    assert cloud_send.Sessions("proj-a").others("", wait_s=WAIT_S) == 0
+
+    # The next run waits for nothing that never was: it asks afresh at once.
+    held["from"], began = None, waits.passed[0]
+    waits.on_sleep = at_sleep(1, waits.answer)
+    assert waits.run().state == "green"
+    assert len(waits.cloud.fires) == 1 and waits.passed[0] - began == cloud_send.POLL_S
+
+
+def test_the_lock_held_in_a_row_of_refusals_counts_against_the_same_wait_s(
+        waits, monkeypatch):
+    waits.cloud.answers = [lambda: answer(status=429, retry_after_s=600, refused="busy")]
+    hold_after_push(waits, monkeypatch, 10_000, nth=2)
+
+    with pytest.raises(cloud_send.NoResult, match="no session was started"):
+        waits.run()
+
+    assert 1000 <= waits.passed[0] <= 1030 and len(waits.cloud.fires) == 1
+
+
+def test_the_time_the_lock_took_counts_against_the_refusals_that_follow(waits, monkeypatch):
+    waits.cloud.answers = [lambda: answer(status=429, refused="busy")] * 99
+    hold_after_push(waits, monkeypatch, 600)
+
+    with pytest.raises(cloud_send.NoResult, match="could not be sent"):
+        waits.run()
+
+    assert 1000 <= waits.passed[0] <= 1060
+
+
+def refused_behind_the_lock(waits, monkeypatch, for_s: float, **fields) -> dict:
+    """`held_from`, from the service's first answer, a refusal."""
+    held = held_from(waits, monkeypatch, for_s)
+
+    def refuse():
+        held["from"] = waits.passed[0]
+        return answer(refused="not now", **fields)
+
+    waits.cloud.answers = [refuse]
+    return held
+
+
+def test_a_refusal_the_lock_kept_off_the_record_is_recorded_and_tried_again(
+        waits, monkeypatch):
+    refused_behind_the_lock(waits, monkeypatch, 400, status=429)
+    waits.on_sleep = at_sleep(2, waits.answer)
+
+    assert waits.run().state == "green"
+
+    assert [one["outcome"] for one in events(waits.path, cloud_send.SENT)] == [
+        REFUSED, STARTED]
+    assert len(waits.cloud.fires) == 2 and waits.passed[0] < 600
+
+
+@pytest.mark.parametrize("status", [429, 401])
+def test_a_refusal_that_can_t_be_recorded_in_wait_s_ends_with_75_and_waits_for_no_session(
+        waits, monkeypatch, capsys, status):
+    refused_behind_the_lock(waits, monkeypatch, 10_000, status=status)
+
+    assert main(["check", ROUND, "B1", "--wait"]) == 75
+
+    said = capsys.readouterr().err
+    assert "no session was started (not now)" in said
+    assert "waiting for the result" not in said
+    assert len(waits.cloud.fires) == 1 and waits.sleeps == []
+    assert 1000 <= waits.passed[0] <= 1030
+
+
 @pytest.mark.parametrize("table, option", [
     ("", "if_due"), ('check_by = "cloud"\n', "if_due"),
     ('check_by = "cloud"\n', "wait_for_result")])

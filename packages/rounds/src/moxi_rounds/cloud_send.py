@@ -42,10 +42,17 @@ first of these that fits:
    worth trying again.
 5. The log is read once more, under the round's lock (`_still_mine`): the request is still
    the newest, and its sends on record are the ones step 1 read and then this one, with no
-   outcome. Else nothing is started and the state is read again.
+   outcome. Else nothing is started and the state is read again. A lock that is held is
+   asked for until `wait_s` has passed since this send, or since the first one of the
+   refusals in a row it is in, on the monotonic clock; then the check ends with exit 75 and
+   says that nothing was started. The turn and the ticket of the quiet gate are held
+   meanwhile, since only this process knows that its pushed branch has no session. A
+   session started late has what is left of `wait_s`, which counts from the send.
 6. The cloud module starts the task `cloud_check.start` names, with the round, the stage,
    the tip, the base and the branch as its text, and `judge` reads its answer.
-7. `check.sent` is appended with the outcome, and a refused session is counted no more.
+7. `check.sent` is appended with the outcome, and a refused session is counted no more. A
+   refusal waits for a held lock as step 5 does, since without its record the pushed branch
+   would be waited for as if a session were going.
 
 **What keeps a second session from starting** is the log, not the locks of the turn and the
 request: those spare two processes the work, and may be lost while one holds them (their
@@ -60,6 +67,14 @@ to the log at once: both can then pass the look of step 5 within the same moment
 before the other's send is on record. The log and the start are two things, so no look
 closes that.
 
+It costs a start at times. With the locks of the turn and the request lost, two live checks
+can each leave the start to the other: one is in its push as the other's send goes on
+record, the other then finds the branch there, and the first finds the other's send after
+its own. The same comes of a start that is refused once another's send is on record: that
+refusal isn't recorded, and nobody tries again. No session runs then, both checks wait out
+`wait_s` and end with exit 75, and the next run asks afresh, which uses one more of the
+`REQUESTS_MAX` requests. A check killed between its push and its start costs the same.
+
 **A waiting check** (`check`), after the build's gates and its pick, reads the newest
 request's state and acts on it, again and again until it ends:
 
@@ -70,7 +85,7 @@ request's state and acts on it, again and again until it ends:
   in the order they came), waits there until fewer than `cloud_check.at_once` sessions are
   going, and tries. A refusal worth trying again is, after what the service said or
   `POLL_S`, until `wait_s` has passed since the first of the refusals in a row. The check
-  measures that from its own first refusal of the request on the monotonic clock, and
+  measures that from its own first refused send of the request on the monotonic clock, and
   counts the time before it only where the log has an earlier run's refusals in the same
   row (`refused_since`).
 - running: it reads again in `POLL_S`.
@@ -139,7 +154,8 @@ LOCKS_DIR = "cloud-sends"
 SESSIONS_DIR = "cloud-sessions"
 #: How long a try waits for the request's lock, in seconds.
 REQUEST_LOCK_S = 5.0
-#: How often a send that is pushed or started asks for the round's lock while it is held.
+#: How many times a check asks for the round's lock, while it is held, to record a session
+#: it started or may have.
 LOCK_TRIES = 10
 #: The HTTP statuses that say to try again later.
 LATER = (429, 503)
@@ -542,8 +558,9 @@ class Checked:
         #: wait for the turn.
         self._mine: set[int] = set()
         self._joined: Standing | None = None
-        #: The request whose sends are refused, by its line in the log, and when its row of
-        #: refusals began on the monotonic clock.
+        #: When the newest send went on record, on the monotonic clock; and the request whose
+        #: sends are refused, by its line in the log, and when its row of refusals began.
+        self._sent_s = 0.0
         self._refused: tuple[int, float] | None = None
         self._said: set[object] = set()
         self._waiting_words: str | None = None
@@ -698,23 +715,46 @@ class Checked:
         return write.record(self.where, by=self.by, gates=[gate], event=event,
                             wait_s=self.lock_wait_s, at=self.at, env=self.env).events[0]
 
-    def _look_before_start(self, request: Mapping, made: list) -> None:
+    def _gives_up_s(self, request: Mapping, wait_s: float) -> float:
+        """When a check that started nothing stops asking for the round's lock, on the
+        monotonic clock: `wait_s` after its send of `request`, or after the first one of the
+        row of refusals that send is in."""
+        in_row = self._refused is not None and self._refused[0] == request["n"]
+        return (self._refused[1] if in_row else self._sent_s) + wait_s
+
+    def _once_unlocked(self, act: Callable[[], object], *, words: str, nothing: str,
+                      ends_s: float) -> object:
+        """What `act`, which takes the round's lock, returns, asked for again and again
+        while the lock is held, saying `words` with each new reason. `NoResult`, which says
+        `nothing`, once `ends_s` has come on the monotonic clock."""
+        said = None
+        while True:
+            try:
+                return act()
+            except Locked as exc:
+                self._leave_count()
+                if _monotonic() >= ends_s:
+                    raise NoResult(f"{nothing}: {exc.reason}",
+                                   f"{self.command} --wait tries again") from None
+                if exc.reason != said:
+                    self.say(f"{exc.reason}; {words}")
+                    said = exc.reason
+
+    def _look_before_start(self, request: Mapping, made: list, *, ends_s: float) -> None:
         """The last look before a session is started: raise what `_still_mine` does unless
         this process's send, the last of `made`, is the newest on record. A round's lock
-        that is held is waited for again and again, since the push is made."""
-        for n in range(LOCK_TRIES):
-            try:
-                view = write.look(self.where, wait_s=self.lock_wait_s, env=self.env)
-                break
-            except Locked as exc:
-                self.say(f"{exc.reason}; the check is pushed and not started yet")
-                if n + 1 == LOCK_TRIES:
-                    raise
+        that is held is asked for until `ends_s`, then `NoResult`: nothing was started, and
+        no other process can know it."""
+        view = self._once_unlocked(
+            lambda: write.look(self.where, wait_s=self.lock_wait_s, env=self.env),
+            words="the check is pushed and not started yet",
+            nothing="the check was pushed and no session was started", ends_s=ends_s)
         self._still_mine(view.state, request, made)
 
-    def _record_sent(self, sending: Mapping, answer: Answer) -> None:
+    def _record_sent(self, sending: Mapping, answer: Answer, *, ends_s: float) -> None:
         """Append what became of the send `sending`. No gate holds it back, and a round's
-        lock that is held is waited for again and again: what was started must be said. A
+        lock that is held is waited for again and again: what was started must be said, in
+        `LOCK_TRIES` tries, and that nothing was, until `ends_s`, then `NoResult`. A
         refusal is not recorded, and `_Taken` raised, once another send came after this
         one, since it would read as that one's."""
         fields = {key: sending[key] for key in ("stage", "commit", "merge_base", "branch",
@@ -728,10 +768,19 @@ class Checked:
                 raise _Taken
             return entry
 
+        def append():
+            write.record(self.where, by=self.by, event=event, wait_s=self.lock_wait_s,
+                         at=self.at, env=self.env)
+
+        if answer.retry is not None:
+            self._once_unlocked(
+                append, words="that the start was refused is not on record yet",
+                nothing=f"no session was started ({answer.why}), which could not be recorded",
+                ends_s=ends_s)
+            return
         for n in range(LOCK_TRIES):
             try:
-                write.record(self.where, by=self.by, event=event,
-                             wait_s=self.lock_wait_s, at=self.at, env=self.env)
+                append()
                 return
             except Locked as exc:
                 self.say(f"{exc.reason}; what became of the send is not on record yet"
@@ -753,8 +802,9 @@ class Checked:
     def send_once(self, request: Mapping) -> Answer:
         """Make one try to send `request`, as the module's docstring says, and return what
         became of it. Raises `_Moved` where it is not there to send, `_Full` where the
-        project has as many sessions going as it may, and `quiet.Blocked`, with nothing
-        done, for an update of the install."""
+        project has as many sessions going as it may, `NoResult` where nothing was started
+        and the round's lock stayed held, and `quiet.Blocked`, with nothing done, for an
+        update of the install."""
         with self._at_work(), self._request_held():
             found, state = self.see()
             if found.state != UNSENT or found.request["n"] != request["n"]:
@@ -780,6 +830,8 @@ class Checked:
             going = False
             try:
                 sending = self._record_sending(request, before, commit)
+                self._sent_s = _monotonic()
+                ends_s = self._gives_up_s(request, float(table["wait_s"]))
                 if (before and before[-1][1] is None and remote_head(
                         self.look.worktree, remote=remote, branch=branch) is not None):
                     raise _Taken
@@ -787,13 +839,14 @@ class Checked:
                           push(self.look.worktree, remote=remote, commit=commit,
                                branch=branch, push_env=table["push_env"]))
                 if answer is None:
-                    self._look_before_start(request, [*before, (sending, None)])
+                    self._look_before_start(request, [*before, (sending, None)],
+                                            ends_s=ends_s)
                     # Nothing slow may come between that look and the start.
                     going = True
                     self._mine.add(request["n"])
                     answer = self._start(api, task, branch)
                     going = answer.outcome != REFUSED
-                self._record_sent(sending, answer)
+                self._record_sent(sending, answer, ends_s=ends_s)
             except _Taken:
                 going = True
                 raise
@@ -962,14 +1015,14 @@ class Checked:
 
     def _row_began_s(self, request: Mapping, wait_s: float) -> float:
         """When the row of refusals `request` is in began, on the monotonic clock: at this
-        check's own first one, or as long before it as an earlier run's in the same row
-        (`refused_since`). Read from the log once, so what the later ones' times say never
+        check's own first refused send, or as long before it as an earlier run's in the same
+        row (`refused_since`). Read from the log once, so what the later ones' times say never
         starts the row again."""
         if self._refused is None or self._refused[0] != request["n"]:
             view = write.look(self.where, wait_s=self.lock_wait_s, env=self.env)
             first = refused_since(view.state, self.stage, request, wait_s=wait_s)
             passed_s = 0.0 if first is None else self.clock.passed_s(first)
-            self._refused = (request["n"], _monotonic() - passed_s)
+            self._refused = (request["n"], min(self._sent_s, _monotonic() - passed_s))
         return self._refused[1]
 
     def _wait_to_try(self, request: Mapping, answer: Answer) -> None:
