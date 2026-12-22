@@ -929,7 +929,8 @@ seconds>}}`, read from the queue, and `pending: {}`, always empty. Each of its
 `bindings` carries `handed`, the number of messages the daemon handed that binding and
 has not had acked: pushed, waiting in its overflow, or in a digest not yet settled.
 `waiting` leaves those out, so a name's unread mail is its `waiting` count plus its
-binding's `handed`.
+binding's `handed`. A binding of a seat's name whose bind showed no launch of that seat
+carries `seat_mark`, `{"seat": <seat>, "reason": <why>}`; every other binding's is null.
 
 ## Data layout
 

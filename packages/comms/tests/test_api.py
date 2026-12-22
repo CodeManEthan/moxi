@@ -335,7 +335,7 @@ def test_the_reads_and_names_are_pinned():
         assert list(inspect.signature(getattr(api, name)).parameters) == params, name
     assert list(api.Agent.__dataclass_fields__) == ["qualified", "name", "scope", "tier",
                                                     "adapter", "directors",
-                                                    "policy_directors"]
+                                                    "policy_directors", "seat_mark"]
     assert list(api.Standing.__dataclass_fields__) == ["qualified", "name", "scope",
                                                        "kind", "module", "holder"]
     assert list(api.IdentityState.__dataclass_fields__) == ["qualified", "state", "holder",
@@ -354,7 +354,7 @@ def test_the_reads_and_names_are_pinned():
     assert list(api.RosterRow.__dataclass_fields__) == [
         "qualified", "name", "scope", "live", "kind", "module", "tier", "adapter",
         "directors", "session_id", "bound_at", "awaiting", "cache", "holder", "via",
-        "policy_directors"]
+        "policy_directors", "seat_mark"]
     assert list(api.CacheFact.__dataclass_fields__) == ["kind", "until"]
     params = inspect.signature(api.roster_rows).parameters
     assert params["timeout_s"].default == api.READ_DEADLINE

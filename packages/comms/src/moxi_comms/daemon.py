@@ -2418,7 +2418,8 @@ class Daemon:
             bindings = [{"qualified": b.qualified, "name": b.name, "scope": b.scope,
                          "tier": b.tier, "adapter": b.adapter,
                          "endpoint": b.endpoint, "endpoint_since": b.endpoint_since,
-                         "handed": len(b.delivered - b.handled), "asks": b.asks}
+                         "handed": len(b.delivered - b.handled), "asks": b.asks,
+                         "seat_mark": b.mark.as_dict() if b.mark is not None else None}
                         for b in sorted(self.bindings.values(), key=lambda x: x.qualified)]
             waits = {b["qualified"]: sorted(self.queue.get(b["qualified"], {}), key=_as_id)
                      for b in bindings if b["asks"]}

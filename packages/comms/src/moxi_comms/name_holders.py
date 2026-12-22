@@ -25,6 +25,7 @@ from moxi import modules
 from moxi.config import ConfigError
 from moxi.store import StoreError
 
+from .roster_view import SEAT_MARK
 from .scoping import GLOBAL, qualify
 
 log = logging.getLogger("comms.name_holders")
@@ -98,7 +99,22 @@ class SeatMark:
     @property
     def text(self) -> str:
         """The mark as the agent list prints it."""
-        return f"not launched as seat {self.seat}: {self.reason}"
+        return SEAT_MARK.format(seat=self.seat, reason=self.reason)
+
+    def as_dict(self) -> dict:
+        """The mark as the daemon's `agents` answer carries it: `seat` and `reason`."""
+        return {"seat": self.seat, "reason": self.reason}
+
+
+def mark_of(value) -> SeatMark | None:
+    """The `SeatMark` an `agents` answer's `seat_mark` holds, or None when it holds none
+    (an older daemon sends no such key)."""
+    if not isinstance(value, dict):
+        return None
+    seat, reason = value.get("seat"), value.get("reason")
+    if not isinstance(seat, str) or not seat or not isinstance(reason, str) or not reason:
+        return None
+    return SeatMark(seat, reason)
 
 
 @dataclass(frozen=True)

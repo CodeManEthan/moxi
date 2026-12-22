@@ -8,7 +8,9 @@ session, and nothing at all when the launcher's API can't be loaded.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import itertools
+import json
 import logging
 import os
 import uuid
@@ -24,7 +26,8 @@ from opencode_host_kit import hosted_adapter
 
 from moxi import modules
 from moxi_comms import client as client_mod
-from moxi_comms import codex_threads, name_holders, paths, wire
+from moxi_comms import api, checks, codex_threads, name_holders, pagehandlers, paths, \
+    roster_view, wire
 from moxi_comms.adapters import respawn
 from moxi_comms.adapters.acp import AcpAdapter, AcpAgent
 from moxi_comms.adapters.codex import CodexAdapter
@@ -443,6 +446,95 @@ def test_a_second_session_with_the_seats_own_stamp_is_refused_as_already_bound(
         exc = refused(name=SEAT, launch="req-seat")
         assert exc.code == wire.NAME_HELD
         assert mark_of(rig, SEAT) is None
+
+
+# ------------------------------------------------------------------ the mark shown
+
+def test_the_agents_answer_carries_the_mark_of_a_marked_binding_only(rig, monkeypatch):
+    launcher_answers(monkeypatch, Launcher(seat("unlaunched")))
+    with bound(name=SEAT, launch=""), bound(name="helper", scope="proj-a", launch=""):
+        c = DaemonClient(daemon_socket()).connect()
+        try:
+            answer = c.call("agents")
+        finally:
+            c.close()
+    marks = {b["qualified"]: b["seat_mark"] for b in answer["bindings"]}
+    assert marks[SEAT] == {"seat": SEAT, "reason": name_holders.BY_HAND}
+    assert marks["helper@proj-a"] == {"seat": SEAT, "reason": name_holders.BY_HAND}
+    launcher_answers(monkeypatch, Launcher(seat("same", SEAT)))
+    with bound(name=SEAT, launch="req-seat"):
+        c = DaemonClient(daemon_socket()).connect()
+        try:
+            (row,) = c.call("agents")["bindings"]
+        finally:
+            c.close()
+    assert row["seat_mark"] is None
+
+
+def test_the_agent_list_prints_the_mark_after_the_adapter(rig, monkeypatch):
+    launcher_answers(monkeypatch, Launcher(seat("unlaunched")))
+    with bound(name=SEAT, launch=""):
+        code, out = rig.cli(["agents"])
+        rows = api.roster_rows()
+        json_code, json_out = rig.cli(["agents", "--json"])
+    assert code == 0
+    (line,) = [ln for ln in out.splitlines() if ln.startswith(SEAT)]
+    assert line.endswith(f"adapter claude-shim, not launched as seat {SEAT}: "
+                         f"{name_holders.BY_HAND}")
+    (row,) = [r for r in rows if r.qualified == SEAT]
+    assert row.seat_mark == name_holders.SeatMark(SEAT, name_holders.BY_HAND)
+    assert json_code == 0
+    (got,) = [r for r in json.loads(json_out)["rows"] if r["qualified"] == SEAT]
+    assert got["seat_mark"] == {"seat": SEAT, "reason": name_holders.BY_HAND}
+
+
+def test_a_row_with_no_mark_prints_as_before():
+    info = {"bindings": [{"qualified": SEAT, "tier": "chosen", "adapter": "codex",
+                          "seat_mark": None},
+                         {"qualified": "old", "tier": "chosen", "adapter": "codex"}],
+            "standing": []}
+    assert roster_view.render_agents(info).splitlines() == [
+        f"{SEAT:<24} chosen     adapter codex", f"{'old':<24} chosen     adapter codex"]
+
+
+def test_doctor_warns_once_for_each_marked_binding(rig, monkeypatch):
+    launcher_answers(monkeypatch, Launcher(seat("unknown")))
+    with bound(name=SEAT, launch="req-gone"), bound(name="helper", launch="req-gone"):
+        rows = checks.seat_mark_rows()
+    assert [(r.name, r.state) for r in rows] == [("seat name: helper", "warn"),
+                                                  (f"seat name: {SEAT}", "warn")]
+    assert rows[1].detail == (f"bound, not launched as seat {SEAT}: "
+                              f"{name_holders.NOT_LOGGED}")
+    assert rows[1].fix == f"once that session has ended: moxi launcher run --seat {SEAT}"
+    assert checks.seat_mark_rows(ask=lambda: None) == []
+    assert checks.seat_mark_rows(ask=lambda: {"bindings": [
+        {"qualified": SEAT, "seat_mark": None}, {"qualified": "x"}]}) == []
+
+
+def test_doctor_comms_gives_the_seat_name_rows(monkeypatch):
+    from moxi.doctor import Row
+
+    row = Row("comms", f"seat name: {SEAT}", "warn", "bound, ...", "...")
+    monkeypatch.setattr(checks, "seat_mark_rows", lambda **kw: [row])
+    assert row in checks.doctor_rows()
+
+
+def test_the_page_row_carries_the_mark():
+    mark = name_holders.SeatMark(SEAT, name_holders.NO_LAUNCH)
+    row = api.RosterRow(qualified=SEAT, name=SEAT, scope="global", live=True, kind=None,
+                        module=None, tier="chosen", adapter="claude-shim", seat_mark=mark)
+    assert pagehandlers._row(row)["seat_mark"] == {"seat": SEAT,
+                                                   "reason": name_holders.NO_LAUNCH}
+    plain = dataclasses.replace(row, seat_mark=None)
+    assert pagehandlers._row(plain)["seat_mark"] is None
+
+
+def test_a_mark_reads_back_only_from_a_seat_and_a_reason():
+    assert name_holders.mark_of({"seat": SEAT, "reason": "r"}) == name_holders.SeatMark(
+        SEAT, "r")
+    for value in (None, {}, {"seat": SEAT}, {"seat": "", "reason": "r"}, ["x"],
+                  {"seat": 3, "reason": "r"}):
+        assert name_holders.mark_of(value) is None
 
 
 # ------------------------------------------------------------------ the real launcher
