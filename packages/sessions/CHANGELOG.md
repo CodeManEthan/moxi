@@ -12,6 +12,11 @@
   the catalogue and the lists read a session's model, its newest words and the model's
   last reply from that whole last turn, where a last step with none of them gave none.
   Records' `turn_id` stays the step number.
+- Interface 19 is interface 17 plus `ended_tasks(text)`, the task ids whose end the
+  Claude Code task notifications a prompt opens with tell, `ended_subagent(tool_response)`,
+  the agent id of an `Agent` call's result that is a subagent's end, and
+  `Subagent.plugin_steered`, read from a sidecar's `pluginSteered`. Interface 18 is not
+  offered. The transcript's subagent ends are read by the same decoding.
 - The strict reading of a call reads Copilot's `Read`, `Grep` and `Glob` and Muse's
   `read_file` and `search` by their own fields, and both harnesses' writes through
   `touched_files`. Copilot's `Read` takes `path`. Muse's `search` takes each of its
