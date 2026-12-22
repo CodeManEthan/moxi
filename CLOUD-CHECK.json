@@ -1,0 +1,17 @@
+{
+  "tip": "5de655f8d97f140a49d50180cc90f13700acf558",
+  "base": "1b09419400053c37dc7ef7631038f3348110af32",
+  "command": "uv run --locked moxi-dev check --base '1b09419400053c37dc7ef7631038f3348110af32'",
+  "exit": 0,
+  "packages": {
+    "comms": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "comms": 54
+  },
+  "duration_s": 500,
+  "notes": "comms: 6696 passed, 54 skipped in 498s; all static steps passed. git 2.43.0 (git-core PPA blocked by proxy), so repo-module tests may have skipped."
+}
