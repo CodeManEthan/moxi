@@ -350,9 +350,9 @@ ALTER TABLE grant_posts ADD COLUMN kind TEXT NOT NULL DEFAULT 'report'
 #: session that takes texts itself (`unseen.py`): `id` is the hand's number, `name` the
 #: recipient, `launch` the claim key its adapter bound with, `adapter` that binding's
 #: kind, `binding_id` its `bindings` row, `queued_at` the message's first queue time,
-#: `sent_at` when it was given to the terminal, `told_at` when its sender and the
-#: operator's connector were told it hasn't shown, and `told_to` whom (space-separated,
-#: empty when nobody could be). While `ended_at` is NULL the message has no `queue` row
+#: `sent_at` when it was given to the terminal, `told_at` when the notice that it hasn't
+#: shown went or ended for good, and `told_to` whom it went to (space-separated, empty
+#: when it reached nobody). While `ended_at` is NULL the message has no `queue` row
 #: for the name; `ended` says how it ended (`HAND_ENDS`) and `ended_by` who ended it.
 #: The reason the tool gave for refusing it has a column of its own, and `withdrawn_at`
 #: is a withdrawal its author made while it was open. The two partial unique indexes keep one open hand

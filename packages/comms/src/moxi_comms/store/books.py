@@ -882,8 +882,8 @@ class Books:
             return Moved(hand=_hand(conn, "id = ?", (hand.id,)), moved=True)
 
     def note_told(self, hand_id, told_to) -> bool:
-        """The hand's sender and connector were told it hasn't shown: who (`told_to`, a
-        list of names, empty when nobody could be) and when."""
+        """The hand's notice that it hasn't shown is done with: whom it went to
+        (`told_to`, a list of names, empty when it reached nobody) and when."""
         with self._lock, self._write() as conn:
             return conn.execute(
                 "UPDATE hands SET told_at = ?, told_to = ? WHERE id = ? AND told_at IS NULL",

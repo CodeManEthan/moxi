@@ -353,13 +353,16 @@ until someone chooses.
 A hand open 5 minutes is told once, through the teller under `comms-notices`, to the
 message's sender and the operator's connector (`[connector] identity`, when it is bound
 or a standing name), or the queue owner when there is no connector; nobody is told about
-mail to itself, and a hand nobody could be told of is a `moxi doctor` row. Nothing is
-told in the first minute after the daemon's start or the name's bind, and a notice due
-while its launch is bound waits up to a minute for the session's next look. Mail a
-session that asks hasn't taken in 5 minutes, from its first `queued_at`, is told the
-same way, once, with the reason the session or the daemon gives; not while a turn runs,
-not for a send that said it would be held, and only to its own sender while it waits
-behind a hand that was told. A session bound without `asks` is never told of by this.
+mail to itself, and a hand nobody could be told of is a `moxi doctor` row. A notice whose
+send didn't go is tried again, once a minute at most, until it goes or the teller ends it
+for good (refused, not taken within its hour, or sent with no answer to say whether it
+arrived); ended, it is a `moxi doctor` row too. Nothing is told in the first minute after
+the daemon's start or the name's bind, and a notice due while its launch is bound waits
+up to a minute for the session's next look. Mail a session that asks hasn't taken in 5
+minutes, from its first `queued_at`, is told the same way, once, with the reason the
+session or the daemon gives; not while a turn runs, not for a send that said it would be
+held, and only to its own sender while it waits behind a hand that was told. A session
+bound without `asks` is never told of by this.
 
 `moxi comms unseen` lists the open hands, with the daemon down too. `--send-again
 MESSAGE RECIPIENT --as NAME` puts the message back, and its next payload carries
@@ -617,9 +620,10 @@ nothing. `hand_report` takes `hand`, `state` (`shown`, `refused`, `never-had-it`
 `not-yet`), `reason` (the tool's, for a refusal) and `text` (as the tool was given it,
 capped at 64 kB), counts only from the hand's own launch, and answers the hand as it
 stands (`hand`, `message_id`, `recipient`, `state`, `adapter`, `queued_at`, `sent_at`,
-`told_at`, `ended_at`, `ended_by`, `refused`, `withdrawn_at`), with `moved` and
-`dropped`. Any client may call `unseen` (`message_id`, `recipient`, `choice`:
-`sent-again` or `let-go`, and `by`, a note of who chose), answered with `message_id`,
+`told_at`, `told_to` (the names its notice went to), `ended_at`, `ended_by`, `refused`,
+`withdrawn_at`), with `moved` and `dropped`. Any client may call `unseen` (`message_id`,
+`recipient`, `choice`: `sent-again` or `let-go`, and `by`, a note of who chose),
+answered with `message_id`,
 `recipient`, `hand`, `state`, `ended_at`, `ended_by`, `chosen` (false when an earlier
 choice or a sighting stands) and `dropped`; it is refused `unknown-message` for a
 message never sent into that recipient's terminal. `remove` answers `handed` too, the

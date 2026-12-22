@@ -6,7 +6,8 @@ bare client on the daemon's socket, which keeps no state of its own, and read co
 store from outside to see where each message is: in its recipient's queue row, or in an
 open `hands` row, never both and never neither. Time is the rig's clock; the notices'
 timer is run by hand (`Watch.check`), and the teller is a fake that keeps each key once,
-as the real one does."""
+as the real one does, but in the tests of a send that doesn't go, which use the real one
+over a fake send."""
 
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ import pytest
 from conftest import (as_frames, projects_root, put_cursor, store_rows, synced, wait_until,
                       warm_session, write_config, write_transcript)
 
-from moxi import exit as moxi_exit
+from moxi import doctor as moxi_doctor, exit as moxi_exit
 from moxi_comms import machine_line, pagereads, teller, unseen, wire
 from moxi_comms.client import DaemonClient, DaemonError
 from moxi_comms.daemon import Daemon
@@ -34,6 +35,7 @@ CONNECTOR = "herald"           # a standing global name in the rig
 LAUNCH = "launch-one"
 NEW_LAUNCH = "launch-two"
 FIVE_MINUTES_S = unseen.NOTICE_AFTER_S
+REAL_TELL = teller.tell         # before `told` puts its fake there
 
 
 # --------------------------------------------------------------------------- the kit
@@ -122,6 +124,28 @@ def told(monkeypatch) -> list:
 
     monkeypatch.setattr(teller, "tell", tell)
     return sends
+
+
+@pytest.fixture
+def posts(rig, told, monkeypatch) -> SimpleNamespace:
+    """The real teller, on the rig's clock, over a fake send: `posts.outcomes` is what
+    each send comes to, in order (the last one repeats), and `posts.made` who each went
+    to."""
+    kept = SimpleNamespace(outcomes=["sent"], made=[])
+
+    def send_as(module, name, to, text, **kwargs):
+        assert (module, name) == (unseen.MODULE, unseen.SENDER)
+        outcome = kept.outcomes[min(len(kept.made), len(kept.outcomes) - 1)]
+        kept.made.append(list(to))
+        refusal = None if outcome == "sent" else SimpleNamespace(code=outcome, text=outcome)
+        return SimpleNamespace(
+            outcome=outcome, refusal=refusal, message_id="1", recipients=[
+                SimpleNamespace(qualified=n, delivery="live") for n in to])
+
+    monkeypatch.setattr(teller, "tell", REAL_TELL)
+    monkeypatch.setattr(teller, "_send_as", send_as)
+    monkeypatch.setattr(teller, "_clock", rig.clock)
+    return kept
 
 
 @pytest.fixture
@@ -756,6 +780,69 @@ def test_after_a_jump_of_hours_the_first_look_comes_before_the_notice(
     rig.clock.advance(unseen.LOOK_WAIT_S + 1)
     check(rig)
     assert told == []
+
+
+# --------------------------------------------------------------------------- a send that fails
+
+def notice_due(rig, terminal, kind: str):
+    """A message whose notice of `kind` was due, and tried, at the last pass."""
+    t = terminal()
+    mid = post(rig, "one")
+    if kind == unseen.KEY_UNSEEN:
+        tell_hand_due(rig, t, t.go(mid)["hand"])
+    else:
+        t.wait_pushed(mid)
+        rig.clock.advance(FIVE_MINUTES_S + 1)
+        check(rig)
+        t.ask(can=False, message_id=mid, reason="a sign-in screen")
+        check(rig)
+    return mid
+
+
+def told_nobody(kind: str) -> str:
+    """What `moxi doctor` says of a notice of `kind` that reached nobody, or nothing."""
+    if kind == unseen.KEY_UNSEEN:
+        return "".join(row.detail for row in unseen.doctor_rows())
+    path = moxi_doctor._path(unseen.MODULE)
+    records = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return records.get(unseen.NOBODY_RECORD, {}).get("text", "")
+
+
+@pytest.mark.parametrize("kind", [unseen.KEY_UNSEEN, unseen.KEY_UNSENT])
+def test_a_notice_whose_send_did_not_go_is_tried_again_until_it_goes(
+        rig, terminal, posts, connector, kind):
+    posts.outcomes = ["offline", "offline", "sent"]
+    mid = notice_due(rig, terminal, kind)
+    assert len(posts.made) == 1
+    assert all(hand.told_at is None for hand in hands_of(mid))
+    check(rig)
+    assert len(posts.made) == 1, "tried once a minute at most"
+    for _ in range(4):
+        rig.clock.advance(unseen.TICK_S + 1)
+        check(rig)
+    assert posts.made == [[SENDER, CONNECTOR]] * 3, "and not again once it went"
+    assert told_nobody(kind) == ""
+    assert all(hand.told_to == f"{SENDER} {CONNECTOR}" for hand in hands_of(mid))
+
+
+@pytest.mark.parametrize("kind", [unseen.KEY_UNSEEN, unseen.KEY_UNSENT])
+@pytest.mark.parametrize("outcome", ["refused", "offline"])
+def test_a_notice_refused_or_not_taken_in_its_hour_is_a_doctor_row(
+        rig, terminal, posts, connector, kind, outcome):
+    posts.outcomes = [outcome]
+    mid = notice_due(rig, terminal, kind)
+    if outcome == "offline":
+        assert told_nobody(kind) == ""
+        rig.clock.advance(teller.TELL_BOUND_S + 1)
+        check(rig)
+    tries = len(posts.made)
+    assert mid in told_nobody(kind)
+    if kind == unseen.KEY_UNSEEN:
+        code, out = rig.cli(["unseen"])
+        assert code == moxi_exit.OK and "; told" not in out and "known to have" in out, out
+    rig.clock.advance(unseen.TICK_S + 1)
+    check(rig)
+    assert len(posts.made) == tries and mid in told_nobody(kind)
 
 
 # --------------------------------------------------------------------------- unsent mail

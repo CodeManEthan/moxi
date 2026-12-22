@@ -17,6 +17,10 @@ outside:
   * `listed`, every open hand read from the store, which works with the daemon down;
   * `doctor_rows`, a row for each open hand whose notice reached nobody.
 
+A notice counts as told only when its send went. One whose send didn't go is tried again,
+at most once every `TICK_S`, until it goes or the teller ends it for good; ended, it
+reached nobody.
+
 The choice a person or the sender makes (send it again, or let it go) is the daemon's
 `unseen` method, which `moxi comms unseen` calls.
 """
@@ -59,6 +63,11 @@ TURN_RUNS_S = 60.0
 TURN_RUNS = "turn-runs"
 #: The longest wait of the timer while a session asks or a hand is open.
 TICK_S = 60.0
+#: What one try of a notice came to (`tell`): its send went; it ended for good without
+#: going, as far as comms knows; or it is still to be sent, by a later pass.
+WENT = "went"
+ENDED = "ended"
+PENDING = "pending"
 #: The `hand_report` states.
 SHOWN = "shown"
 REFUSED = books_mod.REFUSED
@@ -104,8 +113,19 @@ def view(hand) -> dict:
     return {"hand": hand.id, "message_id": hand.message_id, "recipient": hand.name,
             "state": hand.state, "adapter": hand.adapter, "queued_at": hand.queued_at,
             "sent_at": hand.sent_at, "told_at": hand.told_at,
+            "told_to": (hand.told_to or "").split(),
             "ended_at": hand.ended_at, "ended_by": hand.ended_by,
             "refused": hand.refused, "withdrawn_at": hand.withdrawn_at}
+
+
+def told_words(hand: dict) -> str:
+    """Whether the notice of `hand` (a `view`) was told, as a list's line ends with it:
+    empty while it hasn't been."""
+    if hand.get("told_at") is None:
+        return ""
+    if not hand.get("told_to"):
+        return "; no notice of it is known to have reached anyone"
+    return f"; told {times.moment(hand['told_at'])}"
 
 
 def _later(count: int) -> str:
@@ -254,9 +274,11 @@ def told_to(daemon, recipient: str, sender: str | None, *,
     return out
 
 
-def tell(key: tuple, to: list[str], text: str, fields: dict):
+def tell(key: tuple, to: list[str], text: str, fields: dict) -> tuple[str, list[str]]:
     """One notice under `comms-notices`, once per `key`; a send still `trying` is tried
-    again, as the expiry notices' are. The teller's record, or None when it raised."""
+    again, as the expiry notices' are. What it came to (`WENT`, `ENDED` or `PENDING`,
+    which a teller that raised is too) and the names it went to: the teller keeps those of
+    the key's first try."""
     try:
         told = teller.tell(MODULE, SENDER, key, list(to), text, expires="never",
                            interrupt=False, fields=fields)
@@ -264,10 +286,16 @@ def tell(key: tuple, to: list[str], text: str, fields: dict):
             retried = teller.retry_told(MODULE, prefix=key)
             if retried:
                 told = retried[0]
-        return told
     except Exception:                                          # noqa: BLE001
-        log.exception("unseen: telling %s failed; the next pass tries again", key)
-        return None
+        log.exception("unseen: telling %s failed; a later pass tries again", key)
+        return PENDING, []
+    if told.state == "trying":
+        return PENDING, []
+    if told.state == "sent":
+        return WENT, [name for send in told.sends for name in send.to] or list(to)
+    log.warning("unseen: the notice %s ended without a send that went: %s", key,
+                told.why or told.state)
+    return ENDED, []
 
 
 # --------------------------------------------------------------------------- the timer
@@ -301,7 +329,9 @@ class Watch:
         self.looks: dict[int, float] = {}
         #: a notice's key -> when the daemon first saw it due.
         self.first_due: dict[tuple, float] = {}
-        #: the (message, recipient) pairs whose unsent notice was told.
+        #: a notice's key -> when a send of it that didn't go may be tried again.
+        self.again_at: dict[tuple, float] = {}
+        #: the (message, recipient) pairs whose unsent notice was told, or reached nobody.
         self.told_unsent: set[tuple[str, str]] = set()
         self._nobody: set[tuple[str, str]] = set()
         #: (message, recipient) -> its `Source`, for the rows a session that asks holds.
@@ -400,6 +430,9 @@ class Watch:
                     nexts.append(when)
         with self._cond:
             self._nobody &= live
+            keys = {(KEY_UNSEEN, str(hand.id)) for hand in hands}
+            keys |= {(KEY_UNSENT, *pair) for pair in live}
+            self.again_at = {key: at for key, at in self.again_at.items() if key in keys}
             self._sources = {pair: kept for pair, kept in self._sources.items()
                              if pair in live}
         self._say_nobody()
@@ -429,15 +462,27 @@ class Watch:
         with self._cond:
             first = self.first_due.setdefault(key, now)
             look = self.looks.get(hand.id)
+            again = self.again_at.get(key, now)
+        if now < again:
+            return again
         launch_bound = b is not None and b.claim_key == hand.launch
         if launch_bound and (look is None or look < due) and now < first + LOOK_WAIT_S:
             return first + LOOK_WAIT_S
-        self._tell_hand(hand, b if launch_bound else None, now)
+        if not self._tell_hand(hand, b if launch_bound else None, now):
+            return self._try_later(key, now)
         with self._cond:
             self.first_due.pop(key, None)
         return None
 
-    def _tell_hand(self, hand, b, now: float) -> None:
+    def _try_later(self, key: tuple, now: float) -> float:
+        """The notice `key` hasn't gone: when a pass may try it again."""
+        with self._cond:
+            self.again_at[key] = now + TICK_S
+        return now + TICK_S
+
+    def _tell_hand(self, hand, b, now: float) -> bool:
+        """Tell the notice of one open hand, and note on it whom it reached, once it
+        went or can reach nobody. False when it is still to be sent."""
         from .mcp.tokens import claim_ended
 
         d = self.daemon
@@ -456,16 +501,17 @@ class Watch:
                            recipient=hand.name, tool=tool_name(hand.adapter, d.kinds),
                            sent_at=hand.sent_at, behind=behind, session=session, now=now)
         if to:
-            told = tell((KEY_UNSEEN, str(hand.id)), to, text,
-                        {"message_id": hand.message_id, "recipient": hand.name,
-                         "hand": hand.id})
-            if told is None:
-                return
-        else:
+            came_to, to = tell((KEY_UNSEEN, str(hand.id)), to, text,
+                               {"message_id": hand.message_id, "recipient": hand.name,
+                                "hand": hand.id})
+            if came_to == PENDING:
+                return False
+        if not to:
             log.warning("unseen: hand %s of message %s to %s hasn't shown, and nobody can "
                         "be told; moxi doctor lists it", hand.id, hand.message_id,
                         hand.name)
         d.books.note_told(hand.id, to)
+        return True
 
     def _unsent(self, row, b, hand, now: float) -> float | None:
         """The notice of one row of a session that asks: told when it is due and may go,
@@ -490,6 +536,9 @@ class Watch:
         with self._cond:
             first = self.first_due.setdefault(key, now)
             asked = self.asked_at.get(q)
+            again = self.again_at.get(key, now)
+        if now < again:
+            return again
         if (asked is None or asked.at < first) and now < first + LOOK_WAIT_S:
             return first + LOOK_WAIT_S
         if asked is not None and asked.code == TURN_RUNS and now - asked.at < TURN_RUNS_S:
@@ -511,9 +560,10 @@ class Watch:
                            tool=tool_name(b.adapter, d.kinds), queued_at=row.queued_at,
                            reason=reason, now=now)
         if to:
-            if tell(key, to, text, {"message_id": mid, "recipient": q}) is None:
-                return now + TICK_S
-        else:
+            came_to, to = tell(key, to, text, {"message_id": mid, "recipient": q})
+            if came_to == PENDING:
+                return self._try_later(key, now)
+        if not to:
             log.warning("unseen: message %s to %s waits unsent, and nobody can be told; "
                         "moxi doctor lists it", mid, q)
             with self._cond:
@@ -557,9 +607,10 @@ class Watch:
                 listed_pairs = ", ".join(f"{mid} to {q}" for mid, q in sorted(now)[:5])
                 moxi_doctor.record(
                     MODULE, f"{len(now)} message(s) wait unsent for a session that asks, "
-                    f"and nobody could be told: {listed_pairs}", key=NOBODY_RECORD,
-                    fix="moxi config set comms connector.identity NAME, or "
-                        "moxi config set comms policy.queue_owner NAME")
+                    "and no notice of them is known to have reached anyone: "
+                    f"{listed_pairs}", key=NOBODY_RECORD,
+                    fix="moxi comms explain NAME MESSAGE-ID says why each waits; comms' "
+                        "connector.identity and policy.queue_owner name who is told")
             else:
                 moxi_doctor.clear(MODULE, NOBODY_RECORD)
         except Exception:                                      # noqa: BLE001
@@ -580,8 +631,8 @@ def rows(*, env=None) -> list[dict]:
 
 
 def doctor_rows(env=None) -> list:
-    """A `warn` row for each open hand whose notice reached nobody: no sender to tell,
-    no connector and no queue owner."""
+    """A `warn` row for each open hand whose notice reached nobody: there was no name to
+    tell, or its send ended for good without going."""
     from moxi.doctor import Row
 
     from .store.open import StoreRefused
@@ -595,8 +646,8 @@ def doctor_rows(env=None) -> list:
         if hand.told_at is not None and not hand.told_to:
             out.append(Row(MODULE, f"unseen: {hand.message_id}", "warn",
                            f"message {hand.message_id} was sent into {hand.name}'s terminal "
-                           f"{times.moment(hand.sent_at)} and hasn't shown there, and "
-                           "nobody could be told",
+                           f"{times.moment(hand.sent_at)} and hasn't shown there, and no "
+                           "notice of it is known to have reached anyone",
                            f"moxi comms unseen --send-again {hand.message_id} {hand.name} "
                            "--as NAME, or --let-go"))
     return out

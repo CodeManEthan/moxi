@@ -991,10 +991,9 @@ def cmd_unseen(args, ctx: Context) -> int:
             ctx.say("No message sent into a terminal is waiting to show there.")
         else:
             for hand in hands:
-                told = ("" if hand["told_at"] is None
-                        else f"; told {times.moment(hand['told_at'])}")
                 ctx.say(f"{times.moment(hand['sent_at'])}  message {hand['message_id']} to "
-                        f"{hand['recipient']}  ({hand['adapter']}){told}")
+                        f"{hand['recipient']}  ({hand['adapter']})"
+                        f"{unseen.told_words(hand)}")
         return moxi_exit.OK
     message_id, recipient = chosen
     if not pagereads.is_message_id(message_id) or not recipient or not args.as_name.strip():
@@ -1309,14 +1308,14 @@ def _render_facts(info: dict) -> list[str]:
 
 def _hand_fact(hand: dict) -> str:
     """`explain`'s line for the newest time the message was sent into a terminal."""
+    from .unseen import told_words
+
     sent = f"into its {hand['adapter']} terminal {times.moment(hand['sent_at'])}"
     if hand["state"] == books.OPEN:
         session = ("" if hand.get("launch_bound") is None
                    else "; its launch is bound" if hand["launch_bound"]
                    else "; its launch isn't bound")
-        told = ("" if hand.get("told_at") is None
-                else f"; told {times.moment(hand['told_at'])}")
-        return f"{sent}, not shown there yet{session}{told}"
+        return f"{sent}, not shown there yet{session}{told_words(hand)}"
     by = f" by {hand['ended_by']}" if hand.get("ended_by") else ""
     return f"{sent}, ended {hand['state']}{by} {times.moment(hand['ended_at'])}"
 
