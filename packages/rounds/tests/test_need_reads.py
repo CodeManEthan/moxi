@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import design_kit
 import pytest
 
 from moxi_rounds import (api, folders, freezing, log, needs, notice_timer, numbers,
@@ -75,9 +76,9 @@ def needing_round(tmp_path) -> Path:
     rows: list[str] = []
     for n in range(1, STAGES + 1):
         rows += ["[[stage]]", f'id = "B{n}"', 'repo = "proj-a"', f'branch = "w{n}"',
-                 "after = []", 'why = "it lands"',
+                 'done_when = "tests"', "after = []", 'why = "it lands"',
                  f'needs = ["{OTHER}:B1", "{OTHER}:B2"]', ""]
-    (where / "design.md").write_text(block(rows), encoding="utf-8")
+    (where / "design.md").write_text(design_kit.with_round_line(block(rows)), encoding="utf-8")
     freezing.freeze(ROUND, by="scout")
     ruling.rule(ROUND, item="skip:verify-design", record=PTR, by="planner")
     return where

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A build stage says what can be run or seen once it does what it is for: `done_when` in
+  its `[[stage]]`, with `touches` and an optional `done_run`, and a round of two or more
+  builds a `done_when` of its own. `moxi rounds check` runs a stage's `done_run` as the
+  `done-when` step once its check passes, a build report and a retrospective answer the
+  rest in `[done_when]`, finish's new gate 12 waits for the answer at the tip, and gate 2
+  also waits while a rejected decision of the build owes its fix.
 - `moxi rounds check --if-due` runs every part a build's pre-check still owes, then the
   check, so one job takes a build through both. With `wait_for_verdict` in a project's
   check table it runs only the parts `precheck_before_verdict` names until the build's

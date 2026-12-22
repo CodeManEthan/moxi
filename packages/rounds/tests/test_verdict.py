@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+import design_kit
 import pytest
 from moxi import times as moxi_times
 
@@ -47,7 +48,8 @@ def question(id_, **more) -> str:
 
 def stage(id_, *, after="[]") -> str:
     return "\n".join(["[[stage]]", f'id = "{id_}"', 'repo = "proj-a"',
-                      f'branch = "branch-{id_.lower()}"', f"after = {after}"])
+                      f'branch = "branch-{id_.lower()}"', 'done_when = "tests"',
+                      f"after = {after}"])
 
 
 #: A ruling search by words that no ruling of these tests matches, which a round
@@ -59,7 +61,7 @@ def fold(round_dir, *entries, prose="What the round builds."):
     """Write `design.md` with a block of `entries` and freeze it."""
     text = (f"# A design\n\n{prose}\n\n```toml rounds\n"
             + "\n\n".join([*entries, SEARCH]) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
     return freezing.freeze(ROUND, by="scout")
 
 

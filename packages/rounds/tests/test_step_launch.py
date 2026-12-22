@@ -9,6 +9,7 @@ import shlex
 import sys
 from pathlib import Path
 
+import design_kit
 import pytest
 from moxi import modules
 from test_check_slots import refuse_holder_reads
@@ -153,7 +154,8 @@ def test_queue_work_gates_round_own_steps_on_next_readiness(project_env, capsys)
         "brief": str(d_brief), "brief_sha256": d_sha, "harness": None}]
 
     # Freeze v1: `design` is done, `verify-design` is ready!
-    write_design(round_dir, '[[stage]]\nid = "B1"\nrepo = "proj-a"\nbranch = "work"\n')
+    write_design(round_dir, '[[stage]]\nid = "B1"\nrepo = "proj-a"\nbranch = "work"\n'
+                            'done_when = "tests"\n')
     freezing.freeze(ROUND, by="planner")
     assert api.queue_work() == [{
         "round": ROUND, "stage": None, "step": "verify-design", "role": "checker",
@@ -171,7 +173,8 @@ def test_step_launch_for_stage_steps_reuses_next_reads_tier_and_work_mapping(
     git_repo, notes_dir = project_env
     opening.open_round(ROUND, description="a full round", by="planner", flow="full")
     round_dir = notes_dir / "rounds" / "a-round"
-    write_design(round_dir, '[[stage]]\nid = "B1"\nrepo = "proj-a"\nbranch = "work"\n')
+    write_design(round_dir, '[[stage]]\nid = "B1"\nrepo = "proj-a"\nbranch = "work"\n'
+                            'done_when = "tests"\n')
     freezing.freeze(ROUND, by="planner")
     # Record a publishable design verdict so B1 can be commissioned.
     vd_report = round_dir / "verify-design-v1.md"
@@ -253,7 +256,8 @@ def test_step_launch_for_round_own_steps_uses_round_dir_and_tracks_design_rechec
         str(round_dir), None, "retro", "third", "model-three", "worker")
 
     # Freeze v1: first verify-design pass is `check` at `second` tier.
-    write_design(round_dir, '[[stage]]\nid = "B1"\nrepo = "proj-a"\nbranch = "work"\n')
+    write_design(round_dir, '[[stage]]\nid = "B1"\nrepo = "proj-a"\nbranch = "work"\n'
+                            'done_when = "tests"\n')
     freezing.freeze(ROUND, by="planner")
     vd_first = api.step_launch(ROUND, "verify-design")
     assert (vd_first["work"], vd_first["tier"], vd_first["cwd"], vd_first["branch"]) == (
@@ -266,9 +270,9 @@ def test_step_launch_for_round_own_steps_uses_round_dir_and_tracks_design_rechec
         'verdict = "fold-first"\nmodel = "claude-second"\nby = "checker"\n'
         '```\n', encoding="utf-8")
     verdicts.record(ROUND, report, by="checker")
-    (round_dir / "design.md").write_text(
+    (round_dir / "design.md").write_text(design_kit.with_round_line(
         '# Design v2\n\n```toml rounds\n[[stage]]\nid = "B1"\nrepo = "proj-a"\n'
-        'branch = "work"\n```\n', encoding="utf-8")
+        'branch = "work"\ndone_when = "tests"\n```\n'), encoding="utf-8")
     freezing.freeze(ROUND, by="planner")
 
     vd_recheck = api.step_launch(ROUND, "verify-design")

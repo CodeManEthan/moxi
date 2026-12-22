@@ -29,7 +29,8 @@ the version before listed, until a mark makes the stage need it again.
 its own, by the verbs that widen a hold or add a wait.
 
 Three things a block may not say of a stage, each refused: a recorded stage's id with
-another repo, branch, child round, `render_pages` or `systems`; the id of a stage that
+another repo, branch, child round, `render_pages` or `systems` (or another done-when
+line, `touches` or `done_run`, `done_when.keeps_its_line`); the id of a stage that
 left the plan; and, in a round whose flow does not verify its design, a second stage in
 one repo. And a wait is added only while it can still be met: one for a stage that left
 the plan, or one that closes a circle with the waits on record, is refused as the verb
@@ -57,6 +58,12 @@ version before it gave (`versions.standing`). It is one only when what the gates
 is as the version before declared it; `brake.differences` says what is not, and each
 difference refuses the freezing. Options and a prepared answer are no such
 difference.
+
+**The done-when line.** A build stage the block declares for the first time says when
+it is done, and a stage that touches the fleet, a harness, an outside program or another
+system names a real check there; a round whose version first declares a build stage
+and then plans two or more has a line of its own (`done_when.CHECKS`). The lines are
+recorded with the stage and the version, as the event declares them.
 
 A sentence in the block that differs from the one on record for the same id changes
 nothing: a question on record keeps its sentence, and the freezing says which ids
@@ -106,7 +113,7 @@ from moxi import words
 from . import (brake, corrections, design_block, ending, folders, log, options, pointers,
                preparing, questions, searching, stages, stepping, tracing, versions,
                write)
-from . import checklist
+from . import checklist, done_when
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, BadBlock, NoLog, NoRound, Problem, RoundsError, Unmet
@@ -169,7 +176,7 @@ class Plan:
 #: More checks of a block against the record, each `check(state, block) -> problems`:
 #: what a block may not say of a stage, and whatever a later check adds here.
 CHECKS: list[Callable[[states.State, design_block.DesignBlock], list[Problem]]] = [
-    *stages.CHECKS]
+    *stages.CHECKS, *done_when.CHECKS]
 
 
 @dataclass(frozen=True)
@@ -286,6 +293,7 @@ def _declared(block: design_block.DesignBlock) -> dict:
                 entry["render_pages"] = list(stage.render_pages)
             if stage.systems:
                 entry["systems"] = list(stage.systems)
+            entry.update(done_when.declared(stage))
         planned.append(entry)
     traced = []
     for row in block.traces:
@@ -296,8 +304,11 @@ def _declared(block: design_block.DesignBlock) -> dict:
         traced.append(entry)
     committed = [{"id": one.id, "text": one.text, "where": one.where}
                  for one in block.commitments]
-    return {"question": asked, "stage": planned, "trace": traced,
-            "commitment": committed, checklist.KEY: list(block.checklist or ())}
+    found = {"question": asked, "stage": planned, "trace": traced,
+             "commitment": committed, checklist.KEY: list(block.checklist or ())}
+    if block.done_when is not None:
+        found[done_when.KEY] = block.done_when
+    return found
 
 
 def searched(block: design_block.DesignBlock, project: str,
@@ -538,6 +549,8 @@ def plan(state: states.State, block: design_block.DesignBlock) -> Plan:
             add("needs", stage.id, needed)
         if gone:
             pending.append(states.Pending(states.AFTER, stage.id, gone=gone))
+        if done_when.gained(have, stage):
+            add(done_when.KEY, None, stage.id)
     declared_now = tuple(stage.id for stage in block.stages)
     done = questions.finished_stages(state) | questions.left_stages(state)
     pending += [states.Pending(states.STAGE, stage_id) for stage_id in recorded
@@ -733,7 +746,10 @@ def freeze(name: str, *, by: str, records_only: bool = False,
     the plan, a wait added for a stage that left it or that closes a circle of waits,
     a second stage in one repo where the flow does not verify the design, a stage
     naming `systems` whose repo can't be read for them (`system_problems`), or a trace
-    row of another round's ruling that `other_rounds_problems` refuses. A version
+    row of another round's ruling that `other_rounds_problems` refuses, or a
+    done-when line `done_when.CHECKS` refuses: a new build stage with none, the tests
+    form on a stage that reaches outside, a round of two or more builds with no line of
+    its own, a recorded stage's line, `touches` or `done_run` changed. A version
     frozen as a change of records only is also `Refused` when its pointer is missing
     or has no known shape, and when its block's questions, its stages, what a
     question holds up or what a stage waits for are not as the version before

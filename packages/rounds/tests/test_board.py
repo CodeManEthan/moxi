@@ -7,6 +7,7 @@ from __future__ import annotations
 import dataclasses
 import os
 
+import design_kit
 import pytest
 from test_switch_shown import finished as switch_stage_finished
 from test_switch_shown import folded as switch_state
@@ -58,7 +59,7 @@ def stage(id_: str, *, after=(), round_=None) -> str:
         return "\n".join(["[[stage]]", f'id = "{id_}"', f'round = "{round_}"',
                           "after = []"])
     return "\n".join(["[[stage]]", f'id = "{id_}"', 'repo = "kestrel"',
-                      f'branch = "branch-{id_.lower()}"',
+                      f'branch = "branch-{id_.lower()}"', 'done_when = "tests"',
                       f"after = [{', '.join(repr(one) for one in after)}]"])
 
 
@@ -70,7 +71,7 @@ def question(id_: str, blocks: str | None = None) -> str:
 def fold(round_dir, *entries, prose: str = "") -> None:
     text = (f"# A design\n\nDraft {next(_drafts)}.\n\n{prose}```toml rounds\n"
             + "\n\n".join(entries) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
     freezing.freeze(ROUND, by="lead")
 
 

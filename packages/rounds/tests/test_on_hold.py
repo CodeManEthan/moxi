@@ -3,6 +3,7 @@ mark wins, what ends a hold, and the pointer every one of them carries."""
 
 from __future__ import annotations
 
+import design_kit
 import pytest
 
 from moxi_rounds import (commissioning, freezing, log, marking, on_hold, opening, ruling,
@@ -167,10 +168,11 @@ def built(git_repo, tmp_path, capsys):
                        flow="full")
     round_dir = tmp_path / "notes" / "rounds" / "a-round"
     rows = "\n".join(f'[[stage]]\nid = "{stage}"\nrepo = "proj-a"\nbranch = "{branch}"\n'
-                     'after = []\nwhy = "it lands on its own"'
+                     'done_when = "tests"\nafter = []\nwhy = "it lands on its own"'
                      for stage, branch in (("B1", "work"), ("B2", "other")))
-    (round_dir / "design.md").write_text(f"# A design\n\n```toml rounds\n{rows}\n```\n",
-                                         encoding="utf-8")
+    (round_dir / "design.md").write_text(
+        design_kit.with_round_line(f"# A design\n\n```toml rounds\n{rows}\n```\n"),
+        encoding="utf-8")
     freezing.freeze(ROUND, by="scout")
     ruling.rule(ROUND, item="skip:verify-design", record=PTR, by="planner")
     capsys.readouterr()
