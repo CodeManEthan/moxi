@@ -120,6 +120,11 @@
   draws every line cloud gives, then `Open the session` or cloud's refusal. New `POST
   /api/cloud-start` does it (desk only, never `how="cli"`, nothing in the launch log), and
   `/api/targets` carries `cloud_offered`.
+- Where cloud loads at interface 2, Home's box shows a `Notes` line while `Cloud` is
+  picked, to add other projects' notes to the session or leave its own out. New `GET
+  /api/cloud-notes` reads cloud's choices for the place (desk only), `/api/targets`
+  carries `cloud_notes_offered`, and `/api/cloud-start` takes `notes` and `own_notes`,
+  refused `no-cloud-notes` where cloud can't take them.
 - A queue tick's reads of rounds share one read of each round for the whole pass.
 - A Claude launch whose settings name an `apiKeyHelper` is refused before anything is
   written when its environment holds a credential that takes precedence over the helper.
