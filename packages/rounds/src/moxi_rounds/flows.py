@@ -2,16 +2,23 @@
 config file writes.
 
 A flow is a named list of step entries. An entry is a table: `step` names one of rounds'
-eleven steps or a step of the user's own, and the other keys say who does it, at which
+twelve steps or a step of the user's own, and the other keys say who does it, at which
 model tier and what they read first. A step of the user's own has one of two shapes: a
 report someone writes (`does = "report"`) or a command rounds runs (`does = "command"`,
 with its `argv`). Both are done before `finish`.
 
 `names(steps)` gives the steps a flow lists and `has(steps, step)` says whether the flow
-has a step, listed or not: four steps come with `build` and one with `verify-design`.
-`entry_of(steps, step)` gives the entry a flow has for a step: its own, else the default
-entry of a step it has without listing it (`DEFAULT_ENTRIES`, which holds `render`'s:
-the judge, at the second tier, its re-check at the third).
+has a step, listed or not: four steps come with `build`, one with `verify-design` and
+`fix` with `verify-build`. `entry_of(steps, step)` gives the entry a flow has for a
+step: its own, else the default entry of a step it has without listing it
+(`DEFAULT_ENTRIES`, which holds `render`'s: the judge, at the second tier, its re-check
+at the third; and for `fix`, the builder at the tier of the flow's `build` entry).
+
+**The `fix` step** of a stage is the fixer's pass over the findings a checker sent to a
+fixer (`fix_step`). A flow may list it to set `by`, `model` and `reads`; it then stands
+where it is listed, and needs `verify-build`. A step of the user's own called `fix`, an
+entry with `does`, stays the user's step (`is_user_step`), and that flow has no
+built-in `fix` step. The built-in flow named `fix` is another thing.
 
 `read(settings)` gives every flow by name as plain lists of tables, the built-in ones
 first; a flow the config names like a built-in one stands in its place. `check(settings)`
@@ -35,7 +42,7 @@ ROUND = "round"
 #: A step done once for each build.
 STAGE = "stage"
 
-#: The eleven steps rounds defines, each with what it is done for.
+#: The twelve steps rounds defines, each with what it is done for.
 STEPS = {
     "design": ROUND,
     "verify-design": ROUND,
@@ -45,6 +52,7 @@ STEPS = {
     "check": STAGE,
     "render": STAGE,
     "verify-build": STAGE,
+    "fix": STAGE,
     "finish": STAGE,
     "ratify": ROUND,
     "retro": ROUND,
@@ -55,9 +63,9 @@ VERIFY_STEPS = ("verify-design", "verify-build")
 RECHECK_STEPS = VERIFY_STEPS + ("render",)
 #: The two steps that are the operator's, which take no `by`.
 OPERATOR_STEPS = ("docket", "ratify")
-#: The steps a flow has without listing them: all but `docket` whenever it has `build`,
-#: `docket` whenever it has `verify-design`.
-UNLISTED_STEPS = ("commission", "check", "render", "ratify", "docket")
+#: The steps a flow has without listing them: the first four whenever it has `build`,
+#: `docket` whenever it has `verify-design`, `fix` whenever it has `verify-build`.
+UNLISTED_STEPS = ("commission", "check", "render", "ratify", "docket", "fix")
 #: The entry of a step a flow has without listing it, for the steps that have one.
 DEFAULT_ENTRIES = {
     "render": {"step": "render", "by": "judge", "model": "second",
@@ -102,10 +110,15 @@ BUILT_IN = {
 }
 
 
+#: The step a checker's findings tagged `fix` go to. A step of the user's own may have
+#: its name: an entry of that name with `does` is the user's step.
+FIX = "fix"
+
+
 def is_user_step(entry) -> bool:
-    """True when step entry `entry` names a step of the user's own, not one of the
-    eleven."""
-    return entry["step"] not in STEPS
+    """True when step entry `entry` names a step of the user's own: a name that is none
+    of the twelve, or `fix` with `does`, a step of the user's own of that name."""
+    return entry["step"] not in STEPS or (entry["step"] == FIX and "does" in entry)
 
 
 def names(steps) -> tuple[str, ...]:
@@ -116,24 +129,34 @@ def names(steps) -> tuple[str, ...]:
 def has(steps, step: str) -> bool:
     """Whether a flow whose entries are `steps` has the step `step`: it lists it, or
     the step is one a flow has without listing it. `commission`, `check`, `render` and
-    `ratify` come with `build`, and `docket` with `verify-design`."""
+    `ratify` come with `build`, `docket` with `verify-design` and `fix` with
+    `verify-build`."""
     listed = names(steps)
     if step in listed:
         return True
     if step == "docket":
         return "verify-design" in listed
+    if step == FIX:
+        return "verify-build" in listed
     return step in UNLISTED_STEPS and "build" in listed
 
 
 def entry_of(steps, step: str) -> dict | None:
     """The entry a flow whose entries are `steps` has for the step `step`: the one it
     lists, else the default entry of a step it has without listing it, else None. The
-    entry is the caller's to read, not to change."""
+    default entry of `fix` is the builder's, at the `model` of the flow's `build` entry.
+    The entry is the caller's to read, not to change."""
     for entry in steps:
         if entry.get("step") == step:
             return entry
     if step in DEFAULT_ENTRIES and has(steps, step):
         return DEFAULT_ENTRIES[step]
+    if step == FIX and has(steps, step):
+        built = next((entry for entry in steps if entry.get("step") == "build"), {})
+        made = {"step": FIX, "by": "builder"}
+        if built.get("model") is not None:
+            made["model"] = built["model"]
+        return made
     return None
 
 
@@ -198,7 +221,7 @@ def _check_flow(file, key, flow) -> None:
         if names.count(name) > 1:
             raise ConfigError(file, key, f"lists the step {name!r} twice",
                               "list each step once")
-    user = [name for name in names if name not in STEPS]
+    user = [str(entry.get("step")) for entry in steps if is_user_step(entry)]
     if "verify-design" in names and "design" not in names:
         raise ConfigError(file, key, "has `verify-design` and no `design`",
                           "add a `design` step, or remove `verify-design`")
@@ -206,6 +229,10 @@ def _check_flow(file, key, flow) -> None:
         if name in names and "build" not in names:
             raise ConfigError(file, key, f"has {name!r} and no `build`",
                               f"add a `build` step, or remove {name!r}")
+    if FIX in names and FIX not in user and "verify-build" not in names:
+        raise ConfigError(file, key, "has `fix` and no `verify-build`: the fix step "
+                                     "fixes what a verification of the build sent back",
+                          "add a `verify-build` step, or remove `fix`")
     if "build" in names and "finish" not in names:
         raise ConfigError(file, key, "has `build` and no `finish`",
                           "add a `finish` step, or remove `build`")
@@ -222,7 +249,7 @@ def _check_entry(file, key, entry) -> str:
         raise ConfigError(file, f"{key}.step",
                           "is missing" if name is None else "is not a step's name",
                           f"name one of {', '.join(STEPS)}, or a step of your own")
-    if name in STEPS:
+    if name in STEPS and not is_user_step(entry):
         allowed = ["step", "by", "model", "reads"]
         if name in RECHECK_STEPS:
             allowed.append("recheck_model")
@@ -250,7 +277,7 @@ def _check_entry(file, key, entry) -> str:
 
 
 def _check_user_step(file, key, name, entry) -> None:
-    """Check the entry of a step that is none of the eleven: its name and its shape."""
+    """Check the entry of a step of the user's own: its name and its shape."""
     if not _USER_STEP_NAME.match(name):
         raise ConfigError(
             file, f"{key}.step",
@@ -325,6 +352,7 @@ __all__ = [
     "COMMAND",
     "DEFAULT_ENTRIES",
     "DOES",
+    "FIX",
     "OPERATOR_STEPS",
     "RECHECK_STEPS",
     "REPORT",

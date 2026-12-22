@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A checker sends each open finding of a build or step report where it goes: `goes =
+  "fix"`, `"design"`, `"question"` or `"later"` (never `later` on a blocker or a major).
+  A new `fix` step of a stage, after `verify-build`, is ready when a report sent the
+  build back with code fixes only, and `moxi rounds next` prints the command that writes
+  the fixer's one brief, `moxi rounds brief ROUND B<n> --role fix --report R --goes
+  fix`; it waits on the lead while the report also holds a design change, a question or
+  an untagged finding, and no re-check is asked for until the fix moves the tip. `moxi
+  rounds show` lists the findings left for later. A `fold-first` verdict recorded before
+  the key has untagged findings, so its fix and re-check wait on the lead until a commit
+  or a new report.
 - A build stage says what can be run or seen once it does what it is for: `done_when` in
   its `[[stage]]`, with `touches` and an optional `done_run`, and a round of two or more
   builds a `done_when` of its own. `moxi rounds check` runs a stage's `done_run` as the
