@@ -46,6 +46,7 @@ ASSIGNED = {
                            "auto_approve", "permission"},
     ("access", "Reach"): {"add_dir", "trust_cwd"},
     ("access", "Tool limit"): {"tool_limit", "tool_limit_list"},
+    ("access", "Usage commands"): {"usage_cli"},
     ("tools", "Built-in"): {"tools", "allowed_tools", "disallowed_tools", "exclude_tools"},
     ("tools", None): {"subagents", "disable_request_user_input", "memory", "mcp_off"},
     ("tools", "MCP"): {
@@ -177,6 +178,7 @@ LABELS = {
     "tool_limit_list": "Tool list",
     "tools": "Built-in tool set",
     "trust_cwd": "Trust the launch folder",
+    "usage_cli": "Usage commands",
     "usage_state_home": "Usage state root",
     "variant": "Effort / reasoning",
     "warn_at": "Warn at context mark",
