@@ -321,6 +321,15 @@ the same grant can request any valid identifier it knows; Moxi keeps no app-to-i
 map and does not enumerate identifiers. A missing identifier returns no instructions,
 handoff or ordinary context.
 
+Where comms lists several names (`[connector] identities`), the identifier also picks
+the comms name a chat acts for: comms' tools read only the mail of the name the
+identifier picks and send as that name, and `startup` shows that name's mail line and
+records the chat's session as that name's chat address. That choice is the same selector,
+not an authorization boundary: the connector can't tell one chat under a grant from
+another, so any signed-in chat that passes a listed name's identifier reads that name's
+mail and sends as it. No door, route or sign-in is added for a name; each is reached
+through the existing one.
+
 Layered instructions are off by default and ship with no body. When enabled, the global
 file and selected identifier file, each where it exists, must be a stable, bounded UTF-8
 snapshot whose credentials, broad-secret and personal-data scan returns it unchanged. A

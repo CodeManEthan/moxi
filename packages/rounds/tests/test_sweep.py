@@ -760,7 +760,7 @@ def _locked(repo, tree, tmp_path):
 def _mounted(repo, tree, tmp_path, monkeypatch):
     (tree.root / "node_modules").mkdir()
     (tree.root / "node_modules" / "m").write_text("m", encoding="utf-8")
-    monkeypatch.setattr(removal, "_mount_table",
+    monkeypatch.setattr(owned, "_mount_table",
                         lambda: [os.path.realpath(tree.root / "node_modules"), "/"])
     return lambda: (tree.root / "node_modules" / "m").read_text(encoding="utf-8") == "m"
 

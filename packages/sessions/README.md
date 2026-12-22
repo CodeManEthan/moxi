@@ -60,6 +60,10 @@ tracking folder that names no child, is named among the parts that could not be 
 spawned Codex thread's header names its parent thread, its depth and its task. Grok Build
 subagents are reported as unsupported until a stored child has been read and its mapping
 tested.
+A Claude Code entry's `plugin_steered` is True when its sidecar says a plugin started the
+subagent (`"pluginSteered": true`) and False when it says `false`. It is None where the
+sidecar says nothing, and on every other harness's entry: an entry without it is one the
+session's own agent started, as far as anybody knows.
 
 ## The records
 
@@ -176,7 +180,11 @@ read, a `malformed` record stands in the request's place. A `GENERIC` is a `tool
 The file names no call in an output, but the output of a response's first call is the
 record one step after the response, the next call's two steps after, and so on: the
 `call_id` of both is `step:<the output's step>`. Whether a tool failed is unknown. A
-record's `turn_id` is its step number. Every other record is `unmapped`.
+record's `turn_id` is its step number. Every other record is `unmapped`. A turn of an
+Antigravity session is not one step: it runs from a user message (a `USER_INPUT`, its
+content read or not) to just before the next, and the steps before the first user
+message are a turn of their own. `window`, `moxi sessions read` and the page count its
+turns so.
 
 Pi keeps one JSONL file per session, `<time>_<session id>.jsonl`, in one of two layouts:
 with no session folder set, in its agent dir's `sessions` folder under a folder named for
@@ -242,6 +250,15 @@ harness's own name for the line. A field the harness did not write is `UNKNOWN`,
 neither None nor 0 and refuses to be read as true or false or added to a number, so an
 unknown never turns into a zero by accident.
 
+Codex's lists of line kinds and line-1 keys were checked against Codex 0.153.0 and
+0.172.0 (`codex.CHECKED_VERSIONS`). When the newest rollout was written by a later Codex
+and holds a line kind or line-1 key these lists don't know, `moxi doctor sessions` says so
+in one `warn` row, `codex`, naming the version and those names, never their content: cache
+reads such sessions as `unknown` until Moxi is updated.
+The look is short, so `moxi doctor` stays quick: at most the five newest rollouts by name,
+the first 256 KiB of each, and the version on line 1. A kind that first turns up later in a
+long rollout, or in an old thread a newer Codex went on with, gives no warning.
+
 The record fields follow the OpenTelemetry GenAI semantic conventions where those have a
 name: `session_id`, `model`, `provider`, `request_id`, the token counts and a tool's
 `name` and `call_id` are the tails of the `gen_ai.*` attributes. They were checked
@@ -273,7 +290,8 @@ from one snapshot of the source:
   Muse Code prompt whose turn hasn't started is left out of a complete batch, and the
   cursor points at it, so it comes with its turn from a later call; `max_bytes` doesn't
   stop a call while a prompt is held.
-- `window` reads the last few turns, and pages back from there.
+- `window` reads the last few turns, and pages back from there. An Antigravity turn runs
+  from one user message to just before the next (above).
 
 A read that cannot open or read its source raises `Unreadable`, never an empty read. A
 read backward gives each field the value a forward read gives it, or `UNKNOWN` where it
@@ -1356,6 +1374,10 @@ session; a child interaction with no row keeps its id as plain text. Permission 
 show every option the agent supplied, including an `always` option. Questions use the
 agent's flat object schema for string, number, boolean and enum fields, with Answer,
 Decline and Cancel request.
+A chat item or request a subagent sent says whose it is: its label, a request's heading
+and each `Waiting on you` row beside the session's link carry ` · ` and the subagent's
+title from the session's list of agents, or its id where the list has no title for it.
+On the phone the title arrives redacted, as in the list of agents, so the id shows.
 
 A main session's page puts turns' live chat before sessions' stored transcript. Chat
 items stay in creation order when a later update changes a tool call or interaction.
@@ -1836,7 +1858,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 18. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 19. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1914,6 +1936,18 @@ is stopped; a module that calls them loads sessions with
 `interface=18`. After a pull that stored lines, sessions calls each entry point of
 `moxi.sessions.stored` as after an upload, with `claude` and the store ids that changed;
 memory's starts its walk.
+
+Interface 19 is interface 18 plus two reads of a
+Claude Code subagent's end as a hook gets it, and `Subagent.plugin_steered` (see the
+listing of subagents above). `ended_tasks(text)` gives the task ids whose end the task
+notifications a prompt opens with tell, in their order, each id once: a notification
+with a status other than `running` and no note that its result is interim is an end,
+the later of two about one id decides, and an id is a `<task-id>`, never a
+`<tool-use-id>`. `ended_subagent(tool_response)` gives the agent id of an `Agent` call's
+result that isn't a background start's acknowledgement (`async_launched`), else None.
+Both read Claude Code's forms alone, in the one decoding the subagents' ends of a
+transcript are read by, and never raise; whether a task id is a subagent's is found in
+`subagents()`; a module that calls them loads sessions with `interface=19`.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

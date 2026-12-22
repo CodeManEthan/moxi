@@ -2,6 +2,7 @@
 longer check out, `old-schema`, `remove` with the run lock and `--force`, and a cut made
 again with `--like` and `--replace`."""
 
+import errno
 import hashlib
 import json
 import os
@@ -18,9 +19,6 @@ from moxi.paths import Layout
 from moxi_sessions import api as sessions
 
 from moxi_memory import cli, index, links, snapshot, snapshot_seat
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = sessions.testing
 #: When the made-up transcripts start, a day before the test runs.
@@ -223,10 +221,77 @@ def test_remove_refuses_while_a_run_holds_its_lock_unless_forced(capsys, tmp_pat
         assert added.path.is_dir() and snapshot.names() == {"p5": added.snapshot_id}
         assert snapshot.find("p5").running == ("launch-1",)
 
-        code, out, _ = run(["snapshot", "remove", "p5", "--force"], capsys)
-        assert code == 0 and "(1 still held their lock)" in out
+        code, out, err = run(["snapshot", "remove", "p5", "--force"], capsys)
+        if os.name == "nt":                 # no folder with a file open in it is renamed
+            assert code == 3
+            assert ("1 runs of the memory snapshot p5 still use it, and this system can't "
+                    "take its folder away until they end: launch-1") in err
+            assert "fix: wait for them to end, or end them, then try again" in err
+            assert snapshot.find("p5").running == ("launch-1",)
+            assert parts() == []
+        else:
+            assert code == 0 and "(1 still held their lock)" in out
+    if os.name == "nt":
+        assert run(["snapshot", "remove", "p5"], capsys)[0] == 0
     assert not os.path.lexists(added.path)
-    assert not any(n.startswith(".") for n in os.listdir(snapshot.snapshots_dir()))
+    assert parts() == []
+
+
+def parts():
+    """The part folders and part lock files in the snapshots folder."""
+    return sorted(n for n in os.listdir(snapshot.snapshots_dir()) if n.startswith("."))
+
+
+def refuse_moves(monkeypatch, refused):
+    """Make the system refuse each rename for which `refused(src, dst)` holds."""
+    real = os.replace
+
+    def move(src, dst):
+        if refused(Path(src), Path(dst)):
+            raise PermissionError(errno.EACCES, "Permission denied", str(src))
+        real(src, dst)
+
+    monkeypatch.setattr(files, "REPLACE_RETRY", 0.0)
+    monkeypatch.setattr(os, "replace", move)
+
+
+@pytest.mark.parametrize("force", [(), ("--force",)])
+def test_a_remove_the_system_refuses_leaves_the_snapshot_whole_and_listed(
+        capsys, monkeypatch, force):
+    plant()
+    added = cut()
+    before = tree(added.path)
+    refuse_moves(monkeypatch, lambda src, _dst: src == added.path)
+
+    code, out, err = run(["snapshot", "remove", "p5", *force], capsys)
+
+    assert code == 3 and out == ""
+    assert ("the system didn't let the folder of the memory snapshot p5 be taken away "
+            "(Permission denied), so the snapshot stays as it was: ") in err
+    assert "fix: close any program or window that has it or a file in it open" in err
+    assert tree(added.path) == before and snapshot.names() == {"p5": added.snapshot_id}
+    assert parts() == []
+    monkeypatch.undo()
+    assert run(["snapshot", "remove", "p5"], capsys)[0] == 0
+
+
+def test_a_removed_snapshots_files_the_system_keeps_go_at_the_next_cut(
+        capsys, monkeypatch):
+    plant()
+    added = cut()
+    left = added.path.with_name(f".{added.snapshot_id}.part")
+
+    def refuse(_path):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(snapshot, "remove_tree", refuse)
+    code, out, _ = run(["snapshot", "remove", "p5"], capsys)
+    assert code == 0 and f"the next cut removes them: {left}\n" in out
+    assert snapshot.names() == {} and parts() == [left.name]
+    assert snapshot.remove_stale_parts() == []
+    monkeypatch.undo()
+    cut("p6")
+    assert parts() == []
 
 
 def test_a_run_lock_that_cant_be_read_counts_as_held(capsys):
@@ -247,6 +312,7 @@ def test_a_run_lock_that_cant_be_read_counts_as_held(capsys):
         os.chmod(lock, 0o600)
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_remove_refuses_a_snapshot_dir_that_is_a_link_and_leaves_its_target(
         capsys, tmp_path):
     plant()
@@ -263,6 +329,7 @@ def test_remove_refuses_a_snapshot_dir_that_is_a_link_and_leaves_its_target(
     snapshot.remove_tree(outside)
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_remove_takes_a_link_in_the_runs_dir_away_and_not_what_it_points_at(
         capsys, tmp_path):
     plant()
@@ -363,6 +430,67 @@ def test_like_warns_of_each_file_that_changed_since_the_first_cut(capsys, tmp_pa
             "this cut reviews it as it is now\n") in out
 
 
+def rewrite(repo, when):
+    """Drop `repo`'s last commit and amend the one beneath it, keeping its date `when`, so
+    the moment that commit stood for gives another commit."""
+    env = os.environ | {"GIT_AUTHOR_DATE": f"{int(when)} +0000",
+                        "GIT_COMMITTER_DATE": f"{int(when)} +0000"}
+    for args in (("reset", "-q", "--hard", "HEAD~1"),
+                 ("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                  "commit", "-q", "--amend", "-m", "rewritten")):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, env=env)
+
+
+def test_like_warns_of_each_repo_and_notes_whose_commit_for_the_moment_changed(capsys, tmp_path):
+    plant()
+    repo = commit(tmp_path / "repo", "a.md", START)
+    notes = commit(tmp_path / "notes", "a.md", START)
+    cut(repo_dirs=(str(repo),), notes_dirs=(str(notes),))
+    code, out, err = run(["snapshot", "add", "p6", "--like", "p5"], capsys)
+    assert code == 0 and "warning" not in out, err
+    commit(repo, "b.md", AT + 50)
+    commit(notes, "b.md", AT + 50)
+    code, out, err = run(["snapshot", "add", "p7", "--like", "p5"], capsys)
+    assert code == 0 and "warning" not in out, err
+    rewrite(repo, START)
+    rewrite(notes, START)
+
+    code, out, err = run(["snapshot", "add", "p8", "--like", "p5"], capsys)
+
+    assert code == 0, err
+    p5, p8 = manifest_of("p5"), manifest_of("p8")
+    (notes_then,), (notes_now,) = (
+        [f for f in m["notes"]["folders"] if f["live"] == str(notes)] for m in (p5, p8))
+    (repo_then,), (repo_now,) = (m["repos"]["folders"] for m in (p5, p8))
+    assert notes_now["commit"] != notes_then["commit"]
+    assert repo_now["commit"] != repo_then["commit"]
+    assert [line for line in out.splitlines() if line.startswith("warning")] == [
+        f"warning: the notes folder {notes} gives commit {notes_now['commit'][:12]} for "
+        f"the moment, not {notes_then['commit'][:12]} as when p5 was cut; this cut copies "
+        f"{notes_now['commit'][:12]}",
+        f"warning: the repo {repo_now['live']} gives commit {repo_now['commit'][:12]} for "
+        f"the moment, not {repo_then['commit'][:12]} as when p5 was cut; this cut clones "
+        f"{repo_now['commit'][:12]}",
+    ]
+
+
+def test_like_warns_of_notes_read_from_git_that_are_in_no_git_tree_now(
+        capsys, tmp_path):
+    plant()
+    notes = commit(tmp_path / "notes", "a.md", START)
+    cut(notes_dirs=(str(notes),))
+    (first,) = [f for f in manifest_of("p5")["notes"]["folders"] if f["live"] == str(notes)]
+    os.replace(notes / ".git", tmp_path / "git-moved-away")
+
+    code, out, err = run(["snapshot", "add", "p6", "--like", "p5"], capsys)
+
+    assert code == 0, err
+    assert [line for line in out.splitlines() if line.startswith("warning")] == [
+        f"warning: the notes folder {notes} was read from commit {first['commit'][:12]} "
+        "when p5 was cut and is in no git work tree now; this cut copies its files by "
+        "their times"]
+
+
 def test_like_takes_the_lists_the_first_cut_recorded_not_todays_config(capsys, tmp_path):
     plant()
     first_markers, later_markers = tmp_path / "first.txt", tmp_path / "later.txt"
@@ -374,12 +502,12 @@ def test_like_takes_the_lists_the_first_cut_recorded_not_todays_config(capsys, t
         (notes_dir / "a.md").write_text("a note")
     config = Layout("memory").config_file()
     config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(f'[snapshot]\nexclude_notes = ["drafts/**"]\n'
-                      f'marker_files = ["{first_markers}"]\nnotes_dirs = ["{first_notes}"]\n')
+    config.write_text("[snapshot]\nexclude_notes = ['drafts/**']\n"
+                      f"marker_files = ['{first_markers}']\nnotes_dirs = ['{first_notes}']\n")
     cut()
-    config.write_text('[snapshot]\nexclude_notes = ["drafts/**", "later/**"]\n'
-                      f'marker_files = ["{first_markers}", "{later_markers}"]\n'
-                      f'notes_dirs = ["{first_notes}", "{later_notes}"]\n')
+    config.write_text("[snapshot]\nexclude_notes = ['drafts/**', 'later/**']\n"
+                      f"marker_files = ['{first_markers}', '{later_markers}']\n"
+                      f"notes_dirs = ['{first_notes}', '{later_notes}']\n")
 
     code, out, err = run(["snapshot", "add", "p6", "--like", "p5"], capsys)
 
@@ -426,7 +554,7 @@ def test_replace_cuts_the_new_one_whole_before_the_old_one_goes(capsys, monkeypa
     assert code == 3 and "a snapshot named p5 exists" in err and "--replace" in err
 
     seen = {}
-    real = os.rename
+    real = os.replace
 
     def rename(src, dst):
         if Path(dst) == old.path.with_name(f".{old.snapshot_id}.part"):
@@ -434,7 +562,7 @@ def test_replace_cuts_the_new_one_whole_before_the_old_one_goes(capsys, monkeypa
                 n for n in os.listdir(snapshot.snapshots_dir()) if n.endswith(".part"))
         real(src, dst)
 
-    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(os, "replace", rename)
     code, out, err = run(["snapshot", "add", "p5", "--like", "p5", "--replace"], capsys)
     monkeypatch.undo()
 
@@ -446,6 +574,26 @@ def test_replace_cuts_the_new_one_whole_before_the_old_one_goes(capsys, monkeypa
     new_part = snapshot.snapshots_dir() / seen["new_whole"][0]
     assert new_part.name == f".{new_id}.part"
     assert not any(n.startswith(".") for n in os.listdir(snapshot.snapshots_dir()))
+
+
+@pytest.mark.parametrize(("refused", "words"), [
+    ("old", "the system didn't let the folder of the memory snapshot p5 be taken away"),
+    ("new", "the system didn't let the new memory snapshot p5 be put in place"),
+])
+def test_a_replace_the_system_refuses_keeps_the_old_one_and_drops_the_cut(
+        capsys, monkeypatch, refused, words):
+    plant()
+    old = cut()
+    before = tree(old.path)
+    aside = old.path.with_name(f".{old.snapshot_id}.part")
+    refuse_moves(monkeypatch, lambda src, dst: src == old.path if refused == "old" else
+                 src.name.endswith(".part") and src != aside)
+
+    code, _, err = run(["snapshot", "add", "p5", "--like", "p5", "--replace"], capsys)
+
+    assert code == 3 and words in err
+    assert tree(old.path) == before and snapshot.names() == {"p5": old.snapshot_id}
+    assert parts() == []
 
 
 def test_replace_refuses_while_a_run_of_the_old_one_holds_its_lock(capsys):

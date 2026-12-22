@@ -253,7 +253,7 @@ def test_the_send_and_check_signatures():
         assert list(params) == ["sender", "to", "text", "posture", "reply_to", "new",
                                 "audience", "held", "cap", "no_cap", "timeout_s",
                                 "standing", "new_name", "interrupt", "expires", "ask",
-                                "asks", "see", "on"], fn
+                                "asks", "see", "on", "words", "asked"], fn
         assert all(params[n].kind is inspect.Parameter.KEYWORD_ONLY
                    for n in list(params)[3:])
         assert params["posture"].default is inspect.Parameter.empty
@@ -261,8 +261,8 @@ def test_the_send_and_check_signatures():
         assert [params[n].default for n in ("reply_to", "new", "audience", "held", "cap",
                                             "no_cap", "standing", "new_name")] == [
             None, False, None, False, None, False, False, False]
-        assert [params[n].default for n in ("ask", "asks", "see", "on")] == [
-            (), (), (), None]
+        assert [params[n].default for n in ("ask", "asks", "see", "on", "words",
+                                            "asked")] == [(), (), (), None, None, None]
 
 
 def test_the_outcomes_deliveries_and_exit_codes():
@@ -780,6 +780,74 @@ def test_the_operator_lane(rig):
     assert [(r.qualified, r.delivery) for r in got.recipients] == [(R_SCOPED, "live")]
     wait_for_queue(reviewer, 1)
     assert reviewer.queue[0]["author"]["name"] == "operator"
+
+
+#: The operator's words as said: embedded double quotes, an emoji, and characters
+#: outside cp1252.
+SAID = ('Yes, "B" first.', "ship it 🚀", "да, 好的 Ω")
+ASKED = "Which lands first – “A” or “B”?"
+
+
+def _posted(rig) -> int:
+    return len(rig.record.history(rig.names_channel))
+
+
+def test_send_carries_the_operators_words_and_check_posts_nothing(rig):
+    rig.shim(name="reviewer", scope="proj-a")
+    operator = api.Sender.operator(rig.prov.operator_user_id)
+    before = _posted(rig)
+    checked = api.check(operator, R_SCOPED, "B first.", posture=None, words=list(SAID),
+                        asked=ASKED)
+    assert (checked.outcome, checked.refusal) == ("would-send", None), checked.lines()
+    assert _posted(rig) == before
+    got = api.send(operator, R_SCOPED, "B first.", posture=None, words=list(SAID),
+                   asked=ASKED)
+    assert got.outcome == "sent", got.lines()
+    text = api.attributed(got.message_id)["text"]
+    assert text.startswith("B first.\n::words ") and "🚀" in text
+    said = api.operator_words(got.message_id)
+    assert (said.said, said.asked, said.why) == (SAID, ASKED, None)
+
+
+@pytest.mark.parametrize("call", [api.send, api.check])
+@pytest.mark.parametrize("words, asked, why", [
+    (None, "Which?", "a question with no words"),
+    ([], None, "there are no words"),
+    ("Yes.", None, "a list of quotes"),
+    ([" "], None, "a quote is empty"),
+    (["one\ntwo"], None, "a quote holds a line break"),
+    (["q"] * 9, None, "9 quotes"),
+    (["a" * 1000, "b" * 800], "c", "1801 characters"),
+])
+def test_words_that_cannot_go_are_refused_and_nothing_is_sent(rig, call, words, asked,
+                                                              why):
+    rig.shim(name="reviewer", scope="proj-a")
+    before = _posted(rig)
+    got = call(api.Sender.operator(rig.prov.operator_user_id), R_SCOPED, "x",
+               posture=None, words=words, asked=asked)
+    assert (got.outcome, got.refusal.code, got.message_id) == (
+        "refused", "words-shape", None), got.lines()
+    assert why in got.refusal.text and "Nothing was sent" in got.refusal.text
+    assert _posted(rig) == before
+
+
+@pytest.mark.parametrize("call", [api.send, api.check])
+def test_prose_ending_in_a_words_line_is_refused_beside_structured_words(rig, call):
+    rig.shim(name="reviewer", scope="proj-a")
+    before = _posted(rig)
+    got = call(api.Sender.operator(rig.prov.operator_user_id), R_SCOPED,
+               'So.\n::words {"said": ["Yes."]}', posture=None, words=["Yes."])
+    assert (got.outcome, got.refusal.code) == ("refused", "words-line"), got.lines()
+    assert _posted(rig) == before
+
+
+def test_a_message_of_only_the_words_line_goes(rig):
+    rig.shim(name="reviewer", scope="proj-a")
+    got = api.send(api.Sender.operator(rig.prov.operator_user_id), R_SCOPED, "",
+                   posture=None, words=["Yes."])
+    assert got.outcome == "sent", got.lines()
+    assert api.attributed(got.message_id)["text"] == '::words {"said": ["Yes."]}'
+    assert api.operator_words(got.message_id).said == ("Yes.",)
 
 
 def test_a_config_that_does_not_load_is_a_refusal(rig):

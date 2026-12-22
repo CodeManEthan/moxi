@@ -65,6 +65,9 @@ for line in sys.stdin:
             result(pending_client, {"client_answer": frame.get("result")})
             pending_client = None
         continue
+    if method is None and str(request_id).startswith("emitted-"):
+        # The answer to a request a test had sent with `test/emit`: the log holds it.
+        continue
     if method is None and request_id in ("perm-1", "elic-1", "grok-q"):
         if pending_prompt is not None:
             send({"jsonrpc": "2.0", "method": "session/update", "params": {
@@ -101,10 +104,12 @@ for line in sys.stdin:
                 Path(mark["path"]).write_text(
                     mark["value"] if how == "right" else "wrong", encoding="utf-8")
         bad = os.environ.get("FAKE_ACP_BAD")
+        # The version it reports, as JSON: null leaves the version out.
+        version = json.loads(os.environ.get("FAKE_ACP_AGENT_VERSION", '"1.0"'))
         result(request_id, {
             "protocolVersion": 2 if bad == "version" else 1,
             "agentInfo": {"name": "other-agent" if bad == "name" else "moxi-test-acp",
-                          "version": "1.0"},
+                          **({} if version is None else {"version": version})},
             "agentCapabilities": {
                 "loadSession": True,
                 "sessionCapabilities": {"close": {}, "resume": {}}
@@ -131,6 +136,9 @@ for line in sys.stdin:
                 send({"jsonrpc": "2.0", "id": request_id,
                       "error": {"code": -32603, "message": "the load failed"}})
                 continue
+        for update in json.loads(os.environ.get("FAKE_ACP_REPLAY_UPDATES", "[]")):
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": params.get("sessionId"), "update": update}})
         if os.environ.get("FAKE_ACP_REPLAY"):
             for kind, text in (("user_message_chunk", "asked"),
                                ("agent_message_chunk", "replayed")):
@@ -265,6 +273,15 @@ for line in sys.stdin:
               "params": params.get("params", params)})
     elif method == "test/emit":
         send({"jsonrpc": "2.0", **params})
+        result(request_id, {})
+    elif method == "test/finish":
+        # Answer the held prompt as the test says: with a stop reason, or an error.
+        if pending_prompt is not None:
+            if "error" in params:
+                send({"jsonrpc": "2.0", "id": pending_prompt, "error": params["error"]})
+            else:
+                result(pending_prompt, {"stopReason": params.get("stopReason", "end_turn")})
+            pending_prompt = None
         result(request_id, {})
     elif method == "test/emit-child":
         send({"jsonrpc": "2.0", "method": "session/update", "params": {

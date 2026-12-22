@@ -124,12 +124,40 @@ copy it was handed: the file the harness loaded, which Claude Code's runner and 
 extension name to their endpoint, else the copy placed for it (OpenCode's host, or a
 runner from before that name). That copy reads as old only when a restart would load a
 newer one. The socket's `session` answer includes `code`: `current`, `old` or
-`unknown`, the packages that changed, the update time, why an answer is unknown, and
-`asked`, which stays empty for now. The answer never waits for installed files to be
-compared, so the first read after an update can be `unknown` while they are, and a read a
-moment later settles it. `moxi doctor turns` warns only for old code, or for an endpoint
-from before this reading existed that started before the last update, and says how to
-restart the session; an unknown reading stays healthy and says why it cannot be judged.
+`unknown`, the packages that changed, the update time, why an answer is unknown, `asks`,
+true while the process holds an old-code line for its session (below), and `asked`, the
+Unix times it counted that line as given, at most two. The answer never waits for
+installed files to be compared, so the first read after an update can be `unknown` while
+they are, and a read a moment later settles it. `moxi doctor turns` warns only for old
+code, or for an endpoint from before this reading existed that started before the last
+update, and says how to restart the session; an unknown reading stays healthy and says
+why it cannot be judged. Where the process holds a line, the warning also says whether
+the session will be asked, was asked once, or was asked twice and still runs.
+
+A launcher that wants an old session to finish, write its handoff and restart stamps the
+request's text in the session's environment as `OLD_CODE_LINE_ENV`
+(`MOXI_TURNS_OLD_CODE_LINE`, interface 10; a per-launch stamp a launcher scrubs from what
+a new launch inherits). turns only gives the text; restarting is the launcher's. Once
+the process's code reads old, the line is owed to the main agent: it goes, last, with the
+next prompt answer (any prompt, not only one turns sent) or main-agent tool result, never
+to a subagent. It opens no turn and wakes nobody, so an idle session hears it with the
+next thing it is given. While it is owed the floor map names `OLD_CODE_FLOOR_ROW`
+(`turns.old-code`) at 0, so the runner makes the after-tool trip at any size of context;
+an ask that names the row asks no listener. The line counts as given only once the process
+knows its answer went out: a prompt answer the runner polls for holds it on loan until the
+runner fetches it, and one that is late, abandoned, cancelled or failed puts it back; a
+tool result takes it only while the runner still waits, by the same test as wake items.
+Pi's endpoint and the Codex and headless Claude hosts answer a prompt in one request whose
+loss they can't see, and the ACP host sends it in the prompt request itself, which an
+agent may read before it fails; there the line counts as given when the answer returns in
+time. The OpenCode host puts it back when the delivery it rode is not posted, and the ACP
+host never gives it with a stop reason, whose answer it does not pass on. A session still old two
+hours after the first line, and at work then, is given it once more, and never a third
+time. A process started inside another agent's session (from that session's shell) drops
+the inherited line: it looks above its session's own harness as it starts, and a process
+tree it can't read keeps the line. Unset or empty, the line is never given. One edge
+remains: a tool result that leaves just inside the runner's wait and is lost on the way
+counts as given, since the runner sends nothing back for it; the second line covers it.
 
 ACP sessions run under `moxi-turns-acp-host`. The host starts one agent process per
 session, speaks newline-framed JSON-RPC over its standard input and output, and serves the
@@ -201,6 +229,12 @@ ends, and the reason names the file. It doesn't read whether Copilot trusts the 
 refuses in an untrusted one too. If no hook is heard though the files are in place, the host
 cancels the turn, but a call may run before the cancel arrives.
 
+In a folder it trusts, Copilot also runs the Claude Code hooks in the project's
+`.claude/settings.json` and `.claude/settings.local.json`, with Copilot's tool calls in them,
+and it has no switch to stop that for one run. `moxi doctor turns` names those files that
+hold hooks, at the root of the repository it runs in, and says which events they hook. It warns only
+where Copilot is installed.
+
 A turn ends when Copilot says its main loop is idle, so an attached shell that still runs
 doesn't hold it open. Copilot doesn't report its shells, so `exit` warns that they may stop. A
 message sent in the middle of a turn waits for its end, since Copilot would cancel the turn. A
@@ -232,12 +266,15 @@ ACP kinds of call judges Codex's tools of the kinds `edit`, `execute` and `other
 names one whose kinds no Codex tool has, which judges a call only when Codex asks about it. A
 session over ACP gives no account rate limits.
 
-With a shell-command guard on, the launch sets `features.unified_exec_tty=false` and asks
-that Codex what took effect. When it stayed off, the session offers guards at the pre-tool
-point and checks again before every prompt. Otherwise it says that text typed into a running
-shell is unseen (and full-access asks nothing), offers only `interaction-guards`, and refuses
-`--needs-guards`. Turning terminal shells off removes terminal dialogue—prompts, REPLs,
-debuggers and full-screen programs—but keeps long commands, polling, Ctrl-C and large output.
+With a shell-command guard on, the session offers guards at the pre-tool point, so
+`--needs-guards` starts, and Codex keeps its live terminal: prompts, REPLs, debuggers and
+full-screen programs work. turns sets nothing of `features.unified_exec_tty` and asks Codex
+nothing about it; what your `CODEX_CONFIG` or own config says goes through, and a `false`
+there still turns terminals off. In a Codex Moxi started, the plain-shell check refuses a
+call that opens a plain shell. The launch says one line: no guard sees text typed into a
+program that was allowed to open (Python, vim, a debugger, `ssh`, `tmux`, `screen`,
+`script`), a shell opened from inside one runs whatever is typed, and in full-access mode
+Codex asks nothing either.
 
 OpenCode runs as `opencode acp`
 (tested on 1.19.5). The host puts the session's instructions and Moxi's MCP servers in `OPENCODE_CONFIG_CONTENT`,
@@ -267,7 +304,7 @@ cover the call there:
 
 **`read`, `glob`, `grep` and MCP tools aren't judged by a permission request**, because
 theirs carries no usable input or can't be told from one about a folder outside the project.
-**A subagent's calls send no request at all.** Only turns' OpenCode plugin judges those,
+**On 1.19.5 a subagent's calls send no request at all.** Only turns' OpenCode plugin judges those,
 before the call runs, with the whole input and by the guards of that session. The launch and
 `moxi doctor turns` name each tool a guard covers that only the plugin judges, or that
 nothing does.
@@ -286,6 +323,41 @@ plugin is placed can take a minute or more; the launch says so after five second
 needs the network once. A launch that isn't ready within 180 seconds ends and says why.
 The plugin has been seen to stop a subagent's calls on Linux, macOS and Windows, and the
 refusal has been tried on all three.
+
+OpenCode 2 adds two marks of its own to what it sends, read in its source; 1.19.5 sends
+neither. One says that an update or a permission request comes from a subagent, a child
+session: the host then lists the subagent in `agents` with its title, puts its chat items and
+requests under its `agent_id`, keeps its text out of the turn's answer, and judges its
+request as a subagent's call by the tool's own name, so the forced ask's "allow once" is
+never given for it and it reaches the guards, then you. A later request that names one of
+that subagent's calls without the mark is the subagent's too, until the call ends, and a
+question goes under the subagent whose call it names. A subagent reads `running` while a
+prompt runs, except one working on in a later prompt, which reads `unknown`; once the prompt's
+response comes it reads `unknown`, since OpenCode says nothing of a subagent's end and it may
+still run, and `unknown` doesn't keep the session busy. The other mark says OpenCode is
+retrying a failed model request: the chat shows one line that changes while it retries, and
+says how it ended. OpenCode can change either mark without warning; the session then reads as
+it does without it.
+
+Where `initialize` reports a 2.x version, OpenCode can begin work by itself after a prompt
+has ended, when a background subagent ends, and no frame marks that work's end. The main
+agent's work that comes more than 500 ms after a turn closed opens a turn; what comes sooner
+is shown in the chat with no turn and is in no turn's answer, and work that began sooner opens
+its turn with its first piece past that. A longer wait would hide the start of such a turn,
+and a shorter one would let a late piece open a turn you then release. The turn stays open
+until you press Release: while it is open, a message sent only if the session is idle doesn't
+go in. **Cancel doesn't stop that work**: it is sent to OpenCode, which goes on, and ends the
+work only where it waits on a permission request, which Cancel answers (seen on 2.4.5). A
+release while OpenCode still works lets its next piece open another turn, and a prompt sent
+after such an early release hides the rest of that work: it goes on, but its calls and text no
+longer reach the host. A subagent's update opens no turn, nor does its permission
+request or question, which opens an interaction. On 2.x the host also lists a subagent from
+the main agent's `subagent` call; a subagent's call still open at a prompt's response or a
+release reads `unknown`; and a question that names no call goes under the one listed subagent
+whose title comes before a `: ` of its message, and is judged as the main agent's. Any other
+version, one that can't be read included, works as 1.19.5 does. A 1.x begins work of its own
+only with `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true` in its environment, and the host
+opens no turn for it.
 
 Muse Code runs as `muse acp` (tested on 1.5.1). For each launch the host writes a
 hook file of its own and names it with `-c managed_hooks_path`, beside your hooks and the
@@ -617,6 +689,28 @@ example `moxi config set turns guards.removal true`:
   can't tell. `turns.run_limit_covers(
   harness)` says which harnesses the guard judges; Claude Code alone today.
 
+- **The plain-shell check** (`turns.plain-shell`, no switch of its own): on Codex only, in
+  a Codex Moxi started (every launch, queued run and resume of the launcher, and a Codex a
+  launched session starts). It is there while a guard that covers shell commands is on (a
+  call-step guard naming `Bash`, or `execute` over ACP, turns' or another module's), and
+  whenever turns can't tell: its config doesn't read, a guard, a module's guards or a
+  custom file didn't load, or a match doesn't compile, or a switch or `sessions` function
+  can't be read. It refuses a call that opens a plain shell, one that would read what is
+  typed: `sh`, `bash`, `zsh`, `dash`, `ksh`, `mksh`, `ash`, `fish`, `csh`, `tcsh`, `pwsh`,
+  `powershell`, `cmd` or `$SHELL` given nothing to run (no script, `-c`, `-Command`,
+  `-File`, `/c`, or flag that prints and ends) and no input of its own (a pipe, a file, a
+  here-string or a heredoc); `su` with no `-c`; `sudo` or `doas` with `-i` or `-s` and no
+  command; `wsl` with only where it opens; and `cmd /k` or PowerShell's `-NoExit`. It
+  reads the whole command, behind assignments and wrappers, and three levels into script
+  arguments; on Windows it reads Codex's text as PowerShell. The agent reads `Refused before
+  it ran (turns plain-shell check)` and to run each command directly; a program that needs
+  a terminal, such as `python3` or a debugger, still opens in one. A check that breaks lets
+  the call run with one line. In a Codex started by hand it says nothing, so there the
+  removal guard doesn't see what is typed into an open shell. The launcher's wake guard
+  (`launcher.wake`) names `Bash` and is on by default where moxi-cache loads, so there the
+  check stays with every guard of turns' own off; `moxi config set launcher
+  wake_guard.enabled false` turns that guard off too.
+
 Which calls a guard judges on Claude Code: every agent's, a fork's that turns started
 among them. Only the runner's own calls skip the guards, and a call counts as the runner's
 only when it comes from turns' plugin and carries no agent id. The runner holds a fork's
@@ -816,33 +910,32 @@ gone, as after the environment that wrote it moved. If you turn turns' hook off 
 hook review, `moxi install turns` turns it back on; it leaves your own hooks' settings as
 they are. Code mode's `wait` reaches no hook.
 
-Text a Codex agent types into a shell that is already running reaches no guard at all: Codex
-calls no hook for it. So while the removal guard is on, turns turns off the terminal shells
-an agent could type into, with Codex's own `features.unified_exec_tty`. The removal guard
-alone does this; no other guard does, yours included.
+Text a Codex agent types into a program that is already running reaches no guard: Codex
+calls no hook for it. A Codex Moxi started keeps its live terminal, and with a
+shell-command guard on, the plain-shell check refuses a call that opens a plain shell
+("The guards", above).
 
-- **What an agent loses.** It can't answer a prompt or use a program that needs a terminal: a
-  REPL, a debugger, an `ssh` prompt, an installer that asks, a full-screen tool. Long
-  commands, polling, Ctrl-C and large output work as before.
-- **Under turns' Codex host** the feature is off from the session's start, whatever your
-  config or a project's says, and a launch whose options set it to true is refused. A guard
-  turned on later reaches the session's typed text at its next start.
-- **Under the ACP Codex host** it is off for that launch when a shell-command guard is on
-  and that Codex confirms the switch took effect. The host checks again before each prompt;
-  otherwise it launches with `interaction-guards` and names the uncovered terminal input.
-- **In runs you start by hand** it comes from your Codex config. `moxi install turns` writes
-  `unified_exec_tty = false` under `[features]` there and says so. It writes only where your
-  Codex lists the feature and the file doesn't name it, so a value you set stays. Every
-  setting, comment and their order stay too. Turning the guard on or off doesn't write to
-  the file by itself: run `moxi install turns` afterwards. With the guard off that takes the
-  line out again, and so does `moxi uninstall turns`.
-- **Where typed text still isn't judged.** A Codex without the feature (0.153.0 has none;
-  0.172.0 has it) runs as before, and so does one where something stronger keeps it on. A
-  `codex` or `codex exec` started outside the host with a flag or a profile that turns it
-  on gets it, and a trusted project's own config can turn it on in a run you start by hand.
-  `moxi install turns` and the doctor's "Codex terminal shells" row ask your Codex and say
-  when it isn't off, and a Codex host says it on stderr, before its window opens and again
-  once it has closed.
+- **What no guard sees.** Text typed into a program that was allowed to open (Python, vim, a
+  debugger, `ssh`, `tmux`, `screen`, `script`) is judged by nothing, and a shell opened from
+  inside one runs whatever is typed. In full-access mode Codex asks nothing either.
+- **Under turns' Codex host and the ACP Codex host** turns sets nothing of
+  `features.unified_exec_tty` and asks Codex nothing about it: what your config, the
+  launch's options or `CODEX_CONFIG` say goes through as given, and a `false` there turns
+  terminal shells off.
+- **In runs you start by hand** the plain-shell check says nothing, so the removal guard
+  doesn't see what is typed into an open shell there. `moxi install turns` writes
+  `unified_exec_tty = false` under `[features]` in your Codex config while the removal guard
+  is on, and says so. It writes only where your Codex lists the feature and the file doesn't
+  name it, so a value you set stays. Every setting, comment and their order stay too.
+  Turning the guard on or off doesn't write to the file by itself: run `moxi install turns`
+  afterwards. With the guard off that takes the line out again, and so does `moxi uninstall
+  turns`. While the line is there, a Codex that reads that config has terminal shells off,
+  one Moxi started included.
+- **Where that line doesn't hold.** A Codex without the feature (0.153.0 has none; 0.172.0
+  has it) runs as before, and so does one where something stronger keeps it on. A `codex` or
+  `codex exec` started with a flag or a profile that turns it on gets it, and a trusted
+  project's own config can turn it on in a run you start by hand. `moxi install turns` and
+  the doctor's "Codex terminal shells" row ask your Codex and say when it isn't off.
 - **The line is turns' while turns has its record of it**, `codex-terminal-shells.json` in
   turns' state folder. If that folder is removed without the teardown (`moxi uninstall turns
   --skip-teardown`), the line stays in your Codex config: it only keeps terminal shells off,

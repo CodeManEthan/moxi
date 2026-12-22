@@ -55,7 +55,8 @@ def deliver_one(rig, shim, text="for the reviewer"):
 def test_every_named_reason_has_a_sentence():
     """A name with no sentence is a second thing to look up, which is the problem the
     card is about."""
-    names = {books.NO_CURSOR_YET, books.ALREADY_PAST, books.BEHIND, books.WAITING}
+    names = {books.NO_CURSOR_YET, books.ALREADY_PAST, books.BEHIND, books.WAITING,
+             books.UNSEEN}
     assert names == set(books.REASONS), "every name is in the table, and only names are"
     for name, sentence in books.REASONS.items():
         assert sentence.endswith(".") and len(sentence) > 60, name
@@ -78,7 +79,7 @@ def test_explain_compares_against_the_message_it_is_asked_about(rig):
 def test_the_four_cases_each_have_a_sentence():
     assert set(CASE_REASONS) == {CASE_HANDLED, CASE_NOT_ADDRESSABLE, CASE_IGNORED,
                                  CASE_TURN_INCOMPLETE, "expired", "withdrawn",
-                                 "reserved"}
+                                 "reserved", "sent-not-shown"}
 
 
 def test_explain_classifies_with_classify_over_handed_at(rig):
@@ -251,6 +252,32 @@ def test_the_verb_prints_the_facts_the_card_asked_for(rig):
     assert books.NO_CURSOR_YET in out                        # the named reason
     assert "the cursor moves on the adapter's turn boundary" in out.lower()
     assert "the diff needs a second pair of eyes" in out       # the input
+
+
+def test_the_verb_says_when_a_message_was_sent_into_a_terminal_and_why_mail_waits():
+    """A message sent into a terminal has no row; its facts say when it went, how it
+    ended or that it hasn't shown, and, for a session that asks, its own words."""
+    from moxi_comms import cli
+
+    hand = {"hand": 4, "message_id": "101", "recipient": IDENTITY, "state": "open",
+            "adapter": "grok", "queued_at": "2026-01-01T00:00:00Z",
+            "sent_at": "2026-01-01T00:01:00Z", "told_at": None, "ended_at": None,
+            "ended_by": None, "refused": None, "withdrawn_at": None,
+            "launch_bound": False}
+    info = {"identity": IDENTITY, "binding": None, "deliveries": 0, "waiting": [],
+            "injected_through": None, "digest": None, "activity_for": None,
+            "cursor": books.explain_cursor(None, "101"), "archive": None,
+            "delivery": {"message_id": "101", "delivered_for": None, "asked_for": True,
+                         "hand": hand, "unsent_reason": "an approval is open"}}
+    out = "\n".join(cli._render_facts(info))
+    assert "into its grok terminal" in out and "not shown there yet" in out
+    assert "its launch isn't bound" in out
+    assert "its session's words: an approval is open" in out
+    ended = "\n".join(cli._render_facts({**info, "delivery": {
+        **info["delivery"], "unsent_reason": None,
+        "hand": {**hand, "state": "let-go", "ended_by": "lead",
+                 "ended_at": "2026-01-01T00:09:00Z"}}}))
+    assert "ended let-go by lead" in ended and "unsent" not in ended
 
 
 def test_a_long_digest_is_cut_and_says_how_much_it_cut(rig):

@@ -22,8 +22,8 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
                "CHECKED_VERSIONS"}
 
 
-def test_the_announcement_offers_interfaces_2_to_18():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18})
+def test_the_announcement_offers_interfaces_2_to_19():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -96,7 +96,8 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=16).ok
     assert modules.load("sessions", interface=17).ok
     assert modules.load("sessions", interface=18).ok
-    assert not modules.load("sessions", interface=19).ok
+    assert modules.load("sessions", interface=19).ok
+    assert not modules.load("sessions", interface=20).ok
 
 
 def test_interface_16_adds_uploads():
@@ -162,6 +163,18 @@ def test_interface_17_adds_the_cut_lists_check():
     assert api.check_cut_list is cutlist.check_cut_list
     assert api.CutListCheck is cutlist.CutListCheck
     assert list(inspect.signature(api.check_cut_list).parameters) == ["path"]
+
+
+def test_interface_19_adds_the_reads_of_a_subagents_end_and_its_plugin_mark():
+    from moxi_sessions import catalog, find
+
+    assert {"ended_tasks", "ended_subagent"} <= set(api.__all__)
+    assert api.ended_tasks is catalog.ended_tasks
+    assert api.ended_subagent is catalog.ended_subagent
+    assert list(inspect.signature(api.ended_tasks).parameters) == ["text"]
+    assert list(inspect.signature(api.ended_subagent).parameters) == ["tool_response"]
+    assert api.Subagent is find.Subagent
+    assert find.Subagent.__dataclass_fields__["plugin_steered"].default is None
 
 
 def test_interface_14_adds_the_strict_reading_to_interface_12s_named_under():

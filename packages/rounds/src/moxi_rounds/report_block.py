@@ -36,6 +36,12 @@ key = "rounds:notices.timer"
 what = ""
 how = "moxi config set rounds notices.timer true"
 needs = "operator"
+
+[done_when]
+answer = "wait"
+ran = "opened the page on a phone"
+saw = "the phone was not at hand"
+until = "the operator has the phone, tomorrow"
 ```
 
 **The kinds**, and what each carries beside `kind`, `by` and `model`:
@@ -43,10 +49,10 @@ needs = "operator"
 | Kind | Reads | Carries |
 |---|---|---|
 | `design` | a frozen version of the design, `design` | `verdict`, `pass`, findings |
-| `build` | one build, `stage`, at the tip `head` | `verdict`, `pass`, `switches`, findings, waiting items, decisions, switches |
+| `build` | one build, `stage`, at the tip `head` | `verdict`, `pass`, `switches`, findings, waiting items, decisions, switches, `[done_when]` |
 | `step` | one build, `stage`, at `head`, for the step `step` | `verdict`, `pass`, findings; for `render`, waiting items too |
 | `majors` | the builds in `stages` | decisions, each with its `stage` |
-| `retro` | the round | nothing more |
+| `retro` | the round | the done-when answer |
 
 A key that belongs to another kind is refused, and names the kind it belongs to.
 
@@ -66,6 +72,13 @@ not to be one, with `what` saying why. `read(file, reread=True)` reads a build r
 written before the key was asked for, with no `switches`: every reader but a new
 verdict reads it so (a reread of its record, a fix's or re-check's brief); a new
 verdict still needs the key.
+
+**The done-when answer** is a build or retro report's `[done_when]`: its `answer`, `yes`,
+`no` or `wait`, what it `ran` or looked at and what it `saw`, a line each, and for a
+`wait` the line `until`, when it can be answered. Whether the stage's or the round's
+line asks for one needs the record (`done_when`); here, `until` is refused without a
+`wait` and needed with one, and a `publishable` report's `no` is refused, a no being a
+finding.
 
 **What is checked here** is what the block shows on its own: every key and its value,
 that an id is used once among the findings, the waiting items, the decisions and the
@@ -206,6 +219,17 @@ class Switch(Entry):
 
 
 @dataclass(frozen=True, kw_only=True)
+class DoneWhen(Entry):
+    """A report's answer to a done-when line: `yes`, `no` or `wait`, what it `ran` and
+    `saw`, and for a wait `until`, else None."""
+
+    answer: str
+    ran: str
+    saw: str
+    until: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
 class ReportBlock(Entry):
     """A report's data block as read: the `file`, the SHA-256 of the file as read,
     and its keys. A key the report's kind does not carry is None, or empty for a list.
@@ -230,6 +254,8 @@ class ReportBlock(Entry):
     decisions: tuple[Decision, ...]
     switches: str | None = None
     switch_rows: tuple[Switch, ...] = ()
+    #: A build or retro report's answer to a done-when line, None where it gives none.
+    done_when: DoneWhen | None = None
 
 
 # The schemas.
@@ -266,6 +292,22 @@ WAIT = Table("wait", "one for each piece of work that needs the operator; often 
     ident("id", WAIT_ID, "W<n>", "W<n>: an id no earlier report of the stage used"),
     line("text", "what waits for the operator, in one line"),
 ))
+
+#: A done-when answer: the line is met, is not, or waits.
+ANSWER_YES = "yes"
+ANSWER_NO = "no"
+ANSWER_WAIT = "wait"
+ANSWERS = (ANSWER_YES, ANSWER_NO, ANSWER_WAIT)
+
+DONE_WHEN = Table("done_when", "only where the stage's or the round's done-when line "
+                               "asks the report to answer it (moxi rounds next says so); "
+                               "else leave it out", (
+    word("answer", ANSWERS, "the answer to the done-when line"),
+    line("ran", "what was run or looked at, in one line"),
+    line("saw", "what it showed, in one line"),
+    line("until", "with a wait only: when it can be answered, in one line",
+         required=False),
+), many=False)
 
 #: A step report's waiting items, which only a render report lists.
 STEP_WAIT = Table("wait", f"a {RENDER} report only: one for each defect the page "
@@ -342,8 +384,9 @@ def _keys(kind: str) -> tuple[Key, ...]:
 
 
 def _tables(kind: str) -> tuple[Table, ...]:
-    return {DESIGN: (FINDING,), BUILD: (FINDING, WAIT, DECISION, SWITCH),
-            STEP: (STEP_FINDING, STEP_WAIT), MAJORS: (MAJORS_DECISION,), RETRO: ()}[kind]
+    return {DESIGN: (FINDING,), BUILD: (FINDING, WAIT, DECISION, SWITCH, DONE_WHEN),
+            STEP: (STEP_FINDING, STEP_WAIT), MAJORS: (MAJORS_DECISION,),
+            RETRO: (DONE_WHEN,)}[kind]
 
 
 def _names(kind: str) -> list[str]:
@@ -443,7 +486,17 @@ def read(file: Path | str, *, reread: bool = False) -> ReportBlock:
                    how=one["how"], needs=one["needs"],
                    **_placed(found, ("switch", number), one))
             for number, one in enumerate(data.get("switch", ()))),
+        done_when=_done_when(found),
         **_placed(found, (), data))
+
+
+def _done_when(found: Found) -> DoneWhen | None:
+    one = found.data.get("done_when")
+    if one is None:
+        return None
+    return DoneWhen(answer=one["answer"], ran=one["ran"], saw=one["saw"],
+                    until=one.get("until") or None,
+                    **_placed(found, ("done_when",), one))
 
 
 def _placed(found: Found, at: tuple, entry: dict) -> dict:
@@ -476,6 +529,7 @@ def _between(found: Found, kind: str) -> list[Problem]:
                 "it was made in"))
     if kind == STEP:
         problems += _of_step(found)
+    problems += _done_when_problems(found)
     if data.get("verdict") == PUBLISHABLE:
         for number, finding in enumerate(data.get("finding", ())):
             if finding["state"] == OPEN and finding["severity"] in (BLOCKER, MAJOR):
@@ -494,6 +548,30 @@ def _between(found: Found, kind: str) -> list[Problem]:
                     "have the checker mark it no-action and give the reason in the "
                     "report, mark it fixed, or raise its severity"))
     return problems
+
+
+def _done_when_problems(found: Found) -> list[Problem]:
+    """The problems of a `[done_when]` whose keys are right: a wait without `until`,
+    `until` without a wait, and a `no` on a publishable report."""
+    said = found.data.get("done_when")
+    if said is None:
+        return []
+    at = ("done_when",)
+    if said["answer"] == ANSWER_WAIT and not (said.get("until") or "").strip():
+        return [Problem(found.line_of(*at, "answer"),
+                        f'[done_when] answers "{ANSWER_WAIT}" and gives no `until`',
+                        "add until = when it can be answered, in one line")]
+    if said["answer"] != ANSWER_WAIT and "until" in said:
+        return [Problem(found.line_of(*at, "until"),
+                        f"[done_when] answers {said['answer']!r} and gives `until`, "
+                        f"which only a {ANSWER_WAIT} has", "take until out")]
+    if said["answer"] == ANSWER_NO and found.data.get("verdict") == PUBLISHABLE:
+        return [Problem(found.line_of(*at, "answer"),
+                        f'[done_when] answers "{ANSWER_NO}" and the verdict is '
+                        f"{PUBLISHABLE}: a no is a finding",
+                        f'give verdict = "{FOLD_FIRST}" with the finding, or the answer '
+                        "the build earns")]
+    return []
 
 
 def _switch_rows(found: Found) -> list[Problem]:
@@ -593,7 +671,8 @@ def _twice(found: Found, name: str, entries) -> list[Problem]:
 __all__ = ["WHAT", "DESIGN", "BUILD", "STEP", "MAJORS", "RETRO", "KINDS", "PUBLISHABLE",
            "FOLD_FIRST", "VERDICTS", "FULL", "RECHECK", "DRIFT", "BLOCKER", "MAJOR",
            "MINOR", "NOTE", "SEVERITIES", "OPEN", "FIXED", "NO_ACTION", "STATES",
-           "WEIGHTS", "FINDING_ID", "WAIT_ID", "DECISION_ID", "SWITCH_ID", "SWITCH_KEY",
+           "WEIGHTS", "ANSWER_YES", "ANSWER_NO", "ANSWER_WAIT", "ANSWERS", "DONE_WHEN",
+           "DoneWhen", "FINDING_ID", "WAIT_ID", "DECISION_ID", "SWITCH_ID", "SWITCH_KEY",
            "LISTED", "NO_SWITCHES", "SWITCHES", "NEEDS", "HEAD", "STEP_NAME", "RENDER",
            "Finding", "Wait", "Decision", "Switch", "ReportBlock", "FINDING",
            "STEP_FINDING", "WAIT", "STEP_WAIT", "DECISION", "SWITCH", "MAJORS_DECISION",

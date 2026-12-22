@@ -11,6 +11,21 @@
   `moxi_memory.start:stored`, as an upload does. A line a cloud session
   teleported by hand shares with its pulled copy stays one row, under the session read
   first. A removed copy's rows stay until `moxi memory reindex`.
+- `moxi memory export` and `moxi memory import` run on Windows too; they no longer
+  refuse there.
+- On Windows an archive folder that lists nothing is no longer taken as answering when
+  memory read sources from it: the count of sources read from under a folder now goes by
+  Windows' separator, where before it found none.
+- `moxi memory snapshot remove` and the end of `snapshot add` refuse, exit 3, when the
+  system doesn't let a snapshot's folder be moved, and leave the snapshot whole and listed.
+  On Windows that is so for `remove --force` while a run holds its lock, and the refusal
+  names the runs. A snapshot whose replacement can't be put in place is put back.
+- `moxi memory snapshot add NEW --like NAME` warns of each repo and notes folder read
+  from git that gives another commit for the moment than the one NAME recorded, or that
+  is in no git work tree now; a commit made after the moment gives no warning.
+- A seat on a snapshot protects the harness history files (Claude Code's `history.jsonl`
+  and `file-history/`, Codex's `history.jsonl`) in the folder of every account the core
+  `accounts` setting lists, beside the harness's own folder.
 - The snapshot-read guard covers Copilot and Muse. It reads Copilot's `Bash`, `Read`,
   `Grep`, `Glob`, `Write` and `Edit` by Copilot's fields, and Muse's `bash`,
   `bash_input`, `monitor`, `powershell`, `powershell_input`, `read_file`, `search`,

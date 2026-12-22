@@ -135,8 +135,9 @@ class Header:
       thread's parent when line 1 has no `forked_from_id`); else None.
     * Claude: `entrypoint` (`cli`, `sdk-cli`, ...), as the first line that has one writes
       it; `labels`, a subagent's sidecar labels (`agent_type`, `description`,
-      `tool_use_id`, `spawn_depth`, `parent_agent_id`, `workflow_id`), None for a main
-      transcript. A sidecar that cannot be read costs its labels (each None), not the read.
+      `tool_use_id`, `spawn_depth`, `parent_agent_id`, `workflow_id`, `plugin_steered`),
+      None for a main transcript. A sidecar that cannot be read costs its labels (each
+      None), not the read.
     * Codex: `codex_source` (line 1's `source`), `meta` (line 1's `session_meta` facts),
       `import_marks` (`codex.ImportMarks`) and `spawn`, the spawn link line 1 names for a
       thread another thread spawned (`codex.SpawnLink`: parent thread, depth, agent path,
@@ -226,13 +227,16 @@ def _head_entries(handle: BinaryIO, end: int, lines: int = HEAD_LINES):
 
 def sidecar_labels(path: str | Path) -> dict[str, Any]:
     """A Claude subagent file's sidecar labels (`agent-<id>.meta.json` beside it): each
-    None where the sidecar is missing, unreadable, or does not say. Never raises."""
+    None where the sidecar is missing, unreadable, or does not say. `plugin_steered` is
+    the sidecar's `pluginSteered` when it is a boolean: Claude Code writes `true` for a
+    subagent a plugin started. Never raises."""
     path = Path(path)
     labels: dict[str, Any] = {"agent_type": None, "description": None, "tool_use_id": None,
                               "spawn_depth": None, "parent_agent_id": None,
                               "workflow_id": (path.parent.name
                                               if WORKFLOW_DIR.match(path.parent.name)
-                                              else None)}
+                                              else None),
+                              "plugin_steered": None}
     try:
         meta = json.loads(path.with_suffix(".meta.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -246,6 +250,8 @@ def sidecar_labels(path: str | Path) -> dict[str, Any]:
     depth = meta.get("spawnDepth")
     if isinstance(depth, int) and not isinstance(depth, bool):
         labels["spawn_depth"] = depth
+    if isinstance(meta.get("pluginSteered"), bool):
+        labels["plugin_steered"] = meta["pluginSteered"]
     return labels
 
 

@@ -10,6 +10,15 @@ work.
   database opens read only and holds every column sessions reads.
 * `warn`, with the reason: the root, or the Codex imports file, exists but cannot be read
   or parsed; a root a config key names is missing; the config file cannot be read.
+  For Codex also, after any of those: the newest rollout was written by a Codex version
+  later than those sessions' mapping was checked against (`codex.CHECKED_VERSIONS`) and
+  holds line kinds or line-1 keys the mapping doesn't know. The detail names the version
+  and those names (at most five of each, never a line's content), and that cache reads
+  such sessions as unknown; the fix is to update Moxi. A version on the list, an older
+  one, or a later one whose lines are all known gives no such warning. The look is
+  bounded: the five newest rollouts by name, those of the newest one's version among them,
+  the first 256 KiB of each, so a kind that first turns up late in a long rollout is not
+  seen.
 * `off`: the harness's root is absent and no config key names it, so the harness is not
   used here.
 
@@ -98,6 +107,7 @@ from __future__ import annotations
 
 import itertools
 import os
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -160,11 +170,52 @@ def _codex(path: Path, detail: str) -> Row:
     if row.state != "ok":
         return row
     imports = codex.read_imports(codex.imports_path(path))
+    newer = codex._newer_unknowns(path)
     if imports.reason is not None and imports.reason != codex.IMPORTS_NOT_FOUND:
-        return Row(MODULE, "codex", "warn", f"{imports.reason} ({imports.path})")
-    said = ("its imports file is absent: nothing was imported" if imports.ids is None
-            else f"its imports file lists {len(imports.ids)} threads")
-    return row._replace(detail=f"{row.detail}; {said}")
+        row = Row(MODULE, "codex", "warn", f"{imports.reason} ({imports.path})")
+    else:
+        said = ("its imports file is absent: nothing was imported" if imports.ids is None
+                else f"its imports file lists {len(imports.ids)} threads")
+        row = row._replace(detail=f"{row.detail}; {said}")
+    if newer is None:
+        return row
+    return Row(MODULE, "codex", "warn", f"{row.detail}; {_newer_notice(newer)}",
+               "update Moxi to its newest release, which may know what this Codex "
+               "version writes")
+
+
+#: A name from a rollout is shown as it is only when it is short plain text.
+_PLAIN_NAME = re.compile(r"^[A-Za-z0-9_/.-]{1,64}$")
+_UNUSUAL = "one with an unusual name"
+_NAMES_SHOWN = 5
+
+
+def _plain(name: str) -> str:
+    return name if _PLAIN_NAME.match(name) else _UNUSUAL
+
+
+def _listed(names: tuple[str, ...]) -> str:
+    shown = [_plain(name) for name in names[:_NAMES_SHOWN]]
+    if len(names) > _NAMES_SHOWN:
+        shown.append(f"and {len(names) - _NAMES_SHOWN} more")
+    return ", ".join(shown)
+
+
+def _newer_notice(newer) -> str:
+    """The words for what a Codex version off the checked list writes that sessions
+    doesn't know: names only, never a line's content."""
+    version = newer.version
+    writer = (f"Codex {version}" if _PLAIN_NAME.match(version)
+              else "a Codex version with an unusual name")
+    parts = []
+    if newer.kinds:
+        parts.append(f"line kinds {_listed(newer.kinds)}")
+    if newer.keys:
+        parts.append(f"line-1 keys {_listed(newer.keys)}")
+    return (f"the newest rollout was written by {writer}, which sessions was not checked "
+            f"against, and holds what sessions doesn't know ({'; '.join(parts)}): cache "
+            "reads such sessions as unknown, so keep-warm and recycle on expiry don't act "
+            "on them")
 
 
 def _opencode(path: Path, detail: str) -> Row:

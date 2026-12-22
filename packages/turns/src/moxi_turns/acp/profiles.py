@@ -292,6 +292,27 @@ class Profile:
     open_timeout_s: float | None = None
     #: The subagent an update belongs to, where the harness marks it on the update.
     agent_of: Callable[[Mapping[str, object]], str | None] | None = None
+    #: The subagent record an update or a tool call carries, where the harness marks one:
+    #: the subagent's id, its title or None, and the id of the session that spawned it.
+    child_of: Callable[[Mapping[str, object]],
+                       tuple[str, str | None, str] | None] | None = None
+    #: What an update says of the harness's retry of a failed model request: None for no
+    #: such mark, `over` once the retry is under way, or the attempt's number and the
+    #: failure's message.
+    retry_of: Callable[[Mapping[str, object]], tuple[int, str] | str | None] | None = None
+    #: The fields that differ for the agent `initialize` reports, from its `agentInfo`, by
+    #: field name: the host sets them once, right after it reads that answer and before it
+    #: offers its capabilities. Nothing differs where it returns none.
+    agent_fields: Callable[[Mapping[str, object]], Mapping[str, object]] | None = None
+    #: The subagent a main agent's tool call starts, from what the call's updates said of it
+    #: so far: the subagent's id and its title or None; None for any other call.
+    child_started: Callable[[Mapping[str, object]],
+                            tuple[str, str | None] | None] | None = None
+    #: Whether the harness tells of a subagent only during the prompt that started it: at
+    #: the prompt's response, and when a turn the agent began is released, each call of a
+    #: subagent still open reads `unknown`, and a question that names no call is shown under
+    #: the one listed subagent whose title starts its message.
+    children_told_in_prompt: bool = False
     #: Whether a tool call starts a subagent that may outlive it.
     starts_background: Callable[[Mapping[str, object]], bool] | None = None
     #: Why a launch is refused, from its values and its sign-in kind, or None.

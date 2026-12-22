@@ -44,7 +44,7 @@ import moxi.config
 import moxi.units as units
 from moxi.doctor import Row
 
-from . import alerts, awake, projects_link, state, store
+from . import alerts, approvals, awake, projects_link, rows as rows_, state, store
 from .errors import Busy, ServicesError, TooNew
 from .rows import MODULE, is_own_ref, own_units
 from .verdict import views, within
@@ -55,6 +55,10 @@ TIMERS_ROW = "timer inventory"
 STATUS_SECONDS = 3.0
 #: The alert pass's row.
 ALERTS_ROW = "alerts"
+#: The row that counts the rows running without approval.
+APPROVALS_ROW = "approvals"
+#: How many of those rows the approvals row names.
+APPROVALS_NAMED = 3
 #: How long a ring answered `off` or `failed` keeps the `alerts` row at `warn`, in
 #: seconds: the day a ring stays owed.
 RING_WARN_S = awake.OWED_S
@@ -70,6 +74,7 @@ def rows() -> Iterator[Row]:
     """Every check's row."""
     yield from _store_rows()
     yield from _unregistered_timer_rows()
+    yield from _approval_rows()
     yield alerts_row()
 
 
@@ -98,6 +103,56 @@ def _unregistered_timer_rows() -> Iterator[Row]:
                         "--enable"])
         yield Row(MODULE, f"timer:{ref}", "warn",
                   f"{ref} is armed, but no services row holds it", fix)
+
+
+def _approval_rows() -> Iterator[Row]:
+    """One `warn` row counting the timers and daemons that run without approval, naming
+    the first few, and one `warn` row for each row changed since it was approved. Read
+    within `STATUS_SECONDS`; a read that can't be made gives no row."""
+    try:
+        done, found = within(_approval_states, STATUS_SECONDS)
+    except Exception:  # noqa: BLE001 - a read that fails tells nothing here
+        return
+    if not done:
+        return
+    unapproved = [ident for ident, seen in found if seen.state == approvals.UNAPPROVED]
+    if unapproved:
+        named = ", ".join(unapproved[:APPROVALS_NAMED])
+        more = len(unapproved) - APPROVALS_NAMED
+        count = len(unapproved)
+        yield Row(MODULE, APPROVALS_ROW, "warn",
+                  f"{count} row{'s' if count != 1 else ''} run{'' if count != 1 else 's'} "
+                  f"without approval: {named}" + (f", and {more} more" if more > 0 else ""),
+                  "the operator approves each at their own terminal: moxi services "
+                  "approve ID")
+    for ident, seen in found:
+        if seen.state == approvals.CHANGED:
+            yield Row(MODULE, f"approval:{ident}", "warn",
+                      f"{ident} changed since it was approved; it stays as it is, and a "
+                      "turn-on from any run but the operator's asks again",
+                      f"moxi services show {ident} shows it; moxi services approve "
+                      f"{ident} approves it as it is now")
+
+
+def _approval_states() -> list[tuple[str, approvals.State]]:
+    """Each timer's and daemon's approval state, by id: the user's rows, then the
+    modules'."""
+    own = own_units()
+    found = [row for row in store.read_rows() if row.name not in own]
+    modules, _problems = rows_.module_rows()
+    found += modules
+    found = [row for row in found if approvals.applies(row)]
+    if not found:
+        return []
+    ledger = store.read_ledger()
+    states = state.read(found)
+    out = []
+    for row in found:
+        seen = approvals.state_of(row, ledger, flag=state.flag(row), st=states.get(row.id),
+                                  digest=lambda row=row: approvals.read_digest(row))
+        if seen is not None:
+            out.append((row.id, seen))
+    return out
 
 
 def _unread_timers_row(problem: str) -> Row:
@@ -236,5 +291,5 @@ def alerts_row(*, now: float | None = None, comms=alerts.LOAD) -> Row:
                f"reader: {by}")
 
 
-__all__ = ["ALERTS_ROW", "RING_FAILED_FIX", "RING_OFF_FIX", "RING_WARN_S",
+__all__ = ["ALERTS_ROW", "APPROVALS_NAMED", "APPROVALS_ROW", "RING_FAILED_FIX", "RING_OFF_FIX", "RING_WARN_S",
            "STATUS_SECONDS", "alerts_row", "rows"]

@@ -99,10 +99,23 @@ class Git:
 
     def _run(self, *args: str, ok: tuple[int, ...] = (0,),
              stdin_data: str | None = None) -> tuple[int, str]:
+        done = self._done(args, ok, "" if stdin_data is None else stdin_data)
+        return done.returncode, done.stdout or ""
+
+    def _bytes(self, *args: str, ok: tuple[int, ...] = (0,)) -> bytes:
+        """What git printed, as the bytes it wrote: for output that names paths, which
+        may hold any bytes."""
+        return self._done(args, ok, b"").stdout or b""
+
+    def _done(self, args: tuple[str, ...], ok: tuple[int, ...],
+              stdin_data: str | bytes) -> subprocess.CompletedProcess:
+        """git run with `args`, fed `stdin_data`; its output is text for text and bytes
+        for bytes (`proc.run`). Raises `GitError` when it can't run or exits other than
+        `ok`."""
         argv = ["git", "-C", str(self.root), *args]
         try:
             done = proc.run(argv, timeout_s=GIT_TIMEOUT_S, env=git_env(),
-                            stdin_data="" if stdin_data is None else stdin_data)
+                            stdin_data=stdin_data)
         except FileNotFoundError:
             raise GitError(argv, "could not run: no git is on PATH") from None
         except OSError as exc:
@@ -110,9 +123,12 @@ class Git:
         except subprocess.TimeoutExpired:
             raise GitError(argv, f"gave no answer in {GIT_TIMEOUT_S:g} seconds") from None
         if done.returncode not in ok:
-            said = " ".join((done.stderr or "").split())[:200]
+            err = done.stderr or ""
+            if isinstance(err, bytes):
+                err = err.decode(errors="replace")
+            said = " ".join(err.split())[:200]
             raise GitError(argv, f"exited {done.returncode}" + (f": {said}" if said else ""))
-        return done.returncode, done.stdout or ""
+        return done
 
     def _lines(self, *args: str, ok: tuple[int, ...] = (0,)) -> list[str]:
         return self._run(*args, ok=ok)[1].split()
@@ -318,15 +334,19 @@ class Git:
 
     def changed_paths(self, start: str, end: str) -> frozenset[str]:
         """The paths whose content differs between the trees of two commits. A renamed
-        file is a change to both its names, and a path is read whatever bytes it holds."""
+        file is a change to both its names, and a path is read whatever bytes it holds: a
+        name that is UTF-8 as it is, and in one that is not each byte that is not UTF-8
+        written as `\\xNN`, so every name can be printed and stored as UTF-8. Such a name
+        does not name its file to git or the disk."""
         # diff-tree is plumbing: no diff setting of the user's renames or hides a path.
         return _memo((str(self.root), "changed_paths", start, end),
                      lambda: self._changed_paths(start, end))
 
     def _changed_paths(self, start: str, end: str) -> frozenset[str]:
-        out = self._run("diff-tree", "-r", "--name-only", "--no-renames", "-z", start,
-                        end)[1]
-        return frozenset(one for one in out.split("\0") if one)
+        out = self._bytes("diff-tree", "-r", "--name-only", "--no-renames", "-z", start,
+                          end)
+        return frozenset(one.decode("utf-8", errors="backslashreplace")
+                         for one in out.split(b"\0") if one)
 
     def text_at(self, commit: str, path: str) -> str | None:
         """The text of the file `path` (`/`-separated, from the repo's top) at `commit`,

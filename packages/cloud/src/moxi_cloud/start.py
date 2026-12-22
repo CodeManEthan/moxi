@@ -25,9 +25,9 @@ Then, in order, each step's lines:
    with the fix: `moxi loadout push` when loadout's push is on, else the git push,
    which no secrets scan checks. A fetch that fails is `not-checked` with git's line.
    Nothing is pushed.
-2. `memory export`: with memory installed, on a system memory runs on, and a
-   `memory_repo` set, memory's export of the project's root (interface 3's `export`);
-   memory's lines, a `warning` when it failed, and the start goes on.
+2. `memory export`: with memory installed and a `memory_repo` set, and not on Windows,
+   where the start leaves this step out, memory's export of the project's root
+   (interface 3's `export`); memory's lines, a `warning` when it failed, and the start goes on.
 3. `notes`: the session gets no notes.
 
 With `how="link"` the result's `link` is `https://claude.ai/code?repositories=<project>,
@@ -543,8 +543,8 @@ def export_memory(found: Found) -> list[Line]:
         return [Line(piece, SKIPPED, f"memory export: skipped (no repos row for "
                                      f"{found.repo} sets a memory_repo)")]
     if os.name == "nt":
-        return [Line(piece, SKIPPED, "memory export: skipped (memory runs on Linux and "
-                                     "macOS only)")]
+        return [Line(piece, SKIPPED, "memory export: skipped (moxi cloud start leaves "
+                                     "this step out on Windows)")]
     if not modules.available("memory"):
         return [Line(piece, SKIPPED, "memory export: skipped (memory is not installed)")]
     loaded = modules.load("memory", interface=3)

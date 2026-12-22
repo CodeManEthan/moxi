@@ -251,7 +251,7 @@ def test_run_help_says_where_a_slot_launch_goes(capsys):
 
 def test_no_verb_says_it_is_not_built(capsys):
     """Every verb is wired: none prints the skeleton's placeholder any more."""
-    source = Path(cli.__file__).read_text()
+    source = Path(cli.__file__).read_text(encoding="utf-8")
     assert "not built yet" not in source
 
 
