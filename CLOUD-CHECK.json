@@ -1,0 +1,21 @@
+{
+  "tip": "b49a6e1cd30cf8ec812445e785b7ba399174a19a",
+  "base": "1b09419400053c37dc7ef7631038f3348110af32",
+  "command": "runuser -u checker -- env PATH=/usr/local/bin:/usr/bin:/bin:/home/checker/.local/bin SSL_CERT_FILE=/usr/local/share/ca-bundle.crt HOME=/home/checker UV_PYTHON=3.12 MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=1800 tini -s -- timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base '1b09419400053c37dc7ef7631038f3348110af32'",
+  "exit": 0,
+  "packages": {
+    "moxi": "passed",
+    "moxi-dev": "passed",
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 183,
+    "moxi-dev": 16,
+    "launcher": 1
+  },
+  "duration_s": 1224,
+  "notes": "All static steps and suites passed, browser tests ran (preinstalled Chromium 1243 linked as 1248). git 2.43.0 (git-core PPA blocked by proxy), older than 2.54."
+}
