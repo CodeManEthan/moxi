@@ -1,0 +1,23 @@
+{
+  "tip": "9acd9e396e1bf75740021af83c321e1641964297",
+  "base": "d4ac8ded3eec0e16f3b4d9433fe3f4fa2d21852d",
+  "command": "uv run --locked moxi-dev check --base d4ac8ded3eec0e16f3b4d9433fe3f4fa2d21852d",
+  "exit": 0,
+  "packages": {
+    "moxi": "passed",
+    "comms": "passed",
+    "moxi-dev": "passed",
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 184,
+    "comms": 54,
+    "moxi-dev": 16,
+    "launcher": 1
+  },
+  "duration_s": 2521,
+  "notes": "All static steps and the suites for moxi, comms, moxi-dev and launcher passed, with no failures and no reruns needed. git is 2.43.0, older than 2.54 (the git-core PPA was blocked), so git-dependent tests may have skipped. Playwright Chromium 1248 was linked to the preinstalled 1243 and launches. Memory was not capped (no systemd user manager)."
+}
