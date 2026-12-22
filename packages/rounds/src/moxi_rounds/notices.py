@@ -1,10 +1,12 @@
 """The stall record, and the fingerprint of one obligation's inputs.
 
 Stalls are kept in `stalls.jsonl` (`STALLS`): a `free` row, a `told` row, a `sent`
-row for each result of telling it, an `ended` row, a `pass`, a `job-held` row, and a
-`behind` row for an install that is behind. A free row's later `free` row is written
-only when its step changes; a `pass` row confirms every open free row it does not list
-in `unconfirmed`.
+row for each result of telling it, an `ended` row, a `pass`, a `job-held` row, a
+`behind` row for an install that is behind, and a `ready` row for a stage that reads
+ready with nobody on it. A free row's later `free` row is written only when its step
+changes; a `pass` row confirms every open free row it does not list in `unconfirmed`,
+and no other kind. The `told` row of a ready list has no `stalls`: the stages it names
+are in its `ready`, so no stall is read from it.
 `notices.jsonl` (`RECORD`) is an old store: nothing here reads or writes it.
 `stalled_rows` gives the stalls that were told and whose free row has not ended.
 """
@@ -15,7 +17,7 @@ import hashlib
 import json
 import time
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, is_dataclass, replace
+from dataclasses import asdict, dataclass, field, is_dataclass, replace
 from datetime import UTC, datetime
 
 from moxi import files
@@ -35,11 +37,14 @@ ENDED = "ended"
 PASS = "pass"
 JOB_HELD = "job-held"
 BEHIND = "behind"
+READY = "ready"
 WHOLE = "whole"
 #: A free row no pass has confirmed for this long ends, and a new one starts.
 CONFIRM_S = 45 * 60
 #: How long a stage's only jobs stay held before the list marks them.
 HELD_JOB_S = 3 * 86400
+#: How long after one recipient's ready list its next list may go.
+READY_LIST_S = 86400
 
 
 def record_file(env=None):
@@ -264,6 +269,9 @@ class ToldRow:
     heads_up: str | None
     at: str
     install: str | None = None
+    #: The stages a ready list names, each `{"name", "scope", "row", "since"}`, `row`
+    #: the id of its `ready` row; empty for any other message.
+    ready: tuple = ()
 
 
 @dataclass
@@ -290,10 +298,22 @@ class Behind:
 
 
 @dataclass
+class ReadyRow:
+    """One stage that reads ready with nobody on it, since the pass that first found it
+    so (`at`)."""
+
+    id: str
+    name: str
+    scope: str
+    at: str
+
+
+@dataclass
 class Book:
     """The stall record folded: open free rows, told messages, sent results, ended
-    ids, pass stamps, open job-held rows and open behind rows. `add` folds one more
-    event, so a pass keeps the book it read current with what it writes."""
+    ids, pass stamps, open job-held rows, open behind rows and open ready rows. `add`
+    folds one more event, so a pass keeps the book it read current with what it
+    writes."""
 
     free: dict[str, FreeRow]
     told: dict[str, ToldRow]
@@ -302,6 +322,7 @@ class Book:
     passes: list[str]
     held: dict[str, HeldJob]
     behind: dict[str, Behind]
+    ready: dict[str, ReadyRow] = field(default_factory=dict)
 
     def add(self, event: dict) -> None:
         """Fold `event` in. Events this record does not keep are passed over."""
@@ -313,6 +334,7 @@ class Book:
             self.free.pop(identity, None)
             self.held.pop(identity, None)
             self.behind.pop(identity, None)
+            self.ready.pop(identity, None)
         elif kind == FREE and identity and identity not in self.ended:
             row = self.free.get(identity)
             if row is None:
@@ -350,6 +372,11 @@ class Book:
                     str(event.get("owner") or ""),
                     tuple(str(one) for one in rounds) if isinstance(rounds, list) else (),
                     at)
+        elif kind == READY and identity and identity not in self.ended:
+            if identity not in self.ready:
+                self.ready[identity] = ReadyRow(
+                    identity, str(event.get("name") or ""), str(event.get("scope") or ""),
+                    at)
 
 
 def _stalls_of(event: dict) -> tuple:
@@ -368,6 +395,16 @@ def _stalls_of(event: dict) -> tuple:
     return tuple(found)
 
 
+def _ready_of(event: dict) -> tuple:
+    raw = event.get("ready")
+    if not isinstance(raw, list):
+        return ()
+    return tuple({"name": str(one.get("name") or ""), "scope": str(one.get("scope") or ""),
+                  "row": str(one.get("row") or ""), "since": str(one.get("since") or "")}
+                 for one in raw if isinstance(one, dict) and one.get("name")
+                 and one.get("scope"))
+
+
 def told_row(event: dict) -> ToldRow:
     """A `told` event as the book keeps it."""
     key = event.get("key")
@@ -377,13 +414,13 @@ def told_row(event: dict) -> ToldRow:
         bool(event.get("owner")), str(event.get("text") or ""), _stalls_of(event),
         tuple(key) if isinstance(key, list) else (),
         event.get("heads_up") if isinstance(event.get("heads_up"), str) else None,
-        str(event.get("at") or ""), str(install) if install else None)
+        str(event.get("at") or ""), str(install) if install else None, _ready_of(event))
 
 
 def book(*, env=None) -> Book:
     """The stall record folded, oldest first. Events this record does not keep are
     passed over."""
-    found = Book({}, {}, {}, set(), [], {}, {})
+    found = Book({}, {}, {}, set(), [], {}, {}, {})
     for event in read(env=env):
         found.add(event)
     return found
@@ -459,6 +496,28 @@ def held_job_rows(name: str | None = None, *, now: str, settings=None,
     return sorted(found, key=lambda one: (one["since"], one["name"], one["scope"]))
 
 
+def ready_stage_rows(name: str | None = None, *, now: str, settings=None, env=None,
+                     folded: Book | None = None) -> list[dict]:
+    """Stages that have read ready, with nobody on them, for `ready_notice_days` of
+    their round's project by `now`, an event stamp; at 0 days every such stage. None
+    while `notices.tell_stalls` is false. The rows are the last pass's: `folded` is the
+    record already folded, read now when left out. Each row has `name`, `scope` and
+    `since`, the time its `ready` row began."""
+    settings = own.load() if settings is None else settings
+    if not settings["notices.tell_stalls"]:
+        return []
+    instant = _instant(now) or 0
+    found = []
+    for row in (book(env=env) if folded is None else folded).ready.values():
+        if name is not None and row.name != name:
+            continue
+        days = own.round_setting(settings, row.name.split("/", 1)[0], "ready_notice_days")
+        if elapsed(row.at, instant) < int(days) * 86400:
+            continue
+        found.append({"name": row.name, "scope": row.scope, "since": row.at})
+    return sorted(found, key=lambda one: (one["since"], one["name"], one["scope"]))
+
+
 def _instant(stamp: str | None) -> float | None:
     """`stamp` as seconds since the epoch, or None when it is not a time."""
     if not isinstance(stamp, str) or not stamp:
@@ -523,6 +582,9 @@ __all__ = [
     "HeldJob",
     "JOB_HELD",
     "PASS",
+    "READY",
+    "READY_LIST_S",
+    "ReadyRow",
     "RECORD",
     "SEEN",
     "SENT",
@@ -539,6 +601,7 @@ __all__ = [
     "open_rows",
     "operator_wait",
     "read",
+    "ready_stage_rows",
     "record_file",
     "revision",
     "stalled_rows",

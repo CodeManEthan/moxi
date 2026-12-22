@@ -143,7 +143,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds switch ROUND (--key MODULE:KEY \| --what TEXT) --how TEXT --needs lead\|operator [--stage B<n>]`, `switch ROUND N<n> [--stage B<n>] [--how TEXT] [--needs lead\|operator]` | record a switch, something that must be done after landing before the work runs as built, and print its id; with `N<n>`, attach a stage or say `how` or `needs` again (see Switches) |
 | `moxi rounds installed` | close the install steps this environment carries: when its source record's state is done, mark done each open install step of every open round whose prefix and host are this environment's and whose landing the record carries; prints each step closed, or `nothing closed` (see Switches) |
 | `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its switches, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept shots`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`), questions by state, rulings, verdicts and history |
-| `moxi rounds list [PROJECT] [--closed] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; each row of `--json` also has the round's `lead` |
+| `moxi rounds list [PROJECT] [--closed] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; an open round's line also names its stalls, its held jobs, its stages ready with nobody on them for `ready_notice_days` (see the ready list, under the round notice timer) and its holds; each row of `--json` also has the round's `lead` and `ready_stages` |
 | `moxi rounds list [PROJECT] --waiting [--json]` | what waits on the operator, the operator's own items first, then agents' work (see What waits on the operator) |
 | `moxi rounds list [PROJECT] --waiting --summary [--json]` | one line that counts the operator's own items, by kind and by project, or `Nothing waits on you.`; reads no git |
 | `moxi rounds list [PROJECT] --numbers [--json]` | the numbers of the closed rounds, summed key by key; a dropped round's are not summed |
@@ -2439,7 +2439,8 @@ has started when it has an open build, or when its lead recorded a start and its
 commission is ready. A round's own step (`design`, `verify-design`, a step of the
 user's own) has started when the round has a claim of it, or a frozen design; `retro`
 is never told. A switch the lead owes has started once its build has landed. A stage
-nobody commissioned or gave a start is not a stall.
+nobody commissioned or gave a start is not a stall: once it has read ready for a week
+it is in the ready list (below).
 
 Started work is not told while a queue job of it is open, a launch runs in its
 worktree (a round's own step: in the round's folder), the merge queue has it waiting
@@ -2475,7 +2476,57 @@ session is cold or no session holds the name. Each stall names what to do next.
 ```
 
 A stage whose only jobs have been held for over 3 days is marked in `moxi rounds
-list` as `job held since DATE`. No message is sent for it. Open stalls appear in
+list` as `job held since DATE`. No message is sent for it.
+
+**The ready list.** A stage that reads ready and that nobody has taken up is named
+once, in a list. Such a stage is in an open round's plan, its `commission` reads
+ready, and it has no build, no recorded start, no open queue job (running, waiting or
+held) and no hold, its own or its project's (see Putting work on hold). A stage that
+stands for a child round is never in it. A pass that first finds a stage so begins its
+wait, as a `ready` row in `stalls.jsonl`; the wait ends when a pass finds it not so,
+and goes on over a gap with no pass, such as a computer that is off at night. A stage
+commissioned and dropped between two passes starts its wait over. Once a stage has read
+ready for `defaults.ready_notice_days` (7 by default, 0 through 90, project-overridable),
+the queue owner is sent every such stage in one message, each line naming its round's
+lead, and each lead the stages of its own rounds; a lead who is the owner gets the
+owner's message alone, and a round with no lead is in the owner's alone. A stage is
+named to each recipient once, for good: a later wait of the same stage is shown and not
+told again. Each recipient gets at most one list in 24 hours, so a stage that comes due
+within them waits for the next list. The list is written down and sent as the stalls
+are, with no heads-up. At 0 days no list is sent, and `moxi rounds list` still shows
+each such stage from its first day. To keep a stage out on purpose, put it on hold:
+
+```text
+2 stages are ready and nobody has started them.
+- proj/accounts-list B4: ready since Dec 14, 3:25 AM (8 days), lead planner. Next: moxi rounds commission proj/accounts-list B4 --builder NAME
+- proj/file-sync B2: ready since Dec 15, 6:54 PM (7 days), no lead. Next: moxi rounds commission proj/file-sync B2 --builder NAME
+If one waits on purpose: moxi rounds mark ROUND STAGE --hold --record PTR
+```
+
+`moxi rounds list` shows every such stage on its round's line, with how long it has
+been ready (`B4 ready since DATE (8 days), not started`), from the record of the last
+pass, less a stage the index already knows to be on hold or to have a build; its JSON
+row has `ready_stages`, a list of `name`, `scope` and `since`.
+
+`moxi-rounds-notices --ready-list` prints the lists a pass would send now, each with its
+recipient, and writes nothing: no row, no message, no index, no started stage and no
+closed install step. Where none is due, it prints the next list and the moment it would
+go out if nothing changes, and counts any later ones; a stage no pass has seen yet
+counts as found now, so on the day of the install it shows the first list. It says so
+when nothing would be sent: no queue owner set, no comms, `notices.timer` or
+`notices.tell_stalls` false, or 0 days in a project. A launcher that can't be read
+prints no list and exits 1.
+
+```text
+$ moxi-rounds-notices --ready-list
+Nothing is due now. The next list would go out at the first pass from Dec 29, 3:25 AM, if nothing changes:
+To owner-a, the queue owner:
+1 stage is ready and nobody has started it.
+- proj/accounts-list B4: ready since Dec 22, 3:25 AM (7 days), lead planner. Next: moxi rounds commission proj/accounts-list B4 --builder NAME
+If one waits on purpose: moxi rounds mark ROUND STAGE --hold --record PTR
+```
+
+Open stalls appear in
 `moxi rounds list`, `moxi rounds next --json` and the Rounds page even when comms is
 unavailable. The record is `stalls.jsonl` in rounds' state folder. `notices.jsonl` is
 an old store: nothing reads or writes it, and it may be deleted. The timer is off
@@ -2505,7 +2556,8 @@ is told once; a later step for an owner already told sends nothing.
 to false and the timer still closes install steps, retries lander notices, Landed
 lines and the stall notices comms already accepted, and starts ready stages, but it
 reads no round for stalls and records none. `moxi rounds list`, `moxi rounds next`
-and the Rounds page then show no stall, those found before included.
+and the Rounds page then show no stall, those found before included. It switches the
+ready list too: while it is false no stage's wait is begun, told, ended or shown.
 
 ### Throughput
 
@@ -2944,6 +2996,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `kinds` | seven kinds | the kinds of build and the level each gives, `[kinds.<name>]`; see below |
 | `defaults.trace` | `false` | run the trace check when a design is frozen |
 | `defaults.start_when_ready` | `false` | commission every stage by itself once what it waits for has finished, and tell the round's lead (see the self-start, under Stages) |
+| `defaults.ready_notice_days` | `7` | days a stage may read ready with nobody on it before the ready list names it, once; 0 through 90, where 0 sends no list and the list of rounds still shows the stage (see the ready list, under the round notice timer) |
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
 | `defaults.batches_at_once` | `1` | how many merge-queue batches a project may run at once by stacking; a whole number of at least 1 |
 | `defaults.ci_server_error_minutes` | `15` | how many minutes a lander reads a candidate's CI again through server errors before it counts one and pauses the queue; a whole number of at least 0, where 0 counts a server error as any other failed read |
@@ -2957,7 +3010,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.render.pages` | `[]` | pages shot in every set, each `<module>` or `<module>:<route>`; they owe the step by nothing of their own; recorded at commission |
 | `defaults.render.max_pages` | `6` | the most pages one run shoots of the sample taken when shared page code changes, at least 0; the pages a build changes and those asked for by name are shot whatever it says; recorded at commission, and `render --max-pages` sets it for one run |
 | `defaults.render.timeout_s` | `900` | the time limit of one run of the render command, in seconds, at least 1 |
-| `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace` and `idle_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), `lanes`, the lanes it sends checks to (see Lanes), and `render`, its own render table: any `defaults.render` key, `command` and `brief` |
+| `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace`, `idle_days` and `ready_notice_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), `lanes`, the lanes it sends checks to (see Lanes), and `render`, its own render table: any `defaults.render` key, `command` and `brief` |
 | `projects.<key>.render.command` | none | the argv that takes a build's screenshots for the render judge, a list of one or more words (see The render index); a project's alone, since one command for all would assume one project's layout. With none the project's builds are not judged, and `moxi config rounds check` warns `warning: projects.<key> sets no render.command: its UI builds are not judged` for each project table whose render judge is on, or once for `defaults.render` when there is no project table. The first finished build under a repo key with no command that changes web files opens a question on the project's list (see A render command a repo key lacks) |
 | `projects.<key>.render.brief` | `[]` | lines added to the judge's brief after rounds' own criteria |
 | `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist); the install asks |
