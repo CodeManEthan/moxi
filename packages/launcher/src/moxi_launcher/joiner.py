@@ -18,7 +18,8 @@ runs at a time.
 What a pass reads, each only when its module is installed:
 
 * `cache`: cache's read of the session's clock (`recycle.cache_read`), local file reads.
-  `state` is `warm` or `cold` (any other kind gives no fact), `until` when the cache goes
+  A Codex session is read with the pass's one read-only drift store (`recycle.drift_store`,
+  opened at the first Codex launch the pass reads), as keep-warm's ask reads it. `state` is `warm` or `cold` (any other kind gives no fact), `until` when the cache goes
   cold, and `estimated` whether that rests on a lifetime no request named. `until`
   changes only when the session made a new request: a value within a second of the one
   last published for the launch and session is that one.
@@ -259,9 +260,13 @@ def read_cache(each: Pass, launch: Launch) -> dict[str, Any]:
     """`cache`, from cache's read of the session's clock."""
     if not catalog.traits(launch.row.harness).cache or each.cache is None:
         return {}
+    drift = None
+    if launch.row.harness == "codex":
+        drift = each.shared("drift", lambda: each.call(recycle.drift_store, each.cache,
+                                                       launch.row))
     now = time.time()
     clock = each.call(recycle.cache_read, each.cache, launch.row, launch.session_id,
-                      each.env, now=now)
+                      each.env, now=now, store=drift)
     each.clocks[launch.request_id] = (clock, now)
     kept = each.joiner.until_of(launch.request_id, launch.session_id)
     return {"cache": cache_fact(launch.row.harness, clock, now, kept)}

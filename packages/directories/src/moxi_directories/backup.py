@@ -195,7 +195,8 @@ def wait_lock_held(name: str) -> bool:
 @dataclass(frozen=True)
 class Outcome:
     """What one go-round did: `state` is `taken`, `failed`, `refused` (the root is not the
-    folder last taken) or `skipped`, with a sentence."""
+    folder last taken), `blocked` (the kind is held, or its command names an archive) or
+    `skipped`, with a sentence."""
 
     state: str
     detail: str
@@ -217,9 +218,27 @@ def current(name: str):
 
 def command(kind) -> list[str]:
     """Kind `kind`'s backup command with `{root}` and `{name}` replaced as literal text."""
-    root = str(kind.root)
-    return [item.replace("{root}", root).replace("{name}", kind.name)
-            for item in kind.backup]
+    from .guard import expanded_argv
+
+    return expanded_argv(kind)
+
+
+def pass_block(kind):
+    """Why a pass must not run for `kind`, or None.
+
+    A held kind, and a command whose local absolute argument overlaps an archive, are
+    refused before a lock, a walk, a marker or the command. The state is `blocked`, which
+    is not the run lock's `held`."""
+    if kind.is_held:
+        return Outcome("blocked", "; ".join(kind.hold))
+    from . import kinds
+    from .guard import argv_problem
+
+    archives = [os.fspath(archive) for item in kinds.read() for archive in item.archives]
+    problem = argv_problem(kind, archives)
+    if problem is not None:
+        return Outcome("blocked", problem)
+    return None
 
 
 def unchanged(held: Mapping, kind, found: Walk, now: float) -> bool:
@@ -262,7 +281,15 @@ def _retry_waiting(held: Mapping, kind, now: float) -> bool:
 def go_round(kind, *, automatic: bool, retry_wait: bool = True) -> Outcome:
     """Steps 4 to 7 once for kind `kind`. `automatic` is a pass's go-round; without it (by
     hand) the walk, the retry wait and the marker don't stop the run. `retry_wait` is
-    false on a pass's own retries."""
+    false on a pass's own retries.
+
+    A held kind or a command that names an archive returns before the walk. An automatic
+    pass records that as skipped; a pass by hand records it as blocked."""
+    blocked = pass_block(kind)
+    if blocked is not None:
+        if automatic:
+            return Outcome("skipped", blocked.detail)
+        return blocked
     now = _now()
     found = walk(kind.root)
     if found is not None:
@@ -321,6 +348,8 @@ def _measured(kind, found: Walk, now: float) -> None:
         return held
 
     state.change(kind.name, put)
+    if found.files > 0 and not state.was_seen(kind.name, kind.root):
+        state.note_seen(kind.name, kind.root)
 
 
 def _failed(name: str, reason: str, now: float) -> None:
@@ -376,9 +405,14 @@ def _last_line(log: Path) -> str:
 # -- a pass ----------------------------------------------------------------------------
 
 def run_pass(name: str, *, settle: bool) -> int:
-    """One pass for kind `name` (steps 1 to 7): 0, or 1 when its last go-round failed."""
+    """One pass for kind `name` (steps 1 to 7): 0, or 1 when its last go-round failed.
+
+    A held kind, or a command that names an archive, is skipped before the lock."""
     from moxi import files
 
+    kind = current(name)
+    if kind is not None and pass_block(kind) is not None:
+        return 0
     waiting = files.lock(wait_lock(name), timeout_s=0)
     try:
         waiting.__enter__()
@@ -438,7 +472,7 @@ def start_all(*, settle: bool) -> list[str]:
         return []
     started = []
     for kind in found:
-        if kind.wants_pass:
+        if kind.wants_pass and pass_block(kind) is None:
             _spawn(kind.name, settle=settle)
             started.append(kind.name)
     return started
@@ -458,7 +492,7 @@ def fire(event) -> None:
     except ConfigError:
         return None
     for kind in found:
-        if kind.wants_pass and not wait_lock_held(kind.name):
+        if kind.wants_pass and pass_block(kind) is None and not wait_lock_held(kind.name):
             _spawn(kind.name, settle=True)
     return None
 
@@ -478,6 +512,9 @@ def by_hand(name: str) -> Outcome:
         raise ValueError(f"there is no directory kind {name!r}")
     if not kind.enabled:
         raise ValueError(f"directory kind {name} is turned off (kinds.{name}.enabled)")
+    blocked = pass_block(kind)
+    if blocked is not None:
+        return blocked
     if kind.backed_up_elsewhere:
         import moxi.doctor
 
@@ -509,6 +546,6 @@ def main(argv=None) -> int:
 
 
 __all__ = ["SCRIPT", "SETTLE_S", "STALE_S", "RETRIES", "Walk", "Outcome", "walk",
-           "wait_lock", "run_lock", "wait_lock_held", "current", "command", "unchanged",
-           "marker_gone", "marker_refusal", "go_round", "run_pass", "start_all", "fire",
-           "by_hand", "main"]
+           "wait_lock", "run_lock", "wait_lock_held", "current", "command", "pass_block",
+           "unchanged", "marker_gone", "marker_refusal", "go_round", "run_pass",
+           "start_all", "fire", "by_hand", "main"]

@@ -78,6 +78,13 @@ refused. A relaunch, a repair and a recycle are not resumes, and start a new thr
 A fork (`Context.fork_of`, the parent's thread id) is the host's own `--fork THREAD_ID`,
 after the rows: the host forks that thread into a new one and hosts the new one. Only
 the host forks a thread: a fork in another mode is refused.
+
+Where turns gives a reason its Codex host can't start on this system
+(`presets.codex_host_refusal`), a launch with a comms name is refused before anything
+starts, and so is one in a window while turns' codex extra is installed, each with that
+reason (`refused`). A headless launch without a name is `exec`, with the reason in its
+warning (`refused_warning`), and its resume or fork is refused with it. Without the extra
+a window opens plain Codex, as above.
 """
 
 from __future__ import annotations
@@ -111,7 +118,39 @@ HOST_MISSING = ("turns' Codex host can't start here (it is not installed, turns 
                 "its codex extra, or this system has no Unix sockets for it), so this "
                 "headless Codex launch runs as codex exec: turns can't reach it, and no "
                 "steer goes into its turn")
+#: What a window or named Codex launch can do where turns' Codex host can't start on
+#: this system; a launch without a name gives no identity to leave out.
+REFUSED_HINT = ("run codex yourself in that folder (codex resume for an earlier "
+                "session), or launch headless without an identity, which runs codex exec")
+REFUSED_HINT_UNNAMED = ("run codex yourself in that folder (codex resume for an earlier "
+                        "session), or launch headless, which runs codex exec")
 MODELS_CACHE = "models_cache.json"
+
+
+def refused(reason: str, *, named: bool) -> NotYet:
+    """The refusal of a Codex launch with a comms name (`named`) or in a window, where
+    turns gives `reason` why its Codex host can't start on this system."""
+    if named:
+        return NotYet("identity", "a Codex launch with an identity runs under turns' Codex "
+                      f"host, which can't start here: {reason}", REFUSED_HINT)
+    return NotYet("target", "a Codex launch in a window runs under turns' Codex host, "
+                  f"which can't start here: {reason}", REFUSED_HINT_UNNAMED)
+
+
+def refused_warning(reason: str) -> str:
+    """The warning of a headless Codex launch without a name that runs as `codex exec`
+    because turns gives `reason` why its Codex host can't start on this system."""
+    return (f"turns' Codex host can't start here: {reason}. Launching codex exec "
+            "without turns, so no steer reaches its turn")
+
+
+def _host_refusal(ctx: Context) -> str | None:
+    """turns' reason its Codex host can't start on this system, asked only with turns."""
+    if "turns" not in ctx.modules:
+        return None
+    from ..presets import codex_host_refusal
+
+    return codex_host_refusal()
 COMPACTION_LIMIT = 10_000_000
 
 
@@ -165,6 +204,9 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
         if not identity:
             from ..presets import unix_sockets
 
+            reason = _host_refusal(ctx)
+            if reason is not None:
+                return "exec", (refused_warning(reason),)
             if "turns" in ctx.modules and ctx.host and unix_sockets():
                 return "host", ()
             if "turns" in ctx.modules:
@@ -177,6 +219,9 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
             raise NotYet("identity", "a Codex launch with an identity needs comms' Codex "
                          "wrapper (moxi comms codex), which this comms does not offer",
                          f"install {needed('comms')}, or leave the identity out")
+        reason = _host_refusal(ctx)
+        if reason is not None:
+            raise refused(reason, named=True)
         if "turns" not in ctx.modules or not ctx.host:
             raise NotYet("identity", "a Codex launch with an identity runs under turns' "
                          "Codex host, which can't start here",
@@ -186,6 +231,9 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
     if "turns" in ctx.modules:
         if ctx.host:
             return "host", ()
+        reason = _host_refusal(ctx)
+        if reason is not None and _extra_installed():
+            raise refused(reason, named=False)
         return "interactive", ("turns' Codex host can't start here (it is not "
                                "installed, or turns lacks its codex extra), so this Codex "
                                "launch runs without turns: its brief is the opening "
@@ -211,6 +259,10 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if ctx.resume:
         _resumable(mode_, identity, ctx)
     if ctx.fork_of and mode_ != "host":
+        reason = _host_refusal(ctx)
+        if reason is not None:
+            raise NotYet("fork", "only turns' Codex host forks a Codex thread, and it "
+                         f"can't start here: {reason}", "use codex fork")
         raise NotYet("fork", "only turns' Codex host forks a Codex thread, and this launch "
                      f"runs in {mode_} mode", "install moxi-turns with its codex extra")
     text = common.first_turn(ctx.actor, brief=ctx.brief,
@@ -312,6 +364,12 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        skills_hash=skills_hash)
 
 
+def _extra_installed() -> bool:
+    from ..presets import _codex_extra_installed
+
+    return _codex_extra_installed()
+
+
 def _resumable(mode_: str, identity: str | None, ctx: Context) -> None:
     """Refuse a Codex resume that turns' host can't make: one with no thread id, one in a
     mode other than `host`, or one with an identity whose comms' Codex wrapper can't
@@ -323,6 +381,10 @@ def _resumable(mode_: str, identity: str | None, ctx: Context) -> None:
                      "Codex launch with an identity can't be resumed",
                      "upgrade moxi-comms")
     if mode_ != "host":
+        reason = _host_refusal(ctx)
+        if reason is not None:
+            raise NotYet("resume", "only turns' Codex host resumes a Codex thread, and it "
+                         f"can't start here: {reason}", "use codex resume")
         raise NotYet("resume", "only turns' Codex host resumes a Codex thread, and this "
                      f"launch runs in {mode_} mode",
                      "install moxi-turns with its codex extra, or use codex resume")
@@ -335,10 +397,14 @@ __all__ = [
     "HOST_ORDER",
     "MODELS_CACHE",
     "ORDER",
+    "REFUSED_HINT",
+    "REFUSED_HINT_UNNAMED",
     "TRUST",
     "TRUST_ROW",
     "comms_identity",
     "compose",
     "context_window",
     "mode",
+    "refused",
+    "refused_warning",
 ]

@@ -99,9 +99,14 @@ def test_the_guard_is_declared_as_turns_reads_it():
         "transcript-read", "any", "moxi_sessions.readguard:judge",
         "guard.transcript_read", "allow")
     assert g.calls == {"claude": ("Read", "Grep", "Glob", "Bash"), "codex": ("Bash",),
+                       "copilot": ("Bash", "Glob", "Grep", "Read"),
+                       "muse": ("bash", "bash_input", "monitor", "powershell",
+                                "powershell_input", "read_file", "search"),
                        "pi": ("read", "grep", "find", "ls", "bash", "powershell")}
     assert g.problems() == []
     assert readguard.CALLS["pi"] == g.calls["pi"]
+    for harness, shells in readguard.SHELLS.items():
+        assert set(shells) <= set(readguard.CALLS[harness]), harness
 
 
 def test_a_row_turns_guard_table_does_not_list_is_left_out(monkeypatch):
@@ -112,7 +117,8 @@ def test_a_row_turns_guard_table_does_not_list_is_left_out(monkeypatch):
     try:
         importlib.reload(guards)
         (g,) = guards.GUARDS
-        assert g.calls == {"claude": ("Read", "Grep", "Glob", "Bash"), "codex": ("Bash",)}
+        assert "pi" not in g.calls
+        assert g.calls == {h: tools for h, tools in readguard.CALLS.items() if h != "pi"}
         assert g.problems() == []
         assert "pi" in readguard.CALLS
     finally:
@@ -361,6 +367,78 @@ def test_each_harness_s_tools_are_its_own(home):
     assert pi_refusal("codemode", {"code": f"read({{path: '{word(t)}'}})"}, home) is None
 
 
+def harness_refusal(harness, tool, tool_input, home, **kw) -> str | None:
+    answer = readguard.judge(call(tool, tool_input, home=home, harness=harness, **kw))
+    if answer is None:
+        return None
+    assert isinstance(answer, turns.Deny)
+    return answer.reason
+
+
+def test_copilots_read_grep_glob_and_bash_are_judged_by_copilots_inputs(home):
+    t = transcript(home)
+    transcript_dir = str(Path(t).parent)
+    for tool, tool_input in (("Read", {"path": t}), ("Grep", {"pattern": "x", "path": transcript_dir}),
+                             ("Glob", {"pattern": f"{word(transcript_dir)}/*.jsonl"}),
+                             ("Bash", {"command": f"cat {word(t)}"})):
+        reason = harness_refusal("copilot", tool, tool_input, home)
+        assert reason is not None and "moxi sessions read <session>" in reason, tool
+    assert harness_refusal("copilot", "Grep", {"pattern": "x"}, home, cwd=transcript_dir) is not None
+    assert harness_refusal("copilot", "Read", {"path": "README.md"}, home) is None
+    assert harness_refusal("copilot", "Bash", {"command": f"moxi sessions find {word(t)}"},
+                           home) is None
+    assert harness_refusal("copilot", "Bash", {"command": "cat README.md"}, home) is None
+    assert harness_refusal("copilot", "view", {"path": t}, home) is None
+
+
+def test_copilots_bash_is_read_as_powershell_too_on_windows(windows_rules):
+    # sh drops an unquoted backslash and PowerShell keeps it, so only PowerShell's reading
+    # of this command names the path.
+    path = f"~\\.claude\\projects\\-p\\{SESSION}.jsonl"
+    assert win_refused("Bash", {"command": f"Get-Content {path}"}, harness="copilot")
+    assert not win_refused("Bash", {"command": f"Get-Content {path}"})
+    quoted = {"command": f"cat '{WIN_ROOT}\\-p\\{SESSION}.jsonl'"}
+    assert win_refused("Bash", quoted, harness="copilot") and win_refused("Bash", quoted)
+
+
+def test_muses_read_file_and_search_are_judged_by_their_paths(home):
+    t = transcript(home)
+    transcript_dir = str(Path(t).parent)
+    for tool, tool_input in (("read_file", {"path": t}),
+                             ("search", {"pattern": "x", "paths": [transcript_dir]}),
+                             ("search", {"pattern": "x", "paths": ["src", transcript_dir]}),
+                             ("search", {"pattern": "x", "path": transcript_dir})):
+        reason = harness_refusal("muse", tool, tool_input, home)
+        assert reason is not None and "moxi sessions read <session>" in reason, tool_input
+    assert harness_refusal("muse", "search", {"pattern": "x"}, home, cwd=transcript_dir) is not None
+    assert harness_refusal("muse", "search", {"pattern": "x", "paths": ["src"]}, home,
+                           cwd=transcript_dir) is not None
+    assert harness_refusal("muse", "search", {"pattern": "x"}, home) is None
+    assert harness_refusal("muse", "read_file", {"path": "README.md"}, home) is None
+    assert harness_refusal("muse", "read_file", {"file_path": t}, home) is None
+
+
+def test_muses_shell_tools_are_judged_where_their_workdir_says(home):
+    t = word(transcript(home))
+    transcript_dir = word(Path(transcript(home)).parent)
+    for tool in ("bash", "bash_input", "monitor"):
+        reason = harness_refusal("muse", tool, {"command": f"cat {t}"}, home)
+        assert reason is not None and "moxi sessions read <session>" in reason, tool
+        assert harness_refusal("muse", tool, {"command": "cat README.md"}, home) is None
+        assert harness_refusal("muse", tool, {"command": f"moxi sessions find {t}"},
+                               home) is None
+    relative = {"command": f"cat ./{SESSION}.jsonl", "workdir": transcript_dir}
+    assert harness_refusal("muse", "bash", relative, home) is not None
+    assert harness_refusal("muse", "bash", {"command": f"cat ./{SESSION}.jsonl"},
+                           home) is None
+    for tool in ("powershell", "powershell_input"):
+        reason = harness_refusal("muse", tool, {"command": f"Get-Content '{t}'"}, home)
+        assert reason is not None and "moxi sessions read <session>" in reason, tool
+    for tool in ("Read", "Bash", "read"):
+        assert harness_refusal("muse", tool, {"file_path": t, "path": t,
+                                              "command": f"cat {t}"}, home) is None, tool
+
+
 def test_a_shell_c_script_is_judged_as_commands_of_its_own(home):
     t = word(transcript(home))
     assert refused("Bash", {"command": f"bash -lc 'cat {t}'"}, home)
@@ -391,11 +469,12 @@ def test_every_script_handed_to_a_shell_is_judged_in_its_own_dialect(home):
 def test_a_script_past_the_depth_is_judged_by_its_words(home):
     t = word(transcript(home))
     deep = f"cat {t}"
-    for _ in range(readguard.DEPTH):
+    depth = importlib.import_module("moxi_turns.guards.paths").SCRIPT_DEPTH
+    for _ in range(depth):
         deep = f"bash -c {shlex.quote(deep)}"
     assert refused("Bash", {"command": deep}, home)
     past = t
-    for _ in range(readguard.DEPTH + 1):
+    for _ in range(depth + 1):
         past = f"bash -c {shlex.quote(past)}"
     assert refused("Bash", {"command": past}, home)
 
@@ -763,6 +842,25 @@ def test_the_doctor_row_is_ok_when_turns_list_alone_turns_it_on(home, own_config
     assert "turns' guards.run" in row.detail
 
 
+def test_the_doctor_row_warns_when_turns_offers_no_shell_interface(home, own_config,
+                                                                  monkeypatch):
+    write_config(own_config, "[guard]\ntranscript_read = true\n")
+    real = modules.load
+
+    def older(name, *, interface=None):
+        found = real(name, interface=interface)
+        if name == "turns" and interface is None:
+            found = found._replace(interfaces=frozenset(
+                n for n in found.interfaces if n != readguard.SHELL_INTERFACE))
+        return found
+
+    monkeypatch.setattr(modules, "load", older)
+    row = doctor.guard_row()
+    assert row.state == "warn", row.detail
+    assert "shell commands aren't judged until turns is updated" in row.detail
+    assert row.fix == "moxi install turns"
+
+
 def test_the_doctor_row_warns_when_on_and_turns_is_absent(home, own_config, monkeypatch):
     write_config(own_config, "[guard]\ntranscript_read = true\n")
     real = modules.available
@@ -853,6 +951,25 @@ def test_a_search_above_a_root_reaches_it_only_with_reach(spots):
         searched = reach_call(tool, tool_input, cwd=spots["beside"])
         assert readguard.named_under(searched, roots) == (), tool
         assert readguard.named_under(searched, roots, reach=True) == (str(spots["kept"]),), tool
+
+
+def test_copilot_and_muse_calls_reach_roots_as_the_guard_reads_them(spots):
+    roots = [str(spots["kept"])]
+    for harness, tool, tool_input in (
+            ("copilot", "Read", {"path": str(spots["kept"] / "a.md")}),
+            ("muse", "read_file", {"path": str(spots["kept"] / "a.md")})):
+        read = reach_call(tool, tool_input, cwd=spots["beside"], harness=harness)
+        assert readguard.named_under(read, roots) == (str(spots["kept"]),), harness
+        assert readguard.named_under(read, roots, strict=True) == (str(spots["kept"]),), \
+            harness
+    for harness, tool in (("copilot", "Bash"), ("muse", "bash"), ("muse", "monitor")):
+        at_parent = reach_call(tool, {"command": "ls"}, cwd=spots["parent"], harness=harness)
+        assert readguard.named_under(at_parent, roots) == (), tool
+        assert readguard.named_under(at_parent, roots, reach=True) == (str(spots["kept"]),)
+    searched = reach_call("search", {"pattern": "x", "paths": [str(spots["parent"])]},
+                          cwd=spots["beside"], harness="muse")
+    assert readguard.named_under(searched, roots) == ()
+    assert readguard.named_under(searched, roots, reach=True) == (str(spots["kept"]),)
 
 
 def test_a_read_of_a_path_above_a_root_reaches_nothing(spots):

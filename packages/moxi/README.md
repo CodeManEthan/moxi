@@ -44,6 +44,15 @@ the one command again with `MOXI_CHECKOUT_STORE_UPGRADE=1` to let this code upgr
 A copy of Moxi without its `.git`, such as an unpacked archive, can make new stores but
 owns none, so it is refused at every later upgrade, also of a store it made, until you
 give that answer again.
+
+A refusal that nobody saw, such as a timer's, shows in `moxi doctor` as a failed row of the
+module that asked, with the refused command and the variable as its fix. The row goes
+once the store no longer needs it: the store is gone, has reached the version that was
+wanted or is claimed by the refused checkout, the refused code's folder is gone, or seven
+days pass without another refusal. Each store keeps only its last refusal, so when two
+checkouts are refused on one store the row names the later. A refusal less often than
+weekly, or from a drive that isn't mounted when the doctor runs, may show no row until
+its next refusal.
 That answer applies only to the command; Moxi removes it before starting agents, hosts or
 other children. A module's setup child during `moxi install` is part of the same command
 and receives the answer.
@@ -204,7 +213,9 @@ background comparison of the hashes and never wait for it: until it ends a look 
 old, or one is missing for under a minute, the answer stays `unknown`, and the next
 comparison starts when a stamp moves again or that minute is over. Once `old`, a process
 stays `old`. On the first read, a RECORD newer than the process means the process started
-during that update and is `old`. A command that installs and then runs Python in the same
+during that update and is `old`. On Linux the process's start comes from `/proc`, floored to
+at most about 20 ms early, not from psutil, which can read it up to a second early; elsewhere,
+or when `/proc` can't be read, psutil's start is used. A command that installs and then runs Python in the same
 process counts as one process, so it can be asked once to restart; a session started from
 an installed environment does not span its own install. An editable install is `unknown`,
 because its RECORD does not move with its source.
@@ -365,6 +376,15 @@ behalf, and `moxi uninstall` removes what it wrote:
   refreshed by `moxi install <module>`; on Linux, if your own `~/.config/environment.d` sets
   PATH, Moxi writes none and your units use that. `moxi doctor` says when a program is
   missing from a unit's PATH.
+  `moxi.units.hold(ref)` keeps a foreign daemon's changed definition from its next start
+  without stopping the current process, and `release(ref)` removes that hold without
+  starting the daemon. systemd gets a marked failing condition; launchd and Task Scheduler
+  get disabled overrides, and Moxi records each one in its state directory. `status(ref).held`
+  reports only a hold Moxi placed, never a daemon you disabled yourself, and `release` leaves
+  a daemon that was disabled before its hold disabled. If you enable a held daemon by hand,
+  it is no longer held. `hold` refuses a timer. The hold does not change
+  `definition(ref).digest`. After the current process exits, systemd and Task Scheduler keep
+  the daemon off; launchd may restart its old loaded definition until the next login.
   Each file is marked as Moxi's, and a file Moxi didn't write is never touched unless
   `--replace` moves it aside. A link already pointing at the module's own skill (one you
   moved there by hand, say) is taken over as Moxi's, with no flag. A skill or agent file
@@ -373,6 +393,11 @@ behalf, and `moxi uninstall` removes what it wrote:
   without one, and replaces it without asking with `--accept-diff`. A place that fails
   after the move puts the file back. `moxi.place.move_aside` moves a path no placement
   holds into the same `displaced/` folder the same way, for a module that clears one.
+  The core records every module daemon and timer write in `unit-writes.json`. Python code
+  can read that record with `moxi.units.written`, read the program a unit would start now
+  with `moxi.units.program`, and copy the current files before restoring the recorded
+  program with `moxi.units.put_back`. A record file it can't read, or one a newer Moxi
+  wrote, is left as it is and named: `written` raises `moxi.units.WriteRecordError`.
 - Whatever the module's own setup does, which its README describes.
 
 A module that runs a command with `moxi.proc.run(..., end_leftovers=True)` has every

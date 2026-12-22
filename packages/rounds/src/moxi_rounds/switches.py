@@ -235,12 +235,16 @@ def from_body(switch_id: str, body: Mapping) -> Switch:
     answer = body.get("answer")
     turned = body.get("turned")
     install = body.get("install")
+    kind = body.get("kind")
+    is_install = kind == INSTALL
+    needs = body.get("needs")
     return Switch(
         id=switch_id,
         key=key if isinstance(key, str) else None,
         what=what if isinstance(what, str) else None,
         how=how if isinstance(how, str) else None,
-        needs=body.get("needs") if body.get("needs") in NEEDS else LEAD,
+        needs=(DIRECTOR if is_install and needs == DIRECTOR
+               else needs if needs in NEEDS else LEAD),
         stage=body.get("stage") if isinstance(body.get("stage"), str) else None,
         by=body.get("by") if isinstance(body.get("by"), str) else None,
         at=body.get("at") if isinstance(body.get("at"), str) else None,
@@ -250,6 +254,13 @@ def from_body(switch_id: str, body: Mapping) -> Switch:
         answered_by=(body.get("answered_by")
                      if isinstance(body.get("answered_by"), str) else None),
         turned=turned if turned in ANSWERS else None,
+        kind=INSTALL if is_install else None,
+        landing=body.get("landing") if is_install and isinstance(
+            body.get("landing"), str) else None,
+        repo=body.get("repo") if is_install and isinstance(body.get("repo"), str) else None,
+        prefix=body.get("prefix") if is_install and isinstance(
+            body.get("prefix"), str) else None,
+        host=body.get("host") if is_install and isinstance(body.get("host"), str) else None,
     )
 
 
@@ -610,13 +621,16 @@ def answer_of(one: Switch, reading: Reading | None) -> str | None:
 
 
 def owner(one: Switch, *, fenced: bool, reading: Reading | None = None) -> str | None:
-    """Who owes `one`'s open step, `operator` or `lead`; None once it is closed. A
+    """Who owes `one`'s open step, `operator`, `lead` or `director`; None once it is
+    closed. An install step rounds records is the director's. A
     turn-on step is the operator's for a key the core keeps for the operator
     (`fenced`), for `needs = "operator"`, and while no answer stands; the lead's once
     an answer stands, an `on` to turn it on and an `off` (on record or read from the
     core) to mark. A turn-off step is the lead's unless only the operator can do it."""
     if one.step is None:
         return None
+    if one.needs == DIRECTOR:
+        return DIRECTOR
     if one.needs == OPERATOR:
         return OPERATOR
     if one.step == OFF:
@@ -688,6 +702,8 @@ def obligation(one: Switch, core: Core | None = None, *, due: bool = True,
         reading = reading_of(one, core)
     how = step_how(one, reading)
     if not due:
+        if one.needs == DIRECTOR:
+            return None
         return (Obligation(OPERATOR, ANSWER_OWED, how)
                 if asks(one, reading) else None)
     fenced = (one.step == ON and one.needs != OPERATOR and is_fenced(one, core))
@@ -1001,7 +1017,7 @@ def marked_entry(one: Switch, reading: Reading | None, *, record: str | None,
 def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
          settings=None, core: Core | None = None, comms: Any = telling.LOAD,
          wait_s: float = write.WAIT_S, at: str | None = None,
-         carry=None) -> Written:
+         carry=None, send_on: bool = True) -> Written:
     """Mark the step of the switch `switch_id` of the round `target` done, reading its
     key on this machine (`marked_entry` says what is written). A mark that closes the
     last open step of a landed stage sends its On line (`landed.tell_on`).
@@ -1055,7 +1071,8 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
     if not written.events:
         return _written(name, written, switch_id, event=None, found=True)
     done = _written(name, written, switch_id, event=written.events[0])
-    _tell_on(name, written, done.switch, settings=settings, comms=comms)
+    if send_on:
+        _tell_on(name, written, done.switch, settings=settings, comms=comms)
     return done
 
 

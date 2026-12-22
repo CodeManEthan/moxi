@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 to 9: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 9 and 11: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
@@ -77,6 +77,17 @@ Interface 9 adds one call that lets several calls share their reads:
   log is unchanged, however many of its stages' needs ask about it; calls made inside
   one `with reading():` block share those reads, and the launcher's tick runs its whole
   pass in one. A log that changes is read again, and nothing is kept past the block.
+
+Interface 11 adds two calls for whoever orders work by urgency level, such as the
+launcher's queue (10 is left for other work):
+
+- `levels()`: the configured urgency levels in order, each with its `name`, `order`,
+  `runs` (`alone`, `batched` or `never`), `plain`, `asks` and `doc`.
+- `build_levels(stages)`: for each `(round, stage)` of `stages`, the level its open
+  build is at, in the order asked: its newest recorded level (`level`, `as_set`,
+  `order`, `rank`, `configured`), or for a build marked urgent before levels the plain
+  level at rank 0 with `old_urgent` true, or None for a stage whose open build has
+  neither, or that has no open build.
 
 A read never writes: no log, no generated file, and not the index either, the one
 exception being `make_step_scratch`, which makes a step's scratch folder and its
@@ -406,6 +417,37 @@ def check_due(name: str, stage: str) -> dict:
 
 
 @_one_read
+def levels() -> list[dict]:
+    """The urgency levels `[levels]` configures, in order (interface 11): each
+    `{"name", "order", "runs", "plain", "asks", "doc"}`. Takes no lock and writes
+    nothing. Raises `moxi.config.ConfigError` for a config that can't be read."""
+    from . import levels as level_reads
+
+    return [one.row() for one in level_reads.configured()]
+
+
+@_one_read
+def build_levels(stages) -> list[dict | None]:
+    """For each `(round, stage)` of `stages`, the level its open build is at, in the
+    order asked (interface 11). A build is open from its commission until it lands or
+    ends, in a round that is open. Each answer is None for a stage with no open build, or
+    whose open build has neither a level on record nor an urgent mark; else
+    `{"level", "as_set", "order", "rank", "configured", "old_urgent"}`. `as_set` is what
+    the level declared when it was set (`runs`, `lands_while_paused`, and `side`:
+    `before`, `plain` or `after` the plain level), which every reader takes over the
+    config. `order` is the level's configured order while its name is still configured
+    on that side, else the edge of the side next to the plain level, `configured` false.
+    A build marked urgent and with no level on record is at the plain level, rank 0,
+    `old_urgent` true. Takes no lock and writes nothing.
+
+    Raises `BadName`, `UnknownProject`, `NoFolder`, `NoRound` or `Unreadable` for a
+    round that can't be read."""
+    from . import levels as level_reads
+
+    return level_reads.build_levels([(name, stage) for name, stage in stages])
+
+
+@_one_read
 def stage_build(name: str, stage: str) -> dict:
     """One stage of the round `name`, read for that stage alone (interface 5).
 
@@ -508,10 +550,12 @@ def check_runs() -> list[dict]:
 
 
 __all__ = [
+    "build_levels",
     "builds",
     "check_due",
     "check_requests",
     "check_runs",
+    "levels",
     "make_step_scratch",
     "operator_items",
     "questions",

@@ -864,28 +864,14 @@ def _codex_here(env: Mapping[str, str] | None = None) -> bool:
         return True
 
 
-#: Why the doctor can't ask Codex on a system whose Python has no Unix sockets.
-NO_UNIX_SOCKETS = ("turns reaches Codex's app-server by a Unix socket, which Python has "
-                   "none of on this system")
-
-
-def unix_sockets() -> bool:
-    """Whether this Python has Unix sockets, the way `ask` reaches Codex's app-server."""
-    return hasattr(socket, "AF_UNIX")
-
-
 def ask(placed: Placed, program: str, *, cwd=None, timeout_s: float = ASK_TIMEOUT_S,
         env: Mapping[str, str] | None = None) -> dict:
     """Codex's own entry for turns' hook: `program` started as `codex app-server` on a
     private socket, `initialize`, then `hooks/list` for `cwd` (default this process's
     folder; a user hook is the same in every folder), all within `timeout_s`, and the
     app-server stopped again. Returns the listed hook, or {} when Codex doesn't list it.
-    Raises `CodexUnasked` with the reason when Codex can't be asked, without starting it
-    when this Python has no Unix sockets (Windows)."""
+    Raises `CodexUnasked` with the reason when Codex can't be asked."""
     from .codex_appserver import AppServer
-
-    if not unix_sockets():
-        raise CodexUnasked(NO_UNIX_SOCKETS)
 
     try:
         from .codex_ws import AppServerClient
@@ -1041,8 +1027,8 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
     fails; one whose ping isn't there fails (Codex can't start it and runs
     the call); one Codex lists as missing, disabled, `untrusted` or `modified` fails. When
     Codex can't be asked (no Codex program, an app-server that doesn't start, a
-    `hooks/list` that errs or doesn't answer in time, or a system with no Unix sockets,
-    Windows among them), that is never read as trusted: the files are read by Codex's
+    `hooks/list` that errs or doesn't answer in time), that is never read as trusted:
+    the files are read by Codex's
     rule, and the row warns, saying why Codex wasn't asked, when they show the hook
     trusted, and fails naming what they show otherwise. A home folder nothing places
     fails, naming that."""
@@ -1120,11 +1106,10 @@ def _not_installed_row(row_type, module, env: Mapping[str, str] | None):
 __all__ = ["ASK_TIMEOUT_S", "CODEX_HOME_ENV", "CONFIG_FILE", "CodexConfigError",
            "CodexUnasked", "HOOKS_FILE", "Placed", "ROW", "RUN_ROW", "TIMEOUT_S",
            "ask", "codex_dir",
-           "NOT_INSTALLED", "NO_UNIX_SOCKETS", "command_line", "command_words",
+           "NOT_INSTALLED", "command_line", "command_words",
            "files_status", "find",
            "find_program", "group_hash", "installed", "is_ours", "patterns", "ping_argv",
            "ping_present", "place", "remove", "row", "run_check", "run_row", "SKIPPED",
            "SWITCH_FILE", "SWITCH_ROW", "ask_switch", "follow_guard", "removal_guard",
            "switch_row", "take_switches",
-           "trust_entry", "trust_key",
-           "unix_sockets", "wanted"]
+           "trust_entry", "trust_key", "wanted"]

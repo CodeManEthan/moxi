@@ -569,6 +569,49 @@ def check_entry(entry: CutEntry) -> EntryCheck:
     return EntryCheck(ok=False, reason=CHANGED if seen else GONE)
 
 
+@dataclass(frozen=True)
+class CutListCheck:
+    """How the entries of a cut list check out now, as a read through the list checks
+    them (`moxi_sessions.source.check_cut`).
+
+    * `entries`: how many it holds; `changed`, `gone` and `offline`: how many of them no
+      longer check out because a file is there and differs (or can't be read), because
+      no file is there, or because their archive folder doesn't answer.
+    * `sessions`: how many sessions it holds; `short_sessions`: each session with an
+      entry changed or gone, in the list's order.
+    """
+
+    entries: int
+    changed: int
+    gone: int
+    offline: int
+    sessions: int
+    short_sessions: tuple[str, ...] = ()
+
+
+def check_cut_list(path: str | os.PathLike) -> CutListCheck:
+    """How the entries of the cut list at `path` check out now. Reads, and writes
+    nothing. Raises OSError when the list can't be read, `BadCutList` when it isn't one,
+    and `moxi.config.ConfigError` when sessions' config can't be read."""
+    from .source import OFFLINE, check_cut
+
+    listed = load(path)
+    said = check_cut(listed.entries)
+    counts = {CHANGED: 0, GONE: 0, OFFLINE: 0}
+    sessions: dict[str, None] = {}
+    short: dict[str, None] = {}
+    for entry in listed.entries:
+        sessions[entry.session] = None
+        kind = said[entry].kind
+        if kind in counts:
+            counts[kind] += 1
+        if kind in (CHANGED, GONE):
+            short[entry.session] = None
+    return CutListCheck(entries=len(listed.entries), changed=counts[CHANGED],
+                        gone=counts[GONE], offline=counts[OFFLINE], sessions=len(sessions),
+                        short_sessions=tuple(short))
+
+
 # --- the marker sweep ---------------------------------------------------------------------
 
 _WORD = re.compile(r"\w+")
@@ -752,8 +795,8 @@ def find_markers(at: Any, markers: Sequence[str], *,
                       left_out=_left_out(named), problems=tuple(plan.problems))
 
 
-__all__ = ["BadCutList", "CHANGED", "CUT_HARNESSES", "CutEntry", "CutList", "CutListMade",
-           "EntryCheck", "GONE", "MAIN", "MTIME_SLACK_S", "MarkerHit", "MarkerHits", "ROLES",
+__all__ = ["BadCutList", "CHANGED", "CUT_HARNESSES", "CutEntry", "CutList", "CutListCheck",
+           "CutListMade", "EntryCheck", "GONE", "MAIN", "MTIME_SLACK_S", "MarkerHit", "MarkerHits", "ROLES",
            "SUBAGENT", "TAIL_BYTES", "TOOL_RESULT", "TOOL_RESULTS_DIR", "VERSION",
-           "check_entry", "cut_byte", "find_markers", "load", "make_cut_list", "moment_of",
+           "check_cut_list", "check_entry", "cut_byte", "find_markers", "load", "make_cut_list", "moment_of",
            "tail_sha256"]

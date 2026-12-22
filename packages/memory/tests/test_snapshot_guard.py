@@ -1,13 +1,13 @@
 """The snapshot-read guard: in a snapshot seat, a call that reads, searches or writes a
 live place the run's protected paths name is refused, a read in the snapshot's frozen
-notes passes, a write anywhere in the snapshot is refused, a loopback address is refused,
+notes passes, a write in the snapshot outside the run's work folder is refused, a loopback address is refused,
 and a call it can't judge is refused. Outside a seat it never acts. Calls are turns' own
 `ToolCall`; turns' guard loader reads the installed entry points."""
 
 import importlib
 import json
 import os
-import sys
+import subprocess
 import time
 from pathlib import Path
 
@@ -76,15 +76,19 @@ class Seat:
 
 @pytest.fixture
 def seat(tmp_path):
-    """A seat on a snapshot cut an hour ago, run from a working folder of its own."""
+    """A seat on a snapshot cut an hour ago, working in its run's clone of the repo."""
     root = links.load(links.NOTES, snapshot.NOTES_INTERFACE).api.root()
     root.mkdir(parents=True, exist_ok=True)
     (Path(sessions.root("claude")) / "-p").mkdir(parents=True, exist_ok=True)
-    added = snapshot.add(snapshot.Ask(name="g1", at=AT))
-    work = tmp_path / "work"
-    work.mkdir()
-    with snapshot_seat.make_snapshot_run("g1", launch_id="l1", work_dir=work) as run:
-        yield Seat(run, work, added.path)
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "README").write_text("readme\n")
+    _git(repo, "add", "README")
+    _git(repo, "commit", "-q", "-m", "readme", when=int(AT) - 100)
+    added = snapshot.add(snapshot.Ask(name="g1", at=AT, repo_dirs=(str(repo),)))
+    with snapshot_seat.make_snapshot_run("g1", launch_id="l1", work_dir=repo) as run:
+        yield Seat(run, run.plan.seat_dir, added.path)
 
 
 def live_notes() -> Path:
@@ -134,6 +138,69 @@ def test_a_write_in_the_snapshots_notes_is_refused(seat):
 
 
 # -- every tool kind the guard reads ---------------------------------------------------
+
+def test_a_write_in_the_runs_work_passes_and_the_live_repo_is_refused(tmp_path):
+    main, other = _linked_repo(tmp_path)
+    added = snapshot.add(snapshot.Ask(name="g2", at=AT, repo_dirs=(str(main),)))
+    with snapshot_seat.make_snapshot_run("g2", launch_id="l2", work_dir=main) as run:
+        clone = run.run_dir / "work" / main.name
+        seat = Seat(run, clone, added.path)
+        assert seat.judge("Read", {"file_path": str(clone / "README")}) is None
+        assert seat.judge("Write", {"file_path": str(clone / "new.md"), "content": "x"}) is None
+        assert seat.refused("Grep", {"pattern": "x", "path": str(run.run_dir)})
+        for tool, tool_input in (
+                ("Write", {"file_path": str(main / "new.md"), "content": "x"}),
+                ("Edit", {"file_path": str(main / "README"), "old_string": "a",
+                          "new_string": "b"})):
+            reason = seat.judge(tool, tool_input)
+            assert reason is not None and "a live git repository" in reason, tool
+        for tool, tool_input in (
+                ("Bash", {"command": f"git -C {word(other)} status"}),
+                ("Write", {"file_path": str(other / "new.md"), "content": "x"}),
+                ("Edit", {"file_path": str(other / "README"), "old_string": "a",
+                          "new_string": "b"})):
+            reason = seat.judge(tool, tool_input)
+            assert reason is not None and "a live linked worktree" in reason, tool
+
+
+def test_a_seat_launched_from_a_seat_writes_in_the_callers_clone(seat):
+    clone = seat.work
+    with snapshot_seat.make_snapshot_run(str(seat.run.run_dir), launch_id="inner",
+                                         work_dir=clone, env=seat.env) as inner:
+        nested = Seat(inner, clone, seat.snapshot_dir)
+        assert nested.judge("Write", {"file_path": str(clone / "new.md"),
+                                      "content": "x"}) is None
+        assert nested.refused("Write", {"file_path": str(inner.run_dir / "x.md"),
+                                        "content": "x"})
+
+
+def _linked_repo(tmp_path):
+    main = tmp_path / "main"
+    main.mkdir()
+    _git(main, "init", "-q", "-b", "main")
+    (main / "README").write_text("readme\n")
+    _git(main, "add", "README")
+    _git(main, "commit", "-q", "-m", "readme", when=int(AT) - 100)
+    sha = _git(main, "rev-parse", "HEAD").strip()
+    _git(main, "branch", "feature", sha)
+    other = tmp_path / "other"
+    _git(main, "worktree", "add", "-q", str(other), "feature")
+    return main, other
+
+
+def _git(repo, *args, when=None):
+    env = {**os.environ, "GIT_AUTHOR_NAME": "Snapshot Test",
+           "GIT_AUTHOR_EMAIL": "snapshot@example.com",
+           "GIT_COMMITTER_NAME": "Snapshot Test",
+           "GIT_COMMITTER_EMAIL": "snapshot@example.com"}
+    if when is not None:
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = f"{when} +0000"
+    done = subprocess.run(["git", "-C", os.fspath(repo), *args], env=env,
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        raise AssertionError(f"git {args[0]} failed: {done.stderr}")
+    return done.stdout
+
 
 def test_every_tool_kind_is_refused_on_a_live_place_and_passes_in_the_work_dir(seat):
     live = live_notes() / "plan.md"
@@ -566,11 +633,8 @@ def test_on_macos_a_protected_path_in_another_case_is_judged(monkeypatch, tmp_pa
     upper = str(tmp_path / "NOTES" / "a.md")
     assert refused("Read", {"file_path": upper})
     assert refused("Write", {"file_path": upper, "content": "x"})
-    assert refused("Bash", {"command": f"cat {upper}"})
+    assert refused("Bash", {"command": f'cat "{upper}"'})
     assert not refused("Read", {"file_path": str(tmp_path / "DATA/Snapshots/0190/NOTES/a.md")})
     assert refused("Read", {"file_path": str(tmp_path / "DATA/Snapshots/0190/cache/x")})
 
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory "
-                                       "doesn't run there")

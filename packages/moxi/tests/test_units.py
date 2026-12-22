@@ -14,7 +14,7 @@ import pytest
 
 import moxi.paths
 from moxi import config, units
-from moxi.units import _backend, _declare, _state
+from moxi.units import _backend, _declare, _state, _written
 from moxi_dev.testing import console_script
 
 from fake_backend import FakeBackend, FakeSupervisor
@@ -740,6 +740,94 @@ def test_a_switchless_run_time_timer_is_written_by_any_apply(w, tmp_path):
     [done] = w.apply([change])
     assert done.ok and "at = 03:00 on mon,sat" in change.texts[1]
     assert "--if" not in change.texts[0]
+
+
+def test_each_unit_write_records_its_text_digest_program_and_time(w):
+    program = w.script("moxi-demo-relay")
+    w.module(DAEMONS=DAEMON)
+    [change] = units.plan("demo")
+    [done] = w.apply([change])
+    record = units.written("demo", "relay")
+    assert done.ok and record is not None
+    assert record.text == change.text
+    assert record.digest == units.digest(change.entry)
+    assert record.program == (str(program),)
+    assert record.at.endswith("Z")
+    assert record.person is False
+    assert record.files == tuple(zip(change.paths, change.texts))
+
+
+def test_a_later_write_replaces_the_record_with_its_digest(w):
+    w.script("moxi-demo-relay")
+    w.module(DAEMONS=DAEMON)
+    [first] = units.plan("demo")
+    w.apply([first])
+    _written.record(first)
+    same = units.written("demo", "relay")
+    assert same is not None and same.digest == units.digest(first.entry)
+
+    changed = units.UnitChange(
+        first.module, first.name, first.kind, first.action, first.cause, first.paths,
+        (first.text or "") + "# changed\n", first.reason, texts=(first.texts[0] +
+        "# changed\n",), entry={**first.entry, "args": ["changed"]},
+        program=(*first.program, "changed"))
+    _written.record(changed)
+    later = units.written("demo", "relay")
+    assert later is not None and later.digest == units.digest(changed.entry)
+    assert later.program[-1] == "changed"
+
+
+def test_remove_forgets_only_that_modules_write_records(w):
+    w.script("moxi-demo-relay")
+    w.module(DAEMONS=DAEMON)
+    [change] = units.plan("demo")
+    w.apply([change])
+    other = units.UnitChange("other", "row", "daemon", "add", None,
+                       change.paths, change.text, "test", texts=change.texts,
+                       entry=change.entry, program=change.program)
+    _written.record(other)
+    units.remove("demo", say=w.lines.append)
+    assert units.written("demo", "relay") is None
+    assert units.written("other", "row") is not None
+
+
+BAD_RECORDS = [
+    pytest.param(b"{not json", id="malformed"),
+    pytest.param(b'{"demo/relay": {"digest": "x"}}', id="no-version"),
+    pytest.param(b'{"version": 2, "units": {"other/row": {"digest": "x"}}}', id="newer"),
+]
+
+
+def test_the_record_file_carries_its_version_and_a_missing_one_is_empty(w):
+    assert not _written.path().exists()
+    assert units.written("demo", "relay") is None
+    w.script("moxi-demo-relay")
+    w.module(DAEMONS=DAEMON)
+    [change] = units.plan("demo")
+    w.apply([change])
+    data = json.loads(_written.path().read_text(encoding="utf-8"))
+    assert data["version"] == _written.VERSION and "demo/relay" in data["units"]
+
+
+@pytest.mark.parametrize("bad", BAD_RECORDS)
+def test_a_record_file_moxi_cannot_read_is_refused_by_every_writer_and_reader(w, bad):
+    w.script("moxi-demo-relay")
+    w.module(DAEMONS=DAEMON)
+    [change] = units.plan("demo")
+    _written.path().parent.mkdir(parents=True, exist_ok=True)
+    _written.path().write_bytes(bad)
+
+    [done] = w.apply([change])
+    assert not done.ok and all(path.exists() for path in change.paths)
+    assert any(str(_written.path()) in line for line in done.lines)
+    with pytest.raises(units.WriteRecordError, match="unit-writes.json"):
+        _written.mark_person("demo", "relay", units.digest(change.entry))
+    with pytest.raises(units.WriteRecordError, match="unit-writes.json"):
+        units.written("demo", "relay")
+    w.lines.clear()
+    units.remove("demo", say=w.lines.append)
+    assert any(str(_written.path()) in line for line in w.lines)
+    assert _written.path().read_bytes() == bad
 
 
 def test_a_run_time_timer_digest_counts_argv_cwd_and_enabled():

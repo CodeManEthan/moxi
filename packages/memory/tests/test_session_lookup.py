@@ -11,8 +11,6 @@ import pytest
 
 from moxi_memory import index, references
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 LOOKUP_INDEXES = ("rows_by_session", "tails_by_session", "sources_by_session", "rows_by_agent")
 
@@ -189,6 +187,8 @@ def test_the_schema_steps_make_the_lookup_indexes_on_a_fresh_connection():
     assert set(LOOKUP_INDEXES) <= _indexes(conn)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "Windows: memory's export and import run on Linux and macOS only, and refuse there"))
 def test_a_session_imported_under_a_harness_memory_does_not_know_is_found(tmp_path, monkeypatch):
     from moxi_memory import export, importer, rows
 

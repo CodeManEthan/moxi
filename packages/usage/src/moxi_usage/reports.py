@@ -26,8 +26,9 @@ tz)` that returns a `Report`:
 * `skills`: the skill loads of the last 30 days (`moxi_usage.skills`): one row per
   harness, skill name, folder and mechanism with its daily counts, loads, newest load and
   main sessions; `total` holds the window's `days`, the `sessions` the rows index into,
-  `complete`, `missing` and `last_pass`. It takes only `tz`, and `skills_answer` gives
-  its answer in one object. It counts no tokens either.
+  the `harnesses` whose loads it counts, `complete`, `missing` and `last_pass`. It
+  takes only `tz`, and `skills_answer` gives its answer in one object. It counts no tokens
+  either.
 
 Beside the reports, `session_context` and `session_contexts` read how full a session's
 context was at its newest request, one session at a time, `session_resume` what a cold
@@ -1838,7 +1839,7 @@ def skills_report(conn: sqlite3.Connection, *, since: Any = None, until: Any = N
     return Report(kind="skills", rows=rows, since=lo, until=hi, tz=zone.name, total={
         "days": [day.isoformat() for day in days], "sessions": sessions_in,
         "loads": sum(row["loads"] for row in rows), "complete": skills.complete(missing),
-        "missing": missing, "last_pass": last_pass})
+        "missing": missing, "last_pass": last_pass, "harnesses": list(skills.LIVE)})
 
 
 def _skills_args(since: Any, until: Any, harness: str | None, project: Keys,
@@ -1865,16 +1866,17 @@ def _skills_empty(tz: Any, note: str) -> Report:
     return Report(kind="skills", rows=[], since=lo, until=hi, tz=zone.name, total={
         "days": [day.isoformat() for day in days], "sessions": [], "loads": 0,
         "complete": False, "missing": [skills.entry("index", note=note)],
-        "last_pass": None})
+        "last_pass": None, "harnesses": list(skills.LIVE)})
 
 
 def skills_answer(found: Report) -> dict[str, Any]:
-    """A `skills` report as one object: `{tz, days, rows, sessions, complete, missing,
-    last_pass}`."""
+    """A `skills` report as one object: `{tz, days, rows, sessions, harnesses, complete,
+    missing, last_pass}`."""
     total = found.total
     return {"tz": found.tz, "days": list(total.get("days") or ()),
             "rows": [dict(row) for row in found.rows],
             "sessions": list(total.get("sessions") or ()),
+            "harnesses": list(total.get("harnesses") or ()),
             "complete": bool(total.get("complete")),
             "missing": list(total.get("missing") or ()),
             "last_pass": total.get("last_pass")}

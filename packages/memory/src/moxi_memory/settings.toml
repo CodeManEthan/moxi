@@ -5,8 +5,8 @@
 [harnesses]
 type = "list"
 items = "str"
-default = ["claude", "codex", "opencode", "pi", "grok", "muse"]
-doc = "The harnesses whose transcripts are indexed: any of claude, codex, opencode, pi, grok and muse."
+default = ["claude", "codex", "opencode", "pi", "grok", "muse", "antigravity"]
+doc = "The harnesses whose transcripts are indexed: any of claude, codex, opencode, pi, grok, muse and antigravity."
 read = "use"
 
 [index.include_subagents]
@@ -143,6 +143,13 @@ type = "list"
 items = "str"
 default = []
 doc = "Notes folders outside the notes root that every memory snapshot also freezes, each an absolute path or one starting with ~."
+read = "use"
+
+[snapshot.repo_dirs]
+type = "list"
+items = "str"
+default = []
+doc = "Repos every memory snapshot freezes, each cut to its last commit before the moment, an absolute path or one starting with ~."
 read = "use"
 
 [snapshot.marker_files]

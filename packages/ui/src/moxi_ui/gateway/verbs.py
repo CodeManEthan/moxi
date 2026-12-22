@@ -28,7 +28,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from moxi import times
+from moxi import terminal, times
 from moxi.paths import Layout, python
 
 from .. import cli, config
@@ -118,7 +118,8 @@ def cmd_pair(args: argparse.Namespace, say: Callable[[str], Any], *,
     _check_runtime(env)
     address = _address()
     try:
-        url = mint(_layout().runtime_dir(env, create=True), address)
+        url = mint(_layout().runtime_dir(env, create=True), address,
+                   person=terminal.person())
     except NoAddress as exc:
         raise Refused(str(exc)) from None
     say("Open this on the phone within 2 minutes, or scan the desktop's QR code:")

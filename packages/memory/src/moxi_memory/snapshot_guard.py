@@ -10,7 +10,7 @@ turns' `Deny(reason)`.
 **What it refuses.** The run's protected paths (`snapshot_seat.load_protected`), each a
 live folder or file with its kind and, for a folder, the folders under it that don't
 count (memory's live data folder holds the snapshots, and the seat's snapshot's frozen
-`notes/` is its exception). A call is refused when:
+`notes/` and this run's `work/` are its exceptions). A call is refused when:
 
 - it names a loopback address (`localhost`, `127.x.x.x`, `::1` and the other forms
   sessions' local-path cut reads, `find_loopback`), where Moxi's pages and connector
@@ -30,8 +30,10 @@ count (memory's live data folder holds the snapshots, and the seat's snapshot's 
   one;
 - it writes (Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`, a Codex
   patch, OpenCode's and Pi's `write` and `edit`, Copilot's `Write` and `Edit`, Muse's
-  `write_file` and `edit_file`) anywhere under the snapshot, whose
-  frozen notes are open to reads, not writes.
+  `write_file` and `edit_file`) under the snapshot and outside the run clone's folder
+  (`Protected.work_dir`: this run's `work/`, or the caller's for a seat launched from a
+  seat that works in the caller's clone). The frozen notes are open to reads, not writes;
+  a write in the run's clone is the run's own.
 
 The paths a call names are read by sessions' reader, the one its transcript-read guard
 uses, in its strict reading (`named_under` with `strict`, interface 14), which reads a
@@ -108,8 +110,10 @@ ESCAPES = ("sessions",)
 #: `find_loopback`.
 SESSIONS_INTERFACE = 14
 #: How each kind of protected entry is named in a refusal.
-KIND_SAYS = {"history": "harness history file", "module": "Moxi module folder",
-             "notes": "notes folder", "transcripts": "transcript folder"}
+KIND_SAYS = {"git": "git folder", "history": "harness history file",
+             "module": "Moxi module folder", "notes": "notes folder",
+             "repo": "git repository", "transcripts": "transcript folder",
+             "worktree": "linked worktree"}
 
 _SAYS = "Refused before it ran (memory snapshot-read guard): "
 _SEAT = (" This session runs on a snapshot: memory, past sessions and notes as they stood "
@@ -188,8 +192,11 @@ def decide(call) -> str | None:
             return CHANGED.format(name=changed, notes=notes)
         reached = sessions.named_under(call, roots, reach=True, escapes=ESCAPES,
                                        exceptions=exceptions, strict=True)
-        written = (sessions.named_under(call, [protected.snapshot_dir], strict=True)
-                   if tool in WRITES.get(harness, ()) else ())
+        writable = _work_dir(protected)
+        written = (sessions.named_under(
+            call, [protected.snapshot_dir], strict=True,
+            exceptions={protected.snapshot_dir: (writable,)} if writable else None)
+            if tool in WRITES.get(harness, ()) else ())
     except ValueError as exc:
         return BROKEN.format(reason=str(exc))
     if reached:
@@ -245,6 +252,13 @@ def sessions_api():
         raise LookupError(f"the guard needs sessions with interface {SESSIONS_INTERFACE}: "
                           f"{found.reason or found.state}")
     return found.api
+
+
+def _work_dir(protected) -> str | None:
+    """The run clone's folder the seat may write in, the one write under the snapshot
+    that is allowed (`Protected.work_dir`), or None when it isn't an absolute path."""
+    work = os.path.normpath(protected.work_dir) if protected.work_dir else ""
+    return work if os.path.isabs(work) else None
 
 
 def _notes_dir_name() -> str:

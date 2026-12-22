@@ -95,7 +95,11 @@ out of the harness. This package is turns' whole public API, the announcement's
                                          # keywords; that entry runs the host as a
                                          # process of its own: wait_ready(harness_pid=its pid)
     turns.codex_host_available()         # True when the Codex host can start (the
-                                         # `codex` extra is installed); imports nothing
+                                         # `codex` extra is installed and no refusal
+                                         # stands); imports nothing
+    turns.codex_extra_installed()        # True when the `codex` extra is installed
+    turns.codex_host_refusal(env=None)   # why this system can't run the Codex host
+                                         # (moxi-turns-codex-host exits 1), or None
     lookup = turns.codex_command_lookup(env)   # the model-command shell and its one
                                          # absolute bare-moxi application path, or None
     turns.claude_host_refusal(argv, *, env=None)   # why moxi-turns-claude-host would
@@ -185,6 +189,17 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # shell to run, from its argument, a heredoc, a here-string
                               # or a pipe (SCRIPT_SOURCES), and the command's words it was
                               # made from
+    turns.shell_paths(text, *, dialect="sh", cwd=None, home=None, windows=None)
+                              # ShellPaths(written, resolved, unresolved, truncated,
+                              # charged): the paths a shell call's text names, as written,
+                              # and as the text's own assignments, literal cd and globs
+                              # settle them. `charged` is the characters that resolving
+                              # handled
+    p.near(root, *, fold=False)   # for a ShellPath: the path at or under root, or the
+                              # folder above it, that it can name, by text alone; or None
+    turns.glob_links(paths, *, untouched=())   # ShellPaths: where the patterns of paths
+                              # lead through a symbolic link there now, within fixed limits;
+                              # nothing under a folder of untouched is opened or stated
 
 A request the endpoint never got reads as refused (`Refused("gone")`); one it got and
 did not answer in time has an unknown outcome, never a refusal (the `Delivery` above,
@@ -248,7 +263,8 @@ _WHERE = {
                     "client"),
     **dict.fromkeys(("launch_additions", "mcp_server_names", "LaunchAdditions",
                      "Contribution", "AdditionsRequest", "McpServer"), "additions"),
-    "codex_host_available": "codex_host",
+    **dict.fromkeys(("codex_extra_installed", "codex_host_available",
+                     "codex_host_refusal"), "codex_host"),
     "codex_command_lookup": "codex_shell",
     "claude_host_refusal": "claude_host",
     **dict.fromkeys(("codex_rate_limits", "CodexLimits"), "codex_appserver"),
@@ -267,6 +283,8 @@ _WHERE = {
                      "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
                      "ShellWord", "ShellRedirect", "ShellScript", "ShellMark"),
                     "guards.shell"),
+    **dict.fromkeys(("shell_paths", "glob_links", "ShellPath", "ShellPaths"),
+                    "guards.paths"),
     **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV", "REFUSE_ENV",
                      "refuse_entry_problem", "refuse_stamp", "refused_command"),
                     "tool_list"),
@@ -284,7 +302,9 @@ __all__ = [
     "acp_profile",
     "adapter_capabilities",
     "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex",
+    "codex_extra_installed",
     "codex_host_available", "claude_host_refusal",
+    "codex_host_refusal",
     "codex_command_lookup",
     "opencode",
     "opencode_host_available",
@@ -301,7 +321,8 @@ __all__ = [
     "Duty", "COMMANDS_ENV", "STALE_AFTER_S", "Guard", "ToolCall", "Prompt", "Allow",
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
-    "ShellWord", "ShellRedirect", "ShellScript", "ShellMark", "tool_map", "Column",
+    "ShellWord", "ShellRedirect", "ShellScript", "ShellMark",
+    "shell_paths", "glob_links", "ShellPath", "ShellPaths", "tool_map", "Column",
     "TOOLS_ENV", "REFUSE_ENV", "refuse_entry_problem", "refuse_stamp", "refused_command",
     "RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
     "run_limit_covers", "report_flight_s",

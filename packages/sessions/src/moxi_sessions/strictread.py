@@ -332,8 +332,9 @@ class _Reading:
             self.exact(given.get("path"), self.cwd, below=False)
         elif self.harness == "muse" and tool == "search":
             self.muse_search()
-        elif tool in readguard.CALLS.get(self.harness, ()):
-            self.shell(given.get("command"), _dialects(tool), _base(self, given))
+        elif tool in readguard.SHELLS.get(self.harness, ()):
+            self.shell(given.get("command"), _command_dialects(self.harness, tool),
+                       _base(self, given))
         else:
             self.any_input(given, key="")
 
@@ -830,9 +831,9 @@ def _leads(word: str, lists: dict[int, list[int]]) -> Iterator[str]:
 # --- the shell --------------------------------------------------------------------------
 
 def simple_commands(text: object, dialect: str) -> list[Simple]:
-    """The simple commands of shell `text`, as `readguard.commands` reads them, each with
-    its redirects' words apart, and those of an `eval`'s or an `env -S`'s text. Raises
-    ValueError for text that can't be read: not text, nested too deep, or past a bound."""
+    """The simple commands of shell `text`, each with its redirects' words apart, and those
+    of an `eval`'s or an `env -S`'s text. Raises ValueError for text that can't be read:
+    not text, nested too deep, or past a bound."""
     return list(_commands(text, (dialect,), _Budget()))
 
 

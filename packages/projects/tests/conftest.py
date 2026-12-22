@@ -66,6 +66,25 @@ def golden_v1(tmp_path_factory) -> tuple[Path, str]:
     return db, base
 
 
+@pytest.fixture(scope="session")
+def golden_v2(tmp_path_factory) -> tuple[Path, str]:
+    """The golden rows in a store at schema version 2, before `project_dirs`, built once:
+    its file and the base its roots sit under."""
+    import moxi.store
+
+    where = tmp_path_factory.mktemp("golden-v2")
+    base = os.path.join(str(where), "roots")
+    db = where / "projects.db"
+    conn = moxi.store.connect(str(db), timeout_s=store.TIMEOUT)
+    try:
+        moxi.store.migrate(conn, store.STEPS[:2])
+        with moxi.store.transaction(conn):
+            fill(conn, base)
+    finally:
+        conn.close()
+    return db, base
+
+
 @pytest.fixture
 def store_path() -> Path:
     """The test's own store file (not yet created)."""
@@ -86,6 +105,16 @@ def v1_copy(golden_v1, store_path) -> str:
     """The version 1 golden store copied in as the test's store; returns the roots'
     base."""
     db, base = golden_v1
+    store_path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(db, store_path)
+    return base
+
+
+@pytest.fixture
+def v2_copy(golden_v2, store_path) -> str:
+    """The version 2 golden store copied in as the test's store; returns the roots'
+    base."""
+    db, base = golden_v2
     store_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(db, store_path)
     return base

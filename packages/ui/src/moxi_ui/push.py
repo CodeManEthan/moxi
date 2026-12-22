@@ -366,8 +366,11 @@ class _Upstream:
                     return
                 target = f"{route[0]}?topics={','.join(sorted(topics))}"
                 try:
+                    # One upstream serves every desktop and phone subscriber together, so
+                    # it never carries a single session's person mark.
                     response = await self.push.client.request(
-                        self.module, "GET", target, headers=_ACCEPT, streaming=True)
+                        self.module, "GET", target, headers=_ACCEPT, streaming=True,
+                        person=False)
                 except UpstreamError as exc:
                     if exc.status == 503 and exc.body.get("error") == "stopping":
                         self.set_state("down", "the shell is stopping")

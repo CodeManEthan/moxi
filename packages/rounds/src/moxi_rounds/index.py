@@ -111,7 +111,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 37
+DERIVED = 38
 
 #: What a log holds open, by kind: each function is given the log's `State` and lists
 #: `(id, body)` pairs, the body a JSON-ready mapping. A question is here while it is
@@ -175,12 +175,15 @@ def _switches(folded: state.State):
     # too is loaded when a log is first read. Its reads of the core are not made here.
     from . import switches
     for one in switches.open_of(folded):
-        yield one.id, {"key": one.key, "what": one.what, "how": one.how,
-                       "needs": one.needs, "stage": one.stage, "answer": one.answer,
-                       "answered_by": one.answered_by, "install": one.install,
-                       "turned": one.turned,
-                       "step": one.step, "due": switches.is_due(folded, one),
-                       "by": one.by, "at": one.at}
+        body = {"key": one.key, "what": one.what, "how": one.how,
+                "needs": one.needs, "stage": one.stage, "answer": one.answer,
+                "answered_by": one.answered_by, "install": one.install,
+                "turned": one.turned, "step": one.step,
+                "due": switches.is_due(folded, one), "by": one.by, "at": one.at}
+        if one.kind is not None:
+            body.update(kind=one.kind, landing=one.landing, repo=one.repo,
+                        prefix=one.prefix, host=one.host)
+        yield one.id, body
 
 
 def _waits(folded: state.State):

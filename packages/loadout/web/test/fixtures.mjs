@@ -87,6 +87,7 @@ export function fullView(over = {}) {
                  { kind: "hook", name: "guard-rm", harness: "opencode", code: "no-hooks" }],
     global: { source: `${FOLDER}/global.md`, mode: "managed", chosen: true,
               files: HARNESSES.map((harness) => globalFile({ harness })) },
+    codex_skills: [],
     ...over,
   };
 }

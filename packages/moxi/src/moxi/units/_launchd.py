@@ -69,12 +69,15 @@ from pathlib import Path
 
 from ..log import LOG_FILE_ENV
 
+from . import _state
 from ._backend import (
     ApplyIO, ReadError, Rendered, RenderError, Spec, UnitRef, listen_address, socket_name)
 from ._fence import Fence, Ran
 from ._fence import argv as _argv
+from ._hold import place, settle_hold, take_off
 from ._home import home_tag
-from ._types import Acted, Definition, SearchPath, UnitChange, UnitState, Wrapped
+from ._types import (Acted, Definition, Program, PutBack, SearchPath, UnitChange, UnitState,
+                     Wrapped, Written)
 
 #: The mark's comment, around `<module>/<name>`.
 MARK = "<!-- moxi unit: {} -->"
@@ -528,11 +531,14 @@ class LaunchdBackend:
         One state per unit, in the order of `units`. `last` is launchd's own result only,
         `{"status": <last exit status>}` for a timer (None for a daemon and a socket); the
         core adds the gate's run line. A foreign label from `foreign(ref, None)` is read
-        in the same call."""
+        in the same call. A foreign daemon's `held` is the core's own record of a hold,
+        true while the label is also disabled; a label disabled with no record is not
+        held."""
         if not units:
             return []
         from . import write_fix
 
+        holds = _state.holds()
         ran = fence.run("print", self.domain)
         services, disabled = _domain(ran.stdout) if ran.ok else ({}, {})
         out = []
@@ -569,10 +575,14 @@ class LaunchdBackend:
             else:
                 state, detail = "missing", f"no plist at {path}"
             enabled = None if state in ("missing", "unknown") else disabled.get(label, True)
+            held = (settle_hold(holds, _hold_key(label),
+                                enabled=_starts(label, disabled, body))
+                    if unit.module is None and unit.kind == "daemon"
+                    and enabled is not None else None)
             out.append(UnitState(unit.module, unit.name, unit.kind, self.name, state,
                                  pid=pid, since=since, last=last, detail=detail,
                                  log=None if state == "missing" else _log(body),
-                                 enabled=enabled))
+                                 enabled=enabled, held=held))
         return out
 
     def log(self, unit: UnitRef) -> str | None:
@@ -595,6 +605,82 @@ class LaunchdBackend:
             (ref, key, json.dumps(body[key], sort_keys=True, ensure_ascii=False,
                                   separators=(",", ":"), default=_plain))
             for key in sorted(body)))
+
+    def program(self, ref: str, fence: Fence, written: Written | None) -> Program:
+        """The plist's ``ProgramArguments``, with Moxi's recorded gate removed."""
+        from ._written import past_gate
+
+        path = self.plist(ref)
+        if not path.is_file():
+            return Program(ref, self.name, problem=f"{ref} has no plist at {path}")
+        body = _load(path)
+        if body is None:
+            return Program(ref, self.name,
+                           problem=f"the plist at {path} can't be read as a plist")
+        argv = body.get("ProgramArguments")
+        if not isinstance(argv, list) or not argv or not all(isinstance(v, str) for v in argv):
+            return Program(ref, self.name, problem=f"{ref} has no readable ProgramArguments")
+        recorded = None
+        if written is not None:
+            import plistlib
+
+            for saved, text in written.files:
+                if saved.suffix != ".plist":
+                    continue
+                try:
+                    old = plistlib.loads(text.encode("utf-8"))
+                except (ValueError, TypeError):
+                    break
+                value = old.get("ProgramArguments") if isinstance(old, dict) else None
+                if isinstance(value, list) and all(isinstance(v, str) for v in value):
+                    recorded = tuple(value)
+                break
+        return Program(ref, self.name, past_gate(tuple(argv), recorded))
+
+    def put_back(self, written: Written, keep: Path, fence: Fence) -> PutBack:
+        """Copy and restore the whole plist when its program changed."""
+        from ._written import copy_before, restore
+
+        ref = self.ids(written.module, written.name, written.kind)[0]
+        current = self.program(ref, fence, written)
+        if not current.ok:
+            return PutBack(written.module, written.name, self.name, problem=current.problem)
+        if current.argv == written.program:
+            return PutBack(written.module, written.name, self.name)
+        saved = next((text for path, text in written.files if path.suffix == ".plist"), None)
+        if saved is None:
+            return PutBack(written.module, written.name, self.name,
+                           problem="the write record has no launchd plist")
+        path = self.plist(ref)
+        copies, problem = copy_before(((path, None),), keep)
+        if problem is not None:
+            return PutBack(written.module, written.name, self.name, copies=copies,
+                           problem=problem)
+        changed, left, problem = restore([(path, saved.encode("utf-8"))], mode=0o644)
+        return PutBack(written.module, written.name, self.name, copies, changed, left,
+                       problem)
+
+    # -- holding a foreign daemon -----------------------------------------------------------
+
+    def hold(self, ref: str, fence: Fence) -> Acted:
+        """Set launchd's disabled override without unloading the running job, and record
+        the hold."""
+        path = self.plist(ref)
+        if not path.is_file():
+            return Acted(None, ref, "hold", ok=False,
+                         lines=(f"{ref} has no plist at {path}; not held",))
+        ran = fence.run("print", self.domain)
+        if not ran.ok:
+            return Acted(None, ref, "hold", ok=False,
+                         lines=(ran.failure() + "; not held",))
+        return place(ref, _hold_key(ref),
+                     enabled=_starts(ref, _domain(ran.stdout)[1], _load(path)),
+                     disable=lambda: fence.run("disable", self.target(ref)))
+
+    def release(self, ref: str, fence: Fence) -> Acted:
+        """Clear the disabled override a recorded hold set, without loading the job."""
+        return take_off(ref, _hold_key(ref),
+                        enable=lambda: fence.run("enable", self.target(ref)))
 
     # -- a foreign timer's wrap: systemd only --------------------------------------------------
 
@@ -837,6 +923,17 @@ def _domain(text: str) -> tuple[dict[str, tuple[int | None, int | str | None]],
             if found and found["value"] in ("disabled", "enabled", "true", "false"):
                 disabled[found["label"]] = found["value"] in ("enabled", "false")
     return services, disabled
+
+
+def _hold_key(label: str) -> str:
+    """The key of `label`'s hold in the core's record."""
+    return f"launchd:{label}"
+
+
+def _starts(label: str, disabled: Mapping[str, bool], body: Mapping | None) -> bool:
+    """Whether launchd would load `label`: its override when the domain lists one, else
+    whatever the plist's own `Disabled` key says."""
+    return disabled.get(label, not (body and body.get("Disabled") is True))
 
 
 def _started(pid: int) -> float | None:
