@@ -12,8 +12,9 @@ its tools run), `accounts` (whether one variable, its `own_dir_env`, moves both 
 transcripts and its sign-in, so that it can have several accounts in the core setting
 `accounts`) and `signin_status` (the command that says whether its folder is signed in,
 or None: `args` after the program, and the JSON fields of its answer that hold whether
-it is signed in, its tier and its provider's plan id). An empty cell is a fact no one has
-seen yet. Antigravity's row means the agy CLI, named by its program `agy` alone.
+it is signed in, its tier, its provider's plan id and, as `who`, the field that names
+the signed-in account, which a row whose answer names nobody leaves out). An empty cell
+is a fact no one has seen yet. Antigravity's row means the agy CLI, named by its program `agy` alone.
 """
 
 ROWS = (
@@ -21,7 +22,8 @@ ROWS = (
      "own_dir_env": "CLAUDE_CONFIG_DIR", "own_dir": "~/.claude",
      "tool_marks": ("CLAUDECODE",), "accounts": True,
      "signin_status": {"args": ("auth", "status"), "signed_in": "loggedIn",
-                       "tier": "subscriptionType", "plan_id": "planTier"}},
+                       "tier": "subscriptionType", "plan_id": "planTier",
+                       "who": "email"}},
     {"name": "codex", "display_name": "Codex", "programs": ("codex",),
      "own_dir_env": "CODEX_HOME", "own_dir": "~/.codex",
      "tool_marks": ("CODEX_CI", "CODEX_SESSION_ID", "CODEX_THREAD_ID"), "accounts": True,
