@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi_turns.guards.SETTING_KEYS` names, beside `GUARDS`, the settings each shipped guard
+  depends on. Another module's file of guards may hold the same name; a turns that
+  doesn't know it never reads it.
 - Every long-lived turns process now reports whether it holds Moxi code or a placed
   harness plugin from before an update. The socket `session` answer carries `code`, and
   `moxi doctor turns` warns for old sessions with their changed packages and how to

@@ -32,6 +32,10 @@ Guards come from two places:
   `judge` may name a function of the same file as `":fn"`. Its id is
   `file:<stem>.<name>`.
 
+Beside its `GUARDS` a module's file may hold `SETTING_KEYS`, a dict from a guard's name to
+the dotted names of the module's settings that can move its verdict. The loader never
+reads it.
+
 A guard runs only when its id or its file is on `guards.run`, or its `switch` passes the
 core's switch check and reads true, or its `sessions` function says yes for the session.
 A switch is a setting of the offering module: a bool read at use, with no `env` and
@@ -1097,6 +1101,19 @@ GUARDS = (
               "limit."),
 )
 
+#: The settings of turns that can move each guard's verdict, through its switch, its
+#: `sessions` function or its judge, by the guard's name; `()` where there is none. A
+#: module's file of `GUARDS` holds this name beside them: a guard it doesn't name hasn't
+#: said what it reads. Launch stamps and places on this machine are not settings here.
+SETTING_KEYS = {
+    "kill": ("kill_guard.enabled",),
+    "no-nested-agents": ("guards.no_nested_agents",),
+    "question-mode": ("guards.question_mode", "prompt.own_origins"),
+    "removal": ("guards.removal",),
+    "run-limit": ("run_limit.warn_percent", "run_limit.warning_text"),
+    "tool-list": (),
+}
+
 #: turns' listener rows (the group `moxi.turns.listeners`): question mode's reminder at
 #: each prompt, and the session's own id at each start, which speaks only while `turns` is
 #: on `start.order`.
@@ -1113,4 +1130,4 @@ __all__ = ["GROUP", "ON_KEY", "MAX_WAIT_KEY", "HARNESSES", "WHO", "WANTS", "ON_E
            "SessionsReader", "regex_problem", "compile_match", "is_file_entry", "load",
            "read_switch", "read_sessions", "TOUCH_KINDS", "TouchedFile", "touched_files",
            "judge_of", "REMOVAL_MATCH", "KILL_MATCH", "NO_NESTED_AGENTS_DENY", "GUARDS",
-           "LISTENERS"]
+           "LISTENERS", "SETTING_KEYS"]

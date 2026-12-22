@@ -50,6 +50,9 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   keeps its own environment patcher, so undoing a test's patches restores the fenced
   values. Outside the function-scoped fence, the core refuses writes into real Moxi
   config and state while the pytest run is active.
+- `moxi_dev.setting_keys` holds `check_setting_keys`, which a package that offers turns'
+  guards calls in a test: it runs each guard on sample calls and fails one that reads a
+  setting the package's `SETTING_KEYS` doesn't name.
 - `moxi_dev.contract` holds the module contract check each package's
   `tests/test_contract.py` runs. `moxi-dev contract [--staged] [PATH]` runs it from a
   shell over any module's directory, inside the repository or not; `--staged` judges

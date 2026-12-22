@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi_dev.setting_keys.check_setting_keys` runs a module's guards on sample calls, each
+  in a new empty home, and fails a guard that reads a setting its `SETTING_KEYS` entry
+  doesn't name.
 - `moxi_dev.keep_sorted.check` skips the test that calls it, by raising
   `unittest.SkipTest`, where the package is in no git repository: neither its directory
   nor any above it holds a `.git`. It used to fail there with git's exit 128. Where there
