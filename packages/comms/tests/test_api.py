@@ -344,7 +344,7 @@ def _record_chat(wake="untried"):
     if wake != "untried":
         def change(doc):
             doc["wake"] = wake
-            doc["worked"] = wake in ("works", "fell-back")
+            doc["worked"] = doc["accepted"] = wake in ("works", "fell-back")
             if wake == "stale":
                 doc["stale"] = {"at": "2026-01-01T00:00:00Z", "reason": "archived"}
             return doc
@@ -397,6 +397,31 @@ def test_chat_link_is_not_linked_by_a_works_word_with_no_accepted_ring(
             doc["worked"] = worked
         return doc
     chat_address.update(old_file, name=CHAT, names=(CHAT,))
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=True, recorded=True, wake="works", linked=False)
+
+
+def test_chat_link_is_not_linked_by_an_old_file_startup_wrote_again(rig, bind):
+    bind(name=CHAT, global_=True, adapter="connector")
+    _record_chat()
+
+    def old_file(doc):
+        return {key: doc[key] for key in ("identity", "session", "at", "changed_at")}
+    chat_address.update(old_file, name=CHAT, names=(CHAT,))
+    chat_address.record_session(CHAT, CHAT_SESSION, names=(CHAT,))
+    assert chat_address.read(name=CHAT, names=(CHAT,))["worked"] is True
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=True, recorded=True, wake="works", linked=False)
+
+
+def test_chat_link_is_not_linked_after_a_ring_that_was_not_accepted(rig, bind):
+    bind(name=CHAT, global_=True, adapter="connector")
+    _record_chat("works")
+
+    def fail(doc):
+        chat_address.ended(doc, CHAT_SESSION, chat_address.BAD, 1.0)
+        return doc
+    chat_address.update(fail, name=CHAT, names=(CHAT,))
     assert api.chat_link() == api.ChatLink(
         CHAT, held=True, recorded=True, wake="works", linked=False)
 

@@ -319,8 +319,8 @@ Comms API interface 8 adds `moxi_comms.api.chat_link(identity=None)`. It reads w
 the connector can reach that identity's chat now, defaulting to `[connector] identity`.
 Its `ChatLink` result says whether the connector holds the identity, whether an address
 is recorded, the address's wake state and whether the chat is linked. A chat is linked
-only once a ring to it has worked: `works` can be linked, and `untried`, `fell-back`,
-`failing`, `missing`, `no-command` and `stale` cannot.
+only while it reads `works` and the last ring to it was accepted, never before one has
+been: `untried`, `fell-back`, `failing`, `missing`, `no-command` and `stale` are not.
 Each name the connector acts for has its own address, and any other name reads as
 `missing`. The read contains no session id, rings nothing and writes nothing.
 
