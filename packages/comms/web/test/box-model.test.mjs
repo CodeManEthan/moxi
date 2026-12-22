@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseSendAnswer, parseTakeAnswer, SendBox, TEXT_MAX_CHARS, waitingIn } from "../src/box-model.ts";
+import {
+  countable, parseSendAnswer, parseTakeAnswer, readQueueAfterSend, SendBox, TEXT_MAX_CHARS, waitingIn,
+} from "../src/box-model.ts";
+import { RETRIES, RETRY_MS } from "../src/feed.ts";
 
 const when = (at) => new Date(at * 1000).toISOString().slice(11, 16);
 const at = (hhmm) => Date.parse(`2026-11-12T${hhmm}:00Z`) / 1000;
@@ -284,4 +287,76 @@ test("how many wait counts the address's waiting rows and those past the cap", (
   assert.equal(waitingIn({ state: "up", messages: [msg("waiting"), msg("handed")], more: 2 }, "reviewer"), 3);
   assert.equal(waitingIn({ state: "error", messages: [], more: 0 }, "reviewer"), null);
   assert.equal(waitingIn(null, "reviewer"), null);
+});
+
+const SENT_ID = "7301234567890123456";
+const queued = (message_id = SENT_ID) => ({
+  message_id, at: at("19:11"), author: "operator", author_tier: "operator", to: ["reviewer"], posture: null,
+  reply_to: null, text: "The parser change is yours.", withdrawn: false,
+  rows: [{ qualified: "reviewer", state: "waiting", held: true, takeable: true }],
+});
+const queueOf = (...messages) => ({ state: "up", detail: null, messages, more: 0 });
+
+test("a queue read after a held send counts once it lists the message sent", () => {
+  const held = answer("sent", "held-cold");
+  assert.equal(countable({ ...queueOf(queued()) }, held), true);
+  assert.equal(countable(queueOf(), held), false);                        // read before it was queued
+  assert.equal(countable(queueOf(queued("7301234567890000001")), held), false);
+  assert.equal(countable({ ...queueOf(), more: 1 }, held), true);         // it may be past the cap
+  assert.equal(countable({ state: "error", detail: "x", messages: [], more: 0 }, held), false);
+  assert.equal(countable(null, held), false);
+  // A receipt that counts nothing takes any queue that is up.
+  assert.equal(countable(queueOf(), answer("sent", "live")), true);
+  assert.equal(countable(queueOf(), answer("refused")), true);
+  assert.equal(countable(queueOf(), null), true);
+});
+
+/** A stub of the queue's read: answers in order, the last one again once they run out. */
+function reader(...answers) {
+  const reads = [];
+  const read = () => {
+    reads.push(1);
+    return Promise.resolve(answers.length > 1 ? answers.shift() : answers[0]);
+  };
+  return { read, reads };
+}
+
+test("the queue is read again after trouble, a second apart, until it lists the message sent", async () => {
+  const stub = reader({ status: 503, data: null }, { status: 0, data: null },
+                      ok({ state: "error", detail: "x", messages: [], more: 0 }), ok(queueOf()),
+                      ok(queueOf(queued())));
+  const waits = [];
+  const seen = [];
+  await readQueueAfterSend(stub.read, answer("sent", "held-cold"), (queue) => seen.push(queue), () => false,
+                           async (ms) => { waits.push(ms); });
+  assert.equal(RETRIES, 3);
+  assert.equal(stub.reads.length, 1 + RETRIES);                            // bounded: the fifth answer is never read
+  assert.deepEqual(waits, [RETRY_MS, RETRY_MS, RETRY_MS]);
+  assert.deepEqual(seen.map((queue) => [queue.state, queue.messages.length]), [["error", 0], ["up", 0]]);
+});
+
+test("a queue that lists the message sent is read once, and so is any queue for a receipt that counts nothing", async () => {
+  for (const sent of [answer("sent", "held-cold"), answer("sent", "live")]) {
+    const stub = reader(ok(queueOf(queued())));
+    const waits = [];
+    const seen = [];
+    await readQueueAfterSend(stub.read, sent, (queue) => seen.push(queue), () => false, async (ms) => { waits.push(ms); });
+    assert.deepEqual([stub.reads.length, waits.length, seen.length], [1, 0, 1]);
+  }
+});
+
+test("a box closed or replaced takes no late queue and reads nothing more", async () => {
+  let stopped = false;
+  const seen = [];
+  const late = reader(ok(queueOf(queued())));
+  const reading = readQueueAfterSend(late.read, answer("sent", "held-cold"), (queue) => seen.push(queue), () => stopped);
+  stopped = true;
+  await reading;
+  assert.deepEqual([late.reads.length, seen.length], [1, 0]);
+  // Closed during the wait between reads.
+  stopped = false;
+  const again = reader({ status: 503, data: null });
+  await readQueueAfterSend(again.read, answer("sent", "held-cold"), (queue) => seen.push(queue), () => stopped,
+                           async () => { stopped = true; });
+  assert.deepEqual([again.reads.length, seen.length], [1, 0]);
 });

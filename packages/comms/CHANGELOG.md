@@ -9,6 +9,10 @@
   sends its text as the operator's words, one quote per line, unless it is over 8 lines
   or 1,800 characters. `moxi comms send` and `reply` take none. Words that can't go on
   the line, `asked` without `words` among them, are refused (`words-shape`).
+- The `send` block reads the address's queue again after a send when the read is refused,
+  gets no answer, can't be read, or comes before comms has queued the message: a second
+  apart and three times more at most, as the Comms page reads a 503 again. A held
+  message's receipt then says how many now wait. The message is still sent once.
 - Comms API interface 8 adds `api.chat_link(identity=None)`, a read of whether the
   connector holds the identity, an address is recorded and a ring to that chat has
   worked. Its result contains no session id, rings nothing and writes nothing.
