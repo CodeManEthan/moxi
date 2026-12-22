@@ -15,6 +15,7 @@
                                  [--keep-notes PATH]... [--notes-dir DIR]...
                                  [--repo-dir DIR]... [--sweep-transcripts]
                                  [--like NAME] [--replace]
+    moxi memory snapshot check NAME --session ID... [--prompt-file FILE]
     moxi memory snapshot list
     moxi memory snapshot show NAME
     moxi memory snapshot remove NAME [--force]
@@ -65,8 +66,9 @@ the fix, and exits 3, having left nothing behind. With `--prompt-file` it review
 records most likely to carry the prompt or its plan (`moxi_memory.snapshot_review`).
 `--like NAME` cuts at NAME's moment with the parameters NAME recorded, the options given
 beside it added, not config's lists of today, and takes no `--at`, warning of each
-prompt or marker file that changed since; `--replace` lets the cut take the name of a
-snapshot that exists, which goes once the new one is whole.
+prompt or marker file that changed since, and of each repo or notes folder that gives
+another commit for the moment; `--replace` lets the cut take the name of a snapshot that
+exists, which goes once the new one is whole.
 
 `snapshot list` prints a line per snapshot: its name, moment, runs and how many of them
 still hold their lock, how many of its transcript files no longer check out, and
@@ -75,7 +77,15 @@ still hold their lock, how many of its transcript files no longer check out, and
 naming each session with a file changed or gone. Both read and write nothing, and exit 0;
 `show` exits 3 for a name no snapshot has. `snapshot remove NAME` takes away the
 snapshot's folder with its runs, keeping the runs ledger, and exits 0; while a run still
-holds its lock it refuses and exits 3, unless `--force`.
+holds its lock it refuses and exits 3, unless `--force`. Where the system doesn't let the
+folder go, as Windows doesn't while a run holds its lock, it exits 3 even with `--force`
+and the snapshot stays as it was.
+
+`snapshot check` reads a finished run of a seat on the snapshot NAME, outside the seat,
+through the live sessions (`moxi_memory.snapshot_check`): the session `--session` names,
+the others it names again, and their subagents. It prints a line saying whether the run
+leaked, each flag, and the lists a person reads, then exits 0 with no flag and 1 with any;
+a check it can't run prints why and exits 3.
 
 `status` prints the index's rows, reads and backlog, whether the first full read has
 finished, whether a rebuild is running, a request waiting, the session table's counts
@@ -617,6 +627,19 @@ def _snapshot_refused(exc, where: str) -> int:
     return codes.REFUSED
 
 
+def _snapshot_check(args, out, prog: str) -> int:
+    from . import snapshot, snapshot_check
+
+    try:
+        checked = snapshot_check.check(args.name, tuple(args.session),
+                                       prompt_file=args.prompt_file)
+    except snapshot.Refused as exc:
+        return _snapshot_refused(exc, f"{prog} snapshot check")
+    for line in checked.lines():
+        print(line, file=out)
+    return codes.ERROR if checked.leaked else codes.OK
+
+
 def _snapshot_list(args, out, prog: str) -> int:
     from . import snapshot
 
@@ -706,11 +729,15 @@ def _snapshot_remove(args, out, prog: str) -> int:
     if removed.forced:
         line += f" ({len(removed.forced)} still held their lock)"
     print(line, file=out)
+    if removed.left is not None:
+        print("  some of its files couldn't be taken away yet; the next cut removes them: "
+              f"{removed.left}", file=out)
     return codes.OK
 
 
 _SNAPSHOT_VERBS = {
     "add": _snapshot_add,
+    "check": _snapshot_check,
     "list": _snapshot_list,
     "remove": _snapshot_remove,
     "show": _snapshot_show,
@@ -880,6 +907,20 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--replace", action="store_true",
                    help="replace a snapshot of this name once the new one is cut whole")
     p = snapshot_verbs.add_parser(
+        "check", help="check a finished seat run for leaks",
+        description="Read a finished run of a seat on the memory snapshot NAME through "
+                    "the live sessions, and flag what reached its agents from outside the "
+                    "snapshot. Run it outside the seat. Writes nothing.")
+    p.add_argument("name", metavar="NAME",
+                   help="the snapshot the run used")
+    p.add_argument("--session", action="append", required=True, metavar="ID",
+                   help="the run's main session, first; again for each other session of "
+                        "the run, such as a fork child (repeatable). Their subagents are "
+                        "read too")
+    p.add_argument("--prompt-file", metavar="FILE",
+                   help="the test prompt's text: the run's own prompt, and flags text "
+                        "carrying snapshot.flag_share or more of its word weight")
+    p = snapshot_verbs.add_parser(
         "list", help="list the memory snapshots",
         description="List the memory snapshots: each one's moment, runs, transcript files "
                     "that no longer check out, and old-schema when this memory can't read "
@@ -898,7 +939,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("name", metavar="NAME",
                    help="the snapshot's name")
     p.add_argument("--force", action="store_true",
-                   help="remove it even while a run still holds its lock")
+                   help="remove it even while a run still holds its lock; Windows "
+                        "doesn't allow that, and the remove is refused there")
     return parser
 
 

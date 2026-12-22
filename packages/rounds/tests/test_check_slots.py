@@ -164,9 +164,9 @@ def growing(k: int, *, expect_mib: int | None = None, use_mib: int | None = None
     # expected 8000, using 2000: 6000 kept; 10000 + 6000 is the line
     ([growing(1, expect_mib=8000, use_mib=2000)], 16000, 6000, True),
     ([growing(1, expect_mib=8000, use_mib=2000)], 15999, 6000, False),
-    # no expected peak: need_mib stands in
-    ([growing(1, use_mib=4000)], 16000, 6000, True),
-    ([growing(1)], 19999, 10000, False),
+    # no expected peak: its declared memory_mib stands in
+    ([growing(1, use_mib=4000)], 13168, 3168, True),
+    ([growing(1)], 17167, 7168, False),
     # an orphan's use counts 0
     ([growing(1, expect_mib=8000, use_mib=7000, orphan=True)], 17999, 8000, False),
     # a run above its expected peak keeps nothing
@@ -695,7 +695,7 @@ def test_turning_by_memory_on_opens_a_place_beside_every_held_one(fenced, holder
     monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
     others = [hold(holder, k, memory_mib=7168) for k in (1, 2)]
     reader = Reader(at_once=2, need_mib=3072)
-    waiter = Waiter(reader)
+    waiter = Waiter(reader, available=lambda: 20000)
     try:
         waiter.polls(5)
         assert waiter.taken is None and waiter.failed is None
@@ -705,9 +705,9 @@ def test_turning_by_memory_on_opens_a_place_beside_every_held_one(fenced, holder
         wait_for(lambda: waiter.taken or waiter.failed, PROC_WAIT_S, what="the place")
         assert waiter.failed is None
         assert (waiter.taken.k, waiter.taken.decision.reason) == (3, "beside")
-        assert waiter.taken.decision.reserved_mib == 2 * 3072
+        assert waiter.taken.decision.reserved_mib == 2 * 7168
         assert checking.lock_fields(waiter.taken)["places_held"] == 2
-        assert " s, beside proj-a/other B1, proj-a/other B1 (11.7G available, 6.0G kept " \
+        assert " s, beside proj-a/other B1, proj-a/other B1 (19.5G available, 14.0G kept " \
             "for growth, 3.0G needed)" in waiter.said[-1]
         assert waiter.said[-1].startswith("got check lock 3 after ")
     finally:
@@ -1892,16 +1892,18 @@ def test_a_part_refused_beside_a_part_or_with_no_whole_check_leaves_the_window_o
 @pytest.mark.parametrize("declares", [True, False])
 def test_a_part_by_its_own_estimate_weighs_the_whole_checks_estimate(
         fenced, holder, wall, declares):
-    """A part with no peaks of its own needs `need_mib`; the check's own peaks say less.
-    A whole check that declares no memory_mib could not start beside the lander."""
+    """A part with no peaks of its own and no memory_mib of its own (`need_mib` stands in)
+    needs `need_mib`; the check's own peaks say less than its declared figure. A whole
+    check that declares no memory_mib could not start beside the lander."""
     measure = check_line.system_measure()
     hold_as(holder, 1, "merge", run="proj-a/lander", memory_mib=100, expect_mib=0)
     on = check_line.Limits(at_once=3, need_mib=600, by_package=True, reserve_mib=10,
                            growth_mib=5, between_checks_s=600)
     opened()
     check_line.take(lock(), {**fields("proj-a/whole"),
-                             **({"memory_mib": 100} if declares else {})})
-    refused_part = {"limits": on, "available": lambda: 500}
+                             **({"memory_mib": 600} if declares else {})})
+    refused_part = {"limits": on, "available": lambda: 500,
+                    "memory_mib": check_line.StandIn(600)}
     assert "waiting for memory" in poll_once(part(), **refused_part)
     assert "ended_at_s" not in window()
     for _ in range(5):
@@ -2176,3 +2178,451 @@ def test_a_held_command_is_named_by_its_name(fenced, holder):
     words = refused(at_once=1)
     assert "held by pid " in words and "(hold static, for 0 min)" in words
     assert check_line.Held(1, check_line.read_holder(lock())).name == "hold static"
+
+
+# -- the pass: a whole check that fits starts ahead of tickets waiting on their own figures
+
+PASS = check_line.Limits(at_once=3, need_mib=0)
+
+
+def big(name: str = "proj-a/big", *, waiting_on: str | None = "memory",
+        memory_mib: int = 8000, **more) -> Path:
+    """A ticket ahead in line, of this live process, whose last decision was
+    `waiting_on` (none written for None)."""
+    return check_line.take(lock(), {**fields(name), "memory_mib": memory_mib, **more,
+                                    **({} if waiting_on is None
+                                       else {check_line.WAITING_ON: waiting_on})})
+
+
+def stamp_ago(seconds_ago: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds_ago))
+
+
+def rewrite(path: Path, **more) -> None:
+    """Add `more` to the ticket at `path`."""
+    record = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**record, **more}), encoding="utf-8")
+
+
+def poll_seen(named: dict, **options) -> tuple[check_line.Taken | str, dict]:
+    """One poll of a run that waits in line (`poll_once`): the place it took or its
+    words, and its own ticket as it stood once it had decided at that poll."""
+    tag = uuid.uuid4().hex
+    seen: dict = {}
+
+    def say(_line: str) -> None:
+        for one in check_line.tickets(lock()):
+            if one.fields.get("run_tag") == tag:
+                seen.update(one.fields)
+    return poll_once(named, tag=tag, say=say, **options), seen
+
+
+def small(**options) -> tuple[check_line.Taken | str, dict]:
+    """One poll of a small whole check, 500 MiB, of another run."""
+    return poll_seen(fields("proj-a/small"), **{"memory_mib": 500, "limits": PASS,
+                                                "available": lambda: 2000, **options})
+
+
+def passes(reason, monkeypatch, tmp_path) -> dict:
+    """Set the line up so that the big ticket ahead really waits on `reason` and a small
+    whole check fits: the small check's options."""
+    if reason == "workers":
+        monkeypatch.setattr(check_line, "cpu_count", lambda: 4)
+        big(waiting_on="workers", memory_mib=100, workers=8)
+        return {"limits": check_line.Limits(at_once=3, need_mib=0, workers_max=8),
+                "workers": 2, "available": plenty}
+    if reason == "disk":
+        monkeypatch.setattr(check_line, "disk_free_mib",
+                            lambda path: 10 if "big" in Path(path).name else 10**6)
+        big(waiting_on="disk", memory_mib=100, cwd=str(tmp_path / "big"))
+        return {"limits": check_line.Limits(at_once=3, need_mib=0, disk_need_mib=1000),
+                "root": tmp_path / "small", "available": plenty}
+    if reason == "pressure":
+        monkeypatch.setattr(check_line, "pressure_now", lambda: 10.0)
+        big(waiting_on="pressure")
+        return {"limits": check_line.Limits(at_once=1, need_mib=1, by_memory=True,
+                                            by_package=True, pressure_max=50.0),
+                "available": lambda: 2000}
+    big(waiting_on=reason)
+    return {}
+
+
+@pytest.mark.parametrize("reason", ["memory", "workers", "disk", "pressure"])
+def test_a_small_whole_check_starts_while_a_big_one_ahead_waits_on_its_own_figures(
+        fenced, holder, monkeypatch, tmp_path, reason):
+    hold(holder, 1, memory_mib=1000)
+    taken, _seen = small(**passes(reason, monkeypatch, tmp_path))
+    assert isinstance(taken, check_line.Taken) and taken.k == 2
+    assert taken.decision.reason == "beside"
+    [passed] = check_line.tickets(lock())
+    assert passed.fields[write.ROUND] == "proj-a/big"
+
+
+@pytest.mark.parametrize("reason", [
+    "held", "alone", "own", "unknown", "floor", "load", "spacing", "window", "order",
+    None, "hungry"])
+def test_a_ticket_waiting_on_anything_else_is_not_passed(fenced, holder, reason):
+    hold(holder, 1, memory_mib=1000)
+    big(waiting_on=reason)
+    words, seen = small()
+    assert isinstance(words, str) and words.endswith("; 1 ahead of you")
+    assert seen[check_line.WAITING_ON] == "order"
+
+
+def test_a_lander_ahead_is_not_passed(fenced, holder):
+    hold(holder, 1, memory_mib=1000)
+    big(first=True)
+    words, seen = small()
+    assert isinstance(words, str) and seen[check_line.WAITING_ON] == "order"
+
+
+@pytest.mark.parametrize("second, passed", [("memory", True), ("order", False),
+                                            ("workers", True), (None, False)])
+def test_every_ticket_ahead_must_be_passable_not_only_the_first(fenced, holder, second,
+                                                                 passed):
+    hold(holder, 1, memory_mib=1000)
+    big("proj-a/big")
+    big("proj-a/bigger", waiting_on=second, memory_mib=9000)
+    taken, _seen = small()
+    assert isinstance(taken, check_line.Taken) is passed
+
+
+def test_the_first_decides_first_and_starts_at_its_own_poll(fenced, holder):
+    """Room for either, not both: the passer yields; the first takes the place."""
+    hold(holder, 1, memory_mib=1000)
+    ahead = big(memory_mib=900)
+    words, seen = small()
+    assert isinstance(words, str) and seen[check_line.WAITING_ON] == "order"
+    assert "while waiting for the check lock: 1 of 3 held" in words
+    check_line.remove(ahead)
+    taken = poll_once(fields("proj-a/big"), limits=PASS, memory_mib=900,
+                      available=lambda: 2000)
+    assert taken.k == 2
+
+
+def test_with_room_for_the_small_one_alone_the_passer_starts(fenced, holder):
+    hold(holder, 1, memory_mib=1000)
+    big(memory_mib=1100)
+    taken, _seen = small()
+    assert taken.k == 2
+
+
+def test_the_firsts_figure_is_read_again_at_each_poll(fenced, holder):
+    """A peak recorded meanwhile lowers the first's need: then it decides first."""
+    on = check_line.Limits(at_once=3, need_mib=1, by_package=True)
+    hold(holder, 1, memory_mib=1000)
+    big(repo="proj-b")
+    taken, _seen = small(limits=on)
+    assert taken.k == 2
+    for _ in range(5):
+        check_line.remember_peak(lock(), "proj-b", "check", 1500,
+                                 measure=check_line.system_measure())
+    words, seen = small(limits=on)
+    assert isinstance(words, str) and seen[check_line.WAITING_ON] == "order"
+
+
+def test_one_poll_reads_the_memory_pressure_and_load_once_and_the_disk_once_per_root(
+        fenced, holder, monkeypatch, tmp_path):
+    reads = {"available": 0, "pressure": 0, "load": 0}
+    disks: list[str] = []
+
+    def count(name, value):
+        def read(*_args):
+            reads[name] += 1
+            return value
+        return read
+    monkeypatch.setattr(check_line, "pressure_now", count("pressure", 10.0))
+    monkeypatch.setattr(check_line, "load_now", count("load", 1.0))
+    monkeypatch.setattr(check_line, "disk_free_mib",
+                        lambda path: disks.append(Path(path).name) or 10**6)
+    on = check_line.Limits(at_once=1, need_mib=1, by_memory=True, by_package=True,
+                           pressure_max=50.0, start_spacing_s=((100.0, 0.0),),
+                           disk_need_mib=10)
+    hold(holder, 1, memory_mib=1000)
+    big("proj-a/big", cwd=str(tmp_path / "theirs"))
+    big("proj-a/bigger", memory_mib=9000, cwd=str(tmp_path / "theirs"))
+    taken, _seen = small(limits=on, root=tmp_path / "mine",
+                         available=count("available", 2000))
+    assert taken.k == 2
+    assert reads == {"available": 1, "pressure": 1, "load": 1}
+    assert sorted(disks) == ["mine", "theirs"]
+
+
+@pytest.mark.parametrize("named", [part(), {**fields(), "step": "precheck"}, command()],
+                         ids=["part", "pre-check", "command"])
+def test_parts_plain_pre_checks_and_held_commands_never_pass(fenced, holder, named):
+    hold(holder, 1, memory_mib=1000)
+    big()
+    words, seen = poll_seen(named, memory_mib=500, limits=PASS, available=lambda: 2000)
+    assert isinstance(words, str) and seen[check_line.WAITING_ON] == "order"
+
+
+@pytest.mark.parametrize("named", [part(), {**fields(), "step": "precheck"}, command()],
+                         ids=["part", "pre-check", "command"])
+def test_a_whole_check_passes_a_part_first_in_line_waiting_on_its_own_figures(
+        fenced, holder, named):
+    hold(holder, 1, memory_mib=1000)
+    check_line.take(lock(), {**named, "memory_mib": 8000, check_line.WAITING_ON: "memory"})
+    taken, _seen = small()
+    assert taken.k == 2
+
+
+BEHIND = pytest.mark.parametrize(
+    "behind", [part(), {**fields("proj-a/parts"), "step": "precheck"}, command()],
+    ids=["part", "pre-check", "command"])
+
+
+def in_turn(behind: dict, **more) -> Path:
+    """A ticket of a run that never passes, held at its last poll by its turn alone."""
+    return check_line.take(lock(), {**behind, "memory_mib": 100,
+                                    check_line.WAITING_ON: "order", **more})
+
+
+@BEHIND
+def test_a_small_whole_check_passes_a_big_one_and_a_run_behind_it_that_never_tries(
+        fenced, holder, monkeypatch, behind):
+    """The run behind the big check is a real waiter, which writes `order` itself: the
+    small check starts, and the run keeps its place and starts once it is first."""
+    monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
+    hold(holder, 1, memory_mib=1000)
+    ahead = big()
+    waiter = Waiter(Reader(at_once=3, need_mib=0), memory_mib=100,
+                    available=lambda: 2000, named=behind)
+
+    def reasons() -> list:
+        return [one.fields.get(check_line.WAITING_ON) for one in check_line.tickets(lock())]
+    try:
+        wait_for(lambda: reasons() == ["memory", "order"] or waiter.failed, PROC_WAIT_S,
+                 what="the reason of the run behind it")
+        taken, _seen = small()
+        assert isinstance(taken, check_line.Taken) and taken.k == 2
+        assert (reasons(), waiter.taken) == (["memory", "order"], None)
+        check_line.remove(ahead)
+        wait_for(lambda: waiter.taken or waiter.failed, PROC_WAIT_S, what="the place")
+        assert waiter.failed is None and waiter.taken.k == 2
+    finally:
+        waiter.end()
+
+
+@BEHIND
+def test_the_passer_decides_for_the_big_one_and_not_for_the_run_in_turn_behind_it(
+        fenced, holder, behind):
+    """The run behind would fit now and holds nothing back; the big one that fits does."""
+    hold(holder, 1, memory_mib=1000)
+    ahead = big()
+    in_turn(behind)
+    taken, _seen = small()
+    assert isinstance(taken, check_line.Taken)
+    rewrite(ahead, memory_mib=900)
+    words, seen = small()
+    assert isinstance(words, str) and seen[check_line.WAITING_ON] == "order"
+
+
+@BEHIND
+def test_a_run_whose_turn_has_come_since_its_last_poll_is_not_passed(fenced, holder, behind):
+    """First in line with `order` still written, it decides at its own next poll."""
+    hold(holder, 1, memory_mib=1000)
+    in_turn(behind)
+    big()
+    words, seen = small()
+    assert isinstance(words, str) and seen[check_line.WAITING_ON] == "order"
+
+
+@BEHIND
+@pytest.mark.parametrize("fits", [False, True])
+def test_a_run_first_in_line_and_refused_on_its_own_figures_still_decides_first(
+        fenced, holder, behind, fits):
+    hold(holder, 1, memory_mib=1000)
+    in_turn(behind, memory_mib=900 if fits else 8000, **{check_line.WAITING_ON: "memory"})
+    in_turn(part("proj-b/parts"))
+    taken, seen = small()
+    assert isinstance(taken, check_line.Taken) is not fits
+    if fits:
+        assert seen[check_line.WAITING_ON] == "order"
+
+
+@BEHIND
+@pytest.mark.parametrize("theirs", ["held", "alone", "window", "order", None])
+def test_a_run_in_turn_behind_one_that_cant_be_passed_is_not_passed(
+        fenced, holder, behind, theirs):
+    hold(holder, 1, memory_mib=1000)
+    big(waiting_on=theirs)
+    in_turn(behind)
+    words, seen = small()
+    assert isinstance(words, str) and seen[check_line.WAITING_ON] == "order"
+
+
+@pytest.mark.parametrize("pass_max_s, waited_s, passed", [
+    (0, 10**6, True), (60, 10, True), (60, 120, False), (60, None, False)])
+@BEHIND
+def test_pass_max_s_counts_for_a_run_in_turn_too(
+        fenced, holder, behind, pass_max_s, waited_s, passed):
+    hold(holder, 1, memory_mib=1000)
+    big()
+    rewrite(in_turn(behind), since="never" if waited_s is None else stamp_ago(waited_s))
+    taken, _seen = small(limits=check_line.Limits(at_once=3, need_mib=0,
+                                                  pass_max_s=pass_max_s))
+    assert isinstance(taken, check_line.Taken) is passed
+
+
+@BEHIND
+@pytest.mark.parametrize("first", [False, True])
+def test_a_run_in_turn_put_first_is_not_passed(fenced, holder, behind, first):
+    hold(holder, 1, memory_mib=1000)
+    big(**({"first": True} if first else {}))
+    in_turn(behind, **({"first": True} if first else {}))
+    taken, _seen = small()
+    assert isinstance(taken, check_line.Taken) is not first
+
+
+@pytest.mark.parametrize("pass_max_s, waited_s, passed", [
+    (0, 10**6, True), (60, 10, True), (60, 120, False), (60, None, False)])
+def test_past_pass_max_s_nothing_passes_a_ticket_counted_from_its_own_since(
+        fenced, holder, pass_max_s, waited_s, passed):
+    hold(holder, 1, memory_mib=1000)
+    ahead = big()
+    rewrite(ahead, since="never" if waited_s is None else stamp_ago(waited_s))
+    taken, _seen = small(limits=check_line.Limits(at_once=3, need_mib=0,
+                                                  pass_max_s=pass_max_s))
+    assert isinstance(taken, check_line.Taken) is passed
+
+
+@pytest.mark.parametrize("on", [
+    check_line.Limits(at_once=3, need_mib=0, passing=False),
+    check_line.Limits(at_once=1, need_mib=0, by_memory=False)], ids=["pass off", "one"])
+def test_with_pass_off_or_one_place_the_line_keeps_its_order(fenced, holder, on):
+    hold(holder, 1, memory_mib=1000)
+    big()
+    words, seen = small(limits=on)
+    assert isinstance(words, str) and seen[check_line.WAITING_ON] == "order"
+
+
+def test_a_whole_check_the_window_holds_tries_nothing_and_writes_window(
+        fenced, holder, wall, monkeypatch):
+    hold(holder, 1, memory_mib=1000)
+    opened()
+    big()
+    monkeypatch.setattr(check_line, "_try", never)
+    words, seen = small(limits=WINDOW)
+    assert WINDOW_LINE in words and seen[check_line.WAITING_ON] == "window"
+
+
+@pytest.mark.parametrize("theirs, passed", [("memory", True), ("order", False)])
+def test_a_raised_whole_check_follows_the_pass_in_the_window(fenced, holder, wall, theirs,
+                                                             passed):
+    hold(holder, 1, memory_mib=1000)
+    opened()
+    check_line.take(lock(), part(priority=0))
+    big(waiting_on=theirs, priority=1)
+    taken, seen = poll_seen({**fields("proj-a/small"), "priority": 1}, memory_mib=500,
+                            limits=WINDOW, available=lambda: 2000)
+    assert isinstance(taken, check_line.Taken) is passed
+    if not passed:
+        assert seen[check_line.WAITING_ON] == "order"
+
+
+def test_the_gate_holds_a_passer_too(fenced, holder):
+    hold(holder, 1, memory_mib=1000)
+    big()
+    words, seen = small(limits=check_line.Limits(at_once=3, need_mib=0,
+                                                 start_free_mib=3000))
+    assert "any start needs 2.9G" in words and seen[check_line.WAITING_ON] == "floor"
+
+
+@pytest.mark.parametrize("big_fits", [False, True])
+def test_a_passers_load_wait_is_its_own_and_the_firsts_is_every_tickets(
+        fenced, holder, monkeypatch, big_fits):
+    """`load_wait_max_s` lets the first in line start whatever the load once any ticket
+    has waited that long; a passer counts only its own wait."""
+    at_load(monkeypatch, 50.0)
+    hold(holder, 1, memory_mib=1000)
+    ahead = big(memory_mib=900 if big_fits else 8000)
+    rewrite(ahead, since=stamp_ago(7200))
+    on = check_line.Limits(at_once=3, need_mib=0, start_spacing_s=SPACING,
+                           load_wait_max_s=60)
+    words, seen = small(limits=on)
+    assert isinstance(words, str)
+    assert seen[check_line.WAITING_ON] == ("order" if big_fits else "load")
+
+
+def test_a_passer_that_has_waited_long_itself_starts_whatever_the_load(
+        fenced, holder, monkeypatch):
+    at_load(monkeypatch, 50.0)
+    hold(holder, 1, memory_mib=1000)
+    big()
+    mine = check_line.take(lock(), {**fields("proj-a/small"), "memory_mib": 500,
+                                    "lanes": ["far"]})
+    on = check_line.Limits(at_once=3, need_mib=0, start_spacing_s=SPACING,
+                           load_wait_max_s=60)
+    with pytest.raises(check_line.NotFree, match="waiting for the machine's load"):
+        with check_line.coordinated_place(lock(), mine, fields("proj-a/small"),
+                                          memory_mib=500, limits=lambda: on,
+                                          available=lambda: 2000):
+            pass
+    assert check_line.ticket_at(mine).fields[check_line.WAITING_ON] == "load"
+    rewrite(mine, since=stamp_ago(7200))
+    with check_line.coordinated_place(lock(), mine, fields("proj-a/small"), memory_mib=500,
+                                      limits=lambda: on, available=lambda: 2000) as taken:
+        assert taken.k == 2
+
+
+def test_waiting_on_is_written_kept_and_renewed_and_never_reaches_the_holder_record(
+        fenced, holder, monkeypatch):
+    monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
+    stamps = iter(f"2026-01-01T00:{n // 60:02d}:{n % 60:02d}Z" for n in range(3600))
+    monkeypatch.setattr(check_line.log, "stamp", lambda: next(stamps))
+    other = hold(holder, 1, memory_mib=7168)
+    have = [12000]
+    reader = Reader(at_once=2, need_mib=0)
+    waiter = Waiter(reader, available=lambda: have[0])
+
+    def mine() -> dict:
+        return next(one.fields for one in check_line.tickets(lock())
+                    if one.fields.get(write.ROUND) == "proj-a/mine")
+    try:
+        waiter.polls(3)
+        first = mine()
+        assert first[check_line.WAITING_ON] == "memory"
+        waiter.polls(5)
+        assert mine()[check_line.WAITING_SINCE] == first[check_line.WAITING_SINCE]
+        check_line.prioritize(lock(), "proj-a/mine", "B1", by="lead")
+        monkeypatch.setattr(check_line, "cpu_count", lambda: 4)
+        reader.set(workers_max=4)
+        waiter.polls(2)  # a poll begun on the old figures ends before the memory is free
+        have[0] = 10**6
+        waiter.polls(3)
+        now = mine()
+        assert now[check_line.WAITING_ON] == "workers"
+        assert now[check_line.WAITING_SINCE] != first[check_line.WAITING_SINCE]
+        assert (now["priority"], now["priority_by"]) == (1, "lead")
+        reader.set(workers_max=0)
+        wait_for(lambda: waiter.taken or waiter.failed, PROC_WAIT_S, what="the place")
+        assert waiter.failed is None
+        record = check_line.holder(waiter.taken.path)
+        assert check_line.WAITING_ON not in record
+        assert check_line.WAITING_SINCE not in record
+    finally:
+        waiter.end()
+        other.stdin.close()
+
+
+def test_a_waiting_reason_written_is_no_progress_to_the_stall_clock(fenced):
+    ticket = check_line.take(lock(), fields())
+    live = frozenset(one.n for one in check_line.tickets(lock()))
+    before = check_line._shared_state(lock(), live, 2)
+    with check_line.changing(lock()):
+        check_line._note_waiting(ticket, "memory")
+    assert check_line.ticket_at(ticket).fields[check_line.WAITING_ON] == "memory"
+    assert check_line._shared_state(lock(), live, 2) == before
+
+
+def test_a_refused_waiting_write_does_not_end_the_wait(fenced, monkeypatch):
+    ticket = check_line.take(lock(), fields())
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError(13, "The process cannot access the file")
+    monkeypatch.setattr(check_line, "REMOVE_RETRY_S", 0.0)
+    monkeypatch.setattr(check_line.files, "atomic_write", refuse)
+    with check_line.changing(lock()):
+        check_line._note_waiting(ticket, "memory")
+    assert check_line.WAITING_ON not in check_line.ticket_at(ticket).fields

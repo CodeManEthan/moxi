@@ -14,7 +14,10 @@ the harness lays out its own records, so sessions' readers read it as one more r
 **The record** is `<sessions state dir>/uploads.json`: each stored session (harness, id,
 app, the format that read it, when it was stored, its own time, its size and its files
 under the store) and the last 20 uploads (time, state, formats, counts per file). It
-holds no text of any session, no uploaded file's name and no member's path. The store's
+holds no text of any session, no uploaded file's name and no member's path. An upload the
+page sends is a run (`moxi_sessions.uploadruns`): its entry also carries the run's id and
+state, keeps its counts per file sent, by position, and is never trimmed while the run is
+open, queued or running. The store's
 files are what an upload compares, so a record lost or behind costs a listing's detail,
 never a wrong replace; each upload and each removal writes it again from the store.
 
@@ -256,6 +259,8 @@ class _Found:
     path: Path | None = None
     prefix: str = ""
     why: str | None = None
+    #: The position, from 1, of the path handed to the upload that holds it.
+    origin: int = 0
 
 
 class _Gather:
@@ -272,24 +277,38 @@ class _Gather:
         self.members: list[Member] = []
         self.refused: list[MemberResult] = []
         self.position = 0
+        #: Each member's (and refusal's) position to the position of the path that held it.
+        self.origin: dict[int, int] = {}
+        self.paths = 0
 
-    def _next(self) -> int:
+    def _next(self, origin: int) -> int:
         self.position += 1
+        self.origin[self.position] = origin
         return self.position
 
-    def _refuse(self, name: str, why: str) -> None:
-        self.refused.append(MemberResult(self._next(), name, refused=why))
+    def _refuse(self, name: str, why: str, origin: int) -> None:
+        self.refused.append(MemberResult(self._next(origin), name, refused=why))
 
-    def _member(self, name: str, size: int, opener: Callable[[], BinaryIO]) -> None:
+    def _member(self, name: str, size: int, opener: Callable[[], BinaryIO],
+                origin: int) -> None:
         if bad_name(name):
-            self._refuse(name, WHY_NAME)
+            self._refuse(name, WHY_NAME, origin)
         elif len(self.members) >= MAX_MEMBERS:
-            self._refuse(name, WHY_MEMBERS)
+            self._refuse(name, WHY_MEMBERS, origin)
         else:
-            self.members.append(Member(name, size, opener, position=self._next(),
+            self.members.append(Member(name, size, opener, position=self._next(origin),
                                        budget=self.budget))
 
     def add_path(self, path: Path, name: str) -> None:
+        start = len(self.found)
+        try:
+            self._add_path(path, name)
+        finally:
+            self.paths += 1
+            for found in self.found[start:]:
+                found.origin = self.paths
+
+    def _add_path(self, path: Path, name: str) -> None:
         try:
             st = path.stat()
         except OSError as exc:
@@ -349,19 +368,20 @@ class _Gather:
         to_read, to_skip = picked(listed, fmts)
         skipped = set(to_skip) - set(to_read)
         for found in self.found:
+            origin = found.origin
             if found.why is not None:
-                self._refuse(found.name, found.why)
+                self._refuse(found.name, found.why, origin)
             elif found.opener is not None:
-                self._member(found.name, found.size, found.opener)
+                self._member(found.name, found.size, found.opener, origin)
             elif (found.path is not None and found.name not in skipped
                   and not bad_name(found.name) and _zip_bytes(found.path)):
                 for inner in self._zip(found.path, found.name, prefix=found.prefix):
                     if inner.why is not None:
-                        self._refuse(inner.name, inner.why)
+                        self._refuse(inner.name, inner.why, origin)
                     else:
-                        self._member(inner.name, inner.size, inner.opener)
+                        self._member(inner.name, inner.size, inner.opener, origin)
             else:
-                self._member(found.name, found.size, _file_opener(found.path))
+                self._member(found.name, found.size, _file_opener(found.path), origin)
         self.found = []
 
 
@@ -815,6 +835,16 @@ def upload_files(paths: Sequence[str | os.PathLike], *, names: Sequence[str] | N
     Raises ValueError for a `format` no format is named, or `names` of another length
     than `paths`. Raises `moxi.config.ConfigError` when sessions' config can't be read.
     """
+    return _upload(paths, names=names, format=format, say=say)
+
+
+def _upload(paths: Sequence[str | os.PathLike], *, names: Sequence[str] | None = None,
+            format: str | None = None,  # noqa: A002 -- upload_files' name
+            say: Callable[[str], None] | None = None,
+            run: str | None = None) -> UploadResult:
+    """`upload_files`, and with `run` the page's run of that id (`moxi_sessions.uploadruns`):
+    its record entry is written over, by the position of each path, in place of a new
+    entry."""
     if names is not None and len(names) != len(paths):
         raise ValueError("names must name each path")
     have = installed()
@@ -834,7 +864,7 @@ def upload_files(paths: Sequence[str | os.PathLike], *, names: Sequence[str] | N
             gather.add_path(given, names[index] if names is not None else given.name)
         gather.settle(fmts)
         stored = _run(gather, fmts, result)
-        _record_upload(result, stored)
+        _record_upload(result, stored, run=run, origin=gather.origin, sent=len(paths))
     _tell_stored(result)
     return result
 
@@ -1263,7 +1293,49 @@ def _upload_entry(result: UploadResult, at: float) -> dict[str, Any]:
     return entry
 
 
-def _write_record(update: Callable[[dict[str, Any]], None]) -> None:
+def _sent_files(result: UploadResult, origin: Mapping[int, int],
+                sent: int) -> list[dict[str, Any]]:
+    """A run's files by the position `n` each was sent at: its members' formats, their
+    sessions' counts, how many members it held, skipped and refused, and the distinct
+    reasons, as fixed text."""
+    by_n: dict[int, dict[str, Any]] = {
+        n: {"n": n, "formats": set(), "counts": {}, "members": 0, "skipped": 0,
+            "refused": 0, "reasons": set()} for n in range(1, sent + 1)}
+    for member in result.members:
+        line = by_n.get(origin.get(member.position, 0))
+        if line is None:
+            continue
+        line["members"] += 1
+        if member.format:
+            line["formats"].add(member.format)
+        for outcome, count in member.counts.items():
+            line["counts"][outcome] = line["counts"].get(outcome, 0) + count
+        line["skipped"] += 1 if member.skipped else 0
+        line["refused"] += 1 if member.refused else 0
+        line["reasons"] |= {member.kept_reasons.get(why, why) for why in member.reasons}
+        if member.refused:
+            line["reasons"].add(member.kept or member.refused)
+    return [{**line, "formats": sorted(line["formats"]), "reasons": sorted(line["reasons"])}
+            for _n, line in sorted(by_n.items())][:KEPT_FILE_COUNTS]
+
+
+#: The states of an upload entry that a run may still change: open, queued and running
+#: (`moxi_sessions.uploadruns`). An entry in one is never trimmed from the record.
+UNFINISHED = ("open", "queued", "running")
+
+
+def trimmed(entries: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The record's upload entries kept: the last `KEPT_UPLOADS` finished ones and
+    every unfinished run, in their order."""
+    finished = [i for i, e in enumerate(entries) if e.get("state") not in UNFINISHED]
+    kept = set(finished[-KEPT_UPLOADS:])
+    return [e for i, e in enumerate(entries)
+            if i in kept or e.get("state") in UNFINISHED]
+
+
+def write_record(update: Callable[[dict[str, Any]], None]) -> None:
+    """Change the record under its file's lock: `update` gets it as read (`shape`,
+    `sessions`, `uploads`) and changes it in place. Nothing is written when it raises."""
     def change(old: bytes | None) -> bytes:
         try:
             data = json.loads(old) if old else {}
@@ -1281,7 +1353,9 @@ def _write_record(update: Callable[[dict[str, Any]], None]) -> None:
 
 
 def _record_upload(result: UploadResult,
-                   stored: Sequence[tuple[_Group, float, float | None]]) -> None:
+                   stored: Sequence[tuple[_Group, float, float | None]], *,
+                   run: str | None = None, origin: Mapping[int, int] | None = None,
+                   sent: int = 0) -> None:
     fresh = {(group.harness, group.id): {"format": group.format, "stored_at": at,
                                          "own_time": own, "app": None,
                                          **({"size_bytes": group.size_bytes}
@@ -1291,10 +1365,20 @@ def _record_upload(result: UploadResult,
 
     def update(record: dict[str, Any]) -> None:
         record["sessions"] = _merged(record, store_sessions(), fresh)
-        record["uploads"] = [*record.get("uploads", []),
-                             _upload_entry(result, now)][-KEPT_UPLOADS:]
+        entry = _upload_entry(result, now)
+        entries = list(record.get("uploads", []))
+        if run is None:
+            entries.append(entry)
+        else:
+            entry["files"] = _sent_files(result, origin or {}, sent)
+            mine = next((e for e in entries if e.get("run") == run), None)
+            if mine is None:
+                mine = {"run": run}
+                entries.append(mine)
+            mine.update(entry)
+        record["uploads"] = trimmed(entries)
 
-    _write_record(update)
+    write_record(update)
 
 
 def _tell_stored(result: UploadResult, entries: Sequence[Any] | None = None) -> None:
@@ -1376,7 +1460,7 @@ def remove_upload(harness: str, session: str, *, app: str | None = None) -> Stor
         def update(record: dict[str, Any]) -> None:
             record["sessions"] = _merged(record, store_sessions(), {})
 
-        _write_record(update)
+        write_record(update)
     if failed is not None:
         raise OSError(unread(failed, "a stored file of it couldn't be removed"))
     return found
@@ -1416,4 +1500,4 @@ __all__ = ["upload_files", "uploads", "remove_upload", "UploadResult", "MemberRe
            "KEPT", "HERE", "REFUSED", "record_path", "lock_path", "read_record",
            "store_sessions", "disagreements", "unreadable_files", "opencode_rows",
            "bad_name", "held", "MAX_MEMBERS", "MAX_NAME_CHARS", "KEPT_UPLOADS",
-           "UPLOADED"]
+           "UPLOADED", "UNFINISHED", "trimmed", "write_record", "state_dir"]

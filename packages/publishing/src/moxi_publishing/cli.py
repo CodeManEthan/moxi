@@ -211,7 +211,10 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                                      "message excuses that the gate takes, with its "
                                      "reason: a job whose latest attempt in main's run "
                                      "did not pass. GitHub is read only when the "
-                                     "message excuses a job.")
+                                     "message excuses a job. Notes too long for a GitHub "
+                                     "Release have the section cut at an entry's end, "
+                                     "closed by a line naming the CHANGELOG at TAG, "
+                                     "linked on the --github repo.")
     s.add_argument("tag", metavar="TAG")
     s.add_argument("--github", metavar="OWNER/REPO",
                    help="the GitHub repo (default: moxi-publishing.github)")

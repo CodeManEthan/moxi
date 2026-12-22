@@ -31,7 +31,7 @@ export interface ComponentInfo {
     home: boolean;
     /** Where Home places a `home` block: its one main spot, a row under it, or a hidden
      * place for a component that reports facts about things another row draws. Null for a
-     * block of the modules view and for a component that is no home block. */
+     * block placed on the Modules page and for a component that is no home block. */
     home_as: "main" | "row" | "facts" | null;
     /** On a `facts` component, what its facts are about; on a `row` component, the kind of
      * thing it draws and takes facts about: a session (by launch id) or a harness (by
@@ -260,8 +260,9 @@ export interface FormElement extends HTMLElement {
  * `<moxi-ui-row>`, the two-line row of a list, defined by this script. It draws what its
  * attributes carry and nothing for one that is unset:
  *
- * - line one: `name`; `where`, dim, after it; `fact` at the right end, dim, or in the text
- *   colour at weight 600 with `fact-heavy`. When the line is too narrow the name and
+ * - line one: `name`; `where`, dim, after it; `fact` at the right end, dim, in the text
+ *   colour with `fact-strong`, or in the text colour at weight 600 with `fact-heavy`
+ *   (which wins over `fact-strong`). When the line is too narrow the name and
  *   where are cut before the fact is.
  * - line two, a middle dot between each two phrases: `lead` (dim, or weight 600 with
  *   `lead-heavy`); `lead-more`; `time` and `rest` as one phrase, with `You:` before the
@@ -564,6 +565,16 @@ export declare function components(module: string): ComponentInfo[];
  * `confirm` sends, after the user confirms it.
  */
 export declare function api(module: string, path: string, body?: object): Promise<ApiResult>;
+/**
+ * Sends `file` whole as the body of `module`'s upload route at `path` (relative to
+ * `/m/<module>/`, its query included: `"api/files?n=1"`), with the session key and
+ * `Content-Type: application/octet-stream`, which an upload route asks for. `onProgress`
+ * hears the bytes sent so far and the body's size as it goes. Like `api`, it never retries
+ * and never throws for an answer: it resolves with the status and the answer's JSON, and
+ * a network failure is status 0. It throws a TypeError for a path that leaves
+ * `/m/<module>/`.
+ */
+export declare function upload(module: string, path: string, file: Blob, onProgress?: (sent: number, total: number) => void): Promise<ApiResult>;
 /**
  * Runs `module`'s confirmed act at `path` (relative to `/m/<module>/`) with `body`, once
  * the user confirms it. It shows `<moxi-ui-confirm>`, a sheet with the module's title,

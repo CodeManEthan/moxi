@@ -93,8 +93,9 @@ host's run starts in turn is not the host's child, so its endpoint is the full o
 
 After-tool and usage: the hello carries each after-tool row's floor, and a `floors` line
 follows each change. While hidden wake items wait the map also names `WAKE_FLOOR_ROW`
-at 0, and omits it once they are taken. The runner asks `/ask/after-tool` after a call
-ran, naming the rows the floors let through on the main loop (every row for an agent's
+at 0, and omits it once they are taken; while the old-code line is owed it names
+`OLD_CODE_FLOOR_ROW` at 0, and omits it once the line is given. The runner asks
+`/ask/after-tool` after a call ran, naming the rows the floors let through on the main loop (every row for an agent's
 call), and the endpoint asks those rows (`Endpoint.after_tool`), with the call's
 `record_path` (below).
 The hello's `after_tool_io` names the tools some row names; for a call of one the ask
@@ -200,7 +201,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 from moxi import paths
 
@@ -214,6 +215,9 @@ from .guards.run import GuardRunner, prompts_of
 from .harness import CommandRequest, Delivery, Harness, Live
 from .results import (Agent, Agents, BOX_STATES, COMMAND_REFUSALS, LOST_DENIED, LOST_GONE, LOST_UNTIED, OUTCOMES, SHELL_UNLISTED, Failed,
                       LeftShell, Passed, Ran, Refused, Shells, StopFacts)
+
+if TYPE_CHECKING:
+    from .endpoint import AnswerLoan
 
 log = logging.getLogger("moxi.turns.claude")
 
@@ -289,8 +293,9 @@ class _ContextTask:
     done: threading.Event = field(default_factory=threading.Event)
     context: str | None = None
     error: Exception | None = None
-    #: Wake items the prompt answer took, until the runner accepts or abandons it.
-    loan: list[tuple[str, str, str]] | None = None
+    #: What the prompt answer took (wake items, the old-code line), until the runner
+    #: fetches it or abandons it.
+    loan: AnswerLoan | None = None
 
 
 class ClaudeHarness(Harness):
@@ -939,7 +944,8 @@ class ClaudeHarness(Harness):
             opens = body.get("opens")
             return self.endpoint.prompt(text if isinstance(text, str) else None, origin,
                                         delivery_id=self._prompt_delivery(origin),
-                                        opens=opens if isinstance(opens, bool) else None)
+                                        opens=opens if isinstance(opens, bool) else None,
+                                        answer_loan=True)
         raise leg.BadRequest(f"unknown context event {event!r}")
 
     def _context_answer(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -1027,6 +1033,7 @@ class ClaudeHarness(Harness):
         if task.error is not None:
             self.endpoint.restore_wake_loan(loan)
             raise task.error
+        self.endpoint.accept_wake_loan(loan)
         return {"context": task.context}
 
     def _prompt_delivery(self, origin: str | None) -> str | None:
@@ -1626,7 +1633,8 @@ def main(argv: list[str] | None = None) -> int:
     """`moxi-turns-endpoint`: spawned by the runner, never typed by a person. With
     `--headless` its guards run nobody watching, and in a host's run (`hosted`) it runs
     as `GuardsOnly`. With `--harness pi` it is Pi's endpoint (`pi_endpoint.run`), spawned
-    by Pi's extension."""
+    by Pi's extension. `--plugin-file` names the runner or extension file the harness
+    loaded, which the held-code reading compares."""
     import argparse
 
     parser = argparse.ArgumentParser(prog="moxi-turns-endpoint", allow_abbrev=False)
@@ -1636,11 +1644,12 @@ def main(argv: list[str] | None = None) -> int:
                         help=argparse.SUPPRESS)
     parser.add_argument("--harness", choices=("claude", "pi"), default="claude",
                         help="the harness whose runner spawned the endpoint")
+    parser.add_argument("--plugin-file", help=argparse.SUPPRESS)
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     if args.harness == "pi":
         from . import pi_endpoint
 
-        return pi_endpoint.run(headless=args.headless)
+        return pi_endpoint.run(headless=args.headless, plugin_file=args.plugin_file)
     # The leg owns the real stdout. Anything else that prints (a listener, a library)
     # goes to stderr, so it can never break a line the runner reads.
     leg_out = os.fdopen(os.dup(1), "wb", buffering=0)
@@ -1668,7 +1677,7 @@ def main(argv: list[str] | None = None) -> int:
     from .endpoint import Endpoint
 
     try:
-        ep = Endpoint(harness)
+        ep = Endpoint(harness, plugin_file=args.plugin_file)
     except ConfigError as exc:
         log.error("turns' config cannot be read; no endpoint: %s", exc)
         leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,

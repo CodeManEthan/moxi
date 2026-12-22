@@ -9,9 +9,9 @@ root could not be read: an absent or unmounted root is this, never a miss) or `r
 the record is absent. A Claude root holds one transcript per session; a Codex root can hold
 several rollout files for one thread, and `find` returns each of them, a compressed one
 (`.jsonl.zst`) marked `compressed`, for the caller to choose from; OpenCode's database is
-asked for the session's row. With no root it asks every non-archive root in order (for
-Claude, the reading process's account and then `claude.account_dirs`), unless the caller
-asks for archives by name: `include_archives=True` asks those roots, then each archive
+asked for the session's row. With no root it asks every non-archive root in order: the
+reading process's root, then every configured account in the core `accounts` list. Unless the caller
+asks for archives by name, `include_archives=True` asks those roots, then each archive
 folder of the harness in order (`moxi_sessions.archives`), testing those folders together
 first, once, only when no non-archive root holds the session. A folder that doesn't
 answer is `unreadable: <why>`, never `miss`, and `Found.unknown` says the session may be
@@ -40,9 +40,10 @@ A listing entry from `sources` or `subagents` carries the file's size when it wa
 a read of the entry stops there, so the listing and the records read under it agree.
 
 Each root is the one the caller hands in, else the harness's configured or default root
-(`source.root`), and with `include_archives` or `corpus` the archive folders sessions'
-config names. No search reaches a root its caller did not give or configure. Nothing here
-writes in any root; an archive folder is opened read only, as a live root is.
+(`source.root`) followed by every configured root from the core `accounts` list, and with
+`include_archives` or `corpus` the archive folders sessions' config names. No search
+reaches a root its caller did not give or configure. Nothing here writes in any root; an
+archive folder is opened read only, as a live root is.
 
 **Through a cut list.** While sessions' config names a cut list (`cut_list`), `find`,
 `sources`, `corpus` and `subagents` answer from it alone, and walk no folder: their roots
@@ -1310,11 +1311,17 @@ class Subagent:
     `source` is what to read, and a read of this entry stops at `size` (None for an
     OpenCode child session). The labels: `agent_type`, `description`, `tool_use_id` (the
     parent's call that spawned it), `spawn_depth`, `parent_agent_id` (the subagent that
-    spawned it, None under the main session) and `workflow_id` (a Claude workflow's
-    `wf_<id>`). A Claude or OpenCode label is None where the harness did not say; a Codex
-    label is `UNKNOWN` where Codex wrote nothing for it, and None where it wrote a null.
-    An Antigravity label is `UNKNOWN`, since its tracking files are not read, but for
-    `parent_agent_id` when the parent is itself a subagent's entry.
+    spawned it, None under the main session), `workflow_id` (a Claude workflow's
+    `wf_<id>`) and `plugin_steered`. A Claude or OpenCode label is None where the
+    harness did not say; a Codex label is `UNKNOWN` where Codex wrote nothing for it, and
+    None where it wrote a null. An Antigravity label is `UNKNOWN`, since its tracking
+    files are not read, but for `parent_agent_id` when the parent is itself a subagent's
+    entry.
+
+    `plugin_steered` is Claude Code's alone: True for a subagent a plugin started, as its
+    sidecar's `pluginSteered` says, False where the sidecar says `false`. An entry where
+    it is None or False is one the session's own agent started, as far as anybody knows.
+    Every other harness's entry, and a Cowork audit log's, has None.
     """
 
     agent_id: str
@@ -1326,6 +1333,7 @@ class Subagent:
     spawn_depth: Any = None
     parent_agent_id: Any = None
     workflow_id: Any = None
+    plugin_steered: Any = None
 
     def as_dict(self) -> dict[str, Any]:
         """The entry as JSON-ready data: an unknown label left out and named in
@@ -1334,7 +1342,7 @@ class Subagent:
                                "session_id": self.source.session_id, "size": self.size}
         unknown = []
         for name in ("agent_type", "description", "tool_use_id", "spawn_depth",
-                     "parent_agent_id", "workflow_id"):
+                     "parent_agent_id", "workflow_id", "plugin_steered"):
             value = getattr(self, name)
             if value is UNKNOWN:
                 unknown.append(name)

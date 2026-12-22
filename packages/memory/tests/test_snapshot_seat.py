@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from memory_old_sessions import sessions_at_12
-from moxi import files, modules
+from moxi import config, files, harnesses, modules
 from moxi.paths import Layout, claude_home
 from moxi_sessions import api as sessions
 
@@ -272,6 +272,59 @@ def test_the_protected_paths_name_each_live_place_with_its_kind(tmp_path):
     assert str(sessions.root("claude")) in transcripts and str(archive) in transcripts
     history = set(kinds["history"])
     assert {str(claude_home() / "history.jsonl"), str(claude_home() / "file-history")} <= history
+
+
+def claude_accounts(tmp_path, *, with_default):
+    """Two Claude accounts in the core `accounts` list; with none marked the default, a
+    list the core refuses. Gives the second account's folder."""
+    second = tmp_path / "claude-second"
+    config.set_value("moxi", "accounts", [
+        {"id": "first", "harness": "claude", "name": "first", "home": "default",
+         "default": with_default},
+        {"id": "second", "harness": "claude", "name": "second", "home": str(second)},
+    ], by="test")
+    return second
+
+
+def test_every_listed_accounts_transcripts_are_protected(tmp_path):
+    second = claude_accounts(tmp_path, with_default=True)
+    cut()
+    with snapshot_seat.make_snapshot_run("p5", launch_id="l", work_dir=project()) as run:
+        kinds = by_kind(snapshot_seat.load_protected(run.run_dir))
+    assert {str(sessions.root("claude")), str(second / "projects")} <= set(kinds["transcripts"])
+
+
+def test_every_listed_accounts_history_files_are_protected_each_once(tmp_path):
+    """Two Claude Code accounts with folders of their own, one of them shared with a
+    Codex account, and one on the harness's own folder, which comes once."""
+    second, shared = tmp_path / "claude-second", tmp_path / "shared"
+    config.set_value("moxi", "accounts", [
+        {"id": "first", "harness": "claude", "name": "first", "home": "default",
+         "default": True},
+        {"id": "second", "harness": "claude", "name": "second", "home": str(second)},
+        {"id": "third", "harness": "claude", "name": "third", "home": str(shared)},
+        {"id": "work", "harness": "codex", "name": "work", "home": str(shared)},
+    ], by="test")
+    cut()
+    with snapshot_seat.make_snapshot_run("p5", launch_id="l", work_dir=project()) as run:
+        entries = snapshot_seat.load_protected(run.run_dir).entries
+    history = [e.path for e in entries if e.kind == snapshot_seat.KIND_HISTORY]
+    codex_own = harnesses.own_dir("codex")
+    assert set(history) == {str(claude_home() / "history.jsonl"),
+                            str(claude_home() / "file-history"),
+                            str(codex_own / "history.jsonl"),
+                            str(second / "history.jsonl"), str(second / "file-history"),
+                            str(shared / "history.jsonl"), str(shared / "file-history")}
+    assert len(history) == len(set(history))
+    found = snapshot_seat._harness_places(os.environ)[1]
+    assert sorted(found) == sorted(history)
+
+
+def test_a_refused_accounts_list_refuses_the_seat(tmp_path):
+    cut()
+    claude_accounts(tmp_path, with_default=False)
+    with pytest.raises(snapshot.Refused, match="core `accounts` setting can't be read"):
+        snapshot_seat.make_snapshot_run("p5", launch_id="l", work_dir=project())
 
 
 def test_a_linked_worktree_is_protected_with_the_main_repo_and_its_git_dir(tmp_path):

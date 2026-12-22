@@ -17,9 +17,9 @@ repo and target of its build.
 
 **Its readings.** Each record that read the build at a commit holds that commit `h` and
 `x`, the merge-base of `h` and the target's head at that moment: a check's run, a request
-for a check in a cloud session, a result there that says the check didn't finish, a read
-of CI, a read of the target systems' proof run, a pre-check part's result or start and a
-verdict on a report of the build.
+for a check in a cloud session, its send there and what became of the send, a result there
+that says the check didn't finish, a read of CI, a read of the target systems' proof run, a
+pre-check part's result or start and a verdict on a report of the build.
 `READINGS` names the field of each. The operator's credit of a fast-forward
 (`credit:B<n>`, a ruling naming the build by its commission's line) is one more, while
 it stands: `h` is the head it recorded and `x` the build's
@@ -166,6 +166,8 @@ FAST_FORWARD = "a fast-forward"
 READINGS = {
     "check.ran": ("commit", "merge_base"),
     "check.requested": ("commit", "merge_base"),
+    "check.sending": ("commit", "merge_base"),
+    "check.sent": ("commit", "merge_base"),
     "check.unfinished": ("commit", "merge_base"),
     "verdict.recorded": ("head", "merge_base"),
     "ci.read": ("commit", "merge_base"),
@@ -294,6 +296,14 @@ def builds(round_state: states.State) -> tuple[Build, ...]:
 
 
 def _builds(history: list[dict]) -> tuple[Build, ...]:
+    """The builds of the events `history`, in the order commissioned, each `ended` by its
+    `finish.done`, its `build.dropped` or its round's `round.dropped`.
+
+    `build_count.builds_of` makes builds of the same events too, for the counts under a
+    queue, and ends one at more of them: `queue.landed`, `round.closed` and a new
+    commission of the stage as well. Here none of the three sets `ended`; after a new
+    commission the stage's records go to the new build. A change to what ends a build is
+    made in both places."""
     found: list[dict] = []
     open_by_stage: dict[str, dict] = {}
     credited: list[dict] = []

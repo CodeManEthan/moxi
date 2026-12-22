@@ -6,8 +6,17 @@ so a lander killed anywhere is finished by the next one. The lander's records na
 `rounds` (`LANDER`). The lander holds a quiet-gate ticket around the whole call to
 `step`, so every command and candidate check the pass starts inherits that ticket.
 
-**Take** (`take`): every urgent member that waits, in join order, and no other; else,
-unless the queue is paused, every member that waits, in join order.
+**Take** (`take`), in the waiting order (`queue_file.Queue.waiting`: band, level order,
+rank, join line): a member at a level that runs alone, the first one, by itself, and only
+while no batch runs (its batch recorded `alone`); else every old urgent member that waits
+(marked urgent with no level, `queue_file.Member.old_urgent`), and no other; else every
+member at a batched level. A member at the level that never runs is never taken. While
+the queue is paused, only old urgent members and members whose level lands while paused
+are taken. `take_batched` takes the same but never a member at a level that runs alone:
+`stack`, `build_beside` and `stack_beside` take through it, so a member that runs alone
+is built only on the target's head with no batch running. With no member at a level,
+both take what was taken before levels: the urgent ones alone, else, unless paused,
+every one.
 
 **Build** the candidate on a local branch `queue-<B12>-<n>` (`BRANCH_PREFIX`) from its
 base `B`, in the lander's own worktree `<worktree_dir>/<repo>/.queue`
@@ -260,7 +269,8 @@ older tree runs, carried onto what landed meanwhile or rebuilt when it can't be.
 
 **A stack beside a hunt** (`stack_beside`). In a pass that built no source group and no
 beside batch, while exactly one hunt runs and every other running batch belongs to one
-beside tree (`queue_file.Trees.beside_tree`), the urgent members that wait are built as
+beside tree (`queue_file.Trees.beside_tree`), the old urgent members that wait, with
+those at a batched level that stands before the plain one, are built as
 one ordinary batch on that tree's newest running batch, recorded `on` it, when the tree
 runs fewer than `batches_at_once` batches and that batch is no source group and may take
 a stack (`stackable`). The beside tree's batches count against the cap among themselves;
@@ -278,7 +288,12 @@ Role-less halves of an old split keep that regroup rule. A `half`, `each-alone` 
 a target that moved before a red group asked for its comparison) is rebuilt with its
 role and group id.
 While the queue is paused, a group with no urgent member is not built and keeps no
-urgent member waiting.
+urgent member waiting. A group is built only of members at batched levels (or none);
+a member at a level that runs alone or never is taken out of a group that holds others
+and waits at its join line, and a group of one member that runs alone is built by
+itself, alone, only in a pass that started with no batch running. A group goes before
+the first waiting member outside every group only when it holds a member at that
+member's level order or before it.
 
 When a batch ends, its ref is removed from the remote, its local branch deleted,
 and the carry's branch `<branch>-carry` with it,
@@ -322,7 +337,7 @@ import json
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 
 from moxi import times
@@ -619,13 +634,84 @@ def read_carry(repo: str, *, wait_s: float, settings=None, env=None,
 
 
 def take(queue: queue_file.Queue) -> list[queue_file.Member]:
-    """The members the next batch takes: the urgent ones that wait, if any, else every
-    one that waits, unless the queue is paused."""
-    waiting = queue.waiting()
-    urgent = [one for one in waiting if one.urgent]
+    """The members the next batch takes: the first member at a level that runs alone,
+    by itself, while no batch runs (none while one does); else `take_batched`. Members
+    of a group an ended batch named and no batch was built from are left to it."""
+    alone = [one for one in _takeable(queue) if one.band == queue_file.ALONE_BAND]
+    if alone:
+        return [] if queue.running_batches() else alone[:1]
+    return take_batched(queue)
+
+
+def take_batched(queue: queue_file.Queue) -> list[queue_file.Member]:
+    """The members a batched batch takes: the old urgent ones that wait, if any, else
+    every one at a batched level; never one at a level that runs alone or never. While
+    the queue is paused, only old urgent members and members whose level lands while
+    paused."""
+    waiting = _takeable(queue)
+    urgent = [one for one in waiting if one.band == queue_file.URGENT_BAND]
     if urgent:
         return urgent
-    return [] if queue.paused else waiting
+    return [one for one in waiting if one.band == queue_file.BATCHED_BAND
+            and (queue.paused is None or one.lands_while_paused)]
+
+
+def _takeable(queue: queue_file.Queue) -> list[queue_file.Member]:
+    """The waiting members, in order, that a take may give: those of no group an ended
+    batch named and no batch was built from (`regrouped`), and none at the level that
+    never runs, or, while paused, at a level that runs alone and doesn't land while
+    paused."""
+    grouped = {one.key for _source, members in queue.regrouped() for one in members}
+    return [one for one in queue.waiting() if one.key not in grouped
+            and one.band != queue_file.NEVER_BAND
+            and not (one.band == queue_file.ALONE_BAND and queue.paused is not None
+                     and not one.lands_while_paused)]
+
+
+def _grouped(members: list[queue_file.Member], *, paused: bool,
+             started_idle: bool) -> tuple[list[queue_file.Member], bool]:
+    """The members of a source group that are built as it, and whether alone: one member
+    at a level that runs alone, by itself, when the pass started with no batch running;
+    else those at batched levels (or none), while paused only old urgent ones and those
+    whose level lands while paused. A member at a level that runs alone or never is left
+    out of a group that holds others and waits at its join line."""
+    if len(members) == 1 and members[0].band == queue_file.ALONE_BAND:
+        lands = not paused or members[0].lands_while_paused
+        return (members if started_idle and lands else []), True
+    return [one for one in members
+            if one.band in (queue_file.URGENT_BAND, queue_file.BATCHED_BAND)
+            and (not paused or one.band == queue_file.URGENT_BAND
+                 or one.lands_while_paused)], False
+
+
+def _goes_first(queue: queue_file.Queue, groups, *, idle: bool) -> list:
+    """The groups of `groups` that go before the first waiting member outside every
+    group that this pass could take (`_takes_now`; `idle` when the pass started with no
+    batch running): those that hold a member at its level order or before it, an old
+    urgent member counting at the plain level on either side. All of them when no such
+    member waits, or when no waiting member carries a level."""
+    grouped = {one.key for _source, members in groups for one in members}
+    waiting = queue.waiting()
+    first = next((one for one in waiting if one.key not in grouped
+                  and _takes_now(queue, one, idle=idle)), None)
+    if first is None or not any(one.level is not None for one in waiting):
+        return list(groups)
+    order = queue.level_order(waiting)
+    return [(source, members) for source, members in groups
+            if any(order(one) <= order(first) for one in members)]
+
+
+def _takes_now(queue: queue_file.Queue, member: queue_file.Member, *,
+               idle: bool) -> bool:
+    """Whether a take could give waiting `member` in this pass: never one at the level
+    that never runs; one that runs alone only in a pass that started `idle`; while the
+    queue is paused, only an old urgent one or one whose level lands while paused."""
+    if member.band == queue_file.NEVER_BAND:
+        return False
+    if member.band == queue_file.ALONE_BAND and not idle:
+        return False
+    return (queue.paused is None or member.band == queue_file.URGENT_BAND
+            or member.lands_while_paused)
 
 
 def step(repo: str, *, settings=None, candidate_ci=None, env=None,
@@ -1016,9 +1102,17 @@ class _Pass:
                  f"for {max(0.0, ended_s - started_s):g} s"
                  + ("" if unroute.code == 0 else f"; unroute failed: {unroute.said}"))
 
-    def read_cancel_records(self, *, batch: str | None = None,
-                            head: str | None = None) -> list[dict]:
-        """The recorded cancels of one running batch or target read since its rerun."""
+    def read_cancel_records(self, *, batch: str | None = None, head: str | None = None,
+                            read: queue_ci.Read | None = None) -> list[dict]:
+        """The recorded cancels of one running batch or target read since its rerun.
+        Given the `read`, a run it finds at a later attempt than the attempt a record
+        cancelled was run again by hand since, so it is left out of that record, and a
+        record left with no run is left out (`_rerun_by_hand`)."""
+        return self._read_cancels(batch=batch, head=head, read=read)[0]
+
+    def _read_cancels(self, *, batch: str | None, head: str | None,
+                      read: queue_ci.Read | None) -> tuple[list[dict], set[str]]:
+        """`read_cancel_records`, and the runs it left out as run again by hand."""
         found: list[dict] = []
         for event in queue_file.read(self.repo, self.env).events:
             same = (event.get("event") == queue_file.CANCEL
@@ -1032,12 +1126,27 @@ class _Pass:
                      and event.get("batch") == batch and event.get("head") == head)
             if rerun:
                 found.clear()
-        return found
+        if read is None:
+            return found, set()
+        kept: list[dict] = []
+        by_hand: set[str] = set()
+        for event in found:
+            later = _rerun_by_hand(event, read)
+            if not later:
+                kept.append(event)
+                continue
+            by_hand |= later
+            runs = [run for run in event.get("runs") or () if str(run) not in later]
+            if runs:
+                kept.append({**event, "runs": runs})
+        return kept, by_hand
 
     def guard_read_cancel(self, read: queue_ci.Read, *, batch: str | None = None,
                           head: str | None = None) -> queue_ci.Read:
-        """Leave a lander-cancelled gating job out of the read that caused its cancel."""
-        records = self.read_cancel_records(batch=batch, head=head)
+        """Leave a lander-cancelled gating job out of the read that caused its cancel. A
+        run read at a later attempt than its cancel's was run again by hand, and is read
+        as itself."""
+        records = self.read_cancel_records(batch=batch, head=head, read=read)
         accepted = {
             str(run)
             for event in records
@@ -1064,19 +1173,23 @@ class _Pass:
 
         A successful ask is made again only when its recorded bound has passed. A
         refusal is tried again on the next pass. Once the runs have ended, the cancel
-        is recorded done and the caller may rerun or read their failures.
+        is recorded done and the caller may rerun or read their failures. Each record
+        keeps the attempt of each run it names, where the read gives one; a run read at
+        a later attempt was run again by hand, and is cancelled only as `start` would
+        cancel any run, its own attempt recorded then.
         """
-        records = self.read_cancel_records(batch=batch, head=head)
+        records, by_hand = self._read_cancels(batch=batch, head=head, read=read)
         if not records and not start:
             return False
         if not read.going:
             asked = [event for event in records if event.get("state") == "asked"]
             if asked and (not records or records[-1].get("state") != "done"):
+                runs = sorted({str(run) for event in asked
+                               for run in event.get("runs") or ()})
                 queue_file.append(self.repo, {
                     "event": queue_file.CANCEL, "state": "done", "purpose": READ,
-                    "batch": batch, "head": head,
-                    "runs": sorted({str(run) for event in asked
-                                    for run in event.get("runs") or ()})}, self.env)
+                    "batch": batch, "head": head, "runs": runs,
+                    **_attempts_field(_recorded_attempts(asked), runs)}, self.env)
                 return True
             return False
 
@@ -1087,6 +1200,8 @@ class _Pass:
         now = self.clock()
         due: list[str] = []
         for run in read.going:
+            if run in by_hand and not start:
+                continue
             event = latest.get(run)
             if event is None or event.get("state") != "asked":
                 due.append(run)
@@ -1104,7 +1219,8 @@ class _Pass:
             "event": queue_file.CANCEL, "state": state, "purpose": READ,
             "batch": batch, "head": head, "runs": due, "asked_s": now,
             "bound_s": bound_s, "code": cancelled.code, "said": cancelled.said,
-            "preserve_cancelled": read.word == queue_ci.CANCELLED},
+            "preserve_cancelled": read.word == queue_ci.CANCELLED,
+            **_attempts_field({run: read.attempt_of(run) for run in due}, due)},
             self.env)
         what = f"batch {batch}" if batch is not None else f"the target at {str(head)[:12]}"
         if cancelled.code != 0:
@@ -1188,15 +1304,20 @@ class _Pass:
         if self.short:
             return
         built = False
-        groups = queue_file.read(self.repo, self.env).regrouped()
-        for source, members in groups:
+        now = queue_file.read(self.repo, self.env)
+        groups = now.regrouped()
+        for source, members in _goes_first(now, groups, idle=not running):
             paused = queue_file.read(self.repo, self.env).paused
-            members = [one for one in members if paused is None or one.urgent]
+            members, alone = _grouped(members, paused=paused is not None,
+                                      started_idle=not running and not built)
             if members:
                 fields = queue_file.read(self.repo, self.env).group_fields(source)
                 self.build(queue_file.read(self.repo, self.env), members, source=source,
-                           role=fields.get("role"), group_id=fields.get("group_id"))
+                           role=fields.get("role"), group_id=fields.get("group_id"),
+                           alone=alone)
                 built = True
+                if alone:
+                    return
         if built:
             return
         now = queue_file.read(self.repo, self.env)
@@ -1213,7 +1334,7 @@ class _Pass:
             return
         members = take(now)
         if members:
-            self.build(now, members)
+            self.build(now, members, alone=members[0].band == queue_file.ALONE_BAND)
 
     def build_beside(self, queue: queue_file.Queue) -> bool:
         """Build one batch beside a hunt, on the target's head, when exactly one hunt
@@ -1222,14 +1343,16 @@ class _Pass:
         unbuilt is one the pause keeps back."""
         if not queue.trees().beside_open():
             return False
-        members = take(queue)
+        members = take_batched(queue)
         if not members:
             return False
         self.build(queue, members, beside=True)
         return True
 
     def stack_beside(self, queue: queue_file.Queue) -> bool:
-        """Build one batch of the urgent members that wait on the newest running batch of
+        """Build one batch of the old urgent members that wait, with those at a batched
+        level before the plain one (while paused, only those whose level lands while
+        paused), on the newest running batch of
         the beside tree while one hunt runs (`queue_file.Trees.beside_tree`), when that
         tree runs fewer than `batches_at_once` batches and its newest is no source group
         and may take a stack (`stackable`); whether one was built. `build` takes only the
@@ -1241,7 +1364,10 @@ class _Pass:
         below = tree[-1]
         if below.source is not None or not self.stackable(below):
             return False
-        members = [one for one in queue.waiting() if one.urgent]
+        members = [one for one in _takeable(queue)
+                   if one.band == queue_file.URGENT_BAND
+                   or (one.band == queue_file.BATCHED_BAND and one.before_plain
+                       and (queue.paused is None or one.lands_while_paused))]
         if not members:
             return False
         self.build(queue, members, base=str(below.candidate), target=below.target,
@@ -1348,7 +1474,7 @@ class _Pass:
         below = running[-1]
         if not self.stackable(below):
             return
-        members = take(queue)
+        members = take_batched(queue)
         if members:
             self.build(queue, members, base=str(below.candidate), target=below.target,
                        on=below.id)
@@ -1640,10 +1766,10 @@ class _Pass:
               source: tuple[str, int] | None = None, base: str | None = None,
               target: str | None = None, on: str | None = None,
               role: str | None = None, group_id: str | None = None,
-              beside: bool = False) -> None:
+              beside: bool = False, alone: bool = False) -> None:
         """Build a batch of `members` on the target's head, or on `base` when stacked
-        on batch `on`; `source` names an ended batch's group, and `beside` marks a batch
-        built beside a hunt."""
+        on batch `on`; `source` names an ended batch's group, `beside` marks a batch
+        built beside a hunt, and `alone` one built of a member that runs alone."""
         if self.short:
             return
         git = QueueGit(self.root)
@@ -1725,7 +1851,8 @@ class _Pass:
             **({} if role not in (CONFIRMATION, EACH_ALONE, HALF, REST, SUSPECT)
                 else {"comparison": main}),
             **({} if on is None else {"on": on}),
-            **({"beside": True} if beside else {})}, self.env)
+            **({"beside": True} if beside else {}),
+            **({"alone": True} if alone else {})}, self.env)
         for member, _build in merged:
             paths = rebuilt.get(member.line)
             self.mirror(member.name, member.stage, queue_log.BATCHED,
@@ -4696,6 +4823,35 @@ def _read_differs(last: dict | None, read: queue_ci.Read) -> bool:
             or list(last.get("cancelling") or ()) != list(read.cancelling))
 
 
+def _recorded_attempts(events: Iterable[dict]) -> dict[str, int]:
+    """The attempt each run of the cancel `events` was cancelled at, the last naming it
+    winning."""
+    found: dict[str, int] = {}
+    for event in events:
+        attempts = event.get("attempts")
+        if isinstance(attempts, Mapping):
+            found.update({str(run): attempt for run, attempt in attempts.items()
+                          if queue_ci.is_attempt(attempt)})
+    return found
+
+
+def _attempts_field(attempts: Mapping[str, int | None], runs: Iterable[str]) -> dict:
+    """A cancel's `attempts`, each of `runs` with the attempt it was cancelled at; no
+    field where none is known. A reader that knows no attempts reads past it."""
+    known = {str(run): attempts[str(run)] for run in runs
+             if queue_ci.is_attempt(attempts.get(str(run)))}
+    return {"attempts": known} if known else {}
+
+
+def _rerun_by_hand(event: dict, read: queue_ci.Read) -> set[str]:
+    """The runs of the cancel `event` that `read` finds at a later attempt than the one
+    the event recorded; none where either side gives no attempt."""
+    recorded = _recorded_attempts([event])
+    return {str(run) for run in event.get("runs") or ()
+            if str(run) in recorded and queue_ci.is_attempt(read.attempt_of(str(run)))
+            and read.attempt_of(str(run)) > recorded[str(run)]}
+
+
 def _running(read: queue_ci.Read) -> dict:
     """A read event's pending run, gate and cancellation fields, where present."""
     return {
@@ -4805,4 +4961,5 @@ __all__ = ["LANDER", "QUEUE_PLACE", "BRANCH_PREFIX", "ABSENT_S", "LOCAL_JOB", "N
            "CARRY", "CARRY_WAIT", "CARRY_WAIT_S", "CARRY_WAITS_MAX", "MACHINE_EXIT",
            "READ_FAILS_MAX", "SERVER_WAIT_S", "SERVER_WAIT_MAX_S", "IS_SERVER_ERROR", "server_wait_s",
            "GAVE_UP", "NO_REF_WHY", "UNNEEDED_WHY", "place_of", "take",
+           "take_batched",
            "step", "owed_heads", "main_owed", "QueueGit"]

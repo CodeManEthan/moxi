@@ -62,7 +62,8 @@
     moxi rounds drop ROUND B<n> --by lead|operator --record PTR [--as NAME]
     moxi rounds drop --leftovers [--refs] [--remove] [--json]
     moxi rounds next [ROUND] [--json]
-    moxi rounds queue [--repo KEY] [--resume | --drop-undelivered] [--as NAME]
+    moxi rounds queue [--repo KEY] [--resume | --drop-undelivered] [--since WHEN] [--json]
+                      [--as NAME]
     moxi rounds line --first ROUND STAGE [--as NAME]
     moxi rounds line --hold REPO --name NAME [--workers N] [--wait-s S] -- COMMAND...
     moxi rounds land --repo KEY
@@ -2225,13 +2226,19 @@ def _declare_check(verbs) -> None:
                         help="for a check in a cloud session: ask for a fresh run at the "
                              "same tip, on a branch of its own (-r<n>), after a result "
                              "that was not green, a check that didn't finish or a run "
-                             "that left no result; it changes nothing for a build whose "
-                             "pick has it checked here")
+                             "that left no result; where the project's cloud_check.start "
+                             "is set it only records the request, once however often it "
+                             "is run before the request is sent, --wait sends it, and the "
+                             "two are never given together; it changes nothing for a "
+                             "build whose pick has it checked here")
     parser.add_argument("--wait", action="store_true",
                         help="for a check in a cloud session: read a pending result again "
                              "every 60 s until it is there or the project's "
-                             "cloud_check.wait_s pass; it changes nothing for a build "
-                             "whose pick has it checked here")
+                             "cloud_check.wait_s pass; where cloud_check.start is set, "
+                             "ask for the check if nothing has, send it to a cloud "
+                             "session, wait and record the result, and exit 75 when it is "
+                             "worth running again; it changes nothing for a build whose "
+                             "pick has it checked here")
     parser.add_argument("--local", action="store_true",
                         help="for a build checked in a cloud session: run its scoped "
                              "check here, as a project checked here would, in place of "
@@ -2856,10 +2863,16 @@ def _cloud_checked(ran, args, out) -> int:
     from . import cloud_check
 
     again = f"moxi rounds check {ran.name} {ran.stage}"
+    # What asks for a fresh session, and what sends it where rounds does.
+    afresh = f"{again} --again" + (f", then {again} --wait," if ran.sends else "")
     print(f"check {ran.name} {ran.stage} at {ran.commit[:12]} (base "
           f"{ran.merge_base[:12]}), in a cloud session: {ran.state}", file=out)
     print(f"branch: {ran.branch}", file=out)
-    if ran.state == cloud_check.ASKED:
+    if ran.state == cloud_check.ASKED and ran.sends:
+        print(f"asked: request {ran.request['n']}, not sent yet; nothing runs", file=out)
+        print(f"  next: {again} --wait sends it to a cloud session and waits for the result",
+              file=out)
+    elif ran.state == cloud_check.ASKED:
         print(f"asked: request {ran.request['n']}, for a cloud-check lane to push the tip "
               f"to {ran.branch} and run it; nothing runs here", file=out)
         print(f"  next: {again} reads its result, or {again} --wait waits for it",
@@ -2870,7 +2883,10 @@ def _cloud_checked(ran, args, out) -> int:
         for line in ran.why:
             print(f"  {line}", file=out)
         if ran.state == cloud_check.UNUSABLE:
-            print(f"  next: {again} --again asks for a fresh run", file=out)
+            print(f"  next: {afresh} asks for a fresh run", file=out)
+        elif ran.sends:
+            print(f"  next: {again} --wait sends it where nothing has, waits for the result "
+                  "and records it", file=out)
         else:
             print(f"  next: {again} reads again, or {again} --wait waits for it",
                   file=out)
@@ -2907,7 +2923,8 @@ def _cloud_checked(ran, args, out) -> int:
             print(f"  fix: {again} --local runs the build's scoped check here, and its "
                   "pass meets the check", file=out)
         if ran.state == cloud_check.RED and (recorded.get("failed_ids") or not not_run):
-            print(f"  fix: fix and commit, then {again}; or {again} --again for a fresh "
+            checks = f"{again} --wait" if ran.sends else again
+            print(f"  fix: fix and commit, then {checks}; or {afresh} for a fresh "
                   "run at this tip", file=out)
     if ran.waited_s:
         print(f"waited: {ran.waited_s:.0f} s", file=out)
@@ -3213,7 +3230,12 @@ def _declare_queue(verbs) -> None:
             "reason, its running batches, stack cap and CI readings, the members in the "
             "queue in the order they are taken, and the target's last full run. Where a "
             "member waits and no lander runs, start one and say so. With --resume, lift "
-            "a pause.")
+            "a pause. Under each queue, how many of the repo's builds aren't completed, "
+            "started or not, and in how many rounds; the started ones by step (building, "
+            "being fixed, in checks, waiting to land, quiet); and how many are new, "
+            "landed and dropped since a time, with whose the builds started since are. "
+            "It exits 1 when those don't add up. They are read from every round's log, "
+            "never from git or GitHub.")
     parser = verbs.add_parser("queue", help=said, description=said)
     parser.add_argument("--repo", metavar="KEY",
                         help="the queue project; left out, every project whose land is "
@@ -3223,13 +3245,20 @@ def _declare_queue(verbs) -> None:
     parser.add_argument("--drop-undelivered", action="store_true",
                         help="resolve every listed undelivered notice as dropped, without "
                              "deleting the queue log")
+    parser.add_argument("--since", metavar="WHEN",
+                        help="count the builds new, landed and dropped after WHEN: an "
+                             "ISO time, UTC when it names no zone, or a length back from "
+                             "now, as 90m, 6h or 2d (default 6h)")
+    parser.add_argument("--json", dest="as_json", action="store_true",
+                        help="print only the figures, as data, and start no lander")
     _writes(parser)
 
 
 def _queue(args, out) -> int:
+    import json
     import time
 
-    from . import joining, lander, queue_file, queue_view, telling
+    from . import build_count, joining, lander, queue_file, queue_view, telling
     from . import settings as own
 
     settings = own.load()
@@ -3237,6 +3266,26 @@ def _queue(args, out) -> int:
     if args.resume and args.drop_undelivered:
         raise BadArgument("--resume and --drop-undelivered each change the queue",
                           "give one of them")
+    if args.as_json and (args.resume or args.drop_undelivered):
+        raise BadArgument("--json prints only the figures, and --resume and "
+                          "--drop-undelivered change the queue",
+                          "run the change without --json, then --json alone")
+    now = build_count.utc_now()
+    since = build_count.since_of(args.since, now)
+    if args.as_json:
+        logs = build_count.read(settings) if repos else build_count.Logs((), (), ())
+        found = [build_count.count(logs, repo, members=[
+            one.key for one in queue_file.read(repo).queued()], since=since, now=now)
+            for repo in repos]
+        out.write(json.dumps(build_count.as_json(found, now), indent=2) + "\n")
+        return codes.OK if all(one.adds_up for one in found) else codes.ERROR
+    # Read once for every repo shown; a failure is said after the queues' own lines.
+    logs, failed = None, None
+    if repos:
+        try:
+            logs = build_count.read(settings)
+        except RoundsError as exc:
+            failed = exc
     if args.resume:
         if len(repos) != 1:
             raise BadArgument("--resume lifts one repo's pause, and none is named",
@@ -3251,6 +3300,7 @@ def _queue(args, out) -> int:
     if not repos:
         print("no project lands through a queue: set land = \"queue\" in its table",
               file=out)
+    adds_up = True
     for repo in repos:
         if args.drop_undelivered:
             actor = _actor(args)
@@ -3275,7 +3325,16 @@ def _queue(args, out) -> int:
                                      still_urgent=lambda name, stage: joining.still_urgent(
                                          name, stage, settings=settings)):
             print(line, file=out)
-    return codes.OK
+        if logs is None:
+            continue
+        found = build_count.count(logs, repo, members=[one.key for one in queue.queued()],
+                                  since=since, now=now)
+        for line in queue_view.count_lines(found):
+            print(line, file=out)
+        adds_up = adds_up and found.adds_up
+    if failed is not None:
+        raise failed
+    return codes.OK if adds_up else codes.ERROR
 
 
 def _declare_line(verbs) -> None:

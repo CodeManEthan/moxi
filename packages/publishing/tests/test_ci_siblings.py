@@ -527,6 +527,25 @@ def test_ci_notes_lists_the_siblings_built_from_the_tree(tagged, fake):
     assert not any(path.startswith("/repos/") for path in fake.asked)
 
 
+def test_ci_notes_keeps_the_siblings_built_from_the_tree_whole_after_a_cut(
+        tagged, fake, monkeypatch):
+    repo, _ = tagged
+    entries = [f"- Extra {n}." for n in range(200)]
+    write(repo, "packages/a-extra/CHANGELOG.md",
+          "## 0.2.0 (2026-01-06)\n\n" + "\n".join(entries) + "\n")
+    tree(repo, {"bee": ["proj-b>=0.3"]}, b_deps=["proj-c>=0.4"])
+    monkeypatch.setattr(release, "NOTES_LIMIT_CHARS", release.NOTES_ROOM_CHARS + 1000)
+    lines = release.ci_notes(str(repo), TAG, web=fake_web(fake)).lines
+    cut = next(n for n, line in enumerate(lines) if line.startswith("*These notes are cut"))
+    assert 1 < cut and lines[:cut] == [*entries[:cut - 1], ""]
+    assert ("(https://github.com/operator/proj-a/blob/proj-a-extra-v0.2.0/packages/a-extra/"
+            "CHANGELOG.md)") in lines[cut]
+    assert lines[cut + 1:] == ["", "### Siblings tested from the tagged tree", "",
+                               "- `proj-b` 0.3.0", "- `proj-c` 0.4.0"]
+    text = "\n".join(lines) + "\n"
+    assert len(text.encode("utf-8")) + text.count("\n") <= 1000
+
+
 def test_the_gate_notes_an_extra_the_release_tests_build_from_the_tree(tagged, fake):
     from moxi_publishing import tags
 

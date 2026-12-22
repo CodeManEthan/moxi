@@ -38,8 +38,8 @@ from playwright.sync_api import expect
 import design_kit
 import page_kit
 from moxi import modules
-from moxi_rounds import (asking, freezing, log, notices, opening, options, queue_file, ruling,
-                         telling, verdicts)
+from moxi_rounds import (asking, freezing, log, marking, notices, opening, options, queue_file,
+                         ruling, telling, verdicts)
 from page_kit import BUSY, SHUT
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
@@ -1105,15 +1105,19 @@ def test_stalls_and_unresolved_queue_notices_are_visible(
     own = ui_shells(**ui_shell_options)
     with page_kit.under(own):
         page_kit.seed(page_kit.shell_home(own) / "notes")
-        key = [BUSY, "B1", "check"]
-        notices.append({"event": notices.SEEN, "obligation": key,
-                        "revision": "browser-stall"}, now=0)
-        notices.append({"event": notices.DUE, "obligation": key,
-                        "revision": "browser-stall"}, now=3600)
-        notices.append({"event": notices.SENT, "obligation": key,
-                        "revision": "browser-stall", "delivery": [{
+        notices.append({"event": notices.FREE, "id": "browser-free", "name": BUSY,
+                        "scope": "B1", "step": "check"}, now=0)
+        notices.append({"event": notices.TOLD, "id": "browser-told",
+                        "recipient": "owner-a", "owner": True, "text": "stuck",
+                        "stalls": [{"name": BUSY, "scope": "B1", "step": "check",
+                                    "free": "browser-free",
+                                    "since": "1970-01-01T00:00:00Z"}],
+                        "key": ["stalls", "owner-a", "browser-told"]}, now=3600)
+        notices.append({"event": notices.SENT, "told": "browser-told", "delivery": [{
                             "to": "owner-a", "delivery": telling.ERROR, "owner": True,
                             "why": "socket broke", "message_id": None}]}, now=3600)
+        (notices.record_file().with_name(notices.RECORD)).write_text(
+            "{\"event\": \"seen\", \"obligation\": [\"" + BUSY + "\", \"B9\", \"build\"]}\n")
         queue_file.append("kestrel", {
             "event": queue_file.TOLD, "key": "landed:lead", "to": "lead-a",
             "about": "B1 landed", "text": "B1 landed on main.",
@@ -1125,6 +1129,24 @@ def test_stalls_and_unresolved_queue_notices_are_visible(
     unresolved = panel.get_by_role("region", name="Unresolved queue notices")
     expect(unresolved).to_contain_text("kestrel line 1: B1 landed to lead-a")
     expect(unresolved).to_contain_text("refused (lead-a is unbound)")
+
+
+def test_a_stage_on_hold_is_shown_with_whose_mark_it_is_and_its_pointer(
+        ui_shells, ui_shell_options, times_page):
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        page_kit.seed(page_kit.shell_home(own) / "notes")
+        marking.set_hold(BUSY, "B1", held=True, record="comms:9", by="planner")
+        marking.set_hold("kestrel", held=True, record="comms:4", by="planner")
+    said = ["On hold: B1 (stage's mark, record comms:9)",
+            "On hold: B2, B3, B4, B5, B6 (project's mark, record comms:4)"]
+
+    held = open_panel(times_page(own)).locator(f'[data-on-hold="{BUSY}"]')
+    expect(held).to_have_text(said)
+
+    phone = open_panel_phone(times_page(own, viewport={"width": 390, "height": 844}))
+    phone.locator(f'.roundbox[data-box="{BUSY}"] .sheetbtn').click()
+    expect(phone.locator(f'.sheet [data-on-hold="{BUSY}"]')).to_have_text(said)
 
 
 def test_the_phone_layout_fits_390_px_and_opens_a_sheet(shell, times_page, ui_width_check):

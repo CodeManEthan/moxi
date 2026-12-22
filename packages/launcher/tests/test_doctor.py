@@ -67,10 +67,10 @@ def test_one_row_per_harness_and_ok_when_the_help_matches():
     helps = every_matching()
     rows = rows_for(FakeHarness(helps, version="2.1.314"))
     assert set(rows) == {"asking.claude", "asking.codex", "asking.grok", "asking.muse",
-                         "catalog.antigravity", "catalog.claude", "catalog.codex",
+                         "asking.opencode", "catalog.antigravity", "catalog.claude", "catalog.codex",
                          "catalog.copilot", "catalog.grok", "catalog.muse",
                          "catalog.opencode", "catalog.pi", "queue",
-                         "queue.path", "relaunch.fallback", "usage.store"}
+                         "queue.path", "relaunch.fallback", "scratch", "usage.store"}
     assert all(row.module == "launcher" for row in rows.values())
     assert all(row.state == "ok" for name, row in rows.items()
                if name not in ("asking.muse", "queue", "queue.path", "usage.store"))
@@ -504,8 +504,9 @@ def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
     assert names == ["catalog.antigravity", "catalog.claude", "catalog.codex",
                      "catalog.copilot", "catalog.grok", "catalog.muse",
                      "catalog.opencode", "catalog.pi", "asking.claude",
-                     "asking.codex", "asking.grok", "asking.muse", "queue",
-                     "queue.path", "relaunch.fallback", "usage.store",
+                     "asking.codex", "asking.grok", "asking.muse",
+                     "asking.opencode", "queue",
+                     "queue.path", "relaunch.fallback", "scratch", "usage.store",
                      "keep-warm.timer", "session.clock"]
 
 

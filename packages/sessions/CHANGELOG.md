@@ -2,12 +2,52 @@
 
 ## Unreleased
 
+- The live chat and `Waiting on you` name the subagent a chat item or request came from:
+  its title from the session's list of agents, or its id where there is none, after the
+  item's label, in a request's heading and beside a waiting row's session link. The main
+  agent's items are drawn as before.
+- A turn of an Antigravity session runs from one user message to just before the next,
+  the steps before the first being a turn of their own; it was one step. `moxi sessions
+  read`, the Sessions page, `window`, `turns_last` and `turns_around` count it so, and
+  the catalogue and the lists read a session's model, its newest words and the model's
+  last reply from that whole last turn, where a last step with none of them gave none.
+  Records' `turn_id` stays the step number.
+- Interface 19 is interface 17 plus `ended_tasks(text)`, the task ids whose end the
+  Claude Code task notifications a prompt opens with tell, `ended_subagent(tool_response)`,
+  the agent id of an `Agent` call's result that is a subagent's end, and
+  `Subagent.plugin_steered`, read from a sidecar's `pluginSteered`. Interface 18 is not
+  offered. The transcript's subagent ends are read by the same decoding.
+- The strict reading of a call reads Copilot's `Read`, `Grep` and `Glob` and Muse's
+  `read_file` and `search` by their own fields, and both harnesses' writes through
+  `touched_files`. Copilot's `Read` takes `path`. Muse's `search` takes each of its
+  `paths`, or the working folder when it names none. A Copilot `Bash` on Windows is read
+  as `sh` and as PowerShell. The transcript-read guard is unchanged.
+- Reads, listings, memory's corpus walk and the transcript-read guard use the reading
+  process's root first, then every configured account root from the core `accounts` list
+  in order, for Claude Code and Codex alike, before Cowork and archive folders. Roots that
+  resolve to the same place are read once, and an earlier root wins when two hold the same
+  session. With no configured account rows the prior one-root behaviour stays.
+  `claude.account_dirs` is retired with the fix to move its folders to the core list.
+- Codex 0.172.0's rollouts read as 0.153.0's do: its new line kinds and line-1 keys are
+  recognised, so cache reads its sessions' clocks. `moxi doctor sessions` warns on the
+  `codex` row when the newest rollout comes from a later Codex that writes a line kind or
+  line-1 key sessions doesn't know, and says to update Moxi. The test kit's
+  `CodexRollout` writes 0.172.0's shape for that version, and a spawned thread's
+  `session_id` is the root thread's at any depth.
 - The transcript-read guard covers Copilot and Muse. On Copilot it judges `Read` by its
   `path`, `Grep`, `Glob` and `Bash` as on Claude Code, and on Windows reads `Bash` as
   PowerShell too. On Muse it judges `read_file` by its `path`, `search` by its `paths`
   (or the working directory), and `bash`, `bash_input`, `monitor`, `powershell` and
   `powershell_input` by their command, in the folder `workdir` names. `named_under` reads
   these calls the same way.
+- The sessions list has `Upload` at the end of its filter line, at the desk: a panel that
+  takes dropped or picked files or a folder and uploads each drop as one set, read by a
+  child the page server starts (`moxi sessions upload --run RUN`, for that child only). It
+  shows each file's bytes sent and what each brought, and the list reads again when it is
+  done. The record keeps a page upload's state and counts by file position, with no name.
+  The doctor's `uploads` row warns of an upload run left behind, which the page's next
+  upload removes, and shows the last finished upload's counts. Needs a moxi-ui with the
+  upload route and the client's `upload()`.
 - The API offers interface 17: `check_cut_list(path)` says how the entries of a cut list
   check out now, as a read through the list checks them (`CutListCheck`: the entries, how
   many are changed, gone or in an archive folder that doesn't answer, the sessions, and

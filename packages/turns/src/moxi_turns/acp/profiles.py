@@ -240,6 +240,15 @@ class Profile:
     reject_fallback: str = "cancelled"
     #: Whether the pre-tool hook sees every call and a deny stops it.
     pre_tool_complete: bool = False
+    #: Whether tests showed, on the pinned version, that the guards still see every call
+    #: where nobody is asked: text sent as the page's can't drop or bypass the guard hook,
+    #: a call left over from before a clear is judged, a hook or ping program lost between
+    #: turns stops the next prompt, and none runs unjudged when the hook is lost in the
+    #: middle of a turn. With `pre_tool_complete`, it lets the launcher run an unattended
+    #: launch in a mode of `no_ask_modes` without `--off-posture`.
+    prompts_off_proved: bool = False
+    #: The launcher's mode values in which the harness asks nobody before a tool runs.
+    no_ask_modes: tuple[str, ...] = ()
     #: What the guards that are on can judge in a session in a folder, with an environment,
     #: for a harness that asks over ACP only for some of its calls.
     guard_reach: Callable[[Iterable[On], str, Mapping[str, str]], GuardReach] | None = None
@@ -283,6 +292,27 @@ class Profile:
     open_timeout_s: float | None = None
     #: The subagent an update belongs to, where the harness marks it on the update.
     agent_of: Callable[[Mapping[str, object]], str | None] | None = None
+    #: The subagent record an update or a tool call carries, where the harness marks one:
+    #: the subagent's id, its title or None, and the id of the session that spawned it.
+    child_of: Callable[[Mapping[str, object]],
+                       tuple[str, str | None, str] | None] | None = None
+    #: What an update says of the harness's retry of a failed model request: None for no
+    #: such mark, `over` once the retry is under way, or the attempt's number and the
+    #: failure's message.
+    retry_of: Callable[[Mapping[str, object]], tuple[int, str] | str | None] | None = None
+    #: The fields that differ for the agent `initialize` reports, from its `agentInfo`, by
+    #: field name: the host sets them once, right after it reads that answer and before it
+    #: offers its capabilities. Nothing differs where it returns none.
+    agent_fields: Callable[[Mapping[str, object]], Mapping[str, object]] | None = None
+    #: The subagent a main agent's tool call starts, from what the call's updates said of it
+    #: so far: the subagent's id and its title or None; None for any other call.
+    child_started: Callable[[Mapping[str, object]],
+                            tuple[str, str | None] | None] | None = None
+    #: Whether the harness tells of a subagent only during the prompt that started it: at
+    #: the prompt's response, and when a turn the agent began is released, each call of a
+    #: subagent still open reads `unknown`, and a question that names no call is shown under
+    #: the one listed subagent whose title starts its message.
+    children_told_in_prompt: bool = False
     #: Whether a tool call starts a subagent that may outlive it.
     starts_background: Callable[[Mapping[str, object]], bool] | None = None
     #: Why a launch is refused, from its values and its sign-in kind, or None.
@@ -366,6 +396,52 @@ def acp_profile(name: str) -> Profile | None:
     another module, which reads a missing profile as a target it can't launch."""
     _load()
     return _PROFILES.get(name)
+
+
+@dataclass(frozen=True)
+class CallGuards:
+    """The call-step guards that are on for a harness's ACP launch, by id: `judging`, those
+    that judge its calls at its pre-tool hook, and `asks_only`, those that name only ACP
+    kinds of call its hook gives no kind for, so they judge a call only when the harness
+    asks about it."""
+
+    judging: tuple[str, ...] = ()
+    asks_only: tuple[str, ...] = ()
+
+
+def acp_call_guards(name: str, env: Mapping[str, str] | None = None) -> CallGuards:
+    """The call-step guards an ACP host for harness ``name`` would load, as turns' settings
+    and the guard switches read in ``env`` (this process's when None) turn them on. A
+    harness with no profile has none. Reads only; never raises for a guard that doesn't
+    load or compile, which is left out."""
+    import re
+
+    from .. import config, guards
+    from ..guards.run import entry_for
+
+    profile = acp_profile(name)
+    if profile is None:
+        return CallGuards()
+    settings = config.load(env)
+    loaded = guards.load(list(settings[guards.ON_KEY]), env=env)
+    hooked = isinstance(profile.hooks, HookPath)
+    judging: list[str] = []
+    asks_only: list[str] = []
+    for on in loaded.on:
+        try:
+            entry = entry_for(on, name, int(settings[guards.MAX_WAIT_KEY]),
+                              reads_name=profile.reads_name, acp_match=True)
+        except re.error:
+            continue
+        if entry is None or entry.step != "call":
+            continue
+        by_kind = not on.guard.patterns(name) and bool(on.guard.patterns("acp"))
+        unseen = hooked and by_kind and (
+            profile.tool_kind is None
+            or (bool(profile.kind_tools) and entry.by_kind and not any(
+                entry.names("", kind) for kind in profile.kind_tools)))
+        (asks_only if unseen else judging).append(on.id)
+    return CallGuards(judging=tuple(judging), asks_only=tuple(asks_only))
 
 
 def acp_command(profile: Profile, env: Mapping[str, str]) -> tuple[str, ...]:

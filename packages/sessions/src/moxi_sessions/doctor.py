@@ -9,6 +9,15 @@ then `guard`, then `cut list`.
   database opens read only and holds every column sessions reads.
 * `warn`, with the reason: the root, or the Codex imports file, exists but cannot be read
   or parsed; a root a config key names is missing; the config file cannot be read.
+  For Codex also, after any of those: the newest rollout was written by a Codex version
+  later than those sessions' mapping was checked against (`codex.CHECKED_VERSIONS`) and
+  holds line kinds or line-1 keys the mapping doesn't know. The detail names the version
+  and those names (at most five of each, never a line's content), and that cache reads
+  such sessions as unknown; the fix is to update Moxi. A version on the list, an older
+  one, or a later one whose lines are all known gives no such warning. The look is
+  bounded: the five newest rollouts by name, those of the newest one's version among them,
+  the first 256 KiB of each, so a kind that first turns up late in a long rollout is not
+  seen.
 * `off`: the harness's root is absent and no config key names it, so the harness is not
   used here.
 
@@ -39,8 +48,10 @@ The `uploads` row is the upload store's (`moxi_sessions.uploads`):
 
 * `off`: nothing was ever uploaded and every format loads.
 * `ok`: the stored sessions per harness, and the last upload's time and counts.
-* `warn`: a format's entry point won't load (named), a stored file can't be opened, or
-  the record disagrees with the store (the next upload writes it again from the store).
+* `warn`: a format's entry point won't load (named), a stored file can't be opened, the
+  record disagrees with the store (the next upload writes it again from the store), or a
+  page's upload run is stale (`moxi_sessions.uploadruns`: the sessions page's next upload
+  removes it).
 
 The `guard` row is the transcript-read guard's (`moxi_sessions.readguard`):
 
@@ -72,6 +83,7 @@ No check changes anything.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -134,11 +146,52 @@ def _codex(path: Path, detail: str) -> Row:
     if row.state != "ok":
         return row
     imports = codex.read_imports(codex.imports_path(path))
+    newer = codex._newer_unknowns(path)
     if imports.reason is not None and imports.reason != codex.IMPORTS_NOT_FOUND:
-        return Row(MODULE, "codex", "warn", f"{imports.reason} ({imports.path})")
-    said = ("its imports file is absent: nothing was imported" if imports.ids is None
-            else f"its imports file lists {len(imports.ids)} threads")
-    return row._replace(detail=f"{row.detail}; {said}")
+        row = Row(MODULE, "codex", "warn", f"{imports.reason} ({imports.path})")
+    else:
+        said = ("its imports file is absent: nothing was imported" if imports.ids is None
+                else f"its imports file lists {len(imports.ids)} threads")
+        row = row._replace(detail=f"{row.detail}; {said}")
+    if newer is None:
+        return row
+    return Row(MODULE, "codex", "warn", f"{row.detail}; {_newer_notice(newer)}",
+               "update Moxi to its newest release, which may know what this Codex "
+               "version writes")
+
+
+#: A name from a rollout is shown as it is only when it is short plain text.
+_PLAIN_NAME = re.compile(r"^[A-Za-z0-9_/.-]{1,64}$")
+_UNUSUAL = "one with an unusual name"
+_NAMES_SHOWN = 5
+
+
+def _plain(name: str) -> str:
+    return name if _PLAIN_NAME.match(name) else _UNUSUAL
+
+
+def _listed(names: tuple[str, ...]) -> str:
+    shown = [_plain(name) for name in names[:_NAMES_SHOWN]]
+    if len(names) > _NAMES_SHOWN:
+        shown.append(f"and {len(names) - _NAMES_SHOWN} more")
+    return ", ".join(shown)
+
+
+def _newer_notice(newer) -> str:
+    """The words for what a Codex version off the checked list writes that sessions
+    doesn't know: names only, never a line's content."""
+    version = newer.version
+    writer = (f"Codex {version}" if _PLAIN_NAME.match(version)
+              else "a Codex version with an unusual name")
+    parts = []
+    if newer.kinds:
+        parts.append(f"line kinds {_listed(newer.kinds)}")
+    if newer.keys:
+        parts.append(f"line-1 keys {_listed(newer.keys)}")
+    return (f"the newest rollout was written by {writer}, which sessions was not checked "
+            f"against, and holds what sessions doesn't know ({'; '.join(parts)}): cache "
+            "reads such sessions as unknown, so keep-warm and recycle on expiry don't act "
+            "on them")
 
 
 def _opencode(path: Path, detail: str) -> Row:
@@ -414,7 +467,7 @@ def shell_tails_row() -> Row:
 def uploads_row() -> Row:
     """The upload store: what it holds per harness and the last upload, or what is
     wrong with it."""
-    from . import uploads
+    from . import uploadruns, uploads
     from .formats import installed
 
     try:
@@ -423,6 +476,7 @@ def uploads_row() -> Row:
         record = uploads.read_record()
         unreadable = uploads.unreadable_files()
         disagree = uploads.disagreements()
+        stale = uploadruns.stale_runs()
     except OSError as exc:
         return Row(MODULE, "uploads", "warn", f"the upload store can't be read: {_why(exc)}")
     problems = [f"format {name} {why}" for name, why in broken]
@@ -432,6 +486,9 @@ def uploads_row() -> Row:
     if disagree:
         problems.append("the record disagrees with the store (the next upload writes it "
                         "again): " + "; ".join(disagree[:3]))
+    if stale:
+        problems.append(f"{len(stale)} upload run(s) from the sessions page are stale (the "
+                        "page's next upload removes them): " + ", ".join(stale[:3]))
     if problems:
         return Row(MODULE, "uploads", "warn", "; ".join(problems))
     if not held and not record["uploads"]:
@@ -441,8 +498,9 @@ def uploads_row() -> Row:
         per[harness] = per.get(harness, 0) + 1
     parts = [", ".join(f"{count} {harness}" for harness, count in sorted(per.items()))
              or "no stored session"]
-    if record["uploads"]:
-        last = record["uploads"][-1]
+    last = next((e for e in reversed(record["uploads"]) if e.get("counts") is not None),
+                None)
+    if last is not None:
         from moxi import times
 
         counts = last.get("counts") or {}

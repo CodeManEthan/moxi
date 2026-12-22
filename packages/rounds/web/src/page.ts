@@ -50,7 +50,7 @@ import type { LineHost } from "./lines.ts";
 import type { Board, Cell, Line, Recent, RecordRead, RecordValue, Round } from "./feed.ts";
 import {
   addressRoute, ageWord, ALL_PROJECTS, arrange, AT_DESK, CANT_READ, cardView, cellAt, chips, CLOSED_FOLD,
-  closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, foldKey, footWords, holdOf, isManyProjects, isOpenNow,
+  closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, foldKey, footWords, holdLines, holdOf, isManyProjects, isOpenNow,
   isShown, isUnreadableShown, itemAddress, itemMarker, itemsOf, itemView, KEY_CODES, KEY_CODES_FOOT, KEY_CODES_HEAD, KEY_COLUMNS,
   KEY_HERE, KEY_STATES, KEY_TITLE,
   markAttributes, markKey, noLongerOpen, NOTHING_WAITS, OPEN_ROUNDS,
@@ -160,6 +160,8 @@ export class RoundsPage extends LitElement {
     .noticebox h2 { color: var(--moxi-state-failed); }
     .noticerow, .stall { overflow-wrap: anywhere; }
     .stall { margin: 3px 0 7px 132px; color: var(--moxi-state-failed); }
+    .onhold { margin: 3px 0 7px 132px; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+    .sheet .onhold { margin-left: 0; }
 
     h2 { font-size: 15px; font-weight: 600; margin: 0; display: inline; }
     .strip-head { margin-bottom: 8px; }
@@ -896,6 +898,7 @@ export class RoundsPage extends LitElement {
 
   #round(round: Round, value: Board, many: boolean): TemplateResult {
     return html`${roundLines(round, value.columns, this.#lineHost(many))}
+      ${holdLines(round.on_hold).map((line) => html`<div class="onhold" data-on-hold=${round.name}>${line}</div>`)}
       ${(round.stalls ?? []).map((stall) => html`<div class="stall" data-stall=${`${stall.scope}:${stall.step}`}>
         Stalled at ${stall.scope} ${stall.step}; ${stall.delivery.map((one, at) => html`${at ? ", " : ""}${one.to ?? "owner"}
           ${one.delivery}${one.why ? ` (${one.why})` : ""}`)}
@@ -1540,6 +1543,7 @@ export class RoundsPage extends LitElement {
       <moxi-ui-rail vertical>${sheetMarks(round, value.columns, this.#lengths(), this.#sessions).map((mark) => html`<moxi-ui-mark
         ${attributes(mark.attributes)}></moxi-ui-mark>`)}</moxi-ui-rail>
       ${questions.length ? html`${questions.map((one) => html`<p>${one}</p>`)}<p class="dim">${AT_DESK}</p>` : nothing}
+      ${holdLines(round.on_hold).map((line) => html`<p class="onhold" data-on-hold=${round.name}>${line}</p>`)}
       ${(round.stalls ?? []).map((stall) => html`<p class="stall" data-stall=${`${stall.scope}:${stall.step}`}>
         Stalled at ${stall.scope} ${stall.step}</p>`)}
     </div>`;

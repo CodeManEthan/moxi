@@ -10,24 +10,21 @@ import errno
 import json
 import os
 import shutil
-import sys
 from pathlib import Path
 
 import pytest
+from moxi import config as core_config
 from moxi_sessions import api
 from test_ingest import NO_LAUNCHER, TOKEN, claude, config, run, texts
 
 from moxi_memory import (cli, connector, doctor, index, ingest, roots, search, state,
                          status, table)
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = api.testing
 ONE = "0190b000-0000-7000-8000-0000000000b1"
 TWO = "0190b000-0000-7000-8000-0000000000b2"
 THREE = "0190b000-0000-7000-8000-0000000000b3"
-WAIT_S = 0.6
 
 
 @pytest.fixture(autouse=True)
@@ -49,14 +46,19 @@ def configure(tmp_path, *, claude=(), codex=(), text=None):
     target.mkdir(parents=True, exist_ok=True)
     (target / "config.toml").write_text(text if text is not None else (
         f"[claude]\narchives = {json.dumps(list(claude))}\n"
-        f"[codex]\narchives = {json.dumps(list(codex))}\n"
-        f"[archives]\nanswer_wait_s = {WAIT_S}\n"), encoding="utf-8")
+        f"[codex]\narchives = {json.dumps(list(codex))}\n"), encoding="utf-8")
     T.forget_archive_answers()
+
+
+def no_answer(archive_dir, *, fresh):
+    """sessions' archive test standing in for every folder: offline, as a folder that
+    never answers is, with no wait for a child that never ends."""
+    return api.ArchiveAnswer(archive_dir, ok=False, reason="no answer within 5 s")
 
 
 @pytest.fixture
 def never_answers():
-    with T.archive_tests(never_answer=True):
+    with T.archive_tests(stand_in=no_answer):
         yield
 
 
@@ -89,13 +91,17 @@ def meta(key):
 
 # -- reading order, and the walk -----------------------------------------------------
 
-def test_memory_reads_claude_account_dirs_from_sessions(arch, tmp_path):
+def test_memory_reads_the_core_accounts_list_through_sessions(arch, tmp_path):
     account_dir = tmp_path / "second-account"
+    core_config.set_value("moxi", "accounts", [{
+        "id": "second",
+        "harness": "claude",
+        "name": "Second",
+        "home": str(account_dir),
+    }], by="test")
     configure(tmp_path, text=(
-        f'[claude]\naccount_dirs = ["{account_dir}"]\n'
-        f'archives = ["{arch / "claude"}"]\n'
-        f'[codex]\narchives = ["{arch / "codex"}"]\n'
-        f'[archives]\nanswer_wait_s = {WAIT_S}\n'))
+        f'[claude]\narchives = {json.dumps([str(arch / "claude")])}\n'
+        f'[codex]\narchives = {json.dumps([str(arch / "codex")])}\n'))
     t = claude(ONE)
     t.path = account_dir / "projects" / t.project / f"{ONE}.jsonl"
     t.user("from the second account")
@@ -124,7 +130,7 @@ def test_a_session_in_both_is_read_from_the_live_root_and_from_the_archive_once_
 
 def test_an_offline_archive_is_skipped_recorded_named_and_listed_whole_once_it_answers(
         arch):
-    with T.archive_tests(never_answer=True):
+    with T.archive_tests(stand_in=no_answer):
         claude(TWO).user("a live prompt")
         t = claude(TWO)
         t.user("a live prompt")
@@ -196,7 +202,7 @@ def test_a_rebuild_with_an_archive_offline_keeps_and_copies_what_it_read_no_file
                                  (ONE,)).fetchall()
         secret = rd.conn.execute("SELECT count(*) FROM secret_calls").fetchone()[0]
     assert secret == 1
-    hold(never_answer=True)
+    hold(stand_in=no_answer)
     for _ in range(2):                               # and again while still offline
         report = run("rebuild", config=config(**{"index.tail_chars": 200}))
         assert report.dropped == 0 and report.kept == 1
@@ -367,7 +373,7 @@ def test_a_root_still_failing_leaves_its_session_waiting_and_a_walk_reads_it_unc
     forget_writers()
     with monkeypatch.context() as m, contextlib.ExitStack() as stack:
         if kind == "offline":
-            stack.enter_context(T.archive_tests(never_answer=True))
+            stack.enter_context(T.archive_tests(stand_in=no_answer))
         else:
             failing_read(m, t.path)
         report = run("rebuild")
@@ -395,7 +401,7 @@ def test_a_waiting_source_whose_file_is_gone_stops_waiting_once_its_root_answers
     t = in_archive(arch, ONE, "words kept in the archive")
     run()
     forget_writers()
-    with T.archive_tests(never_answer=True):
+    with T.archive_tests(stand_in=no_answer):
         run("rebuild")
         assert [w.source for w in waiting()] == [str(t.path)]
     T.forget_archive_answers()
@@ -410,7 +416,7 @@ def test_a_waiting_source_whose_harness_leaves_config_stops_waiting_at_the_next_
     in_archive(arch, ONE, "words kept in the archive")
     run()
     forget_writers()
-    with T.archive_tests(never_answer=True):
+    with T.archive_tests(stand_in=no_answer):
         run("rebuild")
         assert [w.harness for w in waiting()] == ["claude"]
         run(config=config(harnesses=["codex", "opencode"]))
@@ -472,7 +478,10 @@ def fault(kind, arch, monkeypatch, stack, target):
     monkeypatch.setattr(ingest, "MAX_BYTES", 200)
 
 
-FAULTS = ["unlistable", "eio", "gone", "unplugged"]
+#: Windows keeps no POSIX mode bits: a folder's mode 0 still lists there.
+NO_MODES = pytest.mark.skipif(os.name == "nt", reason=(
+    "Windows: a folder's mode 0 doesn't stop it listing, so no folder fails to list"))
+FAULTS = [pytest.param("unlistable", marks=NO_MODES), "eio", "gone", "unplugged"]
 
 
 @pytest.mark.parametrize("kind", FAULTS)
@@ -587,6 +596,7 @@ def test_an_archive_whose_copies_were_all_shadowed_keeps_them_once_left_empty(ar
     assert recorded()[str(arch / "claude")].why == roots.EMPTY
 
 
+@NO_MODES
 def test_an_archive_seen_holding_entries_in_a_run_it_failed_is_not_answered_once_empty(
         arch):
     live = claude(ONE)

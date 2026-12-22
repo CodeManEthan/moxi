@@ -194,7 +194,9 @@ def test_the_gate_matrix_passes():
 
 
 def test_the_page_declares_ten_reads_and_one_gateway_read():
-    routes = {r["path"]: r for r in LB.export(ROUTES)["routes"]}
+    """Besides the upload routes, which `test_upload_runs` walks."""
+    routes = {r["path"]: r for r in LB.export(ROUTES)["routes"]
+              if not r["path"].startswith("/api/uploads/")}
     assert set(routes) == {"/api/window", "/api/subagents", "/api/list", "/api/more",
                            "/api/session", "/api/folders", "/api/projects", "/api/names",
                            "/api/shells", "/api/phone"}
@@ -253,7 +255,7 @@ def test_the_announcement_offers_the_page_and_imports_none_of_it():
 
     assert module.PAGE == "moxi_sessions.page:PAGE"
     assert "ui" in module.OPTIONAL
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19})
     probe = ("import sys, moxi_sessions.module, moxi_sessions.cli, moxi_sessions.api\n"
              "print(sorted(m for m in sys.modules if m.startswith(('moxi_ui', "
              "'moxi_sessions.page'))))")
@@ -317,7 +319,9 @@ def test_each_component_is_a_built_asset_of_the_page():
         assert decl["script"] in exported["assets"]
     assert {r["path"] for r in exported["routes"]} == {
         "/api/window", "/api/subagents", "/api/list", "/api/more", "/api/session",
-        "/api/folders", "/api/projects", "/api/names", "/api/shells", "/api/phone"}
+        "/api/folders", "/api/projects", "/api/names", "/api/shells", "/api/phone",
+        "/api/uploads/file", "/api/uploads/formats", "/api/uploads/open",
+        "/api/uploads/runs", "/api/uploads/start"}
     assert LB.gate_matrix(page.PAGE)
 
 

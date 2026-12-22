@@ -19,6 +19,9 @@ from moxi_sessions.source import Source, file_header, unpack
 from moxi_sessions.testing import (ClaudeTranscript, CodexRollout, OpenCodeDb,
                                    write_imports)
 from moxi_sessions.testing.codex import spawn_meta
+from moxi_sessions.testing.claude import START
+from test_cut_read import cut as cut_at
+from test_cut_read import own_roots
 
 SESSION = "0190b000-0000-7000-8000-00000000c1a0"
 OTHER = "0190b000-0000-7000-8000-00000000c1a1"
@@ -488,6 +491,56 @@ def test_subagents_as_dict(projects):
     assert data["state"] == LISTED and data["session_id"] == SESSION
     assert data["entries"][0]["path"] == str(sub.path)
     assert "reason" not in data
+
+
+def test_a_subagent_entry_says_whether_a_plugin_steers_it(projects):
+    t = transcript(projects)
+    steered = t.subagent("aaa1")
+    steered.sidecar["pluginSteered"] = True
+    steered.assistant()
+    own = t.subagent("bbb2")
+    own.sidecar["pluginSteered"] = False
+    own.assistant()
+    t.subagent("ccc3").assistant()
+    t.subagent("ddd4", sidecar=False).assistant()
+    flow = t.subagent("eee5", workflow="wf_run1")
+    flow.sidecar["pluginSteered"] = True
+    flow.assistant()
+    t.write()
+    listing = subagents(Source("claude", str(t.path), SESSION))
+    assert [(e.agent_id, e.plugin_steered) for e in listing] == [
+        ("aaa1", True), ("bbb2", False), ("ccc3", None), ("ddd4", None), ("eee5", True)]
+    assert listing.entries[-1].workflow_id == "wf_run1"
+    assert [entry["plugin_steered"] for entry in listing.as_dict()["entries"]] == [
+        True, False, None, None, True]
+
+
+def test_a_subagent_entry_through_a_cut_list_says_whether_a_plugin_steers_it(
+        tmp_path, monkeypatch, own_config):
+    roots = own_roots(tmp_path, monkeypatch, own_config)
+    t = ClaudeTranscript(roots["claude"], session_id=SESSION, start=START)
+    t.user("one")
+    steered = t.subagent("a0190b0000000001")
+    steered.clock = START
+    steered.sidecar["pluginSteered"] = True
+    steered.user("look")
+    own = t.subagent("a0190b0000000002")
+    own.clock = START
+    own.user("look")
+    t.write()
+    cut_at(roots)
+    listing = subagents(Source("claude", str(t.path), SESSION))
+    assert listing.state == LISTED
+    assert [(e.agent_id, e.plugin_steered) for e in listing] == [
+        ("a0190b0000000001", True), ("a0190b0000000002", None)]
+
+
+def test_another_harnesss_subagent_entry_leaves_the_plugin_mark_unsaid(rollouts):
+    r = rollout(rollouts)
+    spawned(r.spawn(CHILD, "explore", call_id="call_spawn_a", role="explorer"))
+    r.write()
+    (entry,) = subagents(Source("codex", str(r.path), THREAD))
+    assert entry.plugin_steered is None and entry.as_dict()["plugin_steered"] is None
 
 
 # --- subagents: Codex ---------------------------------------------------------------------

@@ -8,6 +8,36 @@
   loopback, shoots them in Playwright's headless browser at the asked widths, and writes
   `index.json`. It needs the `testing` extra and `python -m playwright install chromium`.
   The README's "A generic shot runner" has the config line to copy.
+- For module authors: `/m/ui/client.js` has `upload(module, path, file, onProgress)`,
+  which sends a file to a page's upload route with the session key and
+  `Content-Type: application/octet-stream`, reports the bytes sent as they go, and
+  resolves as `api` does.
+- The Modules page, at `/m/ui/modules`, replaces the modules view. Health leads: the
+  failing checks and then the warnings, each with its module and its fix to copy, under
+  Home's Health line, `checked <time>` and `Check again`. Then one row per installed
+  module and the core, with its verdict from the kept run, failing modules first; opened,
+  a row shows its checks with `Check <name>`, the checks not in use, ui's page servers,
+  what it requires and what uses it, its page and settings, and its Components, whose
+  `Show` places the blocks the modules view showed. Could add, folded and only when there
+  is something, lists the catalogue's modules and the extras that aren't installed, each
+  with its install line to copy. `modules/<name>`, `modules/<name>/checks`,
+  `modules/<name>/components`, `modules/ui/servers` and `modules/add` open each piece, and
+  the band holds Modules current on them. A check row a module marks with `needs` shows
+  nowhere on the page. On the phone the page reads only, with no fix, `Copy`, links or
+  Could add.
+- `GET /m/ui/api/modules` and `ui.modules` carry the core's version as `core`, and each
+  module's `requires`, `optional` (`{extra, sentence, installed}`) and `has_settings`.
+- `GET /m/ui/api/catalogue`, not a gateway route: the local catalogue's modules, each
+  with its summary, install line and state here. The shell reads it with `moxi modules
+  --available --json` beside each read of the listing, never with `--refresh`; a failed
+  read keeps the last good rows and is tried again as a failed listing is.
+- `<moxi-ui-row>` takes `fact-strong`: the fact in the text colour at normal weight.
+- For module authors: `TestShell(kept=…)`, and `kept` in `ui_shell_options`, writes a
+  doctor run to ui's `checks.json` before the shell starts. `leave_out` also takes
+  `<module>[<extra>]`, an extra that then reads not installed, and a module left out is
+  left out of each module's `requires` and reads `absent` in the catalogue. A module's
+  blocks are read on the Modules page at `modules/<module>/components`, under
+  `moxi-ui-modules .blocks`, each in a `section[data-block=<module>.<name>]`.
 - For module authors: the test kit's one sign-in opens no page, so on WebKit it no
   longer starts a module's page server while its sign-in context closes.
 - A browser session opened from the operator's own terminal, and a phone paired from one,

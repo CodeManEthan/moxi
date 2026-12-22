@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- `moxi memory export` and `moxi memory import` run on Windows too; they no longer
+  refuse there.
+- On Windows an archive folder that lists nothing is no longer taken as answering when
+  memory read sources from it: the count of sources read from under a folder now goes by
+  Windows' separator, where before it found none.
+- `moxi memory snapshot remove` and the end of `snapshot add` refuse, exit 3, when the
+  system doesn't let a snapshot's folder be moved, and leave the snapshot whole and listed.
+  On Windows that is so for `remove --force` while a run holds its lock, and the refusal
+  names the runs. A snapshot whose replacement can't be put in place is put back.
+- `moxi memory snapshot add NEW --like NAME` warns of each repo and notes folder read
+  from git that gives another commit for the moment than the one NAME recorded, or that
+  is in no git work tree now; a commit made after the moment gives no warning.
+- A seat on a snapshot protects the harness history files (Claude Code's `history.jsonl`
+  and `file-history/`, Codex's `history.jsonl`) in the folder of every account the core
+  `accounts` setting lists, beside the harness's own folder.
+- The snapshot-read guard covers Copilot and Muse. It reads Copilot's `Bash`, `Read`,
+  `Grep`, `Glob`, `Write` and `Edit` by Copilot's fields, and Muse's `bash`,
+  `bash_input`, `monitor`, `powershell`, `powershell_input`, `read_file`, `search`,
+  `write_file` and `edit_file`. Other tools of either harness are still not read.
+- `moxi memory snapshot check NAME --session ID... [--prompt-file FILE]`, the after-run
+  check of a seat on a snapshot: it reads the run's sessions and their subagents through
+  the live sessions, outside the seat, and flags a session id the snapshot doesn't hold, a
+  call at a protected place or a loopback address that brought something back, a marker
+  outside the run's own prompt, text carrying `snapshot.flag_share` of the prompt's word
+  weight, and a handoff dated after the moment; it lists the attempts, the skills and
+  instructions files loaded, the `moxi` commands run, past sessions with records in the
+  `snapshot.near_hours` before the moment, and other seat sessions that ran meanwhile.
+  It exits 1 for a run with a flag. New settings `snapshot.flag_share` (0.5) and
+  `snapshot.near_hours` (24). It needs moxi-sessions' interface 14, as a seat does.
+- memory receives every configured account root from sessions' `corpus()`, which reads
+  the core `accounts` list. memory keeps no account list or harness layout of its own.
+  A seat on a snapshot is refused while that setting is refused, so no listed account's
+  folder is left out of the seat's protected paths.
 - A memory snapshot freezes each repo named by `--repo-dir` or `snapshot.repo_dirs`: a
   clone cut to that folder's last commit before the moment, from its own HEAD by first
   parent and committer date, with no remote, reflog or later commit. The cut refuses a

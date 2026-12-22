@@ -31,16 +31,17 @@ It starts from one root per harness:
   file (see Pi under [The records](#the-records) for how the root is chosen and the two
   layouts under it).
 
-For Claude Code, Codex and OpenCode it reads an ordered list of roots per harness
-(`roots()`), each with its kind (`held_in`). Claude starts with the reading process's
-account, then the other account folders in `claude.account_dirs`. Claude Desktop's local
-Cowork folders follow when `cowork.enabled` is on (see [Cowork](#cowork)), then the upload
-store once an upload made it (see [Uploads](#uploads)), then archive folders, older
-transcripts kept outside the harness's root (see [Archive folders](#archive-folders)),
-only for a caller that asks for them. OpenCode's list is its live database, then the
-upload store's database once made. A session held by an earlier root is read from that
-root only. While sessions' config names a cut list, the roots are its folders instead, of
-kind `cut` (see [Reading through the list](#reading-through-the-list)).
+For every harness it reads an ordered list of roots (`roots()`), each with its kind
+(`held_in`). The reading process's root comes first, then the roots of every configured
+account of that harness in the core `accounts` list (`moxi config moxi`). Claude
+Desktop's local Cowork folders follow when `cowork.enabled` is on (see
+[Cowork](#cowork)), then, for Claude Code, Codex and OpenCode, the upload store once an
+upload made it (see [Uploads](#uploads)), then archive folders, older transcripts kept
+outside the harness's root (see [Archive folders](#archive-folders)), only for a caller
+that asks for them. Roots that resolve to the same place are read once. A session held by
+an earlier root is read from that root only. While sessions' config names a cut list, the
+roots are its folders instead, of kind `cut` (see
+[Reading through the list](#reading-through-the-list)).
 
 It finds a session's records, asking each root in turn and saying for each whether it held
 the session, held none, could not be read, or was not asked because the id is not one;
@@ -57,6 +58,10 @@ tracking folder that names no child, is named among the parts that could not be 
 spawned Codex thread's header names its parent thread, its depth and its task. Grok Build
 subagents are reported as unsupported until a stored child has been read and its mapping
 tested.
+A Claude Code entry's `plugin_steered` is True when its sidecar says a plugin started the
+subagent (`"pluginSteered": true`) and False when it says `false`. It is None where the
+sidecar says nothing, and on every other harness's entry: an entry without it is one the
+session's own agent started, as far as anybody knows.
 
 ## The records
 
@@ -173,7 +178,11 @@ read, a `malformed` record stands in the request's place. A `GENERIC` is a `tool
 The file names no call in an output, but the output of a response's first call is the
 record one step after the response, the next call's two steps after, and so on: the
 `call_id` of both is `step:<the output's step>`. Whether a tool failed is unknown. A
-record's `turn_id` is its step number. Every other record is `unmapped`.
+record's `turn_id` is its step number. Every other record is `unmapped`. A turn of an
+Antigravity session is not one step: it runs from a user message (a `USER_INPUT`, its
+content read or not) to just before the next, and the steps before the first user
+message are a turn of their own. `window`, `moxi sessions read` and the page count its
+turns so.
 
 Pi keeps one JSONL file per session, `<time>_<session id>.jsonl`, in one of two layouts:
 with no session folder set, in its agent dir's `sessions` folder under a folder named for
@@ -239,6 +248,15 @@ harness's own name for the line. A field the harness did not write is `UNKNOWN`,
 neither None nor 0 and refuses to be read as true or false or added to a number, so an
 unknown never turns into a zero by accident.
 
+Codex's lists of line kinds and line-1 keys were checked against Codex 0.153.0 and
+0.172.0 (`codex.CHECKED_VERSIONS`). When the newest rollout was written by a later Codex
+and holds a line kind or line-1 key these lists don't know, `moxi doctor sessions` says so
+in one `warn` row, `codex`, naming the version and those names, never their content: cache
+reads such sessions as `unknown` until Moxi is updated.
+The look is short, so `moxi doctor` stays quick: at most the five newest rollouts by name,
+the first 256 KiB of each, and the version on line 1. A kind that first turns up later in a
+long rollout, or in an old thread a newer Codex went on with, gives no warning.
+
 The record fields follow the OpenTelemetry GenAI semantic conventions where those have a
 name: `session_id`, `model`, `provider`, `request_id`, the token counts and a tool's
 `name` and `call_id` are the tails of the `gen_ai.*` attributes. They were checked
@@ -270,7 +288,8 @@ from one snapshot of the source:
   Muse Code prompt whose turn hasn't started is left out of a complete batch, and the
   cursor points at it, so it comes with its turn from a later call; `max_bytes` doesn't
   stop a call while a prompt is held.
-- `window` reads the last few turns, and pages back from there.
+- `window` reads the last few turns, and pages back from there. An Antigravity turn runs
+  from one user message to just before the next (above).
 
 A read that cannot open or read its source raises `Unreadable`, never an empty read. A
 read backward gives each field the value a forward read gives it, or `UNKNOWN` where it
@@ -416,11 +435,12 @@ have no `prompt` because their records do not say who submitted a message.
 
 A harness that is not on the machine is not a failure. When a harness's root is its
 default one and does not exist, the list holds nothing for that harness: no count and no
-reason. When a root you set (`claude.projects`, `claude.account_dirs`, `codex.sessions`,
-`opencode.database`, `muse.sessions`, `grok.sessions`)
-does not exist, or any root exists and cannot be read, the answer names it under `roots`
-with the reason, gives no count for that harness, and still lists the others. When a
-root was listed but a folder or a file under it could not be, its sessions are missing
+reason. When a root from the core `accounts` list or a root you set (`claude.projects`,
+`codex.sessions`, `opencode.database`, `muse.sessions`, `grok.sessions`,
+`antigravity.sessions`, `pi.root`) does not exist, or any root exists and cannot be read,
+the answer names it under `roots` with the reason, gives no count for that harness, and
+still lists the others. When a root was listed but a folder or a file under it could not
+be, its sessions are missing
 from every count; the answer names that harness under `roots` with no reason and with
 `parts`, how many such folders and files there were, and `moxi sessions list` says so on
 stderr. A session whose subagents folder could not be listed, or whose entries could
@@ -535,17 +555,15 @@ shells, no output tail remains to copy. Codex needs no copy because its rollout 
 ended command's output. `moxi doctor sessions` reports the kept-tail store's size in its
 `shell tails` row.
 
-Four settings name the first root when it is not the usual one: `claude.projects`,
-`codex.sessions`, `opencode.database` and `grok.sessions`. `claude.account_dirs` names
-the Claude Code account folders on the machine; each contains a `projects` folder. The
-reading process's own account always comes first, so it wins when two accounts hold the
-same session. Empty keeps the one-account default. For example:
-
-    moxi config set sessions claude.account_dirs '["~/.claude", "~/.claude-work"]'
+Root settings such as `claude.projects`, `codex.sessions`, `opencode.database` and
+`grok.sessions` name the first root when it is not the usual one. Further roots come from
+the harness's rows in the core `accounts` list (`moxi config moxi path`). The reading
+process's own root always comes first, so it wins when two accounts hold the same session.
+With no configured account rows, sessions keeps the one-root default.
 
 `pi.root` names Pi's sessions root (see Pi under "The records").
 
-`moxi config sessions` shows all five settings.
+`moxi config sessions` shows the root settings.
 
 ## Cowork
 
@@ -673,6 +691,21 @@ sessions it added or updated: memory's starts a catch-up walk, so they are searc
 Uploaded rows carry `held_in` `"uploaded"`, the list and the page mark them `uploaded`,
 and they carry no resume command. A folder an uploaded session names that isn't on this
 machine is in no folder list. The connector serves them like every session.
+
+**From the page.** At the desk, the sessions list's filter line ends in `Upload`, which
+opens a panel naming the formats installed, with a drop area and two pickers (several
+files, or a folder). One drop or pick is one upload: the page sends each file, with its
+position and its path in what was dropped, to sessions' page server, which keeps them in
+`incoming/<run>/` in sessions' state folder, then starts one child, `moxi sessions upload
+--run RUN`, that reads them as one set, as above, and removes the folder at its end. The
+panel shows each file's bytes sent, then what each file brought; the list reads again when
+the upload is done. `--run` is for that child: it takes a run's id, never a path, and
+reads only that run's folder. The record keeps the run's state and its counts by each
+file's position, never a name; a page reloaded mid-upload shows the files as `file 3`. A
+run left behind (opened and never started, or its child gone) is removed by the page's next
+upload and named by the doctor's `uploads` row until then. The page server takes a file up
+to `uploads.max_file_mib` as it stood when the page server started. The phone has no
+`Upload`.
 
 ## Archive folders
 
@@ -972,9 +1005,11 @@ is at or under. It reads a shell command's paths as they are written, and follow
 glob, variable or `cd`; a guard that needs those reads them with turns' `shell_paths`.
 Any call the transcript-read guard doesn't judge is read by turns' `touched_files`, so
 every file a write call touches counts: Claude Code's `Write`, `Edit`, `MultiEdit` and
-`NotebookEdit`, OpenCode's and Pi's `write` and `edit`, and each file of a Codex
-`apply_patch`, both ends of a move. With `reach`, it also gives each root at or under a path the call searches
-below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, every shell word), and a
+`NotebookEdit`, OpenCode's and Pi's `write` and `edit`, Copilot's `Write` and `Edit`,
+Muse's `write_file` and `edit_file`, and each file of a Codex `apply_patch`, both ends of
+a move. With `reach`, it also gives each root at or under a path the call searches
+below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, Muse's `search`, every
+shell word), and a
 shell command reaches its working folder too, so a search that starts above a root
 reaches it. Paths and roots are compared as written and by their real paths, and on
 Windows and macOS in any case, since their default volumes name a file in any case. A
@@ -989,8 +1024,12 @@ loopback origin in a text, read as the local-path cut reads one, or None. A Pi p
 can't place raises ValueError, so a guard that must fail closed can, and a call that needs
 turns' reader raises LookupError when turns can't be loaded or is too old to have it.
 
-`strict` is for a guard that must fail closed. It reads a tool neither reader knows by its
-input: a `command` or `cmd` as shell text (PowerShell's where the tool's name says so), a
+`strict` is for a guard that must fail closed. Claude Code's and Copilot's `Read`, `Grep`
+and `Glob`, Pi's path tools, Muse's `read_file` and `search`, and each harness's write
+tools are read by their own fields. Copilot's `Read` takes `path`. Muse's `search` takes
+each of its `paths`, or the working folder when it names none. A Copilot `Bash` on Windows
+is read as `sh` and as PowerShell. Any other tool is read by its input: a `command` or
+`cmd` as shell text (PowerShell's where the tool's name says so), a
 string under a key that names a path (each line of it, and each piece between blanks that
 starts as a path does, as well as the whole), and any other string that is wholly an
 absolute, `~` or `file:` path or a list of them, or that holds a separator and no blank.
@@ -1194,6 +1233,10 @@ session; a child interaction with no row keeps its id as plain text. Permission 
 show every option the agent supplied, including an `always` option. Questions use the
 agent's flat object schema for string, number, boolean and enum fields, with Answer,
 Decline and Cancel request.
+A chat item or request a subagent sent says whose it is: its label, a request's heading
+and each `Waiting on you` row beside the session's link carry ` · ` and the subagent's
+title from the session's list of agents, or its id where the list has no title for it.
+On the phone the title arrives redacted, as in the list of agents, so the id shows.
 
 A main session's page puts turns' live chat before sessions' stored transcript. Chat
 items stay in creation order when a later update changes a tool call or interaction.
@@ -1674,7 +1717,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 17. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 17 and 19. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1743,6 +1786,18 @@ them loads sessions with `interface=16`. Every call of interface 7 behaves as it
 Interface 17 is interface 16 plus `check_cut_list` and `CutListCheck` (see [Reading
 through the list](#reading-through-the-list)); a module that calls them loads sessions
 with `interface=17`.
+
+This version doesn't offer interface 18. Interface 19 is interface 17 plus two reads of a
+Claude Code subagent's end as a hook gets it, and `Subagent.plugin_steered` (see the
+listing of subagents above). `ended_tasks(text)` gives the task ids whose end the task
+notifications a prompt opens with tell, in their order, each id once: a notification
+with a status other than `running` and no note that its result is interim is an end,
+the later of two about one id decides, and an id is a `<task-id>`, never a
+`<tool-use-id>`. `ended_subagent(tool_response)` gives the agent id of an `Agent` call's
+result that isn't a background start's acknowledgement (`async_launched`), else None.
+Both read Claude Code's forms alone, in the one decoding the subagents' ends of a
+transcript are read by, and never raise; whether a task id is a subagent's is found in
+`subagents()`; a module that calls them loads sessions with `interface=19`.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

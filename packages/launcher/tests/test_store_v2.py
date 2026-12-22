@@ -561,9 +561,9 @@ def test_no_launcher_code_reads_or_writes_pending_compacts_but_prune():
 
     package = Path(moxi_launcher.__file__).parent
     found = sorted(str(f.relative_to(package)) for f in package.rglob("*.py")
-                   if "pending_compacts" in f.read_text())
+                   if "pending_compacts" in f.read_text(encoding="utf-8"))
     assert found == ["store.py"]
-    text = (package / "store.py").read_text()
+    text = (package / "store.py").read_text(encoding="utf-8")
     body = text[text.index("def _retire_limit_compacts("):]
     body = body[:body.index("\ndef ", 1)]
     assert text.count("FROM pending_compacts") == body.count("FROM pending_compacts") == 2

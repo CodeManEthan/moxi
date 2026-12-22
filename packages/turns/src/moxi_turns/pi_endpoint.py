@@ -207,6 +207,7 @@ class PiHarness(Harness):
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         ep = self.endpoint
+        ep.refresh_code()
         if path == leg.PATH_REPORT:
             return self.report(body)
         if path == leg.PATH_LIVE:
@@ -593,9 +594,11 @@ def rows() -> list[moxi_doctor.Row]:
 # -- the process ------------------------------------------------------------------------
 
 
-def run(*, headless: bool = False) -> int:
+def run(*, headless: bool = False,
+        plugin_file: os.PathLike[str] | str | None = None) -> int:
     """`moxi-turns-endpoint --harness pi`: Pi's endpoint, spawned by Pi's extension, never
-    typed by a person. With `headless` its guards run nobody watching. It ends on its
+    typed by a person. With `headless` its guards run nobody watching; `plugin_file` is
+    the extension file Pi loaded, as the extension names it. It ends on its
     SIGTERM, an EPIPE on its stdout, or a change of parent."""
     leg_out = os.fdopen(os.dup(1), "wb", buffering=0)
     os.dup2(2, 1)
@@ -613,7 +616,7 @@ def run(*, headless: bool = False) -> int:
 
     from .endpoint import Endpoint
     try:
-        ep = Endpoint(harness)
+        ep = Endpoint(harness, plugin_file=plugin_file)
     except ConfigError as exc:
         log.error("turns' config cannot be read; no endpoint: %s", exc)
         leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,

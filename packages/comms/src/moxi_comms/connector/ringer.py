@@ -23,8 +23,8 @@ from .. import chat_address as address_mod
 from ..client import DaemonError, DaemonOffline
 from ..ring import (ABORT, ACCEPTED, BY_LINK, RING_GAP_S, UNKNOWN, Attempt, Plan,
                     address_ok, aged_closed, attempt, clock_wait, log_attempt, notice_text,
-                    open_wait, plan, resolve, ring_identity, framed_text, ringable,
-                    run_claude, shown_reason, tell_owed, view)
+                    open_wait, plan, resolve, ring_env, ring_identity, framed_text,
+                    ringable, run_claude, shown_reason, tell_owed, view)
 from ..ring import redaction as default_redaction
 
 log = logging.getLogger("comms.connector.ringer")
@@ -38,14 +38,16 @@ class Ringer:
     `waiting` and `_opening`), ringing `identity`'s chat for the link's
     mail. `names` is every name the connector acts for, as it read them at start
     (`ConnectorConfig.names`), which picks `identity`'s address file
-    (`chat_address`). `carries_text` is `[connector] ring_text`: a ring carries the mail in frames,
-    or, false, only the notice. `redaction` is comms' `chat_redaction.redaction`; `run`
-    the command's runner; `clock` the wall clock; `resolver` resolves the claude
-    command."""
+    (`chat_address`). `carries_text` is `[connector] ring_text`: a ring carries the mail
+    in frames, or, false, only the notice. `account` is `[connector] account`, the Claude
+    account the command runs as (`ring.ring_env`, read at each look). `redaction` is
+    comms' `chat_redaction.redaction`; `run` the command's runner; `clock` the wall clock;
+    `resolver` resolves the claude command."""
 
     def __init__(self, tools, *, identity: str, names: Sequence[str],
                  carries_text: bool = True,
-                 claude: str = "", env=None, clock: Callable[[], float] = time.time,
+                 claude: str = "", account: str = "", env=None,
+                 clock: Callable[[], float] = time.time,
                  run=run_claude, redaction: Callable | None = None,
                  resolver: Callable[[str | None], str | None] = resolve):
         self.tools = tools
@@ -54,6 +56,7 @@ class Ringer:
         self.names = tuple(names)
         self.carries_text = carries_text
         self.claude_setting = claude
+        self.account = account
         self.env = env
         self.clock = clock
         self.run = run
@@ -66,6 +69,8 @@ class Ringer:
         #: The claude path held after it couldn't be started: (path, until, why).
         self.held: tuple[str, float, str] | None = None
         self.missing = False
+        #: Why the account can't be rung as (`ring.ring_env`); None when it can.
+        self.account_refused: str | None = None
         #: The last attempt's end: an `Attempt`, or None before the first.
         self.last: Attempt | None = None
 
@@ -149,6 +154,10 @@ class Ringer:
         await asyncio.to_thread(self._command_seen, now)
         if claude is None:
             return None
+        child_env, self.account_refused = await asyncio.to_thread(ring_env, self.account,
+                                                                  self.env)
+        if self.account_refused is not None:
+            return None
         if self.held is not None:
             path, until, _why = self.held
             if path == claude and now < until:
@@ -218,7 +227,7 @@ class Ringer:
             result = await asyncio.shield(asyncio.to_thread(
                 attempt, identity=self.identity, names=self.names,
                 session=doc["session"], text=text, ids=ids, claude=claude, now=now,
-                env=self.env, run=self.run,
+                env=self.env, run=self.run, child_env=child_env,
                 cancelled=self.cancelled, expect=doc, settle=settle))
         except asyncio.CancelledError:
             raise                          # the attempt's thread runs on and settles
@@ -306,6 +315,10 @@ class Ringer:
         if self.missing:
             return [(label, "warn", "the claude command isn't on this machine's PATH; "
                      "set [connector] claude to its path, mail waits for check_messages")]
+        if self.account_refused is not None:
+            return [(label, "warn", f"{self.account_refused}; set [connector] account to "
+                     "a listed Claude account's id, or empty for the default; mail waits "
+                     "for check_messages")]
         if self.held is not None and self.clock() < self.held[1]:
             return [(label, "warn", self.held[2])]
         doc = view(address_mod.read(name=self.identity, names=self.names, env=self.env))
