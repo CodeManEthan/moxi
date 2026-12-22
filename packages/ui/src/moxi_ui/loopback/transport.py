@@ -69,9 +69,8 @@ _NO_IPV6 = frozenset(code for code in (
     errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT,
     getattr(errno, "WSAEADDRNOTAVAIL", None), getattr(errno, "WSAEAFNOSUPPORT", None),
 ) if code is not None)
-# Not every Python exposes these two names on every system; the values are the systems'.
+# Not every Python exposes this name on every system; the value is the system's.
 _SO_EXCLUSIVEADDRUSE = getattr(socket, "SO_EXCLUSIVEADDRUSE", ~socket.SO_REUSEADDR)
-_SO_ACCEPTCONN = getattr(socket, "SO_ACCEPTCONN", 30 if sys.platform == "linux" else 2)
 
 
 class NotLoopback(ValueError):
@@ -193,13 +192,15 @@ def browser_names(sockets: Iterable[socket.socket]) -> frozenset[str]:
     """
     if isinstance(sockets, socket.socket):
         raise NotLoopback("browser_names takes a collection of sockets")
+    from moxi.units import is_listener
+
     v4 = v6 = 0
     ports = set()
     for sock in sockets:
         if not isinstance(sock, socket.socket) or sock.type != socket.SOCK_STREAM:
             raise NotLoopback("every inherited socket must be a TCP socket")
         try:
-            listening = sock.getsockopt(socket.SOL_SOCKET, _SO_ACCEPTCONN)
+            listening = is_listener(sock)
             address = sock.getsockname()
         except OSError as exc:
             raise NotLoopback(f"an inherited socket cannot be read: {exc}") from None

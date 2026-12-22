@@ -26,7 +26,7 @@ import pytest
 
 from moxi import modules
 from moxi_sessions import page, pagehandlers
-from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
+from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, research_pair
 from moxi_sessions.testing.claude import usage
 
 from conftest import write_config
@@ -115,6 +115,15 @@ def listing(harness: str, session: str) -> dict:
 
 # -- the roots, as the page server's environment names them ----------------------------------
 
+def test_a_pi_forks_window_names_its_parent_session(tmp_path, monkeypatch):
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(tmp_path / "pi"))
+    research_pair(tmp_path / "pi")
+    body = window("pi", "fork1", "&turns=5")
+    (marker,) = [row for row in body["records"] if row.get("marker") == "fork"]
+    assert marker["parent"] == "parent1"
+    assert "parent_session" not in marker
+
 @pytest.fixture
 def roots(tmp_path, monkeypatch) -> dict[str, Path]:
     """Each harness's root under the test's tmp, named by the environment the page server
@@ -184,17 +193,22 @@ def test_the_gate_matrix_passes():
     assert LB.gate_matrix(ROUTES)
 
 
-def test_the_page_declares_eight_reads_and_nothing_the_gateways():
-    routes = {r["path"]: r for r in LB.export(ROUTES)["routes"]}
+def test_the_page_declares_ten_reads_and_one_gateway_read():
+    """Besides the upload routes, which `test_upload_runs` walks."""
+    routes = {r["path"]: r for r in LB.export(ROUTES)["routes"]
+              if not r["path"].startswith("/api/uploads/")}
     assert set(routes) == {"/api/window", "/api/subagents", "/api/list", "/api/more",
-                           "/api/session", "/api/folders", "/api/projects", "/api/shells"}
+                           "/api/session", "/api/folders", "/api/projects", "/api/names",
+                           "/api/shells", "/api/phone"}
     assert all(r["kind"] == "read" for r in routes.values())
-    assert not any(r["gateway"] or r["stream"] or r["confirmed"] for r in routes.values())
+    assert [path for path, r in routes.items() if r["gateway"]] == ["/api/phone"]
+    assert not any(r["stream"] or r["confirmed"] for r in routes.values())
+    assert set(routes["/api/phone"]["returns"]) == {"shape"}
     assert set(routes["/api/window"]["query"]) == {"harness", "session", "agent", "turns",
                                                   "before"}
     assert set(routes["/api/subagents"]["query"]) == {"harness", "session"}
     assert routes["/api/window"]["query"]["harness"]["values"] == [
-        "claude", "codex", "opencode", "muse", "grok", "antigravity"]
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi"]
     assert routes["/api/window"]["query"]["before"]["type"] == "string"
 
 
@@ -241,7 +255,7 @@ def test_the_announcement_offers_the_page_and_imports_none_of_it():
 
     assert module.PAGE == "moxi_sessions.page:PAGE"
     assert "ui" in module.OPTIONAL
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18})
     probe = ("import sys, moxi_sessions.module, moxi_sessions.cli, moxi_sessions.api\n"
              "print(sorted(m for m in sys.modules if m.startswith(('moxi_ui', "
              "'moxi_sessions.page'))))")
@@ -250,10 +264,10 @@ def test_the_announcement_offers_the_page_and_imports_none_of_it():
     assert done.stdout.strip() == "[]"
 
 
-def test_the_announcement_declares_the_page_the_window_block_and_the_project_facts():
+def test_the_announcement_declares_the_page_the_window_block_and_both_facts():
     from moxi_sessions import module
 
-    assert set(module.COMPONENTS) == {"page", "window", "project-facts"}
+    assert set(module.COMPONENTS) == {"page", "window", "project-facts", "session-facts"}
     for name, decl in module.COMPONENTS.items():
         assert decl["script"] == f"{name}.js"
         assert decl["contract"] == 1
@@ -264,7 +278,7 @@ def test_the_announcement_declares_the_page_the_window_block_and_the_project_fac
     assert set(attrs) == {"harness", "session", "agent"}
     assert attrs["harness"] == {"type": "enum",
                                 "values": ["claude", "codex", "opencode", "muse", "grok",
-                                           "antigravity"],
+                                           "antigravity", "pi"],
                                 "required": True, "doc": attrs["harness"]["doc"]}
     assert attrs["session"]["type"] == "string" and attrs["session"]["required"] is True
     assert attrs["agent"]["type"] == "string" and not attrs["agent"].get("required", False)
@@ -274,6 +288,21 @@ def test_the_announcement_declares_the_page_the_window_block_and_the_project_fac
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {
         "projects": "string", "open": "string"}
     assert not any(attr.get("required") for attr in facts["attributes"].values())
+    home = module.COMPONENTS["session-facts"]
+    assert (home["place"], home["home"], home["home_as"], home["about"], home["order"]) == (
+        "block", True, "facts", "session", 30)
+    assert "attributes" not in home
+
+
+def test_the_shells_component_check_places_every_component_sessions_declares():
+    from moxi_sessions import module
+
+    snapshot = pytest.importorskip("moxi_ui.snapshot", reason="ui is not installed")
+    placed, refused = snapshot.check_components(
+        "sessions", module.COMPONENTS, has_page=True, assets=LB.export(page.PAGE)["assets"])
+    assert refused == []
+    seat = {item["name"]: item for item in placed}["session-facts"]
+    assert (seat["home_as"], seat["about"]) == ("facts", "session")
 
 
 def test_the_export_carries_the_measured_budget():
@@ -285,12 +314,14 @@ def test_each_component_is_a_built_asset_of_the_page():
     from moxi_sessions import module
 
     exported = LB.export(page.PAGE)
-    assert {"page.js", "window.js"} <= set(exported["assets"])
+    assert {"page.js", "window.js", "project-facts.js", "session-facts.js"} <= set(exported["assets"])
     for decl in module.COMPONENTS.values():
         assert decl["script"] in exported["assets"]
     assert {r["path"] for r in exported["routes"]} == {
         "/api/window", "/api/subagents", "/api/list", "/api/more", "/api/session",
-        "/api/folders", "/api/projects", "/api/shells"}
+        "/api/folders", "/api/projects", "/api/names", "/api/shells", "/api/phone",
+        "/api/uploads/file", "/api/uploads/formats", "/api/uploads/open",
+        "/api/uploads/runs", "/api/uploads/start"}
     assert LB.gate_matrix(page.PAGE)
 
 
@@ -304,7 +335,7 @@ def test_a_claude_window_sends_each_record_as_its_view_row(roots):
     assert body["shape"] == 1 and body["harness"] == "claude"
     assert body["harness_names"] == {
         "claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode",
-        "muse": "Muse Code", "grok": "Grok Build", "antigravity": "Antigravity"}
+        "muse": "Muse Code", "grok": "Grok Build", "antigravity": "Antigravity", "pi": "Pi"}
     assert body["session"] == SESSION and body["agent"] is None
     assert body["path"] == str(t.path)
     assert body["header"]["cwd"] == "/work/project"

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.1.2 (2026-12-19)
+
+- The module is as it was in 0.1.1, which never reached PyPI: one of its tests was out of
+  date and stopped the release. The test is fixed.
+
+## 0.1.1 (2026-12-18)
+
 - Status-line detection takes Claude Code's home-variable name from the core harness
   table when it sanitizes the test script's environment. The sandboxed environment is
   unchanged.

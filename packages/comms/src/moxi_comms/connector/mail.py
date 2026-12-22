@@ -10,6 +10,10 @@ Every line goes through secrets' `chat_redact` before it is returned, reached th
 `chat_redaction.redaction`, since secrets comes with the `connector` extra and comms
 needs it nowhere else. When that can't run, the section is off with the interface's
 `why`, and a line that comes back unscanned is dropped and counted.
+
+While `[connector] identities` lists names, the section can't tell which name the chat
+chose, so it shows `NAMELESS` instead (`read_nameless`): it names no name, counts no
+mail and reads no link, the same line for every chat.
 """
 
 from __future__ import annotations
@@ -32,6 +36,9 @@ OFF_WHY = "secrets can't be checked"
 NAMES_SHOWN = 4
 #: The line while the identity's binding isn't live.
 UNREACHABLE = "comms isn't reachable from the connector now."
+#: The line while `[connector] identities` lists names.
+NAMELESS = ("comms acts for several names here; check_messages with your Moxi identifier "
+            "reads your own mail.")
 
 
 def summary(link: Any, now: float) -> tuple[str, dict[str, int]]:
@@ -61,10 +68,22 @@ def read(link: Any, reading: Callable[..., Any], *,
          redact: Callable[[], tuple[Callable[[str], str] | None, str | None]] = redaction,
          clock: Callable[[], float] = time.time) -> Any:
     """The section's `Reading`, built with `reading` (the interface's `Reading`)."""
+    return _redacted(reading, redact, lambda: summary(link, clock()))
+
+
+def read_nameless(reading: Callable[..., Any], *,
+                  redact: Callable[[], tuple[Callable[[str], str] | None, str | None]]
+                  = redaction) -> Any:
+    """The section's `Reading` while names are listed: `NAMELESS`, redacted like every
+    line, and off when secrets can't redact."""
+    return _redacted(reading, redact, lambda: (NAMELESS, {}))
+
+
+def _redacted(reading, redact, make) -> Any:
     chat_redact, _why = redact()
     if chat_redact is None:
         return reading(state="off", why=OFF_WHY)
-    line, counts = summary(link, clock())
+    line, counts = make()
     try:
         out = chat_redact(line)
     except Exception:  # noqa: BLE001 - a set that fails now: off, as at the start
@@ -94,5 +113,5 @@ def _senders(pending: Sequence[dict]) -> str:
     return shown[0] if len(shown) == 1 else ", ".join(shown[:-1]) + " and " + shown[-1]
 
 
-__all__ = ["KIND", "NAMES_SHOWN", "OFF_WHY", "SECRETS_INTERFACE", "TITLE", "UNREACHABLE",
-           "UNSCANNED", "read", "redaction", "summary"]
+__all__ = ["KIND", "NAMELESS", "NAMES_SHOWN", "OFF_WHY", "SECRETS_INTERFACE", "TITLE",
+           "UNREACHABLE", "UNSCANNED", "read", "read_nameless", "redaction", "summary"]

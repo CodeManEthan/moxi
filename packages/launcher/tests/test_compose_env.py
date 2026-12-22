@@ -54,8 +54,10 @@ def test_the_launchers_own_stamps_are_named_exactly_so_its_configuration_stays()
                                      "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY",
                                      "MOXI_USAGE_ACCOUNT",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
-                                     "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFF",
-                                     "MOXI_USAGE_STOP_HANDOFFS", "MOXI_USAGE_STOP_WAY_OUT"}
+                                     "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_AT_COMMIT",
+                                     "MOXI_USAGE_STOP_HANDOFF",
+                                     "MOXI_USAGE_STOP_HANDOFFS", "MOXI_USAGE_STOP_ROOT",
+                                     "MOXI_USAGE_STOP_WAY_OUT"}
     assert not any(name.endswith("_") for name in found.session_env)
     kept = common.scrub(CALLER, modules.session_env(), is_windows=False)
     assert "MOXI_LAUNCHER_REQUEST" not in kept and "MOXI_LAUNCHER_RELAUNCH" not in kept
@@ -153,6 +155,17 @@ def test_an_unset_root_inherits_the_callers_profile_and_usage_state():
               "MOXI_USAGE_STATE_HOME": "/usage/outer"}
     assert common.launch_env({"harness": "claude", "profile_dir": "",
                               "usage_state_home": ""}, caller) == caller
+
+
+def test_the_resolved_account_is_applied_after_profile_dir_and_can_remove_it():
+    caller = {"CLAUDE_CONFIG_DIR": "/profiles/inherited"}
+    assert common.launch_env(
+        {"harness": "claude", "profile_dir": "/profiles/preset",
+         "account_env": {"CLAUDE_CONFIG_DIR": "/profiles/account"}}, caller
+    )["CLAUDE_CONFIG_DIR"] == "/profiles/account"
+    assert "CLAUDE_CONFIG_DIR" not in common.launch_env(
+        {"harness": "claude", "profile_dir": "/profiles/preset",
+         "account_env": {"CLAUDE_CONFIG_DIR": None}}, caller)
 
 
 def test_usage_state_home_refuses_when_usage_lacks_interface_7(monkeypatch, tmp_path):
@@ -350,6 +363,15 @@ def test_one_word_past_the_system_limit_is_refused():
                            is_windows=False)
 
 
+def test_on_windows_an_env_value_past_the_limit_is_refused():
+    name = "OPENCODE_CONFIG_CONTENT"
+    common.check_sizes(["claude"], values={},
+                       env={name: "a" * (common.WINDOWS_LINE - 30)}, is_windows=True)
+    with pytest.raises(common.TooLong, match=f"variable {name}"):
+        common.check_sizes(["claude"], values={},
+                           env={name: "a" * common.WINDOWS_LINE}, is_windows=True)
+
+
 def test_on_windows_the_whole_line_is_limited():
     brief = "w" * (common.WINDOWS_LINE - 200)
     values = {"harness": "codex", "cwd": "/work"}
@@ -493,8 +515,37 @@ def test_a_usage_without_the_stop_gets_no_stop_stamps(slot_here, monkeypatch):
     assert common.option_stamps(STOP_LAUNCH) == {"MOXI_USAGE_CROSSING_AT": "2x"}
 
 
+def usage_offering(monkeypatch, *interfaces: int) -> None:
+    """Fake a usage that offers `interfaces` alone, with the two stamps' names."""
+    api = SimpleNamespace(STOP_ROOT_ENV="MOXI_USAGE_STOP_ROOT",
+                          STOP_AT_COMMIT_ENV="MOXI_USAGE_STOP_AT_COMMIT")
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=kw.get("interface") in interfaces,
+                        api=api if kw.get("interface") in interfaces else None)
+        if name == "usage" else real(name, **kw)))
+
+
+def test_the_hand_in_root_and_commit_switch_are_stamped_where_usage_offers_them(
+        monkeypatch):
+    values = {"hand_in_root": "/rounds/r", "stop_at_commit": True}
+    usage_offering(monkeypatch, 11, 13)
+    assert common.option_stamps(values) == {"MOXI_USAGE_STOP_ROOT": "/rounds/r",
+                                            "MOXI_USAGE_STOP_AT_COMMIT": "1"}
+    assert common.option_stamps({"hand_in_root": "", "stop_at_commit": False}) == {}
+
+
+def test_a_usage_that_offers_neither_name_gets_neither_stamp(monkeypatch):
+    values = {"hand_in_root": "/rounds/r", "stop_at_commit": True}
+    usage_offering(monkeypatch, 11)
+    assert common.option_stamps(values) == {"MOXI_USAGE_STOP_ROOT": "/rounds/r"}
+    usage_offering(monkeypatch)
+    assert common.option_stamps(values) == {}
+
+
 def test_a_launch_from_a_stopped_session_scrubs_the_stop_stamps():
     caller = {"PATH": "/usr/bin", "MOXI_USAGE_STOP_AT": "2.5x",
+              "MOXI_USAGE_STOP_AT_COMMIT": "1", "MOXI_USAGE_STOP_ROOT": "/rounds/r",
               "MOXI_USAGE_STOP_HANDOFFS": "/handoffs"}
     assert common.scrub(caller, modules.session_env(), is_windows=False) == {
         "PATH": "/usr/bin"}

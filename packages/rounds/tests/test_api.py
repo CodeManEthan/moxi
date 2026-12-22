@@ -128,13 +128,12 @@ def spoil(rounds, slug="a-round"):
 # -- each call is its command's data -----------------------------------------------------
 
 def test_the_api_has_its_calls_and_no_other():
-    assert api.__all__ == ["builds", "check_due", "check_runs", "operator_items",
-                           "questions", "queue_work", "round_data", "rounds", "step_launch",
-                           "waiting"]
-    assert modules.load("rounds", interface=1).api is api
-    assert modules.load("rounds", interface=2).api is api
-    assert modules.load("rounds", interface=3).api is api
-    assert modules.load("rounds", interface=4).api is api
+    assert api.__all__ == ["build_levels", "builds", "check_due", "check_requests",
+                           "check_runs", "levels", "make_step_scratch", "operator_items",
+                           "questions", "queue_work", "reading", "round_data",
+                           "rounds", "stage_build", "step_launch", "waiting"]
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12):
+        assert modules.load("rounds", interface=interface).api is api
 
 
 @pytest.mark.parametrize("call", sorted(CALLS))
@@ -154,7 +153,7 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
         "status": "open", "flow": "fix", "lead": None,
         "step": {"step": "commission", "stage": "B1", "state": "waiting"},
         "counts": {"open": 1, "parked": 1}, "standing": None,
-        "stalls": [],
+        "stalls": [], "on_hold": [],
         "ended": None}
     [ended] = api.rounds(status="closed")["rounds"]
     assert (ended["name"], ended["status"]) == (D, "dropped")
@@ -462,6 +461,26 @@ def test_a_record_with_no_expectation_expects_need_mib_when_above_0(write_config
         ("a" * 32, 14336), ("b" * 32, 3000)]
 
 
+@pytest.mark.parametrize("measure", ["rss", "pss"])
+def test_the_expected_peak_is_the_one_growth_reads_in_any_measure(write_config, monkeypatch,
+                                                                    measure):
+    """`expect_mib` (in this system's measure), else the declared `memory_mib` (in any),
+    else `need_mib`: as `check_line.growth_mib` reads a held place."""
+    monkeypatch.setattr(check_line, "system_measure", lambda: "pss")
+    write_config("[check_lock]\nneed_mib = 14336\n")
+    hold_place(1, run_tag="a" * 32, expect_mib=3000, memory_mib=5000, measure=measure)
+    hold_place(2, run_tag="b" * 32, memory_mib=5000, measure=measure)
+    hold_place(3, run_tag="c" * 32, measure=measure)
+
+    found = [one["expect_mib"] for one in api.check_runs()]
+    assert found == [3000 if measure == "pss" else 5000, 5000, 14336]
+    for k, expect in zip((1, 2, 3), found, strict=True):
+        record = check_line.read_holder(check_line.slot_path(checking.lock_file(), k))
+        held = check_line.Held(k, record)
+        assert check_line.held_expect_mib(held, 14336) == expect
+        assert check_line.growth_mib(held, 14336) == expect
+
+
 def test_settings_that_cant_be_read_count_as_none_set(write_config):
     write_config("[check_lock\n")
     hold_place(1, run_tag="a" * 32)
@@ -495,3 +514,29 @@ def test_reading_the_check_runs_changes_no_byte_of_any_file(tmp_path):
     api.check_runs()
 
     assert everything(tmp_path) == before
+
+
+# -- the urgency levels (interface 11) ---------------------------------------------------
+
+def test_levels_gives_each_configured_level_in_order_as_plain_data(fenced):
+    found = modules.load("rounds", interface=11).api.levels()
+    assert [row["name"] for row in found] == ["critical", "priority", "normal", "low",
+                                             "parked"]
+    assert found[0] == {"name": "critical", "order": 1, "runs": "alone", "plain": False,
+                        "asks": True,
+                        "doc": "runs through CI by itself, first; every other batch waits"}
+    assert json.loads(json.dumps(found)) == found
+
+
+def test_build_levels_gives_one_answer_per_stage_asked(rounds):
+    path = log.round_log(rounds / "a-round")
+    log.append(path, "build.commissioned",
+               {"stage": "B2", "repo": "proj-a", "branch": "branch-b2", "base": "0" * 40,
+                "target": "main", "builder": "builder-1", "build": "0123456789abcdef",
+                "worktree": "/w/B2"}, by="lead")
+    log.append(path, "queue.urgent", {"stage": "B2", "by": "lead"}, by="lead")
+    found = modules.load("rounds", interface=11).api.build_levels([(A, "B1"), (A, "B2")])
+    assert found[0] is None
+    assert (found[1]["level"], found[1]["rank"], found[1]["old_urgent"]) == (
+        "normal", 0, True)
+    assert json.loads(json.dumps(found)) == found

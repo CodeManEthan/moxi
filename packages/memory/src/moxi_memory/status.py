@@ -67,6 +67,8 @@ class Status:
       keeps delivered messages (`index.keeps_delivered`); false for one made before it,
       which holds none for the sessions it read until `moxi memory reindex`; None with
       no index read.
+    - `prompt_note`: its configured scope and the last seven days' note, partial,
+      fallback-reason and median elapsed counts.
     - `sessions`: the session table's rows (`total`), by launch kind (`none` for no
       kind), and by whether they have an identity (`with_identity`,
       `without_identity`). `sessions_unreadable`: why memory's state store, which holds
@@ -100,6 +102,7 @@ class Status:
     waiting: dict[str, object] | None = None
     tokenizer: str | None = None
     keeps_delivered: bool | None = None
+    prompt_note: dict[str, object] = field(default_factory=dict)
     sessions: dict[str, object] = field(default_factory=dict)
     sessions_unreadable: str | None = None
     dropped: int | None = None
@@ -156,6 +159,7 @@ def _sessions_alone(out: Status, env) -> None:
     try:
         conn.execute("PRAGMA query_only = 1")
         out.sessions = _sessions_of(conn, "main")
+        out.prompt_note = _prompt_notes_of(conn, "main", out.prompt_note)
     except sqlite3.Error as exc:
         out.sessions_unreadable = f"{where}: {exc}"
     finally:
@@ -174,6 +178,51 @@ def _sessions_of(conn, schema: str) -> dict[str, object]:
         f"SELECT count(identity), count(*) FROM {schema}.sessions").fetchone()
     return {"total": total, "by_kind": dict(sorted(kinds.items())),
             "with_identity": with_id, "without_identity": total - with_id}
+
+
+def _prompt_note_scope(env) -> dict[str, object]:
+    """The configured prompt-note scope, with empty seven-day counts."""
+    from moxi.config import ConfigError
+
+    from . import settings
+
+    try:
+        config = settings.read(env or None)
+    except ConfigError:
+        scope, identities = "unknown", 0
+    else:
+        identities = len(config["prompt_note.identities"])
+        scope = "all" if config["prompt_note.enabled"] else (
+            "identities" if identities else "off")
+    return {"scope": scope, "identities": identities, "notes": 0, "partial": 0,
+            "reminders": {}, "median_elapsed_ms": None}
+
+
+def _prompt_notes_of(conn, schema: str, base: dict[str, object], *,
+                     now: float | None = None) -> dict[str, object]:
+    """`base` with the last seven days' prompt-note counts from `schema`."""
+    import statistics
+    import time
+
+    out = dict(base)
+    if conn.execute(f"SELECT 1 FROM {schema}.sqlite_master WHERE type = 'table' "
+                    "AND name = 'prompt_notes'").fetchone() is None:
+        return out
+    since = (time.time() if now is None else now) - 7 * 86400
+    rows = list(conn.execute(
+        f"SELECT shown, why, elapsed_ms FROM {schema}.prompt_notes WHERE at >= ?",
+        (since,)))
+    out["notes"] = sum(shown == "note" for shown, _why, _elapsed_ms in rows)
+    out["partial"] = sum(shown == "note" and why == "partial"
+                         for shown, why, _elapsed_ms in rows)
+    reminders: dict[str, int] = {}
+    for shown, why, _elapsed_ms in rows:
+        if shown == "reminder":
+            reminders[why] = reminders.get(why, 0) + 1
+    out["reminders"] = dict(sorted(reminders.items()))
+    elapsed = [int(elapsed_ms) for _shown, _why, elapsed_ms in rows]
+    out["median_elapsed_ms"] = None if not elapsed else statistics.median(elapsed)
+    return out
 
 
 def against_config(records):
@@ -200,6 +249,44 @@ def against_config(records):
                                      for hr in known_roots
                                      if hr.held_in == "archive" and str(hr.path) not in known]
     return out
+
+
+def left_out(harnesses, env: Mapping[str, str] | None = None) -> frozenset[str]:
+    """Those of `harnesses` that setup, the doctor and the text of `moxi memory status`
+    say nothing of: each harness whose files memory reads whole (`ingest.WHOLE_READ`)
+    that has no live root on this machine and nothing in the index. A root that can't be
+    looked at counts as there."""
+    import sqlite3
+
+    from . import ingest
+
+    absent = [h for h in harnesses if h in ingest.WHOLE_READ and not has_root(h)]
+    if not absent:
+        return frozenset()
+    try:
+        with index.open_read(env) as reader:
+            return frozenset(h for h in absent if not any(
+                reader.conn.execute(f"SELECT 1 FROM {name} WHERE harness = ? LIMIT 1",
+                                    (h,)).fetchone()
+                for name in ("rows", "tails", "sources")))
+    except (index.IndexMissing, index.IndexUnreadable):
+        return frozenset(absent)
+    except sqlite3.DatabaseError:       # what it holds can't be told
+        return frozenset()
+
+
+def has_root(harness: str) -> bool:
+    """Whether the live root of `harness` is there, or can't be looked at. A sessions
+    that doesn't know the harness has no root for it."""
+    from moxi_sessions import api
+
+    try:
+        os.lstat(api.root(harness))
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return False
+    except Exception:  # noqa: BLE001 - a root that can't be named or looked at isn't absent
+        return True
+    return True
 
 
 def backlog(conn, env: Mapping[str, str] | None = None) -> dict[str, int | None] | None:
@@ -255,6 +342,7 @@ def status(env: Mapping[str, str] | None = None, *, with_backlog: bool = True) -
     from . import ingest
 
     out = Status()
+    out.prompt_note = _prompt_note_scope(env)
     running = index.rebuild_running(env)
     if running is not None:
         out.rebuilding = running.started if running.started is not None else 0.0
@@ -304,6 +392,7 @@ def status(env: Mapping[str, str] | None = None, *, with_backlog: bool = True) -
             try:
                 if reader.attach_state(STATE):
                     out.sessions = _sessions_of(conn, STATE)
+                    out.prompt_note = _prompt_notes_of(conn, STATE, out.prompt_note)
             except sqlite3.DatabaseError as exc:
                 from . import state
 
@@ -316,4 +405,4 @@ def status(env: Mapping[str, str] | None = None, *, with_backlog: bool = True) -
 
 
 __all__ = ["OK", "MISSING", "UNREADABLE", "NO_KIND", "Status", "against_config", "backlog",
-           "status"]
+           "has_root", "left_out", "status"]

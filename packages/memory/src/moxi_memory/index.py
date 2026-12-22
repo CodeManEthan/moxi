@@ -8,8 +8,8 @@ beside it. A small pointer file, `index.current`, names the current generation a
 step (`moxi.files.atomic_write`). No file is ever renamed over, or removed from under, a
 database a process may hold open.
 
-Readers (search, status) call `open_read()`. It reads the pointer, takes a shared
-`fcntl.flock` on the generation's lock file, and opens the generation without creating
+Readers (search, status) call `open_read()`. It reads the pointer, holds the generation's
+lock file shared (`moxi.files.shared_lock`), and opens the generation without creating
 it, read-only. It holds the lock until it closes. When the generation is gone, removed
 between the pointer read and the open, it reads the pointer once more. A reader never
 takes the writer lock, even for a moment.
@@ -25,25 +25,29 @@ entry the writer tidies:
 - it removes the file of a generation past the pointer, which a crashed rebuild left
   half built;
 - it removes each generation older than the current one whose lock file it can take
-  exclusively without waiting; one a reader still holds is left for the next child;
+  exclusively without waiting; one a reader still holds is left for the next child. The
+  lock file goes last, once its lock is let go, since Windows refuses to remove an open
+  file; one that a reader has open there is left for the next child too;
 - on a machine with no generation it makes `index-1.db` and points at it before
   anything is read, so a search during the first full read finds a filling index, not a
   missing one.
 
+A memory snapshot's copy of the index (`moxi_memory.snapshot_index`) is a generation
+whose `meta` holds `SNAPSHOT_AT_KEY`, the moment it was cut at. No writer writes one:
+`Writer.connect` and `Writer.new_generation` raise `SnapshotIndex` before the schema step,
+so an ingest or a rebuild pointed at a snapshot changes nothing in it.
+
 A rebuild holds the writer lock for its whole run, and inside it `Writer.rebuilding()`,
 which takes `rebuild.lock` in the state directory (exclusive, waiting out any reader's
 moment on it) and writes the rebuild entry. A rebuild is running exactly while that
-lock is held, so `rebuild_running()` tests the lock with a shared, non-waiting `flock`
-and lets it go at once: refused means a rebuild is running, and the entry says since
-when; granted means none is, whatever the entry says. The entry's process id is shown
+lock is held, so `rebuild_running()` asks `moxi.files.lock_held`, which holds the file
+for an instant only: held means a rebuild is running, and the entry says since when; free
+means none is, whatever the entry says. The entry's process id is shown
 for information only. The rebuild builds its file with `Writer.new_generation()` and
 ends with `Writer.switch()`.
 
 Every generation stems the same way: the tokenizer `TOKENIZER`, shared by the text and
 the query, with no extra token characters. Changing it means a rebuild.
-
-The shared lock is `fcntl.flock`, since `moxi.files.lock` is exclusive only, so this
-module runs on Linux and other POSIX systems only, as turns does.
 """
 
 from __future__ import annotations
@@ -73,6 +77,9 @@ REBUILD_LOCK = "rebuild.lock"
 TOKENIZER = "porter unicode61 remove_diacritics 2"
 #: The `meta` key that says which secrets `redact` stored a generation's rows.
 REDACT_VERSION_KEY = "redact_version"
+#: The `meta` key a memory snapshot's index holds: the moment it was cut at, in seconds
+#: since the epoch. A writer refuses a generation that holds it.
+SNAPSHOT_AT_KEY = "snapshot_at"
 #: The `meta` key, `1`, that says a generation's rows were made under the rule that keeps
 #: delivered messages (`rows.DELIVERED_WRITERS`). A generation without it holds none for
 #: the sessions it read before memory kept them.
@@ -83,8 +90,6 @@ READ_LOCK_WAIT = 2.0
 #: How long a rebuild waits for the rebuild lock, which a reader holds only for the
 #: moment its test takes.
 REBUILD_LOCK_WAIT = 10.0
-#: How often a waiting lock take tries again, in seconds.
-POLL = 0.02
 
 _GENERATION = re.compile(r"index-([1-9][0-9]{0,17})\.(db|lock)")
 _POINTER_TEXT = re.compile(r"index-([1-9][0-9]{0,17})\.db")
@@ -107,6 +112,9 @@ _DB_SUFFIXES = ("", "-wal", "-shm", "-journal")
 #: Step 3 adds `held_in` to `rows` and `tails`: the kind of root (`live`, `cowork`,
 #: `cloud`, `uploaded`, `archive`) the row's session was read from (NULL on rows stored
 #: before the step, read as `live`).
+#:
+#: Step 4 adds `sources_by_session` and `rows_by_agent`, so a lookup of one session id
+#: (`references`) finds a source's or a subagent's id without scanning a table.
 #:
 #: `tails` holds tier 2: the end of each main-session tool result, one row per record
 #: under that record's key, with whether the tool failed.
@@ -202,6 +210,11 @@ SCHEMA = (
     ALTER TABLE tails ADD COLUMN held_in TEXT;
     UPDATE meta SET value = '3' WHERE key = 'schema';
     """,
+    """
+    CREATE INDEX sources_by_session ON sources (session_id);
+    CREATE INDEX rows_by_agent ON rows (agent_id) WHERE agent_id IS NOT NULL;
+    UPDATE meta SET value = '4' WHERE key = 'schema';
+    """,
 )
 
 #: The schema version whose rows record their writer.
@@ -228,6 +241,11 @@ class StateUnreadable(IndexUnreadable):
 
 class WriterBusy(Exception):
     """Another child holds the writer lock."""
+
+
+class SnapshotIndex(Exception):
+    """The generation is a memory snapshot's index, cut at a moment: no writer writes
+    it."""
 
 
 class Rebuilding:
@@ -371,13 +389,13 @@ def rows_without_writer(conn: sqlite3.Connection) -> int | None:
 class Reader:
     """An open generation, read-only, with its shared lock held until `close`."""
 
-    __slots__ = ("conn", "generation", "path", "_fd", "_env")
+    __slots__ = ("conn", "generation", "path", "_held", "_env")
 
-    def __init__(self, conn, generation: int, path: Path, fd: int, env):
+    def __init__(self, conn, generation: int, path: Path, held, env):
         self.conn = conn
         self.generation = generation
         self.path = path
-        self._fd = fd
+        self._held = held
         self._env = env
 
     def attach_state(self, alias: str = "state") -> bool:
@@ -388,14 +406,14 @@ class Reader:
         return state.attach(self.conn, alias, self._env)
 
     def close(self) -> None:
-        conn, fd = self.conn, self._fd
-        self.conn, self._fd = None, None
+        conn, held = self.conn, self._held
+        self.conn, self._held = None, None
         try:
             if conn is not None:
                 conn.close()
         finally:
-            if fd is not None:
-                _unlock(fd)
+            if held is not None:
+                _let_go(held)
 
     def __enter__(self) -> Reader:
         return self
@@ -405,8 +423,12 @@ class Reader:
 
 
 def open_read(env: Mapping[str, str] | None = None, *,
-              lock_wait: float = READ_LOCK_WAIT) -> Reader:
+              lock_wait: float = READ_LOCK_WAIT, read_only: bool = False) -> Reader:
     """Open the current generation to read. Use it as a context manager, or `close` it.
+
+    The connection refuses writes either way. With `read_only` it is opened with SQLite's
+    `mode=ro` as well, so its close never checkpoints a pending write-ahead log into the
+    file or removes the log, and the generation's files are left byte for byte as found.
 
     Raises `IndexMissing` when there is no pointer, or when the generation it names is
     gone at the second reading too, and `IndexUnreadable` when the file can't be read as
@@ -424,17 +446,18 @@ def open_read(env: Mapping[str, str] | None = None, *,
         if n is None:
             raise IndexMissing(f"no index in {index_dir(env)}")
         seen = n
-        fd = _shared(lock_path(n, env), lock_wait)
-        if fd is None:
+        held = _hold(n, env, lock_wait)
+        if held is None:
             continue
         path = db_path(n, env)
         try:
-            conn = store.connect(path, create=False, timeout_s=lock_wait)
+            conn = (store.connect_read_only(path, timeout_s=lock_wait) if read_only
+                    else store.connect(path, create=False, timeout_s=lock_wait))
         except store.StoreError:
-            _unlock(fd)
+            _let_go(held)
             continue
         except sqlite3.Error as exc:
-            _unlock(fd)
+            _let_go(held)
             raise IndexUnreadable(f"{path}: {exc}") from None
         try:
             conn.execute("PRAGMA query_only = 1")
@@ -447,81 +470,64 @@ def open_read(env: Mapping[str, str] | None = None, *,
             conn.execute("SELECT 1 FROM meta LIMIT 1").fetchall()
         except sqlite3.Error as exc:
             conn.close()
-            _unlock(fd)
+            _let_go(held)
             raise IndexUnreadable(f"{path}: {exc}") from None
         except BaseException:
             conn.close()
-            _unlock(fd)
+            _let_go(held)
             raise
-        return Reader(conn, n, path, fd, env)
+        return Reader(conn, n, path, held, env)
     raise IndexMissing(f"generation {seen} named by {pointer_path(env)} is gone")
 
 
-def _shared(path: Path, wait: float) -> int | None:
-    """A descriptor holding a shared `flock` on lock file `path`, or None when the file
-    is gone (it was removed with its generation). Raises `IndexUnreadable` when the lock
-    stays held exclusively past `wait` seconds."""
-    import fcntl
-
+@contextmanager
+def hold_shared(n: int, env: Mapping[str, str] | None = None, *,
+                wait_s: float = READ_LOCK_WAIT) -> Iterator[bool]:
+    """Hold generation `n`'s shared lock for the block, as a reader does, so no writer
+    removes it. Yields False, holding nothing, when the generation is gone. Raises
+    `IndexUnreadable` when the lock stays held exclusively past `wait_s` seconds."""
+    held = _hold(n, env, wait_s)
+    if held is not None and not db_path(n, env).is_file():  # its lock file goes last
+        _let_go(held)
+        held = None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+        yield held is not None
+    finally:
+        if held is not None:
+            _let_go(held)
+
+
+def _hold(n: int, env, wait: float):
+    """A held `moxi.files.shared_lock` on generation `n`'s lock file, for the caller to
+    leave, or None when the file is gone (it was removed with its generation). Raises
+    `IndexUnreadable` when the lock stays held exclusively past `wait` seconds."""
+    from moxi import files
+
+    path = lock_path(n, env)
+    held = files.shared_lock(path, timeout_s=wait)
+    try:
+        held.__enter__()
     except FileNotFoundError:
         return None
-    deadline = time.monotonic() + wait
-    try:
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    raise IndexUnreadable(f"{path} stayed locked for {wait:g} s") from None
-                time.sleep(POLL)
-        if os.fstat(fd).st_nlink == 0:  # removed while this reader waited for it
-            os.close(fd)
-            return None
-    except BaseException:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        raise
-    return fd
+    except files.LockTimeout:
+        raise IndexUnreadable(f"{path} stayed locked for {wait:g} s") from None
+    return held
 
 
-def _unlock(fd: int) -> None:
-    import fcntl
-
-    try:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
+def _let_go(held) -> None:
+    held.__exit__(None, None, None)
 
 
 def rebuild_running(env: Mapping[str, str] | None = None) -> Rebuilding | None:
     """The rebuild that is running, or None.
 
-    It tests the rebuild lock with a shared, non-waiting `flock` and lets it go at once:
-    a refusal means a rebuild holds it, and the entry gives its start time; a grant means
-    none is running, whatever the entry says. It never takes the writer lock.
+    It asks `moxi.files.lock_held` about the rebuild lock: held means a rebuild runs, and
+    the entry gives its start time; free means none does, whatever the entry says. It
+    never takes the writer lock.
     """
-    import fcntl
+    from moxi import files
 
-    try:
-        fd = os.open(rebuild_lock_path(env), os.O_RDONLY | os.O_CLOEXEC)
-    except FileNotFoundError:
-        return None
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            held = True
-        else:
-            held = False
-            fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
-    if not held:
+    if not files.lock_held(rebuild_lock_path(env)):
         return None
     entry = _read_entry(env)
     return Rebuilding(entry.started if entry else None, entry.pid if entry else None)
@@ -569,6 +575,8 @@ class Writer:
     def new_generation(self, *, timeout: float = 5.0) -> tuple[int, sqlite3.Connection]:
         """Make the next generation's file, empty but for its schema, and open it to
         write. The pointer still names the current one until `switch`."""
+        if self.generation:
+            self._refuse_snapshot(self.generation, timeout=timeout)
         n = max([self.generation, *generations(self.env)]) + 1
         self._make_lock(n)
         return n, self._open(n, create=True, timeout=timeout)
@@ -670,11 +678,36 @@ class Writer:
         with files.lock(lock_path(n, self.env), timeout_s=0):
             pass
 
+    def _refuse_snapshot(self, n: int, *, timeout: float) -> None:
+        """Raise `SnapshotIndex` when generation `n` is a memory snapshot's index. It is
+        read through a read-only connection, with no schema step, so a generation that
+        isn't there, can't be read or was written by a newer memory raises nothing and
+        is left as it is."""
+        import sqlite3
+
+        from moxi import store
+
+        try:
+            conn = store.connect_read_only(db_path(n, self.env), timeout_s=timeout)
+        except (store.StoreError, sqlite3.Error):
+            return
+        try:
+            at = meta_get(conn, SNAPSHOT_AT_KEY) if _has_table(conn, "meta") else None
+        except sqlite3.Error:
+            return
+        finally:
+            conn.close()
+        if at is not None:
+            raise SnapshotIndex(_snapshot_said(db_path(n, self.env), at))
+
     def _open(self, n: int, *, create: bool, timeout: float) -> sqlite3.Connection:
         from moxi import store
 
         conn = store.connect(db_path(n, self.env), create=create, timeout_s=timeout)
         try:
+            if not create and _has_table(conn, "meta") and (
+                    at := meta_get(conn, SNAPSHOT_AT_KEY)) is not None:
+                raise SnapshotIndex(_snapshot_said(db_path(n, self.env), at))
             store.migrate(conn, SCHEMA)
             if create and meta_get(conn, REDACT_VERSION_KEY) is None:
                 from .rows import redact_version
@@ -709,7 +742,10 @@ def writer(env: Mapping[str, str] | None = None, *, wait: float = 0) -> Iterator
 
 
 def _remove(n: int, env) -> bool:
-    """Remove generation `n`'s files if its lock can be taken exclusively at once."""
+    """Remove generation `n`'s files if its lock can be taken exclusively at once, the
+    lock file last, after its lock is let go: Windows removes no file a process has open.
+    One a reader has open there at that moment is left, and `generations` lists the
+    number by it until a later child's removal takes it."""
     from moxi import files
 
     lock = lock_path(n, env)
@@ -718,10 +754,27 @@ def _remove(n: int, env) -> bool:
             db = db_path(n, env)
             for suffix in _DB_SUFFIXES:
                 Path(f"{db}{suffix}").unlink(missing_ok=True)
-            lock.unlink(missing_ok=True)
     except files.LockTimeout:
         return False
+    try:
+        lock.unlink(missing_ok=True)
+    except PermissionError:
+        if os.name != "nt":
+            raise
     return True
+
+
+def _snapshot_said(path: Path, at: str) -> str:
+    return f"{path} is a memory snapshot's index, cut at {_shown(at)}: nothing writes it"
+
+
+def _shown(at: str) -> str:
+    from .clock import show
+
+    try:
+        return show(float(at))
+    except ValueError:
+        return at
 
 
 def _has_table(conn, name: str) -> bool:
@@ -731,7 +784,8 @@ def _has_table(conn, name: str) -> bool:
 
 __all__ = ["INDEX_DIR", "POINTER", "WRITER_LOCK", "REBUILD_LOCK", "TOKENIZER", "SCHEMA",
            "IndexMissing",
-           "IndexUnreadable", "StateUnreadable", "WriterBusy", "Rebuilding", "Reader",
+           "IndexUnreadable", "StateUnreadable", "WriterBusy", "SnapshotIndex",
+           "SNAPSHOT_AT_KEY", "Rebuilding", "Reader", "hold_shared",
            "Writer", "index_dir",
            "db_path", "lock_path", "pointer_path", "writer_lock_path", "rebuild_lock_path",
            "current", "generations", "meta_get", "meta_set", "stored_redact_version",

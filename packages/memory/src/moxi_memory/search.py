@@ -147,7 +147,8 @@ class Result:
 
 # -- the query ------------------------------------------------------------------------
 
-def _token_char(ch: str) -> bool:
+def token_char(ch: str) -> bool:
+    """Whether `ch` is part of a token under the index tokenizer's Unicode rule."""
     category = unicodedata.category(ch)
     return not (category[0] in "ZPS" or category in _SEPARATES)
 
@@ -171,7 +172,7 @@ def cut(query: str) -> tuple[str, ...]:
             word.clear()
 
     for ch in query:
-        if _token_char(ch):
+        if token_char(ch):
             word.append(ch)
         else:
             end()
@@ -343,8 +344,8 @@ def search(query: str, *, project: str | None = None,
 
     `project` keeps hits of that project label, `since` those at or after that time
     (seconds since the epoch, or a datetime), `harness` those of that harness
-    (`claude`, `codex` or `opencode`). `results` searches tier 2, the ends of tool
-    results, too; `subagents` subagent rows too; `scratch` scratch-kind sessions too;
+    (`claude`, `codex`, `opencode`, `pi`, `grok`, `muse` or `antigravity`). `results`
+    searches tier 2, the ends of tool results, too; `subagents` subagent rows too; `scratch` scratch-kind sessions too;
     `forks` fork-kind sessions too.
 
     Raises `IndexMissing` when there is no index, `IndexUnreadable` when there is one
@@ -409,4 +410,4 @@ def stamp(epoch: float | None) -> str:
 
 __all__ = ["MAX_TOKENS", "Hit", "Filling", "Result", "IndexMissing", "IndexUnreadable",
            "StateUnreadable", "cut", "match", "match_every", "since_seconds", "filling",
-           "rebuilding", "search", "stamp"]
+           "rebuilding", "search", "stamp", "token_char"]

@@ -1,18 +1,22 @@
-"""The opencode roster, the server's argv and log format, and the HTTP client's two
-kinds of failure."""
+"""The opencode roster, the server's argv and log format, the HTTP client's two kinds
+of failure, and the server ending with the process that started it."""
 
 from __future__ import annotations
 
+import json
 import os
 import socket
+import subprocess
+import sys
 import threading
 
+import psutil
 import pytest
-from moxi_dev.testing import console_script
-from conftest import write_config
+from moxi_dev.testing import PROC_WAIT_S, console_script
+from conftest import wait_until, write_config
 
 from moxi_comms.adapters import opencode_roster as roster
-from moxi_comms.adapters.opencode_server import (Http, NoAnswer, Unreachable,
+from moxi_comms.adapters.opencode_server import (Http, NoAnswer, Server, Unreachable,
                                                  parse_stream_line, serve_argv)
 from moxi_comms.config import ConfigError
 
@@ -68,6 +72,80 @@ def test_a_refused_connection_is_unreachable_and_a_dropped_answer_is_no_answer()
         Http(f"http://127.0.0.1:{listener.getsockname()[1]}", "pw", timeout=2).request(
             "POST", "/session/ses_x/prompt_async", {"messageID": "msg_x"})
     listener.close()
+
+
+#: A stand-in `opencode serve`: it starts a child of its own, writes both pids to
+#: `$PIDS_FILE`, says where it listens, and waits to be ended.
+SERVE_WITH_CHILD = (
+    "import json, os, subprocess, sys, time\n"
+    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])\n"
+    "with open(os.environ['PIDS_FILE'] + '.tmp', 'w') as fh:\n"
+    "    json.dump([os.getpid(), child.pid], fh)\n"
+    "os.replace(os.environ['PIDS_FILE'] + '.tmp', os.environ['PIDS_FILE'])\n"
+    "print('opencode server listening on http://127.0.0.1:1', flush=True)\n"
+    "time.sleep(600)\n")
+
+#: The wrapper's part, run as a process of its own: start the server and wait.
+START_AND_WAIT = (
+    "import os, sys, time\n"
+    "from moxi_comms.adapters.opencode_server import Server\n"
+    "server = Server(sys.argv[1], env=dict(os.environ), cwd=os.getcwd()).start()\n"
+    "assert server.wait_listening(30), 'the stand-in never said where it listens'\n"
+    "print('up', flush=True)\n"
+    "time.sleep(600)\n")
+
+
+def gone(pid: int) -> bool:
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
+def stand_in(tmp_path):
+    (tmp_path / "bin").mkdir()
+    return console_script(tmp_path / "bin", "opencode", SERVE_WITH_CHILD)
+
+
+def server_pids(pids_file) -> list:
+    assert wait_until(pids_file.exists, PROC_WAIT_S), "the stand-in server never started"
+    return json.loads(pids_file.read_text())
+
+
+def test_the_server_and_what_it_started_end_when_the_wrapper_is_killed(tmp_path):
+    binary = stand_in(tmp_path)
+    pids_file = tmp_path / "pids.json"
+    env = dict(os.environ, PIDS_FILE=str(pids_file))
+    wrapper = subprocess.Popen([sys.executable, "-c", START_AND_WAIT, str(binary)], env=env,
+                               cwd=tmp_path, stdout=subprocess.PIPE, text=True)
+    try:
+        assert wrapper.stdout.readline() == "up\n"
+        pids = server_pids(pids_file)
+        assert not any(gone(pid) for pid in pids)
+        wrapper.kill()
+        wrapper.wait(PROC_WAIT_S)
+        assert wait_until(lambda: all(gone(pid) for pid in pids), PROC_WAIT_S), \
+            f"still running after the wrapper was killed: {pids}"
+    finally:
+        if wrapper.poll() is None:
+            wrapper.kill()
+            wrapper.wait()
+
+
+def test_stop_ends_the_server_and_what_it_started(tmp_path):
+    binary = stand_in(tmp_path)
+    pids_file = tmp_path / "pids.json"
+    server = Server(str(binary), env=dict(os.environ, PIDS_FILE=str(pids_file)),
+                    cwd=str(tmp_path)).start()
+    try:
+        assert server.wait_listening(PROC_WAIT_S) == "http://127.0.0.1:1"
+        pids = server_pids(pids_file)
+        server.stop(grace=PROC_WAIT_S)
+        assert not server.alive
+        assert wait_until(lambda: all(gone(pid) for pid in pids), PROC_WAIT_S), \
+            f"still running after stop: {pids}"
+    finally:
+        server.stop(grace=1)
 
 
 def write(tmp_path, text):

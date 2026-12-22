@@ -30,13 +30,16 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 from moxi import files, harnesses, modules, names, paths
 from moxi.modules import CLAUDE_KEEP
 
 from .. import catalog, store
+from .. import identity as identity_mod
 from ..catalog import TAKES_POLICY
 from ..codex_trust import Trust
+from ..folder_trust import GitDirs
 from ..listeners import RELAUNCH_ENV, REQUEST_ENV
 from ..queue_foreground import QUEUE_JOB_ENV
 from ..skills import Skill
@@ -132,6 +135,8 @@ ENV_CLASS = MappingProxyType({
     "OPENAI_API_KEY": CREDENTIAL, "OPENAI_FEDERATION_RULE_ID": RECORDED,
     "OPENAI_IDENTITY_TOKEN_FILE": RECORDED, "OPENAI_WORKLOAD_IDENTITY_CONTEXT": CREDENTIAL,
     "CODEX_CA_CERTIFICATE": RECORDED,
+    # Muse: the person's own key, in a child only while `muse.use_api_key` is on.
+    "META_API_KEY": CREDENTIAL,
     # The providers the switches above pick: their region, profile, project and resource
     # names, and their keys, tokens and endpoints.
     "AWS_REGION": RECORDED, "AWS_DEFAULT_REGION": RECORDED, "AWS_PROFILE": RECORDED,
@@ -227,31 +232,49 @@ class Context:
     texts the launch read: the brief (inline or from its file), the handoff file's text and
     the seat's instructions (inline or from their file). `handoff_dir` is the folder the
     identity block names, None without a handoff key; `role_found` is False when the
-    `agent` role was asked for and did not resolve. `user_settings` are the settings the
-    launch's own `--settings` gives, read when the launcher needs to merge its own
-    per-run settings into that layer. `compaction_enabled` is the launcher's setting;
-    false makes a composer apply its harness's per-run control. `codex_context_window`
+    `agent` role was asked for and did not resolve. `settings` are the settings the
+    launch's own `--settings` gives, as they were read and judged (`catalog.Settings`),
+    and `user_settings` their content, which the run file is built from. `plain_trust` records how a plain harness slot
+    launch settled its folder trust, `trusted_workspaces` are the directory forms its
+    inline settings object carries, and `saved_settings` is the saved object read without
+    writing it. `git_dirs` holds a linked worktree's mutually tied paths, and
+    `git_line` records those paths or why none were used. `queue_dirs` holds a queued
+    round job's scratch folders and `queue_dirs_line` why none was passed, for a plain
+    composer's `reach` row. `compaction_enabled` is the
+    launcher's setting;
+    false makes a composer apply its harness's per-run control. `own_key` names the API key
+    variable the run keeps and bills (`own_key.kept`), None when it keeps none.
+    `codex_context_window`
     is the launch model's full window read from Codex's models cache, or None when it
     could not be read. `codex_trust` is how a Codex launch settles its
     folder's trust (`codex_trust.Trust`), None to pass only what the `trust_cwd` row
-    gives. `runs_dir` holds the system prompt file and the
+    gives; `pi_trust` is a Pi launch's (`codex_trust.settle_pi`), None to pass nothing.
+    `pi_fork_file` is the absolute session file of the session a Pi fork forks, as the
+    parent's ready recorded it (`fork.recorded_file`), None when none is recorded.
+    `runs_dir` holds the system prompt file and the
     settings run file. `skills` lists every skill the session would see, read when the
     launch has a `skills` row (`skills.installed`), else None; `skills_dir` is the folder
     the hash-named settings file of such a Claude launch goes in. `moxi` is the command
-    comms' wrappers run under; `host` turns' Codex host, None
-    when it is not installed. `comms_codex` and `comms_headless` say whether comms takes
+    comms' wrappers run under; `host` turns' host for the launch's harness (Codex's
+    or OpenCode's), None when it can't start here. `comms_wrapper` says whether comms
+    offers its wrapper for the launch's harness (`presets.comms_wrapper`), `comms_codex`
+    and `comms_headless` say whether comms takes
     its Codex wrapper's per-launch settings and its headless flags, and
     `comms_codex_resume` whether that wrapper resumes a thread it is told to (read only
     for a resume). `comms_has_policy` says whether comms has policy directors, so its
-    wrappers take `--no-policy-directors` (`presets.comms_has_policy`). `is_windows` picks
-    the command line limit.
+    wrappers take `--no-policy-directors` (`presets.comms_has_policy`). `pi_leg` is
+    turns' answer to whether it can serve a Pi run's endpoint here
+    (`pi_leg_available()`), asked for a headless Pi launch with turns, else None.
+    `is_windows` picks the command line limit.
 
     A replay of a stored launch sets the rest. `posture` is the start posture the
     launch lines show in place of the values' own (a relaunch's), which the values,
     and so the new row's `values_json`, never carry; None keeps the values' posture.
     `resume` says the session id is one the launch resumes, not one minted for it.
     `fork_of` is the session id a fork launch forks: the harness starts the launch's
-    session from a copy of that session's conversation.
+    session from a copy of that session's conversation; `fork_of_name` is the comms name
+    that session's launch ran as (`identity.shown`'s form), None when its row names
+    none.
     `relaunched` marks a relaunch, whose handoff header says so. `extra_stamps` are
     stamps the replay adds to the option rows' own (`RELAUNCH_ENV`).
     """
@@ -271,23 +294,47 @@ class Context:
     handoff_dir: str | None = None
     role_found: bool | None = None
     additions: Additions | None = None
+    settings: catalog.Settings | None = None
     user_settings: Mapping[str, object] | None = None
+    plain_trust: Trust | None = None
+    trusted_workspaces: tuple[str, ...] = ()
+    saved_settings: Mapping[str, object] = field(
+        default_factory=lambda: MappingProxyType({}))
+    git_dirs: GitDirs | None = None
+    git_line: str | None = None
+    queue_dirs: tuple[str, ...] = ()
+    queue_dirs_line: str | None = None
     compaction_enabled: bool = True
+    own_key: str | None = None
     codex_context_window: int | None = None
     codex_trust: Trust | None = None
+    pi_trust: Trust | None = None
+    pi_fork_file: str | None = None
     runs_dir: str = ""
     skills: tuple[Skill, ...] | None = None
     skills_dir: str = ""
     moxi: str = "moxi"
     host: str | None = None
+    #: turns' shared ACP host, for a launch on the `acp` target; None elsewhere.
+    acp_host: str | None = None
+    #: Whether that host is told the launch allows a permission posture off the default.
+    acp_off_posture: bool = False
+    #: Whether that host is told the launch needs guards at the pre-tool point: one the
+    #: prompts-off grant let run in a mode where nothing asks, or a replay of one.
+    acp_needs_guards: bool = False
+    #: What the launch says of the guards that miss some of the harness's calls over ACP.
+    acp_warnings: tuple[str, ...] = ()
+    comms_wrapper: bool = False
     comms_codex: bool = False
     comms_codex_resume: bool = False
     comms_headless: bool = False
     comms_has_policy: bool = False
+    pi_leg: bool | None = None
     windows: bool = os.name == "nt"
     posture: str | None = None
     resume: bool = False
     fork_of: str | None = None
+    fork_of_name: str | None = None
     relaunched: bool = False
     extra_stamps: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     stable_prefix: bool = False
@@ -312,8 +359,8 @@ class Context:
 
 @dataclass(frozen=True)
 class PromptFile:
-    """A run file a launch's harness reads: Claude's system prompt file, or a plain
-    launch's first turn. Where it goes and what it holds."""
+    """A run file a launch's harness reads: Claude's system prompt file, or a plain or
+    Pi launch's first turn. Where it goes and what it holds."""
 
     path: str
     text: str
@@ -321,8 +368,7 @@ class PromptFile:
 
 @dataclass(frozen=True)
 class SettingsFile:
-    """The settings file a Claude launch passes with `--settings`: where it goes and what it
-    holds."""
+    """A per-run settings file a launch passes: where it goes and what it holds."""
 
     path: str
     text: str
@@ -340,14 +386,21 @@ class Composition:
     launch log keeps for the sender. `values` are the launch's values as the launch
     records them (`values_json`): the resolved values with the `mode` and the rows
     `not_applied`. `prompt_file` is Claude's system prompt file, and `settings_file` the
-    per-run settings file a Claude launch passes, each written before the start;
-    `brief_file` the run file a plain launch's first turn goes in, when its mode takes it
-    in a file, also written before the start. `unset_env` names the variables taken out of
-    the child's environment after the scrub (the catalog's `env_remove`). `warnings` are
+    per-run settings file a launch passes, each written before the start;
+    `brief_file` the run file a plain or Pi launch's first turn goes in, when it takes
+    it in a file, also written before the start. `options_file` is an OpenCode host
+    launch's config object file and `instructions_file` its seat text file, each
+    written before the start and named on the host's argv. `unset_env` names the variables taken out of
+    the child's environment after the scrub (the catalog's `env_remove`, less a key the
+    run keeps, `Context.own_key`). `warnings` are
     one line each. `compaction_controlled` is true when the composer applied its
     harness's per-run control for a launch with automatic compaction off. `skills_hash`
     is the SHA-256 of what switches off the skills a launch's `skills` row leaves out
-    (Claude's settings file, Codex's override), None without the row.
+    (Claude's settings file, Codex's override), None without the row. `start_plan` is
+    turns' start plan for the session (a `moxi_turns.StartPlan`), which only `preview`
+    fills, and only for a launch whose children set `parent_instructions`;
+    `start_kept` maps each of its entries given kept text to the length asked, which the
+    plan's `kept_chars` falls short of when turns cuts it.
     """
 
     harness: str
@@ -362,11 +415,15 @@ class Composition:
     prompt_file: PromptFile | None = None
     settings_file: SettingsFile | None = None
     brief_file: PromptFile | None = None
+    options_file: PromptFile | None = None
+    instructions_file: PromptFile | None = None
     not_applied: tuple[str, ...] = ()
     unset_env: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     compaction_controlled: bool = False
     skills_hash: str | None = None
+    start_plan: Any = None
+    start_kept: Mapping[str, int] = field(default_factory=dict)
 
 
 # -- values -----------------------------------------------------------------------------
@@ -408,17 +465,35 @@ def identity_block(*, cwd: str, project_key: str | None = None,
     launch of one seat. A line appears only when it carries a value; `keep warm:` only on
     a keep-warm launch. The values new at each launch are the launch lines
     (`launch_lines`), which `seat_text` puts last."""
+    named = identity_mod.shown(identity, scope) if identity else None
     lines = [("project cwd:", cwd), ("project key:", project_key),
-             ("identity:", f"{identity}@{scope}"
-              if identity and scope and "@" not in identity else identity),
+             ("identity:", named),
              ("handoff dir:", handoff_dir), ("agent role:", agent_role),
              ("keep warm:", KEEP_WARM_LINE if keep_warm else None)]
     return "\n".join([HEADER, *_labelled(lines)])
 
 
-def launch_lines(*, cwd: str | None = None, session_id: str | None, posture: str) -> str:
-    """The first-turn lines that vary for each launch."""
+def forked_from(fork_of: str, base_name: str | None, identity: str | None) -> str:
+    """The `forked from:` line's text for a fork of session `fork_of`, which ran as
+    `base_name` (None when its row names none), the fork running as `identity` (both as
+    `identity.shown` gives them). It disowns what the fork inherits that was written for
+    that session: always its session id, and its name only when it differs from the
+    fork's own."""
+    if base_name and base_name != identity:
+        return (f"session {fork_of}, which ran as {base_name}; any THIS LAUNCH block, comms "
+                f"name, roster or recent-sessions list written for {fork_of} or "
+                f"{base_name} is that session's, not yours")
+    return (f"session {fork_of}; any THIS LAUNCH block or recent-sessions list written for "
+            f"{fork_of} is that session's, not yours")
+
+
+def launch_lines(*, cwd: str | None = None, session_id: str | None, posture: str,
+                 identity: str | None = None, fork: str | None = None) -> str:
+    """The first-turn lines that vary for each launch: the directory, the session id, the
+    comms name (`identity.shown`'s form), the `forked from:` line's text (`forked_from`)
+    and the start posture, each when given."""
     lines = _labelled([("project cwd:", cwd), ("session id:", session_id),
+                       ("identity:", identity), ("forked from:", fork),
                        ("start posture:", posture)])
     return "\n".join([LAUNCH_HEADER, *lines]) if lines else ""
 
@@ -458,9 +533,21 @@ def prompt_path(runs_dir: str | os.PathLike, request_id: str) -> str:
     return str(Path(runs_dir) / f"{request_id}.prompt.md")
 
 
+def options_path(runs_dir: str | os.PathLike, request_id: str) -> str:
+    """Where an OpenCode host launch's config object file goes:
+    `<runs>/<request id>.opencode.json`."""
+    return str(Path(runs_dir) / f"{request_id}.opencode.json")
+
+
+def instructions_path(runs_dir: str | os.PathLike, request_id: str) -> str:
+    """Where an OpenCode host launch's instructions file goes:
+    `<runs>/<request id>.opencode.md`."""
+    return str(Path(runs_dir) / f"{request_id}.opencode.md")
+
+
 def write_prompt(prompt_file: PromptFile) -> None:
-    """Write a launch's prompt run file (Claude's system prompt, or a plain launch's first
-    turn), readable by its owner only, its folder 0700."""
+    """Write a launch's prompt run file (Claude's system prompt, or a plain or Pi
+    launch's first turn), readable by its owner only, its folder 0700."""
     files.private_dir(Path(prompt_file.path).parent)
     files.atomic_write(prompt_file.path, prompt_file.text, mode=0o600)
 
@@ -488,17 +575,6 @@ def skip_key_owed(harness: str, values: Mapping[str, object]) -> bool:
             and values.get("permission_mode") == BYPASS)
 
 
-def settings_value(extra: Iterable[object]) -> str | None:
-    """The value of the `--settings` the launch's extra flags pass, or None."""
-    tokens = [str(token) for token in extra]
-    for i, token in enumerate(tokens):
-        if token.startswith(catalog.SETTINGS_FLAG + "="):
-            return token.split("=", 1)[1]
-        if token == catalog.SETTINGS_FLAG and i + 1 < len(tokens):
-            return tokens[i + 1]
-    return None
-
-
 def without_settings(extra: Sequence[str]) -> list[str]:
     """`extra` with its `--settings` and that flag's value taken out."""
     kept: list[str] = []
@@ -513,21 +589,6 @@ def without_settings(extra: Sequence[str]) -> list[str]:
     return kept
 
 
-def given_settings(values: Mapping[str, object]) -> str | None:
-    """The `--settings` value a launch gives: its `settings` row, or the `--settings` its
-    passed-on flags carry; None when it gives neither. `Refused` when it gives both, since
-    Claude reads only one of them."""
-    row = str(values.get("settings") or "") or None
-    passed = settings_value(values.get(catalog.EXTRA) or ())
-    if row is not None and passed is not None:
-        raise catalog.Refused("settings", f"the settings row {row} and the passed-on "
-                              f"--settings {passed} both give this launch's settings, "
-                              "and Claude reads only one",
-                              "give the settings once: in the settings row, or as a "
-                              "passed-on --settings")
-    return row if row is not None else passed
-
-
 def settings_arg(value: str) -> str:
     """A `--settings` value as Claude is given it: a JSON object (a value starting with
     `{`) as it is, a settings file's name with `~` expanded, which Claude does not do."""
@@ -536,29 +597,12 @@ def settings_arg(value: str) -> str:
     return str(Path(value).expanduser())
 
 
-def read_settings(value: str, cwd: str) -> dict[str, object]:
-    """The settings a `--settings` value gives: the JSON object it spells (a value starting
-    with `{`), or the one in the file it names (relative to `cwd`), which is read and never
-    changed. `Unreadable` when the string or the file is not a JSON object."""
-    if value.lstrip().startswith("{"):
-        try:
-            given = json.loads(value)
-        except ValueError as exc:
-            raise Unreadable(catalog.EXTRA, f"--settings {value} is not JSON: {exc}",
-                             "pass a JSON object or a settings file") from exc
-        return given
-    path = Path(settings_arg(value))
-    if not path.is_absolute():
-        path = Path(cwd) / path
-    try:
-        given = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        raise Unreadable(catalog.EXTRA, f"the --settings file {path} can't be read as "
-                         f"JSON: {exc}", "fix the file, or leave --settings out") from exc
-    if not isinstance(given, dict):
-        raise Unreadable(catalog.EXTRA, f"the --settings file {path} is not a JSON object",
-                         "fix the file, or leave --settings out")
-    return given
+def settings_content(given: catalog.Settings) -> dict[str, object]:
+    """The settings object `given` holds. `Unreadable` when it could not be read."""
+    if given.content is None:
+        raise Unreadable(catalog.EXTRA, given.problem or f"--settings {given.value} was "
+                         "not read", catalog.unread_hint(given.value))
+    return dict(given.content)
 
 
 def settings_file(runs_dir: str, request_id: str,
@@ -714,13 +758,16 @@ def launch_env(values: Mapping[str, object], env: Mapping[str, str], *,
     """
     out = dict(env)
 
-    def replace(name: str, value: object) -> None:
+    def replace(name: str, value: object | None) -> None:
         if is_windows:
             folded = name.upper()
             for old in tuple(out):
                 if old.upper() == folded:
                     out.pop(old)
-        out[name] = str(value)
+        elif value is None:
+            out.pop(name, None)
+        if value is not None:
+            out[name] = str(value)
 
     profile_dir = values.get("profile_dir")
     if profile_dir:
@@ -742,6 +789,13 @@ def launch_env(values: Mapping[str, object], env: Mapping[str, str], *,
                          f"upgrade {names.distribution('usage')}, or leave "
                          "usage_state_home out")
         replace(name, usage_state_home)
+    # Account resolution is last: a command account beats a preset profile_dir, and the
+    # list's default beats a profile variable inherited from the launcher's process.
+    account_env = values.get("account_env")
+    if isinstance(account_env, Mapping):
+        for name, value in account_env.items():
+            if isinstance(name, str) and (value is None or isinstance(value, str)):
+                replace(name, value)
     return out
 
 
@@ -783,6 +837,53 @@ def commands(values: Mapping[str, object]) -> tuple[str, ...]:
     return tuple(granted)
 
 
+@dataclass(frozen=True)
+class CacheWords:
+    """How one harness's composer names what the cache-timer rows need
+    (`cache_row_problem`): the launch (`an OpenCode launch`), the host that gives the
+    launcher its session, the install that brings that host, and why the harness's
+    window can't take the rows."""
+
+    launch: str
+    host: str
+    install: str
+    window: str
+
+
+def cache_rows_set(values: Mapping[str, object]) -> tuple[str, ...]:
+    """The cache-timer rows `values` turns on: `keep_warm` on, `recycle_on_expiry` other
+    than off."""
+    rows = []
+    if values.get("keep_warm") == "on":
+        rows.append("keep_warm")
+    if values.get("recycle_on_expiry") not in (None, "", "off"):
+        rows.append("recycle_on_expiry")
+    return tuple(rows)
+
+
+def cache_row_problem(row: str, *, mode: str, target: str, words: CacheWords,
+                      sockets: bool = True) -> tuple[str, str] | None:
+    """Why a launch can't take the cache-timer row `row` set (its problem and hint), or
+    None when it can. Neither row can act where turns' host can't reach the session:
+    where Python has no Unix sockets (`sockets` False, for a host that needs them), or
+    outside host mode, where no turns session exists to ask about. Nor in a window (a
+    terminal or slot target), whose half-typed prompt Moxi can't see. Each composer that
+    takes the rows refuses by this rule, and the resolver leaves a `[defaults]` value
+    out by it."""
+    if not sockets:
+        return (f"{words.launch} can't take {row} on this system: {words.host} reaches "
+                "its session over Unix sockets, which Python has none of here",
+                f"leave {row} out")
+    if mode != "host":
+        return (f"{words.launch} in {mode} mode can't take {row}: only {words.host} "
+                "gives the launcher a session to keep warm or recycle",
+                f"{words.install}, or leave {row} out")
+    if target != "headless":
+        return (f"{words.launch} with a window can't take {row}: {words.window}",
+                f"launch it headless, or leave {row} out")
+    return None
+
+
 def option_stamps(values: Mapping[str, object], *,
                   queue_stop: str | None = None) -> dict[str, str]:
     """The stamps a launch's option rows set: keep-warm on, recycle on expiry's value,
@@ -791,9 +892,13 @@ def option_stamps(values: Mapping[str, object], *,
     it warns at a mark. A queued run's stop (`queue_stop_holds`, `queue_stop` its exact
     hand-off file) stamps its mark, the queue way out and that file under usage's
     variables; otherwise a stop (`stop_holds`) stamps its mark and the launch's handoff
-    folder. The lead_fleet row, on, stamps 1 under fleet's variable, which makes the
-    session the fleet lead."""
+    folder. `hand_in_root` and `stop_at_commit`, set, stamp the folder and 1 under usage's
+    variables, where usage offers them. The lead_fleet row, on, stamps 1 under fleet's
+    variable, which makes the session the fleet lead."""
     env: dict[str, str] = {}
+    from .. import parent_refuse
+
+    env.update(parent_refuse.stamps(values))
     if values.get("keep_warm") == "on":
         env[KEEP_WARM_ENV] = "on"
     if values.get("recycle_on_expiry") in ("clear", "compact"):
@@ -815,6 +920,12 @@ def option_stamps(values: Mapping[str, object], *,
             handoffs.handoff_dir(str(values.get("cwd") or "."),
                                  notes_dir=str(values.get("notes_dir") or "") or None,
                                  create=False, create_own=False)))
+    if catalog.is_set(values.get(catalog.HAND_IN_ROOT)):
+        _stamp(env, "usage", catalog.STOP_ROOT_USAGE_INTERFACE, "STOP_ROOT_ENV",
+               str(values[catalog.HAND_IN_ROOT]))
+    if values.get(catalog.STOP_AT_COMMIT) is True:
+        _stamp(env, "usage", catalog.STOP_AT_COMMIT_USAGE_INTERFACE,
+               "STOP_AT_COMMIT_ENV", "1")
     if values.get("lead_fleet") is True:
         _stamp(env, "fleet", 1, "LEAD_ENV", "1")
     return env
@@ -1046,9 +1157,10 @@ def check_sizes(argv: Sequence[str], *, values: Mapping[str, object],
                 brief: str | None = None, env: Mapping[str, str] | None = None,
                 prompt: str | None = None, is_windows: bool = os.name == "nt") -> None:
     """Refuse a launch past a limit: `store.TooLarge` for a brief, `values_json` or
-    `argv_json` past the launch log's cap, `TooLong` for a command line past the
-    system's. A `values_json` refusal names its largest value too, which is the one to
-    shorten (an inline brief or instructions, most often)."""
+    `argv_json` past the launch log's cap, `TooLong` for a command line or, on
+    Windows, an environment variable past the system's. A `values_json` refusal
+    names its largest value too, which is the one to shorten (an inline brief or
+    instructions, most often)."""
     for name, text in (("brief", brief), ("values_json", encode(dict(values))),
                        ("argv_json", encode(list(argv)))):
         if text is not None and (size := len(text.encode("utf-8"))) > store.CAP:
@@ -1061,6 +1173,11 @@ def check_sizes(argv: Sequence[str], *, values: Mapping[str, object],
         line = subprocess.list2cmdline(list(argv))
         if len(line) + 1 > WINDOWS_LINE:
             raise TooLong("the command line", len(line) + 1, WINDOWS_LINE, "characters")
+        for name, value in (env or {}).items():
+            word = f"{name}={value}"
+            if len(word) + 1 > WINDOWS_LINE:
+                raise TooLong(f"variable {name}", len(word) + 1, WINDOWS_LINE,
+                              "characters")
         return
     words = [(word, "the opening prompt" if prompt is not None and word == prompt
               else f"argument {i}") for i, word in enumerate(argv)]
@@ -1077,19 +1194,23 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "RELAUNCH_ENV", "RELAUNCHED", "REQUEST_ENV",
            "TERMINAL_NAMES",
            "WINDOWS_BASE_NAMES", "WINDOWS_LINE", "WORD", "Additions", "Composition",
-           "BYPASS", "Context", "NoBrief", "NotYet", "PromptFile", "SETTINGS_SUFFIX",
+           "BYPASS",
+           "CacheWords",
+           "Context", "NoBrief", "NotYet", "PromptFile", "SETTINGS_SUFFIX",
            "SKIP_BYPASS_WARNING", "SettingsFile", "TooLong", "TurnsAdditions",
-           "Unreadable", "agent_role", "base_env", "check_sizes", "commands",
+           "Unreadable", "agent_role", "base_env",
+           "cache_row_problem",
+           "cache_rows_set",
+           "check_sizes", "commands",
            "director_words", "encode",
-           "env_class", "child_env", "first_turn",
-           "given_settings",
+           "env_class", "child_env", "first_turn", "forked_from",
            "headless_words", "identity_block",
            "LAUNCH_HEADER", "launch_lines",
-           "limit_mark", "locator", "no_credentials", "option_stamps",
-           "prompt_path", "read_settings", "relaunch_holds", "stop_holds",
+           "instructions_path", "limit_mark", "locator", "no_credentials", "option_stamps",
+           "options_path", "prompt_path", "relaunch_holds", "stop_holds",
            "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
            "scratch_root_problem", "scrub", "seat_text",
            "settings_arg",
-           "settings_file", "settings_path",
-           "settings_value", "short_env",
+           "settings_content", "settings_file", "settings_path",
+           "short_env",
            "skip_key_owed", "stamps", "without_settings", "write_prompt", "write_settings"]

@@ -50,10 +50,11 @@ def hold_lock(fd: int) -> None:
         msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
 
 
-def entry(outcome="passed", *, other=0.1, reading=1.0, budget=2.0, failure=None):
+def entry(outcome="passed", *, other=0.1, reading=1.0, budget=2.0, failure=None,
+          reason=None):
     return {"outcome": outcome, "clock": "wall", "gauge": "stat", "other": other,
             "line": 2.0, "reading": reading, "budget": budget, "unit": "ms",
-            "failure": failure, "waited_s": 0.0}
+            "failure": failure, "reason": reason, "waited_s": 0.0}
 
 
 class Stand:
@@ -149,6 +150,15 @@ def test_every_test_passing_or_skipping_exits_0_and_keeps_the_record(repo):
         "line": 2.0, "first_sample": 0.2, "measured": 2}
     assert run["system"] and run["cpu_model"] and run["cpus"] and run["python"]
     assert data["tests"]["tests/test_b.py::test_b"]["1"]["package"] == "comms"
+
+
+def test_the_record_keeps_a_skip_s_reason(repo):
+    plan = {**PLAN, "comms": (0, {
+        "tests/test_b.py::test_b": entry(),
+        "tests/test_c.py::test_c": entry("skipped", reason="not on this platform")})}
+    assert go(repo, Stand(plan)).code == 0
+    result = kept(repo)["tests"]["tests/test_c.py::test_c"]["1"]
+    assert result["reason"] == "not on this platform"
 
 
 def test_the_verb_restarts_its_whole_run_in_one_test_scope(monkeypatch):
@@ -949,6 +959,38 @@ def test_the_walk_its_window_the_test_set_and_the_failure_range(repo, rec):
     assert first
 
 
+def test_show_prints_the_cause_after_no_reading(repo, rec, monkeypatch, capsys):
+    tip = commits(repo, 1)[0]
+    failure = ("the call failed\n"
+               "E   AttributeError: module 'os' has no attribute 'getloadavg'\n"
+               "tests\\test_page_ceilings.py:157: AttributeError")
+    machine_file(rec, "alpha", tip, {
+        "failed": {"1": result("failed", reading=None, budget=None, unit=None,
+                                  failure=failure)},
+        "plain": {"1": result("passed", reading=None, budget=None, unit=None)},
+        "skipped": {"1": result("skipped", reading=None, budget=None, unit=None,
+                                   reason="not on this platform")}},
+        collected=["failed", "plain", "skipped"])
+    _, by, _ = shown(repo, rec)
+    rows = {row["test"]: row for row in by["alpha"]["tests"]}
+    assert rows["failed"]["cause"] == (
+        "AttributeError: module 'os' has no attribute 'getloadavg', "
+        "tests\\test_page_ceilings.py:157")
+    assert rows["skipped"]["cause"] == "not on this platform"
+    assert rows["plain"]["cause"] is None
+    text = "\n".join(timed_show.render(list(by.values()), "main", tip, 7, "alpha"))
+    assert ("failed: failed, no reading (AttributeError: module 'os' has no attribute "
+            "'getloadavg', tests\\test_page_ceilings.py:157), at") in text
+    assert "skipped: skipped, no reading (not on this platform), at" in text
+    assert "passed: plain, no reading, at" in text
+    monkeypatch.setattr(timed_record.platform, "node", lambda: "alpha")
+    monkeypatch.chdir(repo)
+    assert timed_show.main(["--record-dir", str(rec), "--json"]) == 1
+    body = json.loads(capsys.readouterr().out)
+    json_rows = {row["test"]: row for row in body["machines"][0]["tests"]}
+    assert json_rows["failed"]["cause"] == rows["failed"]["cause"]
+
+
 def test_each_machines_newest_tick_and_an_older_tick_version(repo, rec, monkeypatch):
     tip = commits(repo, 1)[0]
     machine_file(rec, "host-b", tip, {"t": {"1": result("passed")}}, collected=["t"])
@@ -962,6 +1004,16 @@ def test_each_machines_newest_tick_and_an_older_tick_version(repo, rec, monkeypa
     text = "\n".join(lines)
     assert "exit 3; not measured: tree not settled: differs README.md" in text
     assert "tick 1, this moxi-dev's 2; run schedule again on host-b" in text
+
+
+def test_a_tick_of_version_5_is_marked_run_schedule_again(repo, rec):
+    tip = commits(repo, 1)[0]
+    machine_file(rec, "host-b", tip, {"t": {"1": result("passed")}}, collected=["t"])
+    put(rec / "host-b" / "ticks" / "20261118T150000Z.json",
+        tick_file(exit=3, not_settled="differs README.md", tick_version=5))
+    _, by, _ = shown(repo, rec)
+    text = "\n".join(timed_show.render(list(by.values()), "main", tip, 7, "alpha"))
+    assert f"tick 5, this moxi-dev's {tick.TICK_VERSION}; run schedule again on host-b" in text
 
 
 def test_the_strict_line_states_coverage(repo, rec):

@@ -21,6 +21,10 @@ the earlier ruling stays in the rulings, marked with the id of the one that repl
 or took it back, and each question it changed reads as its other changes leave it
 (`without`).
 
+A ruling's tags are its recording's until a `ruling.tagged` event names it; from then on
+they are the newest such event's, whether the ruling stands or not. Tags change nothing
+else of a ruling. A question's tags are the ones it was asked with.
+
 A round follows the flow its log recorded last: the one it was opened with, until an
 event moves it to another, which holds the new name and its steps. That event is the
 lead's move, or the operator's ruling of the flow, which is one event like any ruling.
@@ -63,7 +67,7 @@ import copy
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 
-from . import pointers
+from . import pointers, tagging
 
 #: The status of a round that was opened and has not ended.
 OPEN = "open"
@@ -147,6 +151,9 @@ class Ruling:
     #: The operator's words, and the ask they answered, as whoever heard them wrote
     #: them down; None when none were kept.
     said: str | None = None
+    #: Its tags, in order: the newest `ruling.tagged` event's for it, else its
+    #: recording's; empty when it carries none.
+    tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -296,6 +303,12 @@ class Question:
     #: Its references: pointers to what bears on it, in the order they were given.
     #: They change what is shown and nothing else.
     see: tuple[str, ...] = ()
+    #: Its tags, as it was asked with them, which an answer or a pick of it takes;
+    #: empty when it carries none.
+    tags: tuple[str, ...] = ()
+    #: What kind of thing it asks, as its `question.asked` said (`render.command:<key>`
+    #: for a finish's question for a repo key's render command), or None.
+    about: str | None = None
 
 
 @dataclass(frozen=True)
@@ -320,6 +333,8 @@ class Stage:
     at: str
     #: The pages its build's shots always take in, each `<module>[:<route>]`.
     render_pages: tuple[str, ...] = ()
+    #: The systems its fix targets, each `macos` or `windows`.
+    systems: tuple[str, ...] = ()
     #: The builds of other rounds that must be finished before it starts, each
     #: `<project>/<slug>:B<n>`.
     needs: tuple[str, ...] = ()
@@ -353,7 +368,9 @@ BLOCKS = "blocks"
 
 @dataclass(frozen=True)
 class Version:
-    """A frozen version of the design."""
+    """A frozen version of the design. Its `trace`, `declared` and `searches` are its
+    event's own entries, not copies, so a fold costs no copy of each version's block:
+    they are read-only, as the fold's `history` is."""
 
     #: Its number, from 1.
     n: int
@@ -378,6 +395,9 @@ class Version:
     #: The digest its frozen copy was re-stamped with (a `digest` repair), None while
     #: it holds the one recorded at its freeze. `digest` stays as frozen.
     restamped: str | None = None
+    #: Each ruling search of its block as the freezing ran it, with its hits, as the
+    #: event holds it; empty for an event that holds none.
+    searches: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -439,6 +459,24 @@ class Verdict:
     at: str
 
 
+#: The two states a `hold.marked` event gives: waiting on purpose, and so no longer.
+HELD = "held"
+RELEASED = "released"
+
+
+@dataclass(frozen=True)
+class HoldMark:
+    """The hold mark that stands for a stage, or for a project: its `state`, `HELD` or
+    `RELEASED`, the pointer it carries (`record`), and who made it and when. A stage
+    commissioned while it was on hold is `RELEASED` by its commission, whose go pointer,
+    None when it had none, is the `record`."""
+
+    state: str
+    record: str | None
+    by: str
+    at: str
+
+
 @dataclass
 class State:
     """What a log says, as of its last event."""
@@ -462,6 +500,9 @@ class State:
     #: lead; None while the log names none. `leads.of` gives the lead to use, which
     #: falls back to the project's.
     lead: str | None = None
+    #: Whether its opening holds its design to the ruling search (`tracing.check`);
+    #: false for a round opened before openings said so.
+    ruling_search: bool = False
     #: `OPEN`, `CLOSED` or `DROPPED`, or None for a log that opened no round.
     status: str | None = None
     #: How the round ended, or None while it has not.
@@ -482,6 +523,9 @@ class State:
     #: What rereads added to the lists of a verdict, by the line of its event: each
     #: list's name, and the entries added to it, oldest first.
     reread: dict[int, dict[str, list[dict]]] = field(default_factory=dict)
+    #: The hold mark that stands for each stage marked, by its id; in a project's log
+    #: the project's own, under None. `on_hold.of` says whether a stage is on hold.
+    hold_marks: dict[str | None, HoldMark] = field(default_factory=dict)
     #: Every event, oldest first.
     history: list[dict] = field(default_factory=list)
 
@@ -520,6 +564,7 @@ def _round_opened(state: State, event: dict) -> None:
     marked = event.get("marked")
     state.marked = ([str(one) for one in marked] if isinstance(marked, list) else None)
     state.lead = event["lead"] if isinstance(event.get("lead"), str) else None
+    state.ruling_search = event.get("ruling_search") is True
     state.status = OPEN
 
 
@@ -579,7 +624,7 @@ def _ruling_recorded(state: State, event: dict) -> None:
         actor=event["actor"], at=event["at"], chose=event.get("chose"),
         question=event.get("question"), covers=tuple(event.get("covers") or ()),
         supersedes=event.get("supersedes"), revokes=event.get("revokes"),
-        said=event.get("said")))
+        said=event.get("said"), tags=tagging.of(event)))
     # A ruling of a question is the whole of its change: nothing else is written for
     # it, so a verb stopped after this event has left the question ruled.
     if event.get("question") is not None:
@@ -599,6 +644,16 @@ def _ruling_recorded(state: State, event: dict) -> None:
         if question.id is not None and question.id == event.get("rules"):
             state.questions[place] = replace(question, chose=event.get("chose"))
     _corrected(state, event)
+
+
+def _ruling_tagged(state: State, event: dict) -> None:
+    """The ruling the event names carries its tags from now on, whether it stands, was
+    replaced or was taken back. Nothing else of it changes. An id the log does not hold
+    changes nothing."""
+    for place, ruling in enumerate(state.rulings):
+        if ruling.id is not None and ruling.id == event.get("id"):
+            state.rulings[place] = replace(ruling, tags=tagging.of(event))
+            return
 
 
 def _corrected(state: State, event: dict) -> None:
@@ -818,7 +873,8 @@ def _question_asked(state: State, event: dict) -> None:
         replied=None if answered is not None else _carried_mark(
             event.get("replied"), by=event["actor"], at=event["at"]),
         put=_carried_pointers(event.get("put")),
-        see=_references(event.get("see"))))
+        see=_references(event.get("see")), tags=tagging.of(event),
+        about=event.get("about")))
 
 
 def _question_changed(state: State, event: dict) -> None:
@@ -919,7 +975,8 @@ def _stage_declared(state: State, event: dict, *, version: int | None = None) ->
         slices=tuple(copy.deepcopy(slices)) if isinstance(slices, list) else (),
         why=event.get("why") or None, version=version,
         actor=event["actor"], at=event["at"],
-        render_pages=_ids(event.get("render_pages")), needs=_ids(event.get("needs"))))
+        render_pages=_ids(event.get("render_pages")), systems=_ids(event.get("systems")),
+        needs=_ids(event.get("needs"))))
 
 
 def _waits(state: State, stage_id, *, more: tuple[str, ...] = (),
@@ -945,12 +1002,29 @@ def _stage_changed(state: State, event: dict) -> None:
            needs=_ids(event.get("needs")))
 
 
+def _hold_marked(state: State, event: dict) -> None:
+    """The stage the event names, or with none the project, is held or released from
+    now on. A state this code does not know changes nothing."""
+    if event.get("state") in (HELD, RELEASED):
+        state.hold_marks[event.get("stage")] = HoldMark(
+            event["state"], event.get("record"), event.get("actor"), event.get("at"))
+
+
+def _build_commissioned(state: State, event: dict) -> None:
+    """A commission of a stage on hold, by its own mark or its project's, releases it."""
+    stage = event.get("stage")
+    had = state.hold_marks.get(stage)
+    if event.get("project_hold") or (had is not None and had.state == HELD):
+        state.hold_marks[stage] = HoldMark(
+            RELEASED, event.get("record"), event.get("actor"), event.get("at"))
+
+
 def _design_frozen(state: State, event: dict) -> None:
     """A version of the design is frozen, and what its block added to the record is
     added: the event is the whole of the freezing, so nothing else is written for it
     and a verb stopped after this event has left the version whole."""
     declared = event.get("declared")
-    declared = copy.deepcopy(declared) if isinstance(declared, dict) else {}
+    declared = declared if isinstance(declared, dict) else {}
     added = event.get("added")
     added = added if isinstance(added, dict) else {}
     version = event.get("version")
@@ -961,8 +1035,11 @@ def _design_frozen(state: State, event: dict) -> None:
     state.versions.append(Version(
         n=version, digest=event.get("digest"),
         records_only=event.get("records_only") is True, record=event.get("record"),
-        trace=copy.deepcopy(event.get("trace")), declared=declared,
-        pending=_taken_away(event.get("pending")), event=event.get("n"), **who))
+        trace=event.get("trace"), declared=declared,
+        pending=_taken_away(event.get("pending")), event=event.get("n"),
+        searches=tuple(one for one in event.get("searches") or ()
+                       if isinstance(one, dict)),
+        **who))
     said = {kind: {one.get("id"): one for one in declared.get(kind) or ()
                    if isinstance(one, dict)} for kind in (QUESTION, STAGE)}
     for stage_id in _ids(added.get("stages")):
@@ -978,7 +1055,7 @@ def _design_frozen(state: State, event: dict) -> None:
             "id": question_id, "text": one.get("text"),
             "from": f"file:{FROZEN_FILE.format(n=version)}#{question_id}",
             "blocks": one.get("blocks", _ALL), "state": OPEN,
-            "options": one.get("options"), **who})
+            "options": one.get("options"), "tags": one.get("tags"), **who})
     for stage_id, more in (added.get("after") or {}).items():
         _waits(state, stage_id, more=_ids(more))
     for stage_id, more in (added.get("needs") or {}).items():
@@ -1056,7 +1133,7 @@ BASE = "base"
 REPORT = "report"
 DIGEST = "digest"
 #: The lists of a verdict's event a reread may add to.
-REREAD_LISTS = ("findings", "waits", "decisions")
+REREAD_LISTS = ("findings", "waits", "decisions", "switches")
 
 
 def _restamp(state: State, event: dict) -> None:
@@ -1136,23 +1213,32 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "stage.declared": _stage_declared,
     "stage.changed": _stage_changed,
     "stage.start_set": _kept,
+    "hold.marked": _hold_marked,
     "ruling.recorded": _ruling_recorded,
     "ruling.shown": _kept,
-    "build.commissioned": _kept,
+    "ruling.tagged": _ruling_tagged,
+    "build.commissioned": _build_commissioned,
     "build.claimed": _kept,
     "step.claimed": _kept,
     "step.worker": _kept,
     "act.agent": _kept,
     "check.ran": _kept,
+    "check.requested": _kept,
+    "check.unfinished": _kept,
     "ci.read": _kept,
     "precheck.ran": _kept,
     "render.ran": _kept,
     "precheck.started": _kept,
+    "systems.read": _kept,
     "finding.marked": _kept,
     "wait.marked": _kept,
     "wait.misfiled": _kept,
     "decision.settled": _kept,
     "decision.raised": _kept,
+    "switch.answered": _kept,
+    "switch.changed": _kept,
+    "switch.marked": _kept,
+    "switch.recorded": _kept,
     "brief.sized": _kept,
     "finish.action": _kept,
     "finish.done": _kept,
@@ -1177,5 +1263,5 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
 __all__ = ["OPEN", "DROPPED", "CLOSED", "FROZEN_FILE", "QUESTION", "STAGE", "AFTER", "BLOCKS",
            "Ended", "Ruling", "Mark", "Change", "PreparedOption", "Prepared", "Question",
            "Stage", "Pending", "Version",
-           "Decided", "Verdict", "State", "fold", "folding", "without", "BASE", "REPORT",
+           "Decided", "Verdict", "HELD", "RELEASED", "HoldMark", "State", "fold", "folding", "without", "BASE", "REPORT",
            "DIGEST", "REREAD_LISTS", "with_rereads"]

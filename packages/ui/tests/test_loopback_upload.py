@@ -10,12 +10,10 @@ gateway never reaches an upload route.
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import secrets
 import socket
 import stat
-import subprocess
 import sys
 import threading
 import tracemalloc
@@ -203,18 +201,121 @@ def test_the_upload_dir_is_0700_and_each_file_0600():
     assert SEEN[0]["mode"] == 0o600
 
 
+_SE_FILE_OBJECT = 1
+_DACL_SECURITY_INFORMATION = 0x4
+_SE_DACL_PROTECTED = 0x1000
+_ACL_SIZE_INFORMATION = 2
+_TOKEN_QUERY = 0x8
+_TOKEN_USER = 1
+_ERROR_INSUFFICIENT_BUFFER = 122
+#: The kinds of access-list entry this read knows: an allowed and a denied one. Both carry
+#: their SID 8 bytes in (a 4-byte header, then a 4-byte mask).
+_ACE_KINDS = {0: "allowed", 1: "denied"}
+
+
 def access_list(path: Path) -> dict:
-    """Who `path`'s access list lets in, whether it is protected from its parent's, and
-    who this user is, as Windows reads them back."""
-    script = ("$a = Get-Acl -LiteralPath $env:ACL_PATH; "
-              "@{protected = $a.AreAccessRulesProtected; "
-              "ids = @($a.Access | ForEach-Object { $_.IdentityReference.Value }); "
-              "me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name} "
-              "| ConvertTo-Json -Compress")
-    done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                          env={**os.environ, "ACL_PATH": str(path)},
-                          capture_output=True, text=True, timeout=60, check=True)
-    return json.loads(done.stdout)
+    """Who `path`'s access list names (allowed and denied entries alike), whether it is
+    protected from its parent's, and who this user is (the user of this process's token),
+    each named by its SID as text.
+
+    Read in this process by the system's own calls, so no shell's start counts against the
+    row, and apart from the product's own reader, so the row stays an outside check. A
+    call that fails raises; a path with no list at all (which lets everyone in) or an entry
+    of a kind this read doesn't know fails the row.
+    """
+    import ctypes
+    from ctypes import wintypes as w
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    pointer = ctypes.c_void_p
+    out = ctypes.POINTER(ctypes.c_void_p)
+
+    def bind(dll, name, restype, *argtypes):
+        call = getattr(dll, name)
+        call.restype, call.argtypes = restype, argtypes
+        return call
+
+    def failed(name):
+        return ctypes.WinError(ctypes.get_last_error(), f"{name} failed")
+
+    class AclSize(ctypes.Structure):
+        _fields_ = [("ace_count", w.DWORD), ("bytes_in_use", w.DWORD), ("bytes_free", w.DWORD)]
+
+    get_named = bind(advapi32, "GetNamedSecurityInfoW", w.DWORD, w.LPCWSTR, ctypes.c_int,
+                     w.DWORD, out, out, out, out, out)
+    get_control = bind(advapi32, "GetSecurityDescriptorControl", w.BOOL, pointer,
+                       ctypes.POINTER(w.WORD), ctypes.POINTER(w.DWORD))
+    get_acl_size = bind(advapi32, "GetAclInformation", w.BOOL, pointer, pointer, w.DWORD,
+                        ctypes.c_int)
+    get_ace = bind(advapi32, "GetAce", w.BOOL, pointer, w.DWORD, out)
+    is_valid_sid = bind(advapi32, "IsValidSid", w.BOOL, pointer)
+    sid_to_text = bind(advapi32, "ConvertSidToStringSidW", w.BOOL, pointer, out)
+    open_token = bind(advapi32, "OpenProcessToken", w.BOOL, w.HANDLE, w.DWORD,
+                      ctypes.POINTER(w.HANDLE))
+    token_info = bind(advapi32, "GetTokenInformation", w.BOOL, w.HANDLE, ctypes.c_int,
+                      pointer, w.DWORD, ctypes.POINTER(w.DWORD))
+    this_process = bind(kernel32, "GetCurrentProcess", w.HANDLE)
+    close_handle = bind(kernel32, "CloseHandle", w.BOOL, w.HANDLE)
+    local_free = bind(kernel32, "LocalFree", pointer, pointer)
+
+    def sid_text(sid) -> str:
+        if not is_valid_sid(sid):
+            pytest.fail(f"{path}: an entry of its access list holds no valid SID")
+        text = ctypes.c_void_p()
+        if not sid_to_text(sid, ctypes.byref(text)):
+            raise failed("ConvertSidToStringSidW")
+        try:
+            return ctypes.wstring_at(text.value)
+        finally:
+            local_free(text)
+
+    def my_sid() -> str:
+        token = w.HANDLE()
+        if not open_token(this_process(), _TOKEN_QUERY, ctypes.byref(token)):
+            raise failed("OpenProcessToken")
+        try:
+            size = w.DWORD()
+            if (not token_info(token, _TOKEN_USER, None, 0, ctypes.byref(size))
+                    and ctypes.get_last_error() != _ERROR_INSUFFICIENT_BUFFER):
+                raise failed("GetTokenInformation")
+            buffer = ctypes.create_string_buffer(size.value)
+            if not token_info(token, _TOKEN_USER, buffer, size, ctypes.byref(size)):
+                raise failed("GetTokenInformation")
+            # The token's user: a pointer to its SID, then the SID's attributes.
+            return sid_text(ctypes.c_void_p.from_buffer(buffer).value)
+        finally:
+            close_handle(token)
+
+    dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p()
+    code = get_named(str(path), _SE_FILE_OBJECT, _DACL_SECURITY_INFORMATION, None, None,
+                     ctypes.byref(dacl), None, ctypes.byref(descriptor))
+    if code:
+        raise ctypes.WinError(code, f"reading the access list of {path} failed")
+    try:
+        if not dacl.value:
+            pytest.fail(f"{path} has no access list at all, which lets everyone in")
+        control, revision = w.WORD(), w.DWORD()
+        if not get_control(descriptor, ctypes.byref(control), ctypes.byref(revision)):
+            raise failed("GetSecurityDescriptorControl")
+        size = AclSize()
+        if not get_acl_size(dacl, ctypes.byref(size), ctypes.sizeof(size),
+                            _ACL_SIZE_INFORMATION):
+            raise failed("GetAclInformation")
+        ids = []
+        for index in range(size.ace_count):
+            ace = ctypes.c_void_p()
+            if not get_ace(dacl, index, ctypes.byref(ace)):
+                raise failed("GetAce")
+            kind = ctypes.c_uint8.from_address(ace.value).value
+            if kind not in _ACE_KINDS:
+                pytest.fail(f"{path}: its access list holds an entry of kind {kind}, "
+                            f"which this read doesn't know")
+            ids.append(sid_text(ace.value + 8))
+        return {"protected": bool(control.value & _SE_DACL_PROTECTED), "ids": ids,
+                "me": my_sid()}
+    finally:
+        local_free(descriptor)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows access lists")

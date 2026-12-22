@@ -1,6 +1,7 @@
-"""usage's doctor rows: the model table's age and gaps, the token index, Codex's import
-marks, turns, and which main windows the readings store has read. Every root is in the
-test's tmp; `now` is an argument."""
+"""usage's doctor rows: models, the index, usage points, turns, and plan windows.
+
+Every root is in the test's tmp; ``now`` is an argument.
+"""
 
 import calendar
 import datetime as dt
@@ -68,9 +69,9 @@ def rollout(thread, **kw):
 
 def test_the_rows_come_in_order_and_each_is_usages():
     found = list(doctor.rows(now=NOW))
-    assert [r.name for r in found] == ["store", "models.snapshot", "models.unpriced", "index",
-                                       "codex.imports", "marks", "turns", "notices",
-                                       "windows"]
+    assert [r.name for r in found] == ["store", "accounts", "models.snapshot",
+                                       "models.unpriced", "index", "codex.imports",
+                                       "points", "marks", "turns", "notices", "windows"]
     assert {r.module for r in found} == {"usage"}
 
 
@@ -98,7 +99,10 @@ _UNREAD = ("no readings store yet. "
            "claude 7d: not read in the last 8 days; "
            "codex 5h: not read in the last 8 days; "
            "codex 7d: not read in the last 8 days; "
-           "grok 7d: not read in the last 8 days")
+           "muse 7d: not read in the last 8 days; "
+           "grok 7d: not read in the last 8 days; "
+           "antigravity 5h: not read in the last 8 days; "
+           "antigravity 7d: not read in the last 8 days")
 
 
 def _keep(*found):
@@ -150,7 +154,10 @@ def test_one_main_window_read_leaves_the_others_named_and_is_ok():
         "claude 7d: not read in the last 8 days; "
         "codex 5h: not read in the last 8 days; "
         "codex 7d: not read in the last 8 days; "
-        "grok 7d: not read in the last 8 days")
+        "muse 7d: not read in the last 8 days; "
+        "grok 7d: not read in the last 8 days; "
+        "antigravity 5h: not read in the last 8 days; "
+        "antigravity 7d: not read in the last 8 days")
 
 
 def test_every_main_window_read_is_ok():
@@ -158,11 +165,15 @@ def test_every_main_window_read_is_ok():
           _reading("claude", "plan", 10080, NOW - 60),
           _reading("codex", "codex", 300, NOW - 60),
           _reading("codex", "codex", 10080, NOW - 60),
-          _reading("grok", "credits", 10080, NOW - 60))
+          _reading("muse", "allowance", 10080, NOW - 60),
+          _reading("grok", "credits", 10080, NOW - 60),
+          _reading("antigravity", "gemini", 300, NOW - 60),
+          _reading("antigravity", "gemini", 10080, NOW - 60))
     found = row("windows")
     assert found.state == "ok"
     assert found.detail == ("claude 5h: read; claude 7d: read; "
-                            "codex 5h: read; codex 7d: read; grok 7d: read")
+                            "codex 5h: read; codex 7d: read; muse 7d: read; grok 7d: read; "
+                            "antigravity 5h: read; antigravity 7d: read")
 
 
 def test_a_scoped_reading_does_not_count_as_the_main_window():
@@ -359,7 +370,7 @@ def test_an_index_after_a_pass_gives_the_last_pass_and_its_counts():
     assert found.state == "ok"
     assert found.detail.startswith("last pass 2026-10-30 ")
     assert " (3h ago): " in found.detail and " UTC " not in found.detail
-    assert "1 request in 1 file over 6 lanes, 0 copies counted once" in found.detail
+    assert "1 request in 1 file over 7 lanes, 0 copies counted once" in found.detail
 
 
 def test_an_index_older_than_a_week_warns():
@@ -459,7 +470,8 @@ def test_with_turns_the_row_is_ok_and_names_what_usage_registers(monkeypatch):
     assert found.state == "ok" and found.needs is None
     assert found.detail == (
         "turns is installed; usage registers after-tool (the warn-at mark, with its "
-        "floor), gone (forgetting a session's fired marks), usage (Claude limits), "
+        "floor), prompt (the lines still waiting for the session), gone (forgetting a "
+        "session's fired marks), usage (Claude limits), "
         "codex_limits (Codex limits from the app-server), and the guards usage.ceiling "
         "(the worker ceiling, off until turned on) and usage.stop (the stop, on in a "
         "session whose launch set a stop mark)")
@@ -565,7 +577,7 @@ def test_the_cores_doctor_runs_usages_rows_and_its_stores(capsys):
     assert all(r["state"] != "fail" for r in out if r not in refused), out
     assert code == (1 if refused else 0), out
     assert {"models.snapshot", "models.unpriced", "index", "codex.imports",
-            "marks", "turns"} <= set(names)
+            "points", "marks", "turns"} <= set(names)
     assert names["store index"] == names["store readings"] == "ok"
 
 

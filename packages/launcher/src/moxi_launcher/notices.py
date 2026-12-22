@@ -10,6 +10,7 @@ relaunches it flagged.
 | `relaunched`, flagged (its word the finding) | new, held on a screen or not ready | directors, then fallback |
 | `expired`, `held`, `not-held`, `stopped` | untouched | a self run's session, one note |
 | `changed` | untouched: a `/clear` since, the conversation that armed the run is gone | a self run's session, one note |
+| `changed`, word `later-turn` | untouched: a turn came after the one that asked | the session, one note once no turn is open, unless it asked again: bring the handoff up to date and ask again |
 | `refused` | untouched: its launch would have been refused | a self run's session, one note; a director's directors, then fallback |
 | `refused`, a repair | down: the repair's launch would have been refused | directors, then fallback, with the `--from-record` command to repeat it |
 | `not-exited` | still up, maybe at its exit dialog | a self run's session, one note; a director's directors, then fallback |
@@ -23,6 +24,13 @@ relaunches it flagged.
 past the session as `note-not-taken`. The run's own outcome stays what it ended with (the
 run was ended before the note, so the session can arm again at once); the note's fate is
 an event of the run.
+
+**The note of a run a later turn called off waits** (`waits_for_idle`). Sent at once it
+would queue behind the open turn and open the next one, which would call off the relaunch
+the agent asks for again in that turn. So the job sends it only while no turn is open
+(`note_if_idle`), and not at all once the agent has asked again, or past its bound; a note
+not sent is the run's `note` event with the verdict `not-sent` and the reason
+(`note_not_sent`), and nobody is told instead.
 
 **A notice** goes through comms under the launcher's reserved send-only name, `console`,
 to the directors the launch named (`values_json["director"]`) and the box's policy
@@ -50,6 +58,8 @@ import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
+
+from moxi import proc
 
 from . import store
 from .catalog import TAKES_POLICY
@@ -79,6 +89,14 @@ NAME_RESERVED = "name-reserved"
 #: How long a notice waits before its one more try when comms' daemon is offline.
 OFFLINE_RETRY_S = 60.0
 
+#: The word of a self run ended `changed` by a turn after the one the agent asked in.
+LATER_TURN = "later-turn"
+#: The refusals of a note asked only if the session is idle that clear by themselves: a
+#: turn came first, or the session is still loading.
+NOT_IDLE = ("busy-turn", "stale-turn", "loading")
+#: The verdict of a note that was never tried.
+NOT_SENT = "not-sent"
+
 NOTE = ("Relaunch note from launcher: run {run} did not run ({word}: {detail}). Nothing "
         "was exited. Carry on, and arm it again at your next pause point if you still "
         "need it.")
@@ -95,6 +113,11 @@ NOTES = {
                 "exited: carry on, and arm a run of this conversation's own if you need "
                 "one."),
 }
+#: The note for a run a later turn called off (`LATER_TURN`).
+LATER_TURN_NOTE = (
+    "Relaunch note from launcher: run {run} did not run ({detail}). Nothing was exited. "
+    "Something came after your handoff: bring the handoff up to date, then run `moxi "
+    "launcher relaunch --self --handoff FILE` again if you still need it.")
 
 _SESSION = {
     "not-exited": "The session is still up, and may be at its exit dialog.",
@@ -138,9 +161,15 @@ def note_text(run: store.Run) -> str:
     """The note a self run's session left in place is sent."""
     word = _own_word(run)
     detail = run.detail or "no detail"
-    return NOTES.get(run.outcome or "", NOTE).format(
+    template = LATER_TURN_NOTE if waits_for_idle(run) else NOTES.get(run.outcome or "", NOTE)
+    return template.format(
         run=run.run_id, word=run.word or run.outcome or "ended", detail=detail,
         why=f" ({word})" if word else "", said=f"{word}: {detail}" if word else detail)
+
+
+def waits_for_idle(run: store.Run) -> bool:
+    """Whether the run's note waits until no turn is open: a later turn called the run off."""
+    return run.outcome == "changed" and run.word == LATER_TURN
 
 
 def _own_word(run: store.Run) -> str:
@@ -161,20 +190,44 @@ def _sentence(words: str) -> str:
 def note(conn: sqlite3.Connection, run: store.Run, session: Any, *, wait_s: float) -> bool:
     """Deliver the note to `session` (turns' `Session`) and say whether it was taken:
     turns says its turn started within `wait_s`. Writes a `note` event either way."""
-    text = note_text(run)
+    return _noted(conn, run, *_deliver(run, session, wait_s))
+
+
+def note_if_idle(conn: sqlite3.Connection, run: store.Run, session: Any, *,
+                 turn_number: int | None, wait_s: float) -> bool | None:
+    """`note`, only if the session is idle and its latest turn is still `turn_number`.
+    None, with nothing written, when turns refuses it because it isn't (`NOT_IDLE`)."""
+    verdict, words = _deliver(run, session, wait_s, only_if_idle=True,
+                              if_turn_number=turn_number)
+    if verdict == "refused" and words in NOT_IDLE:
+        return None
+    return _noted(conn, run, verdict, words)
+
+
+def note_not_sent(conn: sqlite3.Connection, run: store.Run, why: str) -> None:
+    """Write the `note` event of a note that was never tried, with the reason."""
+    _noted(conn, run, NOT_SENT, why)
+
+
+def _deliver(run: store.Run, session: Any, wait_s: float,
+             **conditions: Any) -> tuple[str, str]:
+    """Deliver the run's note under turns' `conditions`: its verdict (`taken`, turns' own
+    word for another answer, `unconfirmed` or `failed`) and the reason."""
     try:
-        delivery = session.deliver(text, ref=f"launcher-note:{run.run_id}")
+        delivery = session.deliver(note_text(run), ref=f"launcher-note:{run.run_id}",
+                                   **conditions)
         value = delivery.wait_started(wait_s)
     except TimeoutError:
-        verdict, words = "unconfirmed", f"no answer within {wait_s:g} s"
+        return "unconfirmed", f"no answer within {wait_s:g} s"
     except Exception as exc:  # noqa: BLE001  (a note that fails is a note not taken)
-        verdict, words = "failed", _words(exc)
-    else:
-        kind = getattr(value, "KIND", type(value).__name__.lower())
-        verdict = "taken" if kind == "started" else kind
-        words = getattr(value, "reason", "") or ""
+        return "failed", _words(exc)
+    kind = getattr(value, "KIND", type(value).__name__.lower())
+    return ("taken" if kind == "started" else kind), getattr(value, "reason", "") or ""
+
+
+def _noted(conn: sqlite3.Connection, run: store.Run, verdict: str, words: str) -> bool:
     store.add_run_event(conn, run.run_id, "note",
-                        {"verdict": verdict, "why": words, "text": text})
+                        {"verdict": verdict, "why": words, "text": note_text(run)})
     return verdict == "taken"
 
 
@@ -264,19 +317,24 @@ def _as_comms_reads(comms: Any, name: str) -> str:
 def notify(conn: sqlite3.Connection, run: store.Run, row: store.LaunchRow | None,
            outcome: str, *, comms: Any | None, fallback: str = "",
            retry_s: float = 30.0, repairable: bool = False,
+           body: str | None = None, operator_key: Sequence[str] | None = None,
+           ring: bool = False, operator_fallback: bool = True,
            clock: Callable[[], float] = time.monotonic,
            sleep: Callable[[float], None] = time.sleep) -> str:
     """Tell the directors, the launch's own and the box's policy directors
     (`recipients`), then the fallback, that `run` ended `outcome`, and return what
     became of it: `sent`, `refused`, `offline`, `unsent` or `recorded` (no comms). Every
     try is a run event."""
-    body = text(run, row, outcome, repairable=repairable)
+    body = body or text(run, row, outcome, repairable=repairable)
     if comms is None:
         store.add_run_event(conn, run.run_id, "notice",
                             {"verdict": "recorded", "why": "comms is not installed",
                              "text": body})
+        if operator_key is not None:
+            tell_operator(conn, run, outcome, operator_key, body, "", comms=None,
+                          ring=ring)
         return "recorded"
-    to = recipients(comms, directors(row), policy_directors(row, comms))
+    to, left_out = awake_recipients(conn, run, row, comms)
     fallback = fallback.strip()
     verdict = "unsent"
     if to:
@@ -291,7 +349,84 @@ def notify(conn: sqlite3.Connection, run: store.Run, row: store.LaunchRow | None
                             {"verdict": "unsent", "why": "the launch has no director "
                                                          "and relaunch.fallback is empty",
                              "text": body})
+        if left_out and operator_fallback:
+            key = tuple(operator_key or (outcome, run.run_id))
+            tell_operator(conn, run, outcome, key, body, _operator_line(row, outcome),
+                          comms=comms, ring=ring)
     return verdict
+
+
+def awake_recipients(conn: sqlite3.Connection, run: store.Run,
+                     row: store.LaunchRow | None, comms: Any) -> tuple[list[str], bool]:
+    """The run's agent recipients and whether its own live identity was left out.
+
+    A notice about the old session is not sent back into it while that session still
+    owns the launch's live process and the run has no respawn event.  A new session
+    after a respawn, and an ended session whose name may be taken later, keep today's
+    recipients.
+    """
+    found = recipients(comms, directors(row), policy_directors(row, comms))
+    if row is None or not row.identity or any(
+            event.kind == "respawn" for event in store.run_events(conn, run.run_id)):
+        return found, False
+    pid = getattr(row, "pid", None)
+    pid_started = getattr(row, "pid_started", None)
+    live_parent = (pid is not None and pid_started is not None
+                   and store.is_launch_parent(row, proc.ProcId(pid, pid_started)))
+    known = run.session_id == getattr(row, "session_id", None) or any(
+        session_id == run.session_id for session_id, _source in
+        store.session_ids(conn, getattr(row, "request_id", run.request_id)))
+    if not (live_parent and known):
+        return found, False
+    kept = without_identity(comms, found, row.identity, row.scope)
+    return kept, len(kept) != len(found)
+
+
+def _identity(comms: Any, name: str, scope: str | None) -> str:
+    try:
+        return comms.qualify(name, scope or comms.GLOBAL)
+    except Exception:  # noqa: BLE001 -- compare the stored spelling when comms differs
+        return f"{name}@{scope}" if scope else name
+
+
+def without_identity(comms: Any, names: Sequence[str], name: str,
+                     scope: str | None = None) -> list[str]:
+    """``names`` without the launch identity ``name``, as comms qualifies both."""
+    own = _identity(comms, name, scope)
+    return [item for item in names if _as_comms_reads(comms, item) != own]
+
+
+def tell_operator(conn: sqlite3.Connection, run: store.Run, outcome: str,
+                  key: Sequence[str], body: str, ring_line: str, *, comms: Any | None,
+                  ring: bool) -> str:
+    """Tell the operator through comms and keep the answer as an ``operator`` event."""
+    call = getattr(comms, "tell_operator", None)
+    if not callable(call):
+        detail = {"key": list(key), "copy": "none", "ring": "off",
+                  "why": "comms is not installed or offers no operator tell"}
+        store.add_run_event(conn, run.run_id, "operator", detail)
+        return "off"
+    try:
+        told = call(MODULE, SENDER, tuple(key), body, ring_line, ring=ring)
+    except Exception as exc:  # noqa: BLE001 -- an untold key is visible and may be retried
+        detail = {"key": list(key), "copy": "failed", "ring": "failed",
+                  "why": _words(exc)}
+        store.add_run_event(conn, run.run_id, "operator", detail)
+        return "failed"
+    copy = str(getattr(told, "copy_state", None) or "none")
+    ringing = str(getattr(told, "ring_state", None) or "off")
+    detail = {"key": list(key), "copy": copy, "ring": ringing}
+    if why := getattr(told, "why", None):
+        detail["why"] = str(why)
+    store.add_run_event(conn, run.run_id, "operator", detail)
+    return ringing
+
+
+def _operator_line(row: store.LaunchRow | None, outcome: str) -> str:
+    identity = row.identity if row is not None and row.identity else "a session"
+    slot = f" in slot {row.slot}" if row is not None and row.slot else ""
+    line = f"Moxi launcher: {identity}{slot} ended {outcome}; details in your comms mail"
+    return line[:120]
 
 
 def _send(conn: sqlite3.Connection, run: store.Run, comms: Any, to: Sequence[str],
@@ -379,13 +514,50 @@ def settings_of(current: Mapping[str, Any]) -> dict[str, Any]:
     """The settings a notice reads: the fallback and the reserved-name retry bound.
     `current` is the launcher's `moxi.config.Settings`, which reads by key and has no
     `get`, or a mapping that holds the keys."""
+    try:
+        stuck = str(current["relaunch.stuck"])
+    except KeyError:  # a caller's fixed test mapping from before the setting
+        stuck = "off"
     return {"fallback": str(current["relaunch.fallback"] or ""),
-            "retry_s": float(current["relaunch.notice_retry_s"])}
+            "retry_s": float(current["relaunch.notice_retry_s"]),
+            "ring": stuck != "off"}
 
 
-__all__ = ["LEFT_IN_PLACE", "MODULE", "NAME_RESERVED", "NOTE", "NOTES", "NOTE_NOT_TAKEN",
-           "NOTE_OUTCOMES", "NOTICE_OUTCOMES", "OFFLINE_RETRY_S", "RELAUNCHED",
-           "RELAUNCH_LINE", "RESERVED_RETRY_S", "SENDER", "directors", "hold_line",
-           "is_flagged", "note",
-           "note_text", "notify", "owes_note", "policy_directors", "recipients",
-           "settings_of", "text"]
+__all__ = [
+    # keep-sorted start
+    "LATER_TURN",
+    "LATER_TURN_NOTE",
+    "LEFT_IN_PLACE",
+    "MODULE",
+    "NAME_RESERVED",
+    "NOTE",
+    "NOTES",
+    "NOTE_NOT_TAKEN",
+    "NOTE_OUTCOMES",
+    "NOTICE_OUTCOMES",
+    "NOT_IDLE",
+    "NOT_SENT",
+    "OFFLINE_RETRY_S",
+    "RELAUNCHED",
+    "RELAUNCH_LINE",
+    "RESERVED_RETRY_S",
+    "SENDER",
+    "awake_recipients",
+    "directors",
+    "hold_line",
+    "is_flagged",
+    "note",
+    "note_if_idle",
+    "note_not_sent",
+    "note_text",
+    "notify",
+    "owes_note",
+    "policy_directors",
+    "recipients",
+    "settings_of",
+    "tell_operator",
+    "text",
+    "waits_for_idle",
+    "without_identity",
+    # keep-sorted end
+]

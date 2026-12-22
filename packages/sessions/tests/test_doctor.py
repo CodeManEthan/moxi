@@ -23,7 +23,8 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     if os.name == "nt":
         monkeypatch.setenv("USERPROFILE", str(home))
-    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME", "GROK_HOME"):
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME", "GROK_HOME",
+                 "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"):
         monkeypatch.delenv(name, raising=False)
     return home
 
@@ -31,11 +32,12 @@ def home(tmp_path, monkeypatch):
 def by_name() -> dict[str, doctor.Row]:
     """The root rows by name, without the `cowork` row, the `archives` row (see
     `test_archives.py`), the `retention` row (see `test_retention.py`), the shell tails,
-    the `guard` row (see `test_guard.py`) and the `cloud` row (see
+    the `uploads` row (see `test_upload_formats.py`), the `guard` row (see
+    `test_guard.py`), the `cut list` row and the `cloud` row (see
     `test_cloud_doctor.py`)."""
     return {row.name: row for row in doctor.rows()
-            if row.name not in ("cowork", "archives", "retention", "shell tails", "guard",
-                                "cloud")}
+            if row.name not in ("cowork", "archives", "retention", "shell tails", "uploads",
+                                "guard", "cut list", "cloud")}
 
 
 def test_the_rows_are_the_cores_doctor_rows():
@@ -51,10 +53,13 @@ def test_one_row_per_harness_off_when_no_root_is_there(home):
         ("sessions", "claude", "off"), ("sessions", "codex", "off"),
         ("sessions", "opencode", "off"), ("sessions", "muse", "off"),
         ("sessions", "grok", "off"), ("sessions", "antigravity", "off"),
+        ("sessions", "pi", "off"),
         ("sessions", "cowork", "off"), ("sessions", "archives", "off"),
         ("sessions", "retention", "ok"),
         ("sessions", "shell tails", "off"),
-        ("sessions", "guard", "off"), ("sessions", "cloud", "off")]
+        ("sessions", "uploads", "off"),
+        ("sessions", "guard", "off"), ("sessions", "cut list", "off"),
+        ("sessions", "cloud", "off")]
     assert str(home / ".claude" / "projects") in rows[0].detail
 
 
@@ -65,10 +70,11 @@ def test_readable_roots_are_ok(home):
     db.session()
     db.write()
     (home / ".grok" / "sessions").mkdir(parents=True)
+    (home / ".pi" / "agent" / "sessions").mkdir(parents=True)
     rows = by_name()
     assert {name: row.state for name, row in rows.items()} == {
         "claude": "ok", "codex": "ok", "opencode": "ok", "muse": "off",
-        "grok": "ok", "antigravity": "off"}
+        "grok": "ok", "antigravity": "off", "pi": "ok"}
     assert "nothing was imported" in rows["codex"].detail
     assert "read only" in rows["opencode"].detail
 
@@ -88,16 +94,18 @@ def test_a_configured_root_that_is_missing_warns(home, own_config, tmp_path):
     write_config(own_config, f'[claude]\nprojects = {toml_string(tmp_path / "gone")}\n'
                              f'[codex]\nsessions = {toml_string(tmp_path / "gone2")}\n'
                              f'[opencode]\ndatabase = {toml_string(tmp_path / "gone.db")}\n'
-                             f'[grok]\nsessions = {toml_string(tmp_path / "gone3")}\n')
+                             f'[grok]\nsessions = {toml_string(tmp_path / "gone3")}\n'
+                             f'[pi]\nroot = {toml_string(tmp_path / "gone4")}\n')
     rows = by_name()
     assert {name: row.state for name, row in rows.items()} == {
         "claude": "warn", "codex": "warn", "opencode": "warn", "muse": "off",
-        "grok": "warn", "antigravity": "off"}
+        "grok": "warn", "antigravity": "off", "pi": "warn"}
     assert rows["claude"].detail == (f"claude.projects names {tmp_path / 'gone'}, "
                                      "which does not exist")
     assert "codex.sessions names" in rows["codex"].detail
     assert "opencode.database names" in rows["opencode"].detail
     assert "grok.sessions names" in rows["grok"].detail
+    assert "pi.root names" in rows["pi"].detail
 
 
 def test_a_root_that_is_not_a_dir_warns(home):
@@ -157,3 +165,42 @@ def test_a_config_file_that_cannot_be_read_warns_on_every_row(home, own_config):
     assert [r.state for r in rows] == ["warn"] * 3
     assert all("config file cannot be read" in r.detail for r in rows)
     assert all(r.fix == "moxi config sessions" for r in rows)
+
+
+def test_the_cut_list_row_counts_the_entries_that_no_longer_check_out(
+        home, own_config, tmp_path, monkeypatch):
+    from moxi_sessions import api
+    from moxi_sessions.testing import ClaudeTranscript
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    sessions = []
+    for number in range(3):
+        t = ClaudeTranscript(tmp_path / "claude" / "projects",
+                             session_id=f"0190b000-0000-7000-8000-00000000d00{number}")
+        t.user("one")
+        t.assistant("two")
+        sessions.append(t.write())
+    cut = tmp_path / "cut-list.jsonl"
+    api.make_cut_list(t.clock + 60, cut)
+    write_config(own_config, f"cut_list = {toml_string(str(cut))}\n")
+
+    row = doctor.cut_list_row()
+    assert (row.name, row.state) == ("cut list", "ok")
+    assert "each of the 3 files" in row.detail
+
+    sessions[0].write_bytes(b"rewritten")
+    sessions[1].unlink()
+    row = doctor.cut_list_row()
+    assert row.state == "warn"
+    assert "2 of the 3 files" in row.detail and "1 changed, 1 gone" in row.detail
+    assert [r for r in doctor.rows() if r.name == "cut list"] == [row]
+
+
+def test_the_cut_list_row_warns_on_a_file_that_is_not_a_cut_list(home, own_config,
+                                                                  tmp_path):
+    named = tmp_path / "not-a-cut-list.jsonl"
+    write_config(own_config, f"cut_list = {toml_string(str(named))}\n")
+    assert doctor.cut_list_row().state == "warn"
+    named.write_text("{}\n", encoding="utf-8")
+    row = doctor.cut_list_row()
+    assert row.state == "warn" and "is not a cut list" in row.detail

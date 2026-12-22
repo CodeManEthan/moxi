@@ -7,6 +7,9 @@ import os
 import shutil
 from pathlib import Path
 
+import psutil
+from moxi_ui.testing.shell import STOP_TIMEOUT
+
 SOURCE = Path(__file__).resolve().parent / "fixture" / "moxi_fixture"
 
 
@@ -21,6 +24,20 @@ MAIN = '''
 COMPONENTS["main"] = {"script": "main.js", "title": "Fixture main", "doc": "Home's main piece",
                       "contract": 1, "place": "block", "home": True, "home_as": "main",
                       "order": 50}
+'''
+
+#: What an install with `facts` adds to the fixture's announcement: two facts components
+#: for Home about sessions, the first with the lower `order`, and the kind of thing each
+#: row takes facts about.
+FACTS = '''
+COMPONENTS["facts-one"] = {"script": "facts-one.js", "title": "Fixture facts one",
+                           "doc": "Session facts for Home", "contract": 1, "place": "block",
+                           "home": True, "home_as": "facts", "about": "session", "order": 10}
+COMPONENTS["facts-two"] = {"script": "facts-two.js", "title": "Fixture facts two",
+                           "doc": "More session facts for Home", "contract": 1, "place": "block",
+                           "home": True, "home_as": "facts", "about": "session", "order": 20}
+COMPONENTS["row-one"]["about"] = "session"
+COMPONENTS["row-two"]["about"] = "harness"
 '''
 
 #: What an install with `table` adds to the fixture's announcement: the table of rows it
@@ -78,9 +95,10 @@ FIELDS = {
 
 
 def install(site: Path, version: str = "0.1.0", *, main: bool = False, fields: bool = False,
-            table: bool = False, questions: bool = False) -> Path:
+            table: bool = False, questions: bool = False, facts: bool = False) -> Path:
     """Copy the fixture's package into `site` and write its `.dist-info` beside it. With
-    `main` the copy also announces a piece for Home's main spot; with `fields` its schema
+    `main` the copy also announces a piece for Home's main spot; with `facts` its facts
+    components (`FACTS`); with `fields` its schema
     carries `FIELDS`; with `table` it declares its table of rows (`TABLE`); with
     `questions` it asks `QUESTIONS` at install, its schema gaining `ASKS`."""
     site.mkdir(parents=True, exist_ok=True)
@@ -90,6 +108,9 @@ def install(site: Path, version: str = "0.1.0", *, main: bool = False, fields: b
         if main:
             with (target / "module.py").open("a") as fh:
                 fh.write(MAIN)
+        if facts:
+            with (target / "module.py").open("a") as fh:
+                fh.write(FACTS)
         if fields:
             add_fields(target / "settings.toml")
         if table:
@@ -135,6 +156,43 @@ def fail_start(shell, *, enabled: bool = True) -> None:
         flag.write_text("")
     else:
         flag.unlink(missing_ok=True)
+
+
+class Settled:
+    """A `wait_server` check on the fixture's own row: running with a pid, which also
+    means no start is in flight (a start reads "starting" whatever server it replaces).
+    With `after`, the server must be another one than `after`'s: another pid, and more
+    starts than `after` saw. With `idle`, a row with no server and no start in flight
+    ("idle" or "failed") also passes. Its repr names that state, for a failed wait to name."""
+
+    def __init__(self, after: dict | None = None, *, idle: bool = False):
+        self.after = after
+        self.idle = idle
+
+    def __call__(self, row: dict) -> bool:
+        if row["state"] == "running" and row["pid"]:
+            return self.after is None or (row["pid"] != self.after["pid"]
+                                          and row["starts"] > self.after["starts"])
+        return self.idle and row["state"] in ("idle", "failed")
+
+    def __repr__(self) -> str:
+        wanted = "running with a pid and no start in flight"
+        if self.after is not None:
+            wanted += (f", a server other than pid {self.after['pid']} after "
+                       f"{self.after['starts']} starts")
+        if self.idle:
+            wanted += ", or idle or failed with no start in flight"
+        return wanted
+
+
+def end(row: dict) -> int:
+    """Kill the page server of `row`, a row a `Settled` wait returned, by its pid, as the
+    kit's `kill` would: the kill ends the server that wait saw, not whichever server a
+    new read of the shell finds. Returns the pid."""
+    process = psutil.Process(row["pid"])
+    process.kill()
+    process.wait(STOP_TIMEOUT)
+    return row["pid"]
 
 
 def fail_check(shell, *, enabled: bool = True) -> None:

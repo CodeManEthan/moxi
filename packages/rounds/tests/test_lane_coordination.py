@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -158,6 +159,57 @@ def test_restore_rewrites_an_old_away_record_fresh(fenced):
     found = ticket(restored)
     assert not found.stale(time.time())
     assert check_line.lane_heads(lock())["other"].path == restored
+
+
+def test_a_restored_ticket_keeps_no_waiting_reason(fenced):
+    old_take(fields("p/ahead"))
+    path = check_line.take(lock(), fields("p/long", ["far", "other"]))
+    with pytest.raises(check_line.NotFree):
+        with check_line.coordinated_place(lock(), path, fields("p/long")):
+            raise AssertionError("a later ticket took the local place")
+    assert ticket(path).fields[check_line.WAITING_ON] == "order"
+    assert check_line.WAITING_SINCE in ticket(path).fields
+
+    gone = away(path, "far")
+    assert check_line.WAITING_ON not in ticket(gone).fields
+    with check_line.changing(lock()):
+        record = json.loads(gone.read_text(encoding="utf-8"))
+        files.atomic_write(gone, json.dumps({**record, check_line.WAITING_ON: "memory",
+                                             check_line.WAITING_SINCE: "2026-12-01T00:00:00Z"}))
+    restored = check_line.restore(lock(), gone, "far")
+    assert restored is not None
+    assert not {check_line.WAITING_ON, check_line.WAITING_SINCE} & set(ticket(restored).fields)
+
+
+@pytest.mark.parametrize("ahead_lanes", [["far"], None])
+def test_a_check_with_lanes_passes_and_is_passed_for_this_machines_place(
+        fenced, holder, ahead_lanes):
+    from test_check_slots import hold
+
+    hold(holder, 1, memory_mib=1000)
+    ahead = check_line.take(lock(), {**fields("p/big", ahead_lanes), "memory_mib": 8000})
+    mine = check_line.take(lock(), {**fields("p/small", ["far"]), "memory_mib": 500})
+    if ahead_lanes:
+        assert check_line.own_lanes(lock(), ahead) == ("far",)
+    on = check_line.Limits(at_once=3, need_mib=0)
+
+    def place():
+        return check_line.coordinated_place(lock(), mine, fields("p/small"), memory_mib=500,
+                                            limits=lambda: on, available=lambda: 2000)
+    with pytest.raises(check_line.NotFree, match="1 ahead of you"), place():
+        raise AssertionError("it passed a ticket that wrote no reason")
+    assert ticket(mine).fields[check_line.WAITING_ON] == "order"
+    with check_line.changing(lock()):
+        check_line._note_waiting(ahead, "memory")
+    owners = check_line.lane_owners(lock())
+    heads = {lane: one.path for lane, one in check_line.lane_heads(lock()).items()}
+
+    with place() as taken:
+        assert taken.k == 2
+        assert check_line.ticket_at(ahead) is not None
+        assert check_line.lane_owners(lock()) == owners
+        assert {lane: one.path for lane, one in check_line.lane_heads(lock()).items()} \
+            == {lane: path for lane, path in heads.items() if path != mine}
 
 
 def test_a_refused_placement_rename_keeps_the_ticket_active(
@@ -314,3 +366,144 @@ def test_a_busy_far_side_is_passed_over_as_before_when_the_request_carries_a_pic
     [event] = ran(path)
     assert done.passed and done.lane is None and "lane" not in event
     assert event["check_lock"] == 1 and event["pick"] == ["a"]
+
+
+# -- a lane whole check in the window after a whole check ---------------------------------
+
+WINDOW = check_line.Limits(at_once=2, need_mib=0, between_checks_s=600)
+
+
+def window_ended() -> bool:
+    path = check_line.window_file(lock())
+    return "ended_at_s" in json.loads(path.read_text(encoding="utf-8"))
+
+
+class Busy:
+    """A lane that answers each read with what `answers` gives: `busy`, `placed` (its
+    run then lost before the bundle) or None, moving the clock on as `step` says."""
+
+    def __init__(self, clock: list[float], answers, step):
+        self.clock, self.answers, self.step = clock, answers, step
+
+    def __call__(self, _name, _machine, _request, *, say=None):
+        lane = self
+
+        class Poll:
+            answer_by = None
+            lane = {"host": "far-test"}
+
+            def ask(self, now=None):
+                self.answer_by = None
+
+            def read(self, until):
+                lane.clock[0] = lane.step(lane.clock[0], until)
+                found = next(lane.answers, "busy")
+                return None if found is None else (found, "held")
+
+            def close(self):
+                pass
+        return Poll()
+
+
+def coordinate(monkeypatch, tmp_path, *, answers, step, one_cycle: bool = False):
+    """Run `_coordinated_choose` for a lane whole check against the real line, a fake
+    lane and one fake clock: each try here as `(clock, the window ended, taken)`."""
+    clock = [0.0]
+    tries: list[tuple[float, bool, bool]] = []
+    real = checking._local_coordinated
+
+    def local(*args, **how):
+        found = real(*args, **how)
+        tries.append((clock[0], window_ended(), found is not None))
+        return found
+
+    for module in (checking, check_line):
+        monkeypatch.setattr(module, "_monotonic", lambda: clock[0])
+        monkeypatch.setattr(module, "_sleep", lambda wait_s: clock.__setitem__(
+            0, clock[0] + wait_s))
+    monkeypatch.setattr(sending, "PollSession", Busy(clock, iter(answers), step))
+    monkeypatch.setattr(checking, "_lane_request", lambda *_args, **_kwargs: (
+        {}, [], {"host": "far-test", "connect_timeout_s": 1}))
+    monkeypatch.setattr(check_line, "place_away", lambda *_args: None)
+    monkeypatch.setattr(checking, "_local_coordinated", local)
+    monkeypatch.setattr(checking, "run_held", lambda *_args, **_kwargs: (0, 0.0))
+    found = checking._Look(unmet=[], worktree=tmp_path, scratch=tmp_path, argv=["true"],
+                           timeout_s=1.0, lanes=("far",), memory_mib=100, workers=2,
+                           alone=True)
+    held = checking._Held(name="p/lane", step="check", limits=lambda: WINDOW)
+    with ExitStack() as keep:
+        checking._coordinated_choose(found, "fix", held=held, keep=keep, settings={},
+                                     initial_why=[], one_cycle=one_cycle)
+    return tries
+
+
+def window_open() -> None:
+    lock().parent.mkdir(parents=True, exist_ok=True)
+    check_line.window_file(lock()).write_text(json.dumps({"at_s": time.time()}),
+                                              encoding="utf-8")
+
+
+def to_tick(_now: float, until: float) -> float:
+    return until
+
+
+def test_a_lane_whole_check_ends_an_idle_window_once_two_tries_are_a_poll_apart(
+        fenced, monkeypatch, tmp_path):
+    window_open()
+    tries = coordinate(monkeypatch, tmp_path, answers=[], step=to_tick)
+    assert tries == [(0.0, False, False), (0.5, True, False), (1.0, True, True)]
+
+
+def test_tries_a_moment_apart_end_no_window_until_a_poll_has_passed(
+        fenced, monkeypatch, tmp_path):
+    """A lane that placed the check and lost it is tried again at once, twice a pass."""
+    window_open()
+    tries = coordinate(monkeypatch, tmp_path, answers=["placed"] * 400,
+                       step=lambda now, _until: round(now + 0.002, 3))
+    ended = [at for at, over, _taken in tries if over]
+    assert len(tries) > 200 and tries[0] == (0.0, False, False)
+    assert ended[0] >= check_line.LINE_POLL_S
+    assert all(not over for at, over, _taken in tries if at < check_line.LINE_POLL_S)
+    assert tries[-1][2]
+
+
+def test_a_part_that_takes_its_ticket_between_two_tries_keeps_the_window(
+        fenced, monkeypatch, tmp_path):
+    """The part waits from the first pass to the fourth; the window ends a poll after."""
+    window_open()
+    passes = iter(range(100))
+    taken: list[Path] = []
+
+    def step(_now, until):
+        at = next(passes)
+        if at == 0:
+            taken.append(check_line.take(lock(), {**fields("p/part"), "step": "precheck"}))
+        elif at == 4:
+            check_line.leave(lock(), taken[0])
+        return until
+    tries = coordinate(monkeypatch, tmp_path, answers=[], step=step)
+    assert tries == [(0.0, False, False), (0.5, False, False), (1.0, False, False),
+                     (1.5, False, False), (2.0, False, False), (2.5, False, False),
+                     (3.0, True, False), (3.5, True, True)]
+
+
+def test_a_lane_whole_checks_ticket_declares_what_it_runs_with(fenced, monkeypatch, tmp_path):
+    window_open()
+    seen: list[dict] = []
+    real = check_line.coordinated_place
+
+    def place(lock_path, own, *args, **how):
+        seen.append(dict(ticket(own).fields))
+        return real(lock_path, own, *args, **how)
+    monkeypatch.setattr(check_line, "coordinated_place", place)
+    coordinate(monkeypatch, tmp_path, answers=[], step=to_tick)
+    assert {key: seen[0][key] for key in ("memory_mib", "workers", "alone", "cwd")} == {
+        "memory_mib": 100, "workers": 2, "alone": True, "cwd": str(tmp_path)}
+
+
+def test_a_no_wait_cycle_keeps_the_line_it_read_between_its_own_tries(
+        fenced, monkeypatch, tmp_path):
+    window_open()
+    tries = coordinate(monkeypatch, tmp_path, answers=[None, None], step=to_tick,
+                       one_cycle=True)
+    assert tries == [(0.0, False, False), (0.5, True, False), (1.0, True, True)]

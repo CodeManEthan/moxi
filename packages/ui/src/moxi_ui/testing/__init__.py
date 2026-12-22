@@ -45,10 +45,9 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     first page on the shell's document at `LANDING_PATH` (`/m/ui/blank`). That page places
     no module's component, so no module's page server starts until a test opens something
     of that module; a test that reads Home opens `/m/ui/` itself. A shell is signed in
-    once, through its sign-in page, with every request for another module's `/m/<module>/`
-    refused, so the sign-in starts no page server either; each context after that starts
-    from the cookie and key that sign-in stored, and a fresh sign-in replaces them once the
-    shell refuses them. A trace is kept
+    once without opening a page, so the sign-in starts no page server; each context after
+    that starts from the cookie and key that sign-in stored, and a fresh sign-in replaces
+    them once the shell refuses them. A trace is kept
     for a failed test, in `--ui-traces` (`<pytest's temp root>/ui-traces` by default). A
     relative `--ui-traces` is taken from the directory pytest started in, and the plugin
     makes that directory when the run starts, before any test is fenced in, so it may lie
@@ -135,6 +134,26 @@ nothing. A call a test makes itself is bounded by the test's own
 timeout (pytest-timeout's `method="thread"` ends even a call that waits on such a
 browser).
 
+A page's first load is the kit's opening of the shell's document, from the navigation
+that reaches it to the end of the waits the kit runs on it: a signed-in context's first
+page, `TestShell.sign_in`, and a phone's arrival in `phone.pair_page` (the worker's
+takeover, where it has one, then the panel). On Windows, when a wait of a first load fails
+after one of its requests failed with `net::ERR_NO_BUFFER_SPACE` (Windows refused the
+connect for want of buffer space), the kit loads the page once more and runs those waits
+again from their start, once, and leaves a `LoadAgainWarning` naming the test and the URL
+refused, which the run's warnings summary shows, even under `-W error`. Any other failure,
+any other system, a refusal in a load whose waits passed, and a second refusal fail as
+they would.
+
+A browser that has gone (it crashed, or something outside the run ended it) is launched
+again, with Playwright, before the next test that takes `ui_browser`, so one engine's
+death fails only the tests it ran under. Playwright's driver can close its whole
+connection when the browser goes during a call, which would fail every later call. Gone
+means Playwright reads the browser disconnected, or every process Playwright's driver
+started for it has exited: Playwright's sync API marks a browser disconnected only while
+a call runs, so a browser that dies after a test's last call still reads connected. A
+browser the fixtures ended at `CALL_S` is not launched again.
+
 A module's browser test, for example:
 
     import pytest
@@ -156,11 +175,22 @@ the page passed to `navigator.clipboard.writeText`, since Firefox refuses a
 Without a browser, `ui_shell.session()` is a signed-in session over plain HTTP (one
 sign-in, reused by every call while the shell honours it), and
 `ui_shell.servers()` and `ui_shell.kill(module)` reach the page servers the shell runs.
+
+A test that runs past a pytest-timeout bound of `method="thread"` in a pytest-xdist worker
+ends that whole worker. pytest-timeout writes the test's stacks to the worker's terminal,
+which never reaches the run's output there, so the plugin writes them to the worker's
+standard error first, which does, under a line naming the test and its bound. Then
+pytest-timeout ends the worker as before; the bound and the ending don't change. Under a
+debugger it does neither, as pytest-timeout doesn't. A pytest-timeout without the
+is_debugging() and timeout_timer(item, settings) this hands over to keeps the bound
+with its own timer, and the plugin says so once per process in a warning.
 """
 
 from __future__ import annotations
 
 import asyncio
+import importlib
+import inspect
 import json
 import os
 import re
@@ -168,6 +198,7 @@ import shutil
 import sys
 import threading
 import time
+import traceback
 import warnings
 import weakref
 from collections.abc import Callable, Iterator
@@ -199,9 +230,20 @@ SHOT_WIDTHS = (390, 1280, 1440, 1920)
 DARK_WIDTHS = (1280,)
 
 
+#: The failure text of a request Windows refused at connect for want of buffer space
+#: (WSAENOBUFS): the one failure for which the kit loads a page's first load once more.
+NO_BUFFER_SPACE = "net::ERR_NO_BUFFER_SPACE"
+
+
 class BoundWarning(UserWarning):
     """One of the fixtures' calls to Playwright ran past `CALL_S`: the fixture ended the
-    browser's processes, and the call then returned, so nothing failed."""
+    browser's processes, and the call then returned, so nothing failed. Or a browser had
+    gone and ending its Playwright failed before both were launched again."""
+
+
+class LoadAgainWarning(UserWarning):
+    """On Windows a request of a page's first load failed with `NO_BUFFER_SPACE`, a wait of
+    that load then failed, and the kit loaded the page once more."""
 
 
 #: The module whose `expect` takes `WAIT_MS`.
@@ -349,8 +391,121 @@ def _without_playwright_loop(item: pytest.Item) -> Iterator[None]:
             asyncio._set_running_loop(_playwright_loop)
 
 
+def _launch_again_if_gone(item: pytest.Item) -> None:
+    """Tear down the session's `ui_browser` once its browser has gone (see the module
+    doc), so that `item`, which takes it, launches Playwright and the browser again; one
+    the fixtures ended at `CALL_S` stays. A teardown that fails (the old Playwright's pipe
+    already closed) leaves a `BoundWarning` naming it."""
+    fixturedefs = getattr(item, "_fixtureinfo", None)
+    fixturedefs = fixturedefs and fixturedefs.name2fixturedefs.get("ui_browser")
+    if not fixturedefs:
+        return
+    fixturedef = fixturedefs[-1]
+    cached = fixturedef.cached_result
+    driver = item.config.stash.get(_DRIVER, None)
+    if cached is None or cached[2] is not None or driver is None or driver.ended is not None:
+        return
+    if cached[0].is_connected() and not driver.browser_gone():
+        return
+    try:
+        fixturedef.finish(item._request)
+    except Exception as exc:
+        with warnings.catch_warnings():
+            warnings.simplefilter("always", BoundWarning)
+            warnings.warn(f"the browser had gone, and ending its Playwright failed: {exc}",
+                          BoundWarning, stacklevel=2)
+
+
+@pytest.hookimpl(tryfirst=True, optionalhook=True)
+def pytest_timeout_set_timer(item: pytest.Item, settings: Any) -> bool | None:
+    """In a pytest-xdist worker, a `method="thread"` bound writes the overrunning test's
+    stacks to standard error before pytest-timeout's own ending (see the module doc). Any
+    other bound is pytest-timeout's alone, and so is this one when pytest-timeout has no
+    ending this can hand over to."""
+    if settings.method != "thread" or not hasattr(item.config, "workerinput"):
+        return None
+    ending = _pytest_timeouts_ending()
+    if ending is None:
+        return None
+    timer = threading.Timer(settings.timeout, _overran, (item, settings, *ending))
+    timer.name = f"moxi_ui.testing {item.nodeid}"
+    timer.daemon = True
+
+    def cancel() -> None:
+        timer.cancel()
+        timer.join()
+
+    item.cancel_timeout = cancel  # pytest-timeout's own cancel hook calls it
+    timer.start()
+    return True
+
+
+#: Whether this process has said that pytest-timeout has no ending to hand over to.
+_said_no_ending = False
+
+
+def _pytest_timeouts_ending() -> tuple[Callable[[], bool], Callable[[Any, Any], None]] | None:
+    """pytest-timeout's is_debugging() and the timeout_timer(item, settings) that ends a
+    thread-method overrun, or None, said once per process in a warning, when this
+    pytest-timeout has no such pair; its own timer then keeps the bound."""
+    global _said_no_ending
+    try:
+        # By name: pytest-timeout is optional here and not one of ui's dependencies.
+        pytest_timeout = importlib.import_module("pytest_timeout")
+        is_debugging = pytest_timeout.is_debugging
+        timeout_timer = pytest_timeout.timeout_timer
+        inspect.signature(timeout_timer).bind(None, None)
+        inspect.signature(is_debugging).bind()
+    except (AttributeError, ImportError, TypeError, ValueError) as exc:
+        if not _said_no_ending:
+            _said_no_ending = True
+            with warnings.catch_warnings():
+                warnings.simplefilter("always", UserWarning)
+                warnings.warn("moxi_ui.testing: this pytest-timeout has no is_debugging() and "
+                              f"timeout_timer(item, settings) to hand an overrun to ({exc}), "
+                              "so its own timer keeps the thread bounds, and an overrun's "
+                              "stacks go only to the worker's terminal", UserWarning,
+                              stacklevel=2)
+        return None
+    return is_debugging, timeout_timer
+
+
+def _overran(item: pytest.Item, settings: Any, is_debugging: Callable[[], bool],
+             timeout_timer: Callable[[Any, Any], None]) -> None:
+    """Write `item`'s threads' stacks to the worker's standard error, then hand the
+    overrun to pytest-timeout's timeout_timer(), which ends the worker; under a debugger
+    it does neither, as pytest-timeout doesn't. If the hand-over fails, the worker ends
+    here."""
+    if not getattr(settings, "disable_debugger_detection", False) and is_debugging():
+        return
+    try:
+        capman = item.config.pluginmanager.getplugin("capturemanager")
+        if capman is not None:
+            capman.suspend_global_capture(in_=True)
+        here = threading.get_ident()
+        names = {one.ident: one.name for one in threading.enumerate()}
+        lines = [f"\n+++ {item.nodeid} ran past its {settings.timeout:g} s bound; its worker "
+                 "ends now. Its threads' stacks:\n"]
+        for ident, frame in sys._current_frames().items():
+            if ident != here:
+                lines.append(f"~~~ {names.get(ident, '<unknown>')} ({ident}) ~~~\n")
+                lines.extend(traceback.format_stack(frame))
+        lines.append(f"+++ end of {item.nodeid}'s stacks\n")
+        sys.stderr.write("".join(lines))
+        sys.stderr.flush()
+    finally:
+        try:
+            timeout_timer(item, settings)
+        except BaseException:
+            traceback.print_exc()
+            sys.stderr.flush()
+            os._exit(1)
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_setup(item: pytest.Item) -> Iterator[None]:
+    if "ui_browser" in item.fixturenames:
+        _launch_again_if_gone(item)
     return (yield from _without_playwright_loop(item))
 
 
@@ -453,8 +608,25 @@ class _Driver:
 
     def __init__(self, processes: list[Any]) -> None:
         self.processes = processes
+        #: The processes the driver started for the browser, once it has launched.
+        self.browser: list[Any] = []
         #: The call that ran past `CALL_S`, once one has.
         self.ended: str | None = None
+
+    def launched(self) -> None:
+        """Note the processes the driver has started, the browser's."""
+        import psutil
+
+        for process in self.processes:
+            try:
+                self.browser += process.children()
+            except psutil.Error:
+                pass
+
+    def browser_gone(self) -> bool:
+        """Whether every process the driver started for the browser has exited; false
+        when none was found."""
+        return bool(self.browser) and all(_exited(found) for found in self.browser)
 
     def call(self, what: str, run: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """`run(*args, **kwargs)`, bounded at `CALL_S`. Past the bound a call that fails
@@ -533,9 +705,9 @@ def _exited(process: Any) -> bool:
 
 @pytest.fixture(scope="session")
 def ui_browser(request: pytest.FixtureRequest) -> Iterator[Any]:
-    """The Playwright browser, headless; one for the session. Firefox or WebKit that can't
-    start on this machine skips the browser tests with the reason; Chromium that can't is
-    an error."""
+    """The Playwright browser, headless; one for the session, launched again once it has
+    gone (see the module doc). Firefox or WebKit that can't start on this machine skips
+    the browser tests with the reason; Chromium that can't is an error."""
     import psutil
     from playwright.sync_api import Error, sync_playwright
 
@@ -557,17 +729,22 @@ def ui_browser(request: pytest.FixtureRequest) -> Iterator[Any]:
                          if "error" in line.lower() and "launch" not in line.lower()),
                         str(exc).splitlines()[0])
             pytest.skip(f"{name} can't start on this machine: {said}")
+        driver.launched()
         try:
             yield browser
         finally:
             # The last test's teardown may be one that runs with the loop's mark off.
             asyncio._set_running_loop(_playwright_loop)
-            # A browser already ended has failed the call that ran past its bound, and
-            # has nothing left to close.
-            if driver.ended is None:
+            # A browser already ended, or found gone between tests, has nothing left to
+            # close.
+            if (driver.ended is None and browser.is_connected()
+                    and not driver.browser_gone()):
                 driver.call("closing the browser", browser.close)
     finally:
-        asyncio._set_running_loop(_playwright_loop)
+        # A dead dispatcher cannot resume and clear the loop mark left by its last call.
+        # Playwright's stop drives that loop itself once the dispatcher is dead.
+        if playwright._dispatcher_fiber.dead:
+            asyncio._set_running_loop(None)
         try:
             driver.call("stopping Playwright", playwright.stop)
         finally:
@@ -600,7 +777,7 @@ def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
     def open_context(shell: Any = None, *, sign_in: bool = True, **context_args: Any) -> Any:
         shell = shell if shell is not None else request.getfixturevalue("ui_shell")
         if sign_in:
-            context_args.setdefault("storage_state", _stored_sign_in(ui_browser, shell, driver))
+            context_args.setdefault("storage_state", _stored_sign_in(shell))
         context = driver.call("opening a context", ui_browser.new_context, base_url=shell.url,
                               **context_args)
         context.set_default_timeout(WAIT_MS)
@@ -638,47 +815,114 @@ def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
                 driver.call("closing a context", context.close)
 
 
+def _load_again(failure: str, platform: str | None = None) -> bool:
+    """Whether a page's first load, one of whose requests failed with `failure` and one of
+    whose waits then failed, is loaded once more: only on Windows (`platform`, this
+    system's `sys.platform` unless given), and only for `NO_BUFFER_SPACE`."""
+    platform = sys.platform if platform is None else platform
+    return platform == "win32" and NO_BUFFER_SPACE in failure
+
+
+def _first_load(source: Any, first: Callable[[], None], again: Callable[[], None], *,
+                reach: Callable[[], None] | None = None,
+                begins: Callable[[Any], bool] | None = None) -> None:
+    """Run a page's first load, `first`: the kit's opening of the shell's document and every
+    wait the kit runs on it. `source`, the page or its context, is watched for failed
+    requests from before the opening. When a wait of the opening fails after a request
+    failed in a way `_load_again` takes, the kit records a `LoadAgainWarning` naming the
+    test and the URL refused, and runs `again` once: the page loaded once more and the
+    opening's waits run again from their start. What `again` comes to is the result. Any
+    other failure, and a refusal in an opening whose waits all passed, change nothing.
+
+    `reach`, run first and never again, takes the page to where its opening starts; a
+    failure there fails as it is. With `begins`, a failed request counts only from the
+    first request `begins` takes, that one included."""
+    failed: list[tuple[str, str]] = []
+    started = begins is None
+
+    def on_request(request: Any) -> None:
+        nonlocal started
+        if not started and begins is not None and begins(request):
+            started = True
+
+    def on_failed(request: Any) -> None:
+        if started:
+            failed.append((request.url, request.failure or ""))
+
+    if begins is not None:
+        source.on("request", on_request)
+    source.on("requestfailed", on_failed)
+    try:
+        if reach is not None:
+            reach()
+        try:
+            first()
+            return
+        except Exception as exc:
+            refused = next((url for url, failure in failed if _load_again(failure)), None)
+            if refused is None:
+                raise
+            first_exc = exc
+    finally:
+        if begins is not None:
+            source.remove_listener("request", on_request)
+        source.remove_listener("requestfailed", on_failed)
+    test = os.environ.get("PYTEST_CURRENT_TEST", "a test")
+    with warnings.catch_warnings():
+        warnings.simplefilter("always", LoadAgainWarning)
+        warnings.warn(f"{test}: {refused} was refused with {NO_BUFFER_SPACE} during the "
+                      "page's first load, so the page was loaded once more",
+                      LoadAgainWarning, stacklevel=2)
+    try:
+        again()
+    except Exception as exc:
+        raise exc from first_exc
+
+
 def _open_settled(page: Any, path: str) -> None:
     """Open the shell's document at `path`, and wait until ui's panel is placed and every
     request it began has finished, the push stream aside. A test that navigates at once
     would otherwise abort a script mid-load, and the document would log that it could not
-    load."""
-    pending: set[Any] = set()
+    load. It is a first load (`_first_load`): loaded again, the page goes to `path` again
+    and both waits run again."""
 
-    def begun(request: Any) -> None:
-        if "/m/ui/api/push" not in request.url:
-            pending.add(request)
+    def opening() -> None:
+        pending: set[Any] = set()
 
-    def on_ended(request: Any) -> None:
-        pending.discard(request)
+        def begun(request: Any) -> None:
+            if "/m/ui/api/push" not in request.url:
+                pending.add(request)
 
-    page.on("request", begun)
-    page.on("requestfinished", on_ended)
-    page.on("requestfailed", on_ended)
-    try:
-        page.goto(path)
-        page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
-        quiet = 0
-        for _ in range(WAIT_MS // 25):
-            # The sync API hands over request events only inside a call to it.
-            page.wait_for_timeout(25)
-            quiet = quiet + 1 if not pending else 0
-            if quiet >= 2:
-                break
-    finally:
-        page.remove_listener("request", begun)
-        page.remove_listener("requestfinished", on_ended)
-        page.remove_listener("requestfailed", on_ended)
+        def on_ended(request: Any) -> None:
+            pending.discard(request)
+
+        page.on("request", begun)
+        page.on("requestfinished", on_ended)
+        page.on("requestfailed", on_ended)
+        try:
+            page.goto(path)
+            page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
+            quiet = 0
+            for _ in range(WAIT_MS // 25):
+                # The sync API hands over request events only inside a call to it.
+                page.wait_for_timeout(25)
+                quiet = quiet + 1 if not pending else 0
+                if quiet >= 2:
+                    break
+        finally:
+            page.remove_listener("request", begun)
+            page.remove_listener("requestfinished", on_ended)
+            page.remove_listener("requestfailed", on_ended)
+
+    _first_load(page, opening, opening)
 
 
-def _stored_sign_in(browser: Any, shell: Any, driver: _Driver) -> dict[str, Any]:
-    """The browser state `shell`'s one sign-in stored: signed in through the sign-in page
-    the first time, and again whenever the shell no longer takes the stored cookie and
-    key (a test signed out, or the session expired).
+def _stored_sign_in(shell: Any) -> dict[str, Any]:
+    """The browser state `shell`'s one sign-in stored: signed in without a page the first
+    time, and again whenever the shell no longer takes the stored cookie and key (a test
+    signed out, or the session expired)."""
+    from moxi_ui.session import MAX_AGE
 
-    The sign-in page goes on to Home, so it signs in from a context of its own, with
-    service workers blocked and every request for another module's `/m/<module>/`
-    aborted: Home's rows can't reach the shell, and the sign-in starts no page server."""
     from .shell import Session
 
     state = _SIGNED_IN.get(shell)
@@ -689,16 +933,27 @@ def _stored_sign_in(browser: Any, shell: Any, driver: _Driver) -> dict[str, Any]
         status, _ = Session(shell.port, cookie, key).get("/m/ui/api/modules")
         if status == 200:
             return state
-    context = driver.call("opening a context", browser.new_context, base_url=shell.url,
-                          service_workers="block")
-    try:
-        context.set_default_timeout(WAIT_MS)
-        driver.call("routing the sign-in's requests", context.route, _another_modules,
-                    lambda route: route.abort())
-        shell.sign_in(driver.call("opening a page", context.new_page))
-        state = driver.call("reading the signed-in state", context.storage_state)
-    finally:
-        driver.call("closing a context", context.close)
+    session = Session.sign_in(shell.port, shell.ticket())
+    name, _, value = session.cookie.partition("=")
+    host = urlsplit(shell.url).hostname
+    if host is None:
+        raise ValueError(f"the test shell has no host: {shell.url}")
+    state = {
+        "cookies": [{
+            "name": name,
+            "value": value,
+            "domain": host,
+            "path": "/",
+            "expires": time.time() + MAX_AGE,
+            "httpOnly": True,
+            "secure": False,
+            "sameSite": "Strict",
+        }],
+        "origins": [{
+            "origin": shell.url,
+            "localStorage": [{"name": KEY_ITEM, "value": session.key}],
+        }],
+    }
     _SIGNED_IN[shell] = state
     return state
 

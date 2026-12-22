@@ -5,8 +5,8 @@
 [harnesses]
 type = "list"
 items = "str"
-default = ["claude", "codex", "opencode"]
-doc = "The harnesses whose transcripts are indexed: any of claude, codex and opencode."
+default = ["claude", "codex", "opencode", "pi", "grok", "muse", "antigravity"]
+doc = "The harnesses whose transcripts are indexed: any of claude, codex, opencode, pi, grok, muse and antigravity."
 read = "use"
 
 [index.include_subagents]
@@ -48,6 +48,32 @@ default = ""
 doc = "The export folder moxi memory import built the index from. While it is set, the ingest child reads no transcripts of this machine, whatever starts it; unset it to index transcripts again."
 read = "use"
 
+[weigh.glue]
+type = "path"
+default = ""
+doc = "A file of glue words, one per line, used in place of the packaged English list. Empty uses the packaged list."
+read = "use"
+
+[prompt_note.enabled]
+type = "bool"
+default = false
+doc = "Add the prompt note in place of the reminder at each prompt of every session."
+read = "use"
+
+[prompt_note.identities]  # noqa: MX4 -- this is a list of comms identities; comms' archive.identities is its legacy identities file
+type = "list"
+items = "str"
+default = []
+doc = "The comms identities whose sessions get the prompt note while prompt_note.enabled is off."
+read = "use"
+needs = "comms"
+
+[prompt_note.wait_ms]
+type = "int"
+default = 800
+doc = "The most the note may take at a prompt, in milliseconds, 100 to 1500; past it the note is sent with what was counted, or the reminder."
+read = "use"
+
 [reminder.enabled]
 type = "bool"
 default = true
@@ -59,6 +85,14 @@ type = "bool"
 default = false
 doc = "Run a catch-up ingest on a timer, outside agent sessions, as well."
 read = "use"
+
+[guard.snapshot_read]
+type = "bool"
+default = true
+doc = "Run the snapshot-read guard, which turns enforces, in a memory snapshot seat: an agent's call that reads, searches or writes a live place the seat's run names (live notes, Moxi's module folders, transcript and history files) is refused. It acts only where MOXI_MEMORY_SNAPSHOT is set, so a session outside a seat never meets it."
+read = "use"
+label = "Snapshot-read guard"
+line = "In a memory snapshot seat, agents may not reach the live notes, Moxi's stores or the transcripts."
 
 [recall.chat.enabled]
 type = "bool"
@@ -97,6 +131,64 @@ default = 8
 doc = "How many search hits a recall puts in its brief before it starts, from each part of its first search: the project's, and under project-first the one beyond it as well; 0 runs no first search."
 read = "use"
 
+[snapshot.exclude_notes]
+type = "list"
+items = "str"
+default = []
+doc = "Globs under the notes root, matched against each notes file's path, that every memory snapshot leaves out: list the folders that hold hand-test sets here."
+read = "use"
+
+[snapshot.notes_dirs]
+type = "list"
+items = "str"
+default = []
+doc = "Notes folders outside the notes root that every memory snapshot also freezes, each an absolute path or one starting with ~."
+read = "use"
+
+[snapshot.repo_dirs]
+type = "list"
+items = "str"
+default = []
+doc = "Repos every memory snapshot freezes, each cut to its last commit before the moment, an absolute path or one starting with ~."
+read = "use"
+
+[snapshot.marker_files]
+type = "list"
+items = "str"
+default = []
+doc = "Files whose lines are markers, each an absolute path or one starting with ~: a session or notes file holding a marker line is cut or left out of every memory snapshot."
+read = "use"
+
+[snapshot.flag_share]
+type = "float"
+default = 0.5
+doc = "The share of a test prompt's word weight that text reaching an agent outside the run's own prompt must carry for a memory snapshot's after-run check to flag it."
+read = "use"
+
+[snapshot.marker_min_words]
+type = "int"
+default = 8
+doc = "The fewest words a marker line may hold; a shorter line in a marker file stops the cut, naming the file and line."
+read = "use"
+
+[snapshot.near_hours]
+type = "int"
+default = 24
+doc = "How many hours before a memory snapshot's moment its after-run check looks for records of each past session that reached an agent."
+read = "use"
+
+[snapshot.review_days]
+type = "int"
+default = 7
+doc = "How many days before a memory snapshot's moment its review reads for records that may carry the prompt or its plan."
+read = "use"
+
+[snapshot.review_shown]
+type = "int"
+default = 30
+doc = "How many of the records sharing the most of the prompt's words a memory snapshot's review lists."
+read = "use"
+
 # Keys an earlier memory read, kept declared so a file that still sets one is told what
 # to do rather than refused as unknown.
 
@@ -122,19 +214,19 @@ retired = "renamed: set recall.chat.drop_after_s instead"
 retired = "removed: a chat recall runs the launcher's chat-recall child preset; set model in the launcher's [defaults.child.chat-recall] instead"
 
 [subconscious.trigger]
-retired = "removed: the subconscious is the launcher's child preset child.subconscious, which starts at each of your own prompts; turn it on with --child subconscious or a [seat.NAME.child.subconscious] table, and set its trigger_prompts = \"own-and-deliveries\" for comms deliveries too, as user-and-comms did"
+retired = "removed: set trigger and trigger_prompts on a child preset of your own; trigger_prompts = \"own-and-deliveries\" includes comms deliveries, as user-and-comms did"
 
 [subconscious.limit_s]
-retired = "removed: set run_limit_s on the subconscious's child preset instead"
+retired = "removed: set run_limit_s on a child preset of your own instead"
 
 [subconscious.max_tools]
-retired = "removed: set run_limit_calls on the subconscious's child preset instead"
+retired = "removed: set run_limit_calls on a child preset of your own instead"
 
 [subconscious.max_rounds]
 retired = "removed: a recall sends one checked report, so it runs no rounds"
 
 [subconscious.on_demand_per_prompt]
-retired = "removed: with the subconscious's child preset on, an agent asks a recall on a topic with moxi launcher child subconscious TOPIC, and no cap counts its asks between prompts"
+retired = "removed: with a child preset of your own on, an agent asks it with moxi launcher child NAME TOPIC, and no cap counts its asks between prompts"
 
 [subconscious.fork_commands]
-retired = "removed: set tool_limit_list on the subconscious's child preset instead"
+retired = "removed: set tool_limit_list on a child preset of your own instead"

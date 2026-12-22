@@ -115,6 +115,16 @@ def a_daemon(name: str = "web", **extra) -> None:
     assert out.ok, out
 
 
+def _refuse_loose(monkeypatch) -> None:
+    """This process is loose code, and the test fence does not own the store."""
+    import importlib
+
+    claim = importlib.import_module("moxi._store_claim")
+    monkeypatch.setattr(claim, "source", lambda: claim.Source("loose"))
+    monkeypatch.setattr(claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(claim, "_checkout_store_upgrade", False)
+
+
 def a_timer(name: str = "nightly", **extra) -> None:
     out = acts.add_written(name, [PY], is_timer=True, every="1h", **extra)
     assert out.ok, out
@@ -131,7 +141,8 @@ def test_a_moxi_daemon_stopped_by_hand_reads_stopped_and_counts_as_a_warning(sit
     assert (sync["verdict"]["state"], sync["verdict"]["cause"]) == ("warn", "stopped")
     assert sync["stopped"] == store.read_module_stops()["notes/sync"]
     # The summary block counts the rows by verdict state: a warning, not a failure.
-    assert [r["verdict"]["state"] for r in listed] == ["warn"]
+    assert {r["id"]: r["verdict"]["state"] for r in listed} == {
+        "notes/sync": "warn", "services/alerts": "off"}
 
 
 def busy_now() -> list[str]:
@@ -148,7 +159,8 @@ def test_rows_lists_every_row_with_its_verdict_and_state():
     listed = read("/api/rows")
     assert (listed["state"], listed["detail"], listed["problems"]) == ("up", None, [])
     by_id = {r["id"]: r for r in listed["rows"]}
-    assert set(by_id) == {"services/web", "services/nightly"}
+    assert set(by_id) == {"services/web", "services/nightly", "services/alerts"}
+    assert by_id["services/alerts"]["form"] == "module"
     web, nightly = by_id["services/web"], by_id["services/nightly"]
     assert (web["form"], web["kind"], web["flag"], web["state"]) == (
         "written", "daemon", True, "active")
@@ -158,6 +170,20 @@ def test_rows_lists_every_row_with_its_verdict_and_state():
     assert (nightly["kind"], nightly["flag"], nightly["schedule"]) == ("timer", False,
                                                                       "every 1h")
     assert nightly["verdict"]["state"] == "off"
+
+
+def test_rows_shows_an_adopted_timers_recorded_schedule_and_no_timing(fake):
+    from fake_units import Unit
+    from services_kit import add, adopted
+
+    add(**adopted("pulse", unit="pulse.timer", every="5m", platform="linux"))
+    add(**adopted("bare", unit="bare.timer", platform="linux"))
+    fake.foreign["pulse.timer"] = Unit("timer", enabled=True)
+    fake.foreign["bare.timer"] = Unit("timer", enabled=True)
+    by_id = {r["id"]: r for r in read("/api/rows")["rows"]}
+    pulse, bare = by_id["services/pulse"], by_id["services/bare"]
+    assert (pulse["schedule"], pulse["timing"]) == ("every 5m", None)
+    assert (bare["schedule"], bare["timing"]) == (None, None)
 
 
 def test_rows_carries_the_last_health_result_and_runs_no_check(monkeypatch):
@@ -282,14 +308,14 @@ def test_has_settings_is_true_for_a_module_row_whose_module_has_settings(site):
     a_daemon()
     rows_now = by_id()
     assert {i for i, r in rows_now.items() if r["has_settings"]} == {
-        "clock/tick", "clock/chime", "clock/nudge"}
+        "clock/tick", "clock/chime", "clock/nudge", "services/alerts"}
     assert read("/api/row", "id=clock/tick")["row"]["has_settings"] is True
     assert read("/api/row", "id=slots/keeper")["row"]["has_settings"] is False
 
 
 def test_a_settings_schema_that_cannot_be_read_gives_no_settings(site):
     site.module("clock", CLOCK)
-    assert not any(r["has_settings"] for r in by_id().values())
+    assert [i for i, r in by_id().items() if r["has_settings"]] == ["services/alerts"]
 
 
 def test_last_run_carries_the_gate_lines_exit_code(fake):
@@ -480,6 +506,43 @@ def test_an_act_on_an_id_that_names_no_row_is_refused_before_any_job():
     assert "no service is named gone" in refused(post("/api/stop", {"id": "gone"},
                                                       key=KEY))
     assert pagehandlers.JOBS.get(KEY) is None
+
+
+def test_a_refused_migration_is_answered_with_its_own_words():
+    import moxi.store
+    from moxi_services.errors import UpgradeRefused
+
+    core = moxi.store.StoreUpgradeRefused(
+        "services.db", 3, 4, SimpleNamespace(kind="loose", root=None), None)
+    exc = UpgradeRefused(core)
+    answer = pagehandlers._answer(exc)
+    assert type(answer).__name__ == "Refused"
+    assert answer.text == exc.reason == str(core)
+    assert "Nothing was changed" in answer.text
+    assert pagehandlers.STORE_TOO_NEW not in answer.text
+    assert pagehandlers.STORE_UNREADABLE not in answer.text
+
+
+def test_an_act_the_core_refuses_ends_refused_with_its_words(store_path, monkeypatch):
+    a_daemon()
+    conn = sqlite3.connect(store_path)
+    conn.execute(f"PRAGMA user_version = {store.VERSION - 1}")
+    conn.commit()
+    conn.close()
+    _refuse_loose(monkeypatch)
+    found = ended(accepted(post("/api/enable", {"id": "web"}, key=KEY)))
+    assert (found["state"], found["code"]) == ("refused", 3)
+    said = [line for line in found["lines"] if "Nothing was changed" in line]
+    assert len(said) == 1 and "MOXI_CHECKOUT_STORE_UPGRADE=1" in said[0]
+    assert found["fix"] is None
+    joined = " ".join(found["lines"]) + (found["fix"] or "")
+    assert "moxi install services" not in joined
+    conn = sqlite3.connect(store_path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION - 1
+    finally:
+        conn.close()
+    assert store.get("web").enabled is False
 
 
 def test_an_act_the_verb_refuses_ends_refused_with_its_reason_and_fix(fake):
@@ -753,9 +816,21 @@ def test_add_takes_a_command_or_a_unit(body):
                  marks=pytest.mark.skipif(sys.platform == "win32", reason=(
                      "Windows' command-line rules take a single quote as a plain character"))),
     ({"name": "web", "kind": "daemon", "unit": "backup.service", "cwd": "/"}, "cwd"),
+    ({"name": "web", "kind": "daemon", "unit": "backup.service", "every": "5m"},
+     "schedule"),
 ])
 def test_add_refuses_fields_out_of_shape_before_any_job(body, says):
     assert says in refused(post("/api/add", body))
+
+
+@pytest.mark.parametrize("extra, says", [
+    ({"health": PY}, "takes no health check"),
+    ({"launches_session": True}, "takes no spends-usage mark"),
+])
+def test_add_of_a_triggered_row_refuses_a_health_check_or_a_spends_usage_mark(extra, says):
+    body = {"name": "note", "kind": "triggered", "unit": "x@failure.service", **extra}
+    assert says in refused(post("/api/add", body))
+    assert store.read_rows() == []
 
 
 def test_add_adopts_a_unit_with_its_on_or_off(fake):
@@ -766,6 +841,18 @@ def test_add_adopts_a_unit_with_its_on_or_off(fake):
                                              "unit": "backup.service", "enable": True})))
     assert (found["state"], found["id"]) == ("done", "services/backup"), found
     assert store.get("backup").unit == "backup.service"
+
+
+def test_add_adopts_a_timer_with_the_schedule_its_unit_runs_on(fake):
+    from fake_units import Unit
+
+    fake.foreign["pulse.timer"] = Unit("timer", enabled=True)
+    found = ended(accepted(post("/api/add", {"name": "pulse", "kind": "timer",
+                                             "unit": "pulse.timer", "at": ["8:00 AM"],
+                                             "days": ["mon"], "enable": False})))
+    assert (found["state"], found["id"]) == ("done", "services/pulse"), found
+    row = store.get("pulse")
+    assert (row.every, row.at, row.days) == (None, ("08:00",), ("mon",))
 
 
 def test_an_adoption_without_its_on_or_off_ends_refused_saying_what_is_read_now(fake):

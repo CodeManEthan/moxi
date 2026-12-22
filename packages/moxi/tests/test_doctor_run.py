@@ -18,12 +18,13 @@ import pytest
 
 import moxi.config
 import moxi.paths
+import moxi.proc
 from moxi import cli, doctor, files, modules, place, strays, terminal, units
 from moxi.doctor import Row, _run
 from moxi.units import _backend, _path, _state
 from moxi.units._launchd import LaunchdBackend
 from moxi.units._types import PathSource, UnitChange, UnitState, Wrapped
-from moxi_dev.testing import console_script, need_symlinks, time_settings
+from moxi_dev.testing import PROC_WAIT_S, console_script, need_symlinks, time_settings, wait_for
 
 from fake_backend import FakeBackend, FakeSupervisor
 
@@ -1141,6 +1142,7 @@ def test_the_core_s_stores_in_a_module_s_state_dir(d):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+@pytest.mark.skipif(not modules.available("comms"), reason="comms is not installed")
 def test_comms_world_readable_record_warns_with_its_chmod(monkeypatch, tmp_path):
     """comms' own STORES line: a record others can read is a warn row with its fix."""
     monkeypatch.setenv("MOXI_COMMS_STATE_HOME", str(tmp_path / "state"))
@@ -1154,6 +1156,7 @@ def test_comms_world_readable_record_warns_with_its_chmod(monkeypatch, tmp_path)
     assert (row.state, row.fix) == ("warn", f"chmod 600 {record}")
 
 
+@pytest.mark.skipif(not modules.available("cache"), reason="cache is not installed")
 def test_cache_has_no_separate_doctor_rows():
     found = modules.load("cache")
     assert found.ok and found.doctor is None
@@ -1281,6 +1284,73 @@ def test_a_records_clear_hint_quotes_a_key_with_a_space(d):
     quoted = ('"c:\\a b\\r\\.git::piece::demo/watch"' if sys.platform == "win32"
               else "'c:\\a b\\r\\.git::piece::demo/watch'")
     assert row.fix == f"disable it, then: moxi doctor --clear demo {quoted}"
+
+
+def refuse_for_demo(tmp_path, monkeypatch):
+    """A checkout refused one step of a store, by code of module `demo`."""
+    from moxi import _store_claim, store
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    path = tmp_path / "demo.db"
+    conn = store.connect(path)
+    conn.execute("PRAGMA user_version = 1")
+    conn.close()
+    monkeypatch.setattr(_store_claim, "source",
+                        lambda: _store_claim.Source("checkout", str(checkout)))
+    monkeypatch.setattr(_store_claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(_store_claim, "_checkout_store_upgrade", False)
+    namespace = {"__name__": "moxi_demo.store", "store": store, "path": str(path)}
+    exec(textwrap.dedent("""
+        def open_store():
+            conn = store.connect(path)
+            try:
+                store.migrate(conn, ["SELECT 1", "SELECT 2"])
+            finally:
+                conn.close()
+    """), namespace)
+    with pytest.raises(store.StoreUpgradeRefused) as caught:
+        namespace["open_store"]()
+    return caught.value
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_a_refused_store_upgrade_is_a_fail_row_with_the_command_and_the_answer(
+        d, tmp_path, monkeypatch, windows):
+    from moxi import store
+
+    d.module(settings=None)
+    monkeypatch.setattr(sys, "orig_argv", ["python", "-m", "moxi_demo", "two words"])
+    refused = refuse_for_demo(tmp_path, monkeypatch)
+    monkeypatch.setattr(_run, "_WINDOWS", windows)
+
+    got = d.rows()
+    row = got[("demo", f"store refused {refused.path}")]
+    assert row.state == "fail"
+    assert row.detail.startswith(str(refused) + " (last refused ")
+    words = " ".join(_run._command_word(word) for word in sys.orig_argv)
+    if windows:
+        assert row.fix.startswith(f"cd {_run._command_word(os.getcwd())}; ")
+        assert ("$env:MOXI_CHECKOUT_STORE_UPGRADE='1'; & " + words) in row.fix
+        assert row.fix.endswith("; Remove-Item Env:MOXI_CHECKOUT_STORE_UPGRADE")
+    else:
+        assert row.fix == (f"cd {_run._command_word(os.getcwd())} && "
+                           f"MOXI_CHECKOUT_STORE_UPGRADE=1 {words}")
+    assert not any(name.startswith("store refused") for _, name in d.rows("moxi"))
+
+    conn = store.connect(refused.path)
+    conn.execute("PRAGMA user_version = 2")
+    conn.close()
+    assert not any(name.startswith("store refused") for _, name in d.rows())
+
+
+def test_a_refusal_with_no_command_names_the_answer(d, tmp_path, monkeypatch):
+    d.module(settings=None)
+    monkeypatch.setattr(sys, "orig_argv", [])
+    refused = refuse_for_demo(tmp_path, monkeypatch)
+    row = d.rows("demo")[("demo", f"store refused {refused.path}")]
+    assert row.fix == ("run the refused command again with "
+                       "MOXI_CHECKOUT_STORE_UPGRADE=1 set")
 
 
 # -- 10. placements ------------------------------------------------------------------------------
@@ -1460,7 +1530,7 @@ def test_the_harness_table_s_skipped_keys_warn_on_moxi(pl):
     moxi.config.set_value("moxi", "harnesses", [
         {"name": "claude", "skills": "", "agents": "", "own_dir": "/else"},
         {"name": "codex", "programs": ["codex.exe"]},
-        {"name": "copilot", "programs": ["copilot"], "tool_marks": "COPILOT"},
+        {"name": "kilo", "programs": ["kilo"], "tool_marks": "KILO"},
     ], by="test")
     where = moxi.config.load("moxi", moxi.config._core_schema()).file
     rows = harness_rows(pl)
@@ -1488,8 +1558,8 @@ def test_a_program_in_this_tree_or_a_mark_in_this_start_env_warns(pl, monkeypatc
     from moxi.terminal import _walk
 
     moxi.config.set_value("moxi", "harnesses", [
-        {"name": "copilot", "display_name": "Copilot CLI", "programs": ["bash", "copilot"],
-         "tool_marks": ["PATH", "COPILOT_RUN"]},
+        {"name": "kilo", "display_name": "Kilo CLI", "programs": ["bash", "kilo"],
+         "tool_marks": ["PATH", "KILO_RUN"]},
         {"name": "claude", "programs": ["tmux"]}], by="test")
     asked = []
 
@@ -1501,15 +1571,15 @@ def test_a_program_in_this_tree_or_a_mark_in_this_start_env_warns(pl, monkeypatc
     monkeypatch.setattr(_mark, "start_names", frozenset({"PATH", "LANG"}))
     where = moxi.config.load("moxi", moxi.config._core_schema()).file
     rows = harness_rows(pl)
-    assert asked == [["tmux", "bash", "copilot"]]
+    assert asked == [["tmux", "bash", "kilo"]]
     assert [row.detail for row in rows] == [
         "harnesses row claude: every command run here reads as Claude Code's (program tmux "
         "is in this terminal's process tree)",
-        "harnesses row copilot: every command run here reads as Copilot CLI's (program "
+        "harnesses row kilo: every command run here reads as Kilo CLI's (program "
         "bash is in this terminal's process tree)",
-        "harnesses row copilot: every command run here reads as Copilot CLI's (tool mark "
+        "harnesses row kilo: every command run here reads as Kilo CLI's (tool mark "
         "PATH is in this command's environment)"]
-    assert rows[1].fix == f"if this terminal isn't Copilot CLI's, edit that row in {where}"
+    assert rows[1].fix == f"if this terminal isn't Kilo CLI's, edit that row in {where}"
 
 
 def test_a_shipped_program_or_mark_is_never_judged_for_a_lock_out(pl, monkeypatch):
@@ -1526,14 +1596,15 @@ def test_a_shipped_program_or_mark_is_never_judged_for_a_lock_out(pl, monkeypatc
 def test_the_ok_row_lists_the_known_harnesses(pl):
     row = pl.rows()[("moxi", "harness table")]
     assert (row.state, row.detail) == (
-        "ok", "harnesses: Claude Code, Codex, OpenCode, Grok Build, Muse Code, Antigravity")
+        "ok", "harnesses: Claude Code, Codex, Copilot CLI, OpenCode, Grok Build, "
+        "Muse Code, Antigravity, Pi")
     moxi.config.set_value("moxi", "harnesses", [
         {"name": "codex", "display_name": "My Codex"},
-        {"name": "copilot", "display_name": "Copilot CLI", "programs": ["copilot"]}],
+        {"name": "kilo", "display_name": "Kilo CLI", "programs": ["kilo"]}],
         by="test")
     row = pl.rows()[("moxi", "harness table")]
-    assert row.detail == ("harnesses: Claude Code, My Codex, OpenCode, Grok Build, Muse Code, "
-                          "Antigravity; yours: Copilot CLI")
+    assert row.detail == ("harnesses: Claude Code, My Codex, Copilot CLI, OpenCode, Grok Build, "
+                          "Muse Code, Antigravity, Pi; yours: Kilo CLI")
 
 
 def test_the_default_harness_table_gives_no_harness_rows(pl):
@@ -1667,6 +1738,20 @@ def test_the_process_read_counts_a_real_child():
     assert isinstance(_run.process_measure(child.pid), str)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a zombie is POSIX")
+def test_the_process_read_does_not_measure_an_ended_child_still_listed():
+    import psutil
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        child.kill()  # not reaped: psutil still lists it, as a zombie
+        wait_for(lambda: psutil.Process(child.pid).status() == psutil.STATUS_ZOMBIE,
+                 PROC_WAIT_S, what="the killed child to be a zombie")
+        assert _run.process_measure(child.pid) == f"process {child.pid}: has ended"
+    finally:
+        child.wait(PROC_WAIT_S)
+
+
 def test_costs_rows_against_budgets_and_the_samples_kept(d, monkeypatch):
     d.installed(DAEMONS=DAEMON, BUDGETS="{'idle_cpu': 0.01, 'rss': '1M', 'fds': 64}")
     monkeypatch.setattr(_run, "floor_ms", lambda: 12.5)
@@ -1725,6 +1810,7 @@ def test_a_windows_measure_has_handles_and_no_fds(monkeypatch, windows, fds, han
     import psutil
 
     monkeypatch.setattr(psutil, "Process", _FakeProcess)
+    monkeypatch.setattr(moxi.proc, "alive", lambda proc: True)
     monkeypatch.setattr(_run, "_WINDOWS", windows)
     got = _run.process_measure(50)
     assert (got.fds, got.handles) == (fds, handles)

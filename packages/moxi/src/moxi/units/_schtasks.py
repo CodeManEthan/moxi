@@ -29,6 +29,10 @@ translated, so its text is never read), plus the gate's runtime file
 daemon. A task's `enabled`, and a foreign task's state and last result, come from the
 fence's one PowerShell read (`Get-ScheduledTask` with `Get-ScheduledTaskInfo`, as JSON).
 
+A marked daemon may name a `stop_command`. Before Task Scheduler's hard `/end`, the
+backend runs that command and gives it a bounded wait; `/end` remains the backstop. This
+is how a daemon that has a private control channel can finish its own drain on Windows.
+
 A foreign task is read and acted on as a timer unless its caller says it is a daemon
 (`foreign(ref, fence, kind="daemon")`). Read as a daemon it is `active` only while its
 `State` is `Running`, and `failed` when it reads `Ready` with a last result outside
@@ -48,19 +52,25 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Callable, Sequence
+import xml.etree.ElementTree as ET
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace as _replaced
 from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
 
 from ..paths import HOME_ENV
+from . import _state
 from ._backend import ApplyIO, ReadError, Rendered, RenderError, Schedule, Spec, UnitRef
-from ._fence import Fence, Ran, task_refs_env
+from ._fence import Fence, Ran, default_runner, task_refs_env
+from ._hold import place, settle_hold, take_off
 from ._home import home_tag
 from ._types import (
-    TASK_STATUS_CODES, Acted, PathSource, SearchPath, UnitChange, UnitState, Wrapped)
+    TASK_STATUS_CODES, Acted, ArmedTimers, DeclarationError, Definition, PathSource, Program,
+    PutBack, SearchPath, UnitChange, UnitState, Wrapped, Written)
 
+#: A SID as text, the form Task Scheduler usually keeps a principal in.
+_SID = re.compile(r"S-1(-[0-9]+)+", re.IGNORECASE)
 #: The task folder that is moxi's namespace on this backend.
 TASK_DIR = "\\Moxi\\"
 #: The registry key holding the system PATH.
@@ -76,6 +86,8 @@ ANCHOR = "2000-01-01"
 #: reads the task meanwhile, in seconds.
 SETTLE_SECONDS = 5.0
 SETTLE_EVERY = 0.25
+#: How long a daemon's optional stop command gets before Task Scheduler's `/end` follows.
+STOP_COMMAND_WAIT_S = 30.0
 
 _MARK = re.compile(r"<Source>\s*moxi unit: ([^<\s]+)\s*</Source>")
 _SETTINGS = re.compile(r"<Settings>(.*?)</Settings>", re.S)
@@ -83,11 +95,116 @@ _DAY_NAMES = {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thu
               "fri": "Friday", "sat": "Saturday", "sun": "Sunday"}
 
 
+def _definition_xml(text: str) -> str:
+    """Task XML without the settings that turning the task or a trigger on and off
+    changes. If Task Scheduler prints malformed XML, keep the normalized text so the
+    definition still records what it printed."""
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
+    try:
+        root = ET.fromstring(text, parser=parser)
+    except ET.ParseError:
+        return text
+    for parent in root.iter():
+        parent_name = _xml_name(parent.tag)
+        if parent_name != "Settings" and not parent_name.endswith("Trigger"):
+            continue
+        previous = None
+        for child in list(parent):
+            if _xml_name(child.tag) == "Enabled":
+                if previous is None:
+                    parent.text = child.tail
+                else:
+                    previous.tail = child.tail
+                parent.remove(child)
+            else:
+                previous = child
+    namespace = root.tag[1:].partition("}")[0] if root.tag.startswith("{") else None
+    if namespace == NS:
+        ET.register_namespace("", NS)
+    return ET.tostring(root, encoding="unicode")
+
+
+def _xml_enabled(root: ET.Element) -> bool:
+    """Whether task XML has the task turned on: its `Settings`' own `Enabled`, on when it
+    names none."""
+    flags = [(setting.text or "").strip().lower() for part in root
+             if _xml_name(part.tag) == "Settings" for setting in part
+             if _xml_name(setting.tag) == "Enabled"]
+    return not any(flag in ("false", "0") for flag in flags)
+
+
+def _xml_scheduled(root: ET.Element) -> bool:
+    """Whether task XML has a trigger that fires at a time, turned on or not."""
+    return any(_xml_name(trigger.tag) in ("TimeTrigger", "CalendarTrigger")
+               for part in root if _xml_name(part.tag) == "Triggers" for trigger in part)
+
+
+def _xml_name(tag) -> str:
+    """An ElementTree tag's local name, or empty for a comment or instruction."""
+    return tag.rpartition("}")[2] if isinstance(tag, str) else ""
+
+
+def _task_argv(text: str) -> tuple[str, ...] | None:
+    """The first Exec action's command and Windows-split arguments."""
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return None
+    action = next((node for node in root.iter() if _xml_name(node.tag) == "Exec"), None)
+    if action is None:
+        return None
+    fields = {_xml_name(node.tag): node.text or "" for node in action}
+    command = fields.get("Command")
+    if not command:
+        return None
+    return (command, *_windows_argv(fields.get("Arguments", "")))
+
+
+def _windows_argv(line: str) -> tuple[str, ...]:
+    """Split the command line form emitted by ``subprocess.list2cmdline``."""
+    out: list[str] = []
+    word: list[str] = []
+    have = quoted = False
+    place = 0
+    while place < len(line):
+        char = line[place]
+        if char == "\\":
+            end = place
+            while end < len(line) and line[end] == "\\":
+                end += 1
+            count = end - place
+            if end < len(line) and line[end] == '"':
+                word.append("\\" * (count // 2))
+                if count % 2:
+                    word.append('"')
+                    end += 1
+                place, have = end, True
+                continue
+            word.append("\\" * count)
+            place, have = end, True
+            continue
+        if char == '"':
+            quoted, have = not quoted, True
+        elif char in " \t" and not quoted:
+            if have:
+                out.append("".join(word))
+            word, have = [], False
+        else:
+            word.append(char)
+            have = True
+        place += 1
+    if have:
+        out.append("".join(word))
+    return tuple(out)
+
+
 class SchtasksBackend:
     """The `Backend` protocol over Task Scheduler.
 
     `user` is the account the tasks run as and log on with, `DOMAIN\\user`; it is read
-    from this process's token when first needed unless given. `task_dir` is the task
+    from this process's token when first needed unless given. `sid` is that account's SID,
+    read the same way, and `lookup_sid` gives the SID of an account name, or None for one
+    that can't be resolved (`moxi._win.account_sid`). `task_dir` is the task
     folder (`\\Moxi\\`; a proof row uses another). `clock` (seconds, monotonic) and
     `sleep` time the reads an act on a foreign daemon task, or the removal of a task,
     makes while it waits for `State` to follow; a test passes its own so nothing waits.
@@ -101,10 +218,14 @@ class SchtasksBackend:
     encoding = "utf-16"
     sockets = "none"
 
-    def __init__(self, *, user: str | None = None, task_dir: str = TASK_DIR,
+    def __init__(self, *, user: str | None = None, sid: str | None = None,
+                 lookup_sid: Callable[[str], str | None] | None = None,
+                 task_dir: str = TASK_DIR,
                  clock: Callable[[], float] | None = None,
                  sleep: Callable[[float], object] | None = None, registry=None):
         self._user = user
+        self._sid = sid
+        self._lookup_sid = lookup_sid
         self.task_dir = task_dir
         self._clock = clock or time.monotonic
         self._sleep = sleep or time.sleep
@@ -194,6 +315,25 @@ class SchtasksBackend:
         if self._user is None:
             self._user = _account()
         return self._user
+
+    def sid(self) -> str:
+        """The SID of this process's account; `OSError` when the token can't be read."""
+        if self._sid is None:
+            from .. import _win
+
+            self._sid = _win.user_sid()
+        return self._sid
+
+    def _principal_sid(self, user_id: str) -> str | None:
+        """The SID of a task principal's `UserId`, which is a SID or an account name; None
+        for a name that can't be resolved."""
+        if _SID.fullmatch(user_id):
+            return user_id
+        if self._lookup_sid is not None:
+            return self._lookup_sid(user_id)
+        from .. import _win
+
+        return _win.account_sid(user_id)
 
     # -- writing ---------------------------------------------------------------------------
 
@@ -293,7 +433,7 @@ class SchtasksBackend:
                 task = self.task(change.module, change.name)
                 if task not in running:
                     continue
-                ran = self._end(task, fence)
+                ran = self._stop_change(change, io, check_idle=True)
                 if not ran.ok:
                     io.fail(change, ran)
                     continue
@@ -312,7 +452,7 @@ class SchtasksBackend:
         one read. When the read fails (no PowerShell, an error, or the task not found by
         it) the task is deleted without a wait, with a line saying why."""
         task = self.task(change.module, change.name)
-        io.fence.run("/end", task)  # a task that is not running is no failure here
+        self._stop_change(change, io)  # a task that is not running is no failure here
         settled, info, why = self._settle(
             task, io.fence, lambda read: read.get("state") != "Running")
         if info is None:
@@ -339,7 +479,7 @@ class SchtasksBackend:
         keep = (daemon and changed and change.enabled and change.enabled_before is not False
                 and change.entry.get("upgrade", "restart") == "keep")
         if changed and not keep and not disabling:
-            fence.run("/end", task)  # ended so the new task starts clean; idle is fine
+            self._stop_change(change, io)  # ended so the new task starts clean; idle is fine
         log = self.log_path(change.module, change.name).parent
         try:
             from .. import files
@@ -357,7 +497,7 @@ class SchtasksBackend:
             return
         if not change.enabled:
             if disabling and daemon:
-                ran = self._end(task, fence)
+                ran = self._stop_change(change, io, check_idle=True)
                 if not ran.ok:
                     io.fail(change, ran)
             return
@@ -408,12 +548,21 @@ class SchtasksBackend:
                          lines=(f"no such act {act!r}",))
         if daemon and not unit.marked:
             return self._act_foreign_daemon(act, unit, steps, fence)
+        lines: list[str] = []
+        entry = self._daemon_entry(unit.module, unit.name) if daemon else None
         for verb, *rest in steps:
-            ran = self._end(task, fence) if verb == "/end" else fence.run(verb, task, *rest)
+            if verb == "/end" and daemon:
+                ran, line = self._stop_marked(unit.module, unit.name, task, fence,
+                                              entry=entry)
+                if line:
+                    lines.append(line)
+            else:
+                ran = self._end(task, fence) if verb == "/end" else fence.run(
+                    verb, task, *rest)
             if not ran.ok:
                 return Acted(unit.module, unit.name, act, ok=False,
-                             lines=(ran.failure(),))
-        return Acted(unit.module, unit.name, act, ok=True)
+                             lines=(*lines, ran.failure()))
+        return Acted(unit.module, unit.name, act, ok=True, lines=tuple(lines))
 
     def _act_foreign_daemon(self, act: str, unit: UnitRef, steps, fence: Fence) -> Acted:
         """`act`'s steps on a foreign task read as a daemon, around reads of the task.
@@ -527,7 +676,11 @@ class SchtasksBackend:
         return frozenset(out)
 
     def stop_id(self, unit: str, fence: Fence) -> Ran:
-        return self._end(unit, fence)
+        marked = self._task_unit(unit)
+        if marked is None:
+            return self._end(unit, fence)
+        module, name = marked
+        return self._stop_marked(module, name, unit, fence)[0]
 
     def start_id(self, unit: str, fence: Fence) -> Ran:
         return fence.run("/run", unit)
@@ -542,6 +695,7 @@ class SchtasksBackend:
         if marked:
             query = fence.run("/query")
             listed = _listed_tasks(query.stdout) if query.ok else None
+        holds = _state.holds()
         tasks, why = self._read_tasks([u.ids[0] for u in units], fence)
         out = []
         for unit in units:
@@ -550,7 +704,7 @@ class SchtasksBackend:
             if unit.marked:
                 out.append(self._marked_state(unit, listed, query, tasks, info, why))
             else:
-                out.append(self._foreign_state(unit, tasks, info, why))
+                out.append(self._foreign_state(unit, tasks, info, why, holds, fence))
         return out
 
     def _marked_state(self, unit: UnitRef, listed, query, tasks, info, why) -> UnitState:
@@ -591,17 +745,27 @@ class SchtasksBackend:
         return UnitState(state=state, detail=detail, enabled=enabled,
                          log=self.log(unit), **more, **common)
 
-    def _foreign_state(self, unit: UnitRef, tasks, info, why) -> UnitState:
+    def _foreign_state(self, unit: UnitRef, tasks, info, why, holds, fence) -> UnitState:
         """A task outside moxi's folder, from the PowerShell read. Read as a timer (the
         kind with no hint): `State` `Disabled` is `inactive`, any other `active` with the
         raw `State` in `detail` (so a run in progress still shows). `last` holds
         `LastRunTime` and `LastTaskResult` as they came; whether that result is a failure
         is the caller's to judge, and no timer state here is `failed`. Read as a daemon,
-        see `_foreign_daemon_state`. A ref the read doesn't find is `missing`; no
-        PowerShell, or a failed read, `unknown`."""
+        see `_foreign_daemon_state`; its `held` is the core's own record of a hold (one of
+        `holds`), true while the task is also disabled, so a task disabled with no record
+        is not held. A ref the read doesn't find is `missing`; no
+        PowerShell, or a failed read, `unknown`. Then a daemon's `enabled` and `held` still
+        come from its task XML where that can be read; whether it runs is not in there."""
         common = dict(module=None, name=unit.name, kind=unit.kind, backend=self.name)
         if tasks is None:
-            return UnitState(state="unknown", detail=why or "the task read failed", **common)
+            read = UnitState(state="unknown", detail=why or "the task read failed", **common)
+            root = (self._read_xml(unit.ids[0], fence)[0] if unit.kind == "daemon"
+                    else None)
+            if root is None:
+                return read
+            enabled = _xml_enabled(root)
+            return _replaced(read, enabled=enabled, held=settle_hold(
+                holds, _hold_key(unit.ids[0]), enabled=enabled))
         if info is None:
             return UnitState(state="missing", detail=f"{unit.ids[0]} is not registered",
                              **common)
@@ -609,7 +773,9 @@ class SchtasksBackend:
         code = info.get("last_result")
         last = {"last_run": info.get("last_run"), "last_result": code}
         if unit.kind == "daemon":
-            return _foreign_daemon_state(info, last, common)
+            read = _foreign_daemon_state(info, last, common)
+            return _replaced(read, held=settle_hold(holds, _hold_key(unit.ids[0]),
+                                                    enabled=read.enabled))
         state = "inactive" if raw == "Disabled" else "active"
         detail = raw if not isinstance(code, int) else f"{raw}, last result 0x{code:08X}"
         return UnitState(state=state, detail=detail, last=last, enabled=raw != "Disabled",
@@ -619,6 +785,143 @@ class SchtasksBackend:
         if not unit.marked:
             return None
         return str(self.log_path(unit.module, unit.name))
+
+    def definition(self, ref: str, fence: Fence) -> Definition:
+        """`ref`'s task XML as Task Scheduler holds it (`/query /tn <task> /xml`), which
+        holds the task's definition and none of its run history: one field, `xml`, its
+        text without the XML declaration (whose encoding names the pipe's, not the
+        task's), its line ends as `\\n`, its on/off settings left out and its outer
+        blank space stripped."""
+        task = _path(ref)
+        ran = fence.run("/query", task, "/xml")
+        if not ran.ok:
+            return Definition(ref, self.name, problem=ran.failure())
+        text = re.sub(r"\r+\n?", "\n", ran.stdout).strip()
+        text = re.sub(r"\A<\?xml[^>]*\?>\s*", "", text)
+        if not text:
+            return Definition(ref, self.name, problem=f"`{ran.command}` printed no XML")
+        return Definition(ref, self.name, ((task, "xml", _definition_xml(text)),))
+
+    def armed_timers(self, fence: Fence) -> ArmedTimers:
+        """Enabled tasks outside `\\Microsoft\\` with an enabled time trigger and this
+        account as principal, compared by SID: a task keeps its principal as a SID or as
+        an account name. The task list and each definition use schtasks' fixed read-only
+        query forms."""
+        listed = fence.run("/query")
+        if not listed.ok:
+            return ArmedTimers(self.name, problem=listed.failure())
+        refs = sorted({row[0] for row in csv.reader(
+            line for line in listed.stdout.splitlines() if line.strip())
+                       if row and row[0].startswith("\\")}, key=str.casefold)
+        try:
+            account = self.sid().casefold()
+        except OSError as exc:
+            return ArmedTimers(self.name, problem=f"this account's SID cannot be read: {exc}")
+        sids: dict[str, str | None] = {}
+
+        def is_own(user_id: str) -> bool:
+            if user_id not in sids:
+                sids[user_id] = self._principal_sid(user_id)
+            return (sids[user_id] or "").casefold() == account
+
+        own = []
+        for ref in refs:
+            if ref.casefold().startswith("\\microsoft\\"):
+                continue
+            ran = fence.run("/query", ref, "/xml")
+            if not ran.ok:
+                return ArmedTimers(self.name, problem=ran.failure())
+            try:
+                root = ET.fromstring(ran.stdout)
+            except ET.ParseError as exc:
+                return ArmedTimers(
+                    self.name, problem=f"{ref}'s task definition cannot be read: {exc}")
+            if _task_is_armed_timer(root, is_own):
+                own.append(ref)
+        return ArmedTimers(self.name, tuple(own))
+
+    def program(self, ref: str, fence: Fence, written: Written | None) -> Program:
+        """The task action, split by Windows' command-line rules, past the recorded gate."""
+        from ._written import past_gate
+
+        task = _path(ref)
+        ran = fence.run("/query", task, "/xml")
+        if not ran.ok:
+            return Program(ref, self.name, problem=ran.failure())
+        argv = _task_argv(ran.stdout)
+        if argv is None:
+            return Program(ref, self.name, problem=f"{task} has no readable Exec action")
+        recorded = None
+        if written is not None:
+            for path, text in written.files:
+                if path.suffix == ".xml":
+                    recorded = _task_argv(text)
+                    break
+        return Program(ref, self.name, past_gate(argv, recorded))
+
+    def put_back(self, written: Written, keep: Path, fence: Fence) -> PutBack:
+        """Copy the exported task XML, then register the whole recorded task again."""
+        from ._fence import FenceError
+        from ._written import copy_before, past_gate, restore
+
+        task = self.ids(written.module, written.name, written.kind)[0]
+        saved = next(((path, text) for path, text in written.files if path.suffix == ".xml"),
+                     None)
+        if saved is None:
+            return PutBack(written.module, written.name, self.name,
+                           problem="the write record has no task XML")
+        saved_path, saved_text = saved
+        ran = fence.run("/query", task, "/xml")
+        if not ran.ok:
+            return PutBack(written.module, written.name, self.name, problem=ran.failure())
+        current = _task_argv(ran.stdout)
+        recorded = _task_argv(saved_text)
+        if current is None or recorded is None:
+            return PutBack(written.module, written.name, self.name,
+                           problem=f"{task} has no readable Exec action")
+        if past_gate(current, recorded) == written.program:
+            return PutBack(written.module, written.name, self.name)
+        copies, problem = copy_before(((saved_path, ran.stdout.encode("utf-16")),), keep)
+        if problem is not None:
+            return PutBack(written.module, written.name, self.name, copies=copies,
+                           problem=problem)
+        changed, left, problem = restore([(saved_path, saved_text.encode("utf-16"))],
+                                         mode=0o600)
+        if problem is not None:
+            return PutBack(written.module, written.name, self.name, copies, changed, left,
+                           problem)
+        try:
+            ran = fence.run("/create", task, str(saved_path))
+        except FenceError as exc:
+            return PutBack(written.module, written.name, self.name, copies, changed,
+                           problem=f"/create {task}: {exc}")
+        if not ran.ok:
+            return PutBack(written.module, written.name, self.name, copies, changed,
+                           problem=ran.failure())
+        return PutBack(written.module, written.name, self.name, copies, changed)
+
+    # -- holding a foreign daemon -----------------------------------------------------------
+
+    def hold(self, ref: str, fence: Fence) -> Acted:
+        """Disable the task without ending a run in progress, and record the hold. What
+        the task is now comes from its XML, which an account may read where PowerShell's
+        task read is denied. A task with a time or calendar trigger is a timer, and is
+        refused: the caller's word for its kind is not taken."""
+        task = _path(ref)
+        root, why = self._read_xml(task, fence)
+        if root is None:
+            return Acted(None, ref, "hold", ok=False, lines=(f"{why}; not held",))
+        if _xml_scheduled(root):
+            return Acted(None, ref, "hold", ok=False,
+                         lines=(f"{ref} is a timer; hold takes a daemon",))
+        return place(ref, _hold_key(task), enabled=_xml_enabled(root),
+                     disable=lambda: fence.run("/change", task, "/disable"))
+
+    def release(self, ref: str, fence: Fence) -> Acted:
+        """Enable the task a recorded hold disabled, without starting it."""
+        task = _path(ref)
+        return take_off(ref, _hold_key(task),
+                        enable=lambda: fence.run("/change", task, "/enable"))
 
     # -- a foreign timer's wrap: systemd only ------------------------------------------------
 
@@ -638,6 +941,89 @@ class SchtasksBackend:
         return []
 
     # -- helpers ---------------------------------------------------------------------------
+
+    def _stop_change(self, change: UnitChange, io: ApplyIO, *,
+                     check_idle: bool = False) -> Ran:
+        """Run a daemon change's graceful command, then Task Scheduler's end.
+
+        With `check_idle`, a failed `/end` reads the task and treats an idle task as done.
+        Callers that already settle the task or replace it keep the original single call.
+        """
+        task = self.task(change.module, change.name)
+        line = self._graceful_stop(change.module, change.name, task, io.fence,
+                                   entry=change.entry)
+        if line:
+            io.say(change, line)
+        return self._end(task, io.fence) if check_idle else io.fence.run("/end", task)
+
+    def _stop_marked(self, module: str | None, name: str, task: str, fence: Fence, *,
+                     entry: Mapping | None = None) -> tuple[Ran, str | None]:
+        """Ask a live marked daemon to stop through its optional command, then `/end`.
+
+        The command is tried only while the gate's runtime file names a live process, so
+        stopping an idle task costs no command and says no spurious failure. A failed or
+        late command changes no stop capability: `/end` follows and its result decides
+        the act, with one line naming the missed graceful stop.
+        """
+        line = self._graceful_stop(module, name, task, fence, entry=entry)
+        return self._end(task, fence), line
+
+    def _graceful_stop(self, module: str | None, name: str, task: str, fence: Fence, *,
+                       entry: Mapping | None = None) -> str | None:
+        """Run a live marked daemon's optional stop command, returning its failure line."""
+        if entry is None and module is not None:
+            entry = self._daemon_entry(module, name)
+        command = entry.get("stop_command") if entry is not None else None
+        if not isinstance(command, str) or module is None \
+                or self._runtime(module, name) is None:
+            return None
+        return self._run_stop_command(command, task, fence)
+
+    @staticmethod
+    def _run_stop_command(command: str, task: str, fence: Fence) -> str | None:
+        runner = fence.runner or default_runner()
+        from .. import paths
+
+        try:
+            script = paths.script(command)
+        except FileNotFoundError:
+            why = f"no {command} in this environment"
+        else:
+            try:
+                done = runner([str(script)], env=None, timeout=STOP_COMMAND_WAIT_S)
+            except subprocess.TimeoutExpired:
+                why = f"timed out after {STOP_COMMAND_WAIT_S:g} s"
+            except OSError as exc:
+                why = f"did not run: {exc}"
+            else:
+                if done.returncode == 0:
+                    return None
+                stderr = _output_text(getattr(done, "stderr", ""))
+                stdout = _output_text(getattr(done, "stdout", ""))
+                said = (stderr.strip() or stdout.strip()).splitlines()
+                why = said[-1] if said else f"exit {done.returncode}"
+        return (f"{task}: its stop command {command} failed ({why}); Task Scheduler's "
+                "hard stop followed")
+
+    @staticmethod
+    def _daemon_entry(module: str | None, name: str) -> Mapping | None:
+        if module is None:
+            return None
+        from ._declare import declarations
+
+        try:
+            return declarations(module).daemons.get(name)
+        except (DeclarationError, ValueError):
+            return None
+
+    def _task_unit(self, task: str) -> tuple[str, str] | None:
+        """The marked module and name encoded in one task path, or None."""
+        path = _path(task)
+        task_dir = self.home_dir()
+        if not path.casefold().startswith(task_dir.casefold()):
+            return None
+        module, dash, name = path[len(task_dir):].partition("-")
+        return (module, name) if dash and module and name else None
 
     def _end(self, task: str, fence: Fence) -> Ran:
         """`schtasks /end`, where a task that was not running is no failure: when `/end`
@@ -689,6 +1075,16 @@ class SchtasksBackend:
                     path = f"{item.get('path') or ''}{item.get('name') or ''}"
                     found[path.casefold()] = item
         return found, None
+
+    def _read_xml(self, task: str, fence: Fence) -> tuple[ET.Element | None, str | None]:
+        """`task`'s XML as Task Scheduler holds it: `(root, None)`, or `(None, why)`."""
+        ran = fence.run("/query", task, "/xml")
+        if not ran.ok:
+            return None, ran.failure()
+        try:
+            return ET.fromstring(re.sub(r"\A\s*<\?xml[^>]*\?>\s*", "", ran.stdout)), None
+        except ET.ParseError as exc:
+            return None, f"`{ran.command}` printed no XML that parses: {exc}"
 
     def _runtime(self, module: str, name: str) -> tuple[int, float] | None:
         return self._live_file(self.runtime_file(module, name))
@@ -857,6 +1253,11 @@ def _unchecked(task: str, why: str | None, verbs: list[str]) -> tuple[str, ...]:
     return (line,)
 
 
+def _hold_key(task: str) -> str:
+    """The key of `task`'s hold in the core's record; Task Scheduler ignores case."""
+    return f"schtasks:{task.casefold()}"
+
+
 def _path(ref: str) -> str:
     """A task ref as a full task path: a leading `\\` added when it has none."""
     return ref if ref.startswith("\\") else "\\" + ref
@@ -869,11 +1270,50 @@ def _split(ref: str) -> tuple[str, str]:
     return head + "\\", name
 
 
+def _task_is_armed_timer(root: ET.Element, is_own: Callable[[str], bool]) -> bool:
+    """Whether task XML is enabled, has an enabled time trigger, and runs as an account
+    `is_own` says yes to, given a principal's `UserId`."""
+    settings = next((element for element in root.iter()
+                     if _local_tag(element) == "Settings"), None)
+    if settings is not None and _own_enabled(settings) is False:
+        return False
+    triggers = next((element for element in root.iter()
+                     if _local_tag(element) == "Triggers"), None)
+    if triggers is None or not any(
+            _local_tag(trigger) in ("CalendarTrigger", "TimeTrigger")
+            and _own_enabled(trigger) is not False for trigger in triggers):
+        return False
+    principals = [element for element in root.iter() if _local_tag(element) == "Principals"]
+    return any(is_own(element.text.strip()) for principals_element in principals
+               for element in principals_element.iter()
+               if _local_tag(element) == "UserId" and element.text and element.text.strip())
+
+
+def _local_tag(element: ET.Element) -> str:
+    return element.tag.rpartition("}")[2]
+
+
+def _own_enabled(element: ET.Element) -> bool | None:
+    for child in element:
+        if _local_tag(child) == "Enabled" and child.text:
+            return child.text.strip().casefold() != "false"
+    return None
+
+
 def _listed_tasks(text: str) -> set[str]:
     """The task paths `schtasks /query /fo csv /nh` lists, case-folded, read from the
     first column only."""
     rows = csv.reader(line for line in text.splitlines() if line.strip())
     return {row[0].casefold() for row in rows if row and row[0].startswith("\\")}
+
+
+def _output_text(value) -> str:
+    """Captured command output as text for one stop-command failure line."""
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return str(value)
 
 
 def _newest_run(module: str, name: str) -> dict | None:

@@ -29,7 +29,8 @@ from moxi_dev.testing import time_settings
 
 from moxi_dev.testing import toml_string
 
-from moxi_launcher import catalog, children, first, names, page, pagehandlers, presets, slots, store, targets
+from moxi_launcher import (catalog, children, first, listing, names, page, pagehandlers, presets,
+                           slots, store, targets)
 
 ROOT = Path(__file__).resolve().parents[1]
 #: Where the web build writes the page's assets.
@@ -40,11 +41,14 @@ PORT = 4321
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 ROUTES = [
     # keep-sorted start
+    "/api/accounts",
     "/api/agent-names",
     "/api/catalog",
     "/api/child-attachment",
     "/api/child-preset",
     "/api/child-preset-remove",
+    "/api/cloud-notes",
+    "/api/cloud-start",
     "/api/events",
     "/api/form",
     "/api/last",
@@ -205,6 +209,7 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
         "/api/child-attachment",
         "/api/child-preset",
         "/api/child-preset-remove",
+        "/api/cloud-start",
         "/api/launch",
         "/api/preset",
         "/api/preset-remove",
@@ -240,8 +245,8 @@ def test_the_removed_keep_warm_route_is_not_found():
 def test_the_export_lists_the_built_assets():
     exported = loopback().export(page.PAGE)
     assert exported["assets"] == ["build-stamp.txt", "launches.js",
-                                  "project-facts.js", "prompt.js", "queue.js", "running.js",
-                                  "sessions.js", "state.js"]
+                                  "project-facts.js", "prompt.js", "queue-row.js", "queue.js",
+                                  "running.js", "sessions.js", "state.js"]
 
 
 def test_no_answer_declares_an_env_a_brief_or_a_process():
@@ -265,9 +270,10 @@ def test_paths_are_marked_path_and_what_may_hold_the_brief_redact():
 
 def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
     settable = {row.name: row for rows in (catalog.launcher(), catalog.load("claude"),
-                                           catalog.load("codex"), catalog.load("grok"),
+                                           catalog.load("codex"), catalog.load("copilot"),
+                                           catalog.load("grok"),
                                            catalog.load("muse"), catalog.load("antigravity"),
-                                           catalog.load("opencode"))
+                                           catalog.load("opencode"), catalog.load("pi"))
                 for row in rows if row.settable}
     assert set(page.VALUES) == set(settable)
     assert {"model_auto_compact_token_limit", "model_context_window", "resume",
@@ -279,21 +285,85 @@ def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
     assert (status, said) == (400, {"error": "unknown key: values.nope"})
 
 
+# --- /api/accounts ------------------------------------------------------------------------
+
+def test_accounts_route_lists_accounts_and_carries_signin_state_from_usage(
+        tmp_path, monkeypatch):
+    import moxi.config
+
+    backup = tmp_path / "backup"
+    moxi.config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": "default"},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ], by="test")
+
+    status, said, _ = get("/api/accounts", "harness=claude")
+    assert status == 200 and said["state"] == "up"
+    assert said["accounts"] == [
+        {"id": "main", "harness": "claude", "name": "Main", "default": False,
+         "configured": True, "signin_state": None, "signin_reason": None},
+        {"id": "backup", "harness": "claude", "name": "Backup", "default": True,
+         "configured": True, "signin_state": None, "signin_reason": None},
+    ]
+
+    installed(monkeypatch, "usage")
+    from types import SimpleNamespace
+
+    fake_usage = SimpleNamespace(
+        signin_states=lambda *, harness=None: {
+            "main": SimpleNamespace(state="signed-out", reason=None),
+            "backup": SimpleNamespace(state="signed-in", reason=None),
+        })
+    real_load = modules.load
+
+    def fake_load(name, **kwargs):
+        if name == "usage" and kwargs.get("interface") == 15:
+            return SimpleNamespace(ok=True, api=fake_usage, state=modules.PRESENT)
+        return real_load(name, **kwargs)
+
+    monkeypatch.setattr(modules, "load", fake_load)
+    status, said, _ = get("/api/accounts", "harness=claude")
+    assert status == 200 and said["state"] == "up"
+    assert [(row["id"], row["signin_state"]) for row in said["accounts"]] == [
+        ("main", "signed-out"), ("backup", "signed-in")]
+
+
 # --- /api/catalog -------------------------------------------------------------------------
 
 def catalog_answer() -> dict[str, list[dict]]:
     status, said, _ = get("/api/catalog")
     assert status == 200 and said["state"] == "up" and said["detail"] is None
+    assert all(set(harness) == {"name", "fields", "child"}
+               for harness in said["harnesses"])
     return {h["name"]: {f["name"]: f for f in h["fields"]} for h in said["harnesses"]}
 
 
 def test_the_catalog_gives_each_harness_the_launcher_rows_then_its_own():
     answer = catalog_answer()
-    assert list(answer) == ["claude", "codex", "grok", "muse", "antigravity", "opencode"]
+    assert list(answer) == ["antigravity", "claude", "codex", "copilot", "grok", "muse", "opencode", "pi"]
     want = [row.name for row in (*catalog.launcher(), *catalog.load("claude")) if row.settable]
     assert list(answer["claude"]) == want
     assert "resume" not in answer["claude"] and "skip_git_check" not in answer["codex"]
     assert "search" in answer["codex"] and "search" not in answer["claude"]
+
+
+def test_the_catalog_offers_pi_with_its_rows():
+    status, said, _ = get("/api/catalog")
+    assert status == 200 and list(said["harness_names"]) == list(catalog.HARNESSES)
+    assert said["harness_names"]["pi"] == "Pi"
+    pi = next(harness for harness in said["harnesses"] if harness["name"] == "pi")
+    fields = {field["name"]: field for field in pi["fields"]}
+    own = [row.name for row in catalog.load("pi") if row.settable]
+    assert own == ["model", "thinking", "tools", "exclude_tools", "context_files",
+                   "skill_discovery", "prompt_templates", "mcp", "session_dir", "trust_cwd"]
+    assert list(fields)[-len(own):] == own
+    assert fields["thinking"]["values"] == [
+        "off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    assert (fields["tools"]["flag"], fields["exclude_tools"]["flag"]) == (
+        "--tools", "--exclude-tools")
+    for name in ("context_files", "skill_discovery", "prompt_templates", "mcp"):
+        assert fields[name]["type"] == "bool" and fields[name]["default"] == "true"
 
 
 def catalog_children() -> dict[str, dict | None]:
@@ -334,13 +404,26 @@ def test_the_catalog_sends_the_keys_a_child_takes_whatever_harness_runs_no_child
     assert keys["definition_fields"] == claude["definition_fields"]
     assert keys["report_fields"] == claude["report_fields"]
 
+    definitions = {field["name"]: field for field in keys["definition_fields"]}
+    reports = {field["name"]: field for field in keys["report_fields"]}
+    assert definitions["report_grace_s"]["default"] == "60"
+    assert definitions["late_report"]["values"] == [
+        "at-once", "next-prompt", "log", "wake"]
+    assert reports["checklist"]["type"] == "list"
+    assert "assumptions and claims" in reports["checklist"]["doc"]
+    assert "parent replies are fed" in reports["checklist"]["doc"]
+    assert reports["stream_findings"]["default"] == "false"
+    assert reports["group_by_topic"]["default"] == "false"
+    assert "stream_findings" in reports["group_by_topic"]["doc"]
+    assert reports["at_limit"]["values"] == ["checked", "as-is"]
+
 
 def test_a_catalog_row_is_spelled_as_the_command_line_spells_it():
     claude = catalog_answer()["claude"]
     assert claude["scratch"]["default"] == "false" and claude["scratch"]["type"] == "bool"
     assert claude["harness"]["default"] == "claude"
     assert claude["harness"]["values"] == [
-        "claude", "codex", "grok", "muse", "antigravity", "opencode"]
+        "antigravity", "claude", "codex", "copilot", "grok", "muse", "opencode", "pi"]
     assert claude["cwd"]["default"] is None and claude["cwd"]["type"] == "path"
     assert claude["add_dir"]["default"] is None and claude["add_dir"]["value_items"] is None
     assert claude["add_dir"]["repeatable"] is True
@@ -448,9 +531,6 @@ def test_no_presets_file_reads_empty():
     status, said, _ = get("/api/presets")
     assert status == 200 and said["state"] == "up" and said["presets"] == []
     assert said["default_children"] == [] and said["problems"] == []
-    subconscious = next(child for child in said["children"]
-                        if child["name"] == "subconscious")
-    assert subconscious["origin"] == "memory" and subconscious["user"] is False
 
 
 # --- /api/form ----------------------------------------------------------------------------
@@ -594,15 +674,17 @@ def test_no_presets_file_gives_the_shipped_defaults():
 
 
 def form_modes(query: str = "") -> dict[str, str | None]:
+    """The form's mode in each target, in the harness row's sorted target order."""
     said = form(query)
-    assert [m["target"] for m in said["modes"]] == ["terminal", "headless", "slot"]
-    return {m["target"]: m["mode"] for m in said["modes"]}
+    assert [m["target"] for m in said["modes"]] == ["acp", "headless", "slot", "terminal"]
+    return {m["target"]: m["mode"] for m in said["modes"] if m["target"] != "acp"}
 
 
 def test_the_form_names_the_command_a_launch_composes_in_each_target():
-    assert form()["modes"] == [{"target": "terminal", "mode": "interactive", "fixed": []},
+    assert form()["modes"] == [{"target": "acp", "mode": None, "fixed": []},
                                {"target": "headless", "mode": "print", "fixed": []},
-                               {"target": "slot", "mode": "interactive", "fixed": []}]
+                               {"target": "slot", "mode": "interactive", "fixed": []},
+                               {"target": "terminal", "mode": "interactive", "fixed": []}]
     assert form_modes("harness=codex") == {"terminal": "interactive", "headless": "exec",
                                            "slot": "interactive"}
 
@@ -665,6 +747,8 @@ def test_the_forms_modes_are_for_the_harness_it_is_drawn_for():
         "terminal": "interactive", "headless": None, "slot": "interactive"}
     assert form_modes("harness=opencode") == {
         "terminal": "interactive", "headless": "run", "slot": "interactive"}
+    assert form_modes("harness=pi") == {
+        "terminal": "interactive", "headless": "print", "slot": "interactive"}
 
 
 def test_the_forms_modes_carry_target_fixed_values():
@@ -673,9 +757,83 @@ def test_the_forms_modes_carry_target_fixed_values():
         "terminal": [],
         "headless": [],
         "slot": [{"name": "trust_cwd", "value": "true", "items": None}],
+        "acp": [],
     }
     for harness in ("claude", "codex", "grok"):
         assert all(entry["fixed"] == [] for entry in form(f"harness={harness}")["modes"])
+
+
+def accounts_listed(tmp_path) -> None:
+    import moxi.config
+
+    moxi.config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": "default"},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(tmp_path / "backup"), "default": True},
+    ], by="test")
+
+
+def account_entries(said: dict) -> list[tuple]:
+    return [(a["id"], a["name"], a["marks"], a["chosen"], a["folder"])
+            for a in said["accounts"]]
+
+
+def test_the_form_offers_no_account_while_the_harness_has_one():
+    write_presets(FORM_FILE)
+    assert form("seat=planner")["accounts"] == []
+    assert form("harness=codex")["accounts"] == []
+
+
+def test_the_form_offers_each_listed_account_with_the_default_chosen(tmp_path):
+    accounts_listed(tmp_path)
+    write_presets(FORM_FILE)
+    assert account_entries(form("seat=planner")) == [
+        ("main", "Main", [], False, None),
+        ("backup", "Backup", ["default"], True, None)]
+    # Another harness has its own accounts: one, so none to pick.
+    assert form("harness=codex")["accounts"] == []
+
+
+def test_the_form_chooses_the_account_a_preset_pins(tmp_path):
+    accounts_listed(tmp_path)
+    write_presets(f"""{FORM_FILE}
+[seat.pinned]
+harness = "claude"
+account = "main"
+
+[seat.folder]
+harness = "claude"
+profile_dir = {toml_string(str(tmp_path / "backup"))}
+
+[seat.elsewhere]
+harness = "claude"
+profile_dir = {toml_string(str(tmp_path / "other"))}
+""")
+    assert account_entries(form("seat=pinned")) == [
+        ("main", "Main", ["from preset"], True, None),
+        ("backup", "Backup", ["default"], False, None)]
+    # A folder pin chooses the account whose home it is.
+    assert account_entries(form("seat=folder")) == [
+        ("main", "Main", [], False, None),
+        ("backup", "Backup", ["default", "from preset"], True, None)]
+    # A folder no account holds is what the launch gets: offered first, unlisted.
+    said = form("seat=elsewhere")
+    assert account_entries(said)[0] == (
+        "", "", ["unlisted, from preset"], True, str(tmp_path / "other"))
+    assert [a["chosen"] for a in said["accounts"][1:]] == [False, False]
+
+
+def test_an_unreadable_accounts_list_costs_the_form_only_its_picker(tmp_path):
+    import moxi.config
+
+    moxi.config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": "default"},
+        {"id": "main", "harness": "claude", "name": "Again", "home": str(tmp_path / "again")},
+    ], by="test")
+    write_presets(FORM_FILE)
+    said = form("seat=planner")
+    assert said["state"] == "up" and said["refused"] is None
+    assert said["rows"] and said["accounts"] == []
 
 
 def test_a_failed_form_read_says_only_the_class(monkeypatch):
@@ -753,6 +911,45 @@ def test_a_launch_carries_its_name_model_and_effort_as_the_running_launches_do(c
     assert (rows["r4"]["harness_name"], rows["r5"]["harness_name"]) == ("Codex", "Claude Code")
     assert said["launches"][0]["harness_name"] == "Codex"
     assert not hasattr(pagehandlers, "_recorded")
+
+
+def test_each_launch_carries_its_run_as_the_launch_log_reads_it(conn):
+    """A live agent launch and a live command launch read `running`; an ended one,
+    `ended`; one whose process is gone with no end written, `gone`; and a row whose run
+    can't be read, null."""
+    me = proc.identity(os.getpid())
+    store.set_state(conn, "r1", "started", pid=me.pid, pid_started=me.started)
+    store.set_state(conn, "r2", "started", pid=me.pid, pid_started=1.0)
+    store.set_state(conn, "r3", "started", pid=me.pid, pid_started=1.0)
+    store.add_event(conn, "ended", {"status": 0}, request_id="r3")
+    store.insert(conn, request_id="c1", by="ann", harness="command", target="headless",
+                 cwd="/work", values={}, argv=["make", "check"], env={}, posture="operator",
+                 at="2026-01-04T00:00:00.000000Z")
+    store.set_state(conn, "c1", "started", pid=me.pid, pid_started=me.started)
+    _, said, _ = get("/api/launches")
+    runs = {row["request_id"]: row["run"] for row in said["launches"]}
+    assert runs == {"r1": "running", "r2": "gone", "r3": "ended", "c1": "running"}
+    # As `moxi launcher log` reads it.
+    assert runs == {row.request_id: listing.run_state(conn, row)[0]
+                    for row in store.log(conn)}
+    # One launch asked by its id carries it too.
+    assert get("/api/launches", "request=c1")[1]["launches"][0]["run"] == "running"
+
+
+def test_a_launch_whose_run_cant_be_read_carries_null_and_the_others_stand(conn, monkeypatch):
+    real = listing.run_state
+
+    def broken(conn_, row):
+        if row.request_id == "r2":
+            raise RuntimeError("/home/someone/private")
+        return real(conn_, row)
+
+    monkeypatch.setattr(listing, "run_state", broken)
+    status, said, raw = get("/api/launches")
+    assert status == 200 and said["state"] == "up"
+    runs = {row["request_id"]: row["run"] for row in said["launches"]}
+    assert runs["r2"] is None and runs["r1"] is not None and runs["r3"] is not None
+    assert b"someone" not in raw
 
 
 def test_each_queue_job_names_its_harness_as_a_person_knows_it(conn, monkeypatch):
@@ -1121,7 +1318,8 @@ def test_notes_that_does_not_load_lists_no_inbox_and_says_why(modules_there):
 # --- /api/targets -------------------------------------------------------------------------
 
 TERMINAL = {"state": "up", "detail": None, "slots": [], "new_slot": False, "unread": False,
-            "default": {"target": "terminal", "slot": None}}
+            "default": {"target": "terminal", "slot": None}, "cloud_offered": False,
+            "cloud_notes_offered": False}
 
 
 @pytest.fixture
@@ -1185,7 +1383,9 @@ def test_the_default_is_a_new_slot_when_none_is_launchable_or_there_is_none(fake
     fake_slots()
     assert targets_answer() == {"state": "up", "detail": None, "slots": [], "new_slot": True,
                                 "unread": False,
-                                "default": {"target": "slot", "slot": None}}
+                                "default": {"target": "slot", "slot": None},
+                                "cloud_offered": False,
+                                "cloud_notes_offered": False}
 
 
 def test_a_session_with_no_registry_row_is_not_listed(fake_slots):
@@ -1363,12 +1563,12 @@ def test_the_announcement_names_the_page_server_and_the_ui_link():
 def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_no_panel():
     from moxi_launcher import module
 
-    assert set(module.COMPONENTS) == {"prompt", "running", "launches", "queue",
+    assert set(module.COMPONENTS) == {"prompt", "running", "launches", "queue", "queue-row",
                                       "sessions", "state", "project-facts"}
     # No panel: the launcher's work is on Home, so nothing of it sits in the band.
     assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == {
         "prompt": "block", "running": "block", "launches": "block",
-        "queue": "block", "sessions": "block", "state": "inline",
+        "queue": "block", "queue-row": "block", "sessions": "block", "state": "inline",
         "project-facts": "inline"}
     facts = module.COMPONENTS["project-facts"]
     assert facts["script"] == "project-facts.js" and "home" not in facts
@@ -1381,6 +1581,10 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
     assert (running["title"], running["home"], running["home_as"], running["order"]) == (
         "Sessions", True, "row", 100)
     assert running["attributes"]["open"]["type"] == "bool"
+    # It takes Home's facts about sessions; no other component of the launcher does.
+    assert {name for name, decl in module.COMPONENTS.items() if "about" in decl} == {"running"}
+    assert running["about"] == "session"
+    assert running["attributes"]["needs-drawn"]["type"] == "bool"
     # The Launches row comes after every other row a module may place on Home.
     launches = module.COMPONENTS["launches"]
     assert (launches["title"], launches["home"], launches["home_as"], launches["order"]) == (
@@ -1390,6 +1594,11 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
     assert (queued["title"], queued["home"]) == ("Queue", True)
     assert "home_as" not in queued and "order" not in queued
     assert queued["attributes"]["open"]["type"] == "bool"
+    # The queue keeps its block on the modules view; Home's Queue row is a component of its
+    # own, after usage's row and before Health's.
+    row = module.COMPONENTS["queue-row"]
+    assert (row["title"], row["home"], row["home_as"], row["order"]) == ("Queue", True, "row", 400)
+    assert "attributes" not in row and "about" not in row
     assert module.OPTIONAL["sessions"].startswith("The latest thing said in each running")
     assert module.COMPONENTS["state"]["attributes"] == {
         "session": {"type": "string", "required": True, "doc": "a session id"}}
@@ -1398,7 +1607,7 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
         assert decl["title"].strip() and "\n" not in decl["doc"]
     found = modules.load("launcher")
     assert found.ok and set(found.components) == {"prompt", "running", "launches", "queue",
-                                                  "sessions", "state", "project-facts"}
+                                                  "queue-row", "sessions", "state", "project-facts"}
 
 
 def test_each_components_script_is_a_built_asset_that_defines_its_element():
@@ -1436,6 +1645,14 @@ def test_the_components_reach_data_only_through_their_routes_and_topics():
     assert "api/keep-warm" not in running and "Keep warm" not in running
     assert "fetch(" not in running and "WebSocket" not in running
     assert "EventSource" not in running
+    # Home's Queue row reads the queue's one route and follows its topic, and acts on
+    # nothing.
+    queue_row = (WEB / "queue-row.js").read_text(encoding="utf-8")
+    assert '"api/queue"' in queue_row and '"launcher","queue"' in queue_row
+    for act in ("api/queue-hold", "api/queue-release", "api/queue-remove", "api/queue-tick"):
+        assert act not in queue_row, act
+    assert "fetch(" not in queue_row and "WebSocket" not in queue_row
+    assert "EventSource" not in queue_row
     # Home's Launches row reads the launch log and the live launches' states,
     # follows both topics, and places a state per opened live launch.
     launches = (WEB / "launches.js").read_text(encoding="utf-8")
@@ -1513,4 +1730,3 @@ def test_the_launcher_works_without_the_ui(tmp_path):
     assert out["loaded"] == []
     assert out["refused"].startswith("the launcher's page server needs the ui module")
     assert out["findings"] == []
-

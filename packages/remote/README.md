@@ -17,6 +17,13 @@ output, `.git` and a tracked file deleted in the worktree stay here. `--from DIR
 another directory inside a git worktree. `--no-tree` starts with an empty `tree`
 directory.
 
+A tree of any size ships; remote sets no limit on it. The far side gives up on a tree
+only when no byte of it has arrived for 60 seconds (`SILENCE_S` in `far.py`), and says
+the shipped tree stalled. While the far `tar` extracts, the far side reports progress,
+and this side gives up on the prepare step only after 120 seconds with no byte sent and
+no progress seen, never at a fixed time for the whole transfer. On Windows the far
+`tar.exe` reads the tree from the session's stdin itself.
+
 Words after `--` reach the far process as words, byte for byte; on Windows each word is
 quoted on the program's command line by the C runtime's rules. A Windows `.cmd` or `.bat`
 target is the exception: cmd reads its command line, and the C runtime leaves a word with
@@ -43,6 +50,7 @@ work_dir = "/srv/tester/moxi-work"
 
 [sweep]
 age_hours = 24
+enabled = false
 roles = ["test"]
 ```
 
@@ -55,10 +63,12 @@ real directory carrying that marker and only after `sweep.age_hours`. It never f
 link or reparse point. The sweep runs before each new run, so a later run removes stale
 work left by an earlier sender that was killed.
 
-The run session keeps its stdin open and sends a heartbeat every ten seconds. If stdin
-ends, heartbeats stop for a minute, or `--timeout-s` passes, the far script ends the
-command's process tree and removes the directory. On Windows the command runs in a
-kill-on-close job object. On Linux and macOS the script ends descendants and processes
+The run session keeps its stdin open and sends a heartbeat every ten seconds. A command
+runs as long as the near side stays connected: the minute is the time without a
+heartbeat, not a limit on the command. If stdin ends, heartbeats stop for a minute, or
+`--timeout-s` passes, the far script ends the command's process tree and removes the
+directory. On Windows the command runs in a kill-on-close job object, and Windows' own
+`findstr.exe` reads the heartbeat from the session's stdin, in the same job. On Linux and macOS the script ends descendants and processes
 that still use the directory. Linux also finds descendants that re-parented themselves
 by the run tag in their environment.
 
@@ -90,8 +100,16 @@ nothing, so it never starts a folder's first-seen clock. On Windows the test for
 folder is the rename that starts its removal, so a dry run there lists an old folder as
 `would remove` even when a process holds it.
 
-Nothing runs the sweep on a schedule yet. A stale folder stays until a sweep meets it
-past `sweep.age_hours`: at the next run on that machine, or a hand sweep.
+Set `sweep.enabled = true` to run one sweep here each hour. The timer reaches the same
+machines as a bare `moxi remote sweep`; it installs nothing on them. Each pass records
+its time and one line per machine in remote's state directory. `moxi doctor remote`
+warns when the switch has no target, the last pass is over two hours old, or a pass could
+not reach a machine. An unreachable machine does not fail the local timer run.
+
+With the timer off, a stale folder stays until a sweep meets it past
+`sweep.age_hours`: at the next run on that machine, or a hand sweep. With the hourly
+timer on and the sending machine running, it stays for at most `sweep.age_hours` plus
+one hour.
 
 ### Folders marked by hand
 

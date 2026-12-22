@@ -138,16 +138,24 @@ def table(p):
         "diff --stat", "diff --cached --stat", "diff --check", "diff --cached --check",
         "diff", "diff --cached",
         "add -A", "add --all", "add -u", "add --update",
+        "add hooks/x.py", "add hooks/x.py tests/y.py", "add .", "add 'name with space.md'",
         "add -- hooks/x.py", "add -- hooks/x.py tests/y.py", "add -- .", "add -- 'name with space.md'",
         "commit -m 'one line'", "commit -m 'subject' -m 'body'", "commit -m \"double quoted\"",
+        "commit -am 'tracked files'", "commit -a -m 'tracked files'",
+        "commit --all --message 'tracked files'", "commit --message='one line'",
+        "commit --include -m 'selected files' -- hooks/x.py tests/y.py",
+        "commit -o --message 'selected files' -- hooks/x.py",
         "rev-parse HEAD", "log -1 --oneline", "branch --show-current",
     ]
     for form in allowed_forms:
         for shape, cmd, cwd in shapes(form):
-            if form.startswith("add -- ") and cwd == current_dir and shape.startswith("bare"):
+            if (form.startswith("add ") and form.split()[1] not in
+                    {"-A", "--all", "-u", "--update"}
+                    and cwd == current_dir and shape.startswith("bare")):
                 continue  # bare add paths resolve in cwd; covered below
             expect_bash("%s [%s]" % (form, shape), cmd, want=True, cwd=cwd)
     expect_bash("bare add -- path inside cwd", "git add -- sub/x.py", want=True)
+    expect_bash("bare add path inside cwd", "git add sub/x.py", want=True)
     expect_bash("-C a directory inside cwd", "git -C sub status --short", want=True)
     expect_bash("-C the work root itself", "git -C %s status --short" % work, want=True)
     expect_bash("extra spaces and tabs", "  cd %s\t&&  git  status --short  " % repo, want=True)
@@ -199,10 +207,11 @@ def table(p):
         "diff --stat HEAD", "diff --name-only", "diff -- x", "rev-parse --show-toplevel", "branch",
         "branch -D x", "tag v1", "config core.fsmonitor x", "worktree add x", "apply x.patch",
         "cherry-pick abc", "am x", "submodule update", "init", "help",
-        "add .", "add x", "add -i", "add -p", "add --interactive", "add -A x", "add --", "add -N x",
+        "add -i", "add -p", "add --interactive", "add -A x", "add --", "add -N x",
         "commit", "commit -m", "commit -m a -m", "commit --amend -m x", "commit -m x --amend",
-        "commit --fixup abc", "commit --no-verify -m x", "commit -m x --no-verify", "commit -am x",
-        "commit -F msg.txt", "commit --message x", "commit -mx", "commit -m x -n",
+        "commit --amend --no-edit", "commit --fixup abc", "commit --squash abc",
+        "commit --no-verify -m x", "commit -m x --no-verify", "commit -F msg.txt",
+        "commit -C HEAD", "commit -c HEAD", "commit -mx", "commit -m x -n",
         "-c core.fsmonitor=x status --short", "--git-dir=x status --short", "--work-tree=x status --short",
         "-p log -1 --oneline", "--no-pager diff", "--exec-path=x status --short",
     ]
@@ -371,7 +380,7 @@ def table(p):
     for shape, fmt in (("cd", "cd %s && git status --short"), ("-C", "git -C %s status --short")):
         expect_bash("%s: a link from outside every root, then .. (shell lands outside)" % shape,
                     fmt % (e + "/inlink/.."), want=False)
-        expect_bash("%s: a link from outside every root into the work root" % shape, fmt % (e + "/inlink"), want=False)
+        expect_bash("%s: a link from outside every root into the work root" % shape, fmt % (e + "/inlink"), want=True)
         expect_bash("%s: a link inside the work root, then .. (stays inside)" % shape,
                     fmt % (work + "/inlink/.."), want=True)
         expect_bash("%s: a link inside the work root" % shape, fmt % (work + "/inlink"), want=True)
@@ -392,13 +401,13 @@ def table(p):
                 "git -C %s add -- up/.." % repo, want=DOTS_BEFORE_LINKS)
     expect_bash("add -- a link leading above the repository, cd shape", "cd %s && git add -- up/x" % repo, want=False)
     for name in ("Write", "Edit"):
-        expect_tool("a link from outside the hand-off root into it", name, {"file_path": e + "/notelink/r.md"}, want=False)
+        expect_tool("a link from outside the hand-off root into it", name, {"file_path": e + "/notelink/r.md"}, want=True)
         expect_tool("a link inside the hand-off root, then .. (stays inside)", name,
                     {"file_path": notes + "/dlink/../x.md"}, want=True)
         expect_tool("a link out of the hand-off root, then .. (lexically inside; inside on Windows)",
                     name, {"file_path": notes + "/uplink/../outside.md"}, want=DOTS_BEFORE_LINKS)
     expect_tool("bounded read through a link from outside into the root", "Read",
-                {"file_path": e + "/notelink/build-report.md", "limit": 50}, want=False)
+                {"file_path": e + "/notelink/build-report.md", "limit": 50}, want=True)
 
     # Codex's shell tool: Bash with `command` alone, and a `workdir` a later Codex may send --
     def codex_bash(label, inp, want):
@@ -480,7 +489,7 @@ def table(p):
                  patch(add(notes + "/uplink/new.md", "x")), want=False)
     expect_patch("a link out of the root, then .. (lexically inside; inside on Windows)",
                  patch(add(notes + "/uplink/../outside.md", "x")), want=DOTS_BEFORE_LINKS)
-    expect_patch("a link from outside into the root", patch(add(e + "/notelink/r.md", "x")), want=False)
+    expect_patch("a link from outside into the root", patch(add(e + "/notelink/r.md", "x")), want=True)
     expect_patch("a .md name leading to source", patch(update(notes + "/src.md", *change)), want=False)
     expect_patch("a sibling with the root as name prefix", patch(add(notes + "2/r.md", "x")), want=False)
     for label, text, why in [
@@ -548,7 +557,9 @@ def table(p):
     check("work_roots None refuses the worktree", ask("Bash", {"command": "git -C %s status --short" % repo}, current_dir, None, notes)[0], want_ok=False)
     check("relative work root ignored", ask("Bash", {"command": "git -C %s status --short" % repo}, current_dir, ["home/tmp"], notes)[0], want_ok=False)
     ok, reason = bash("git -C %s push" % repo)
-    check("the refusal names the rule", (ok, "push" in reason), (False, True), reason)
+    check("the refusal names the rule",
+          (ok, "add [--] <path>" in reason and "commit [-a] -m <text>" in reason),
+          (False, True), reason)
     check("the allow is (True, \"\")", bash("git -C %s status --short" % repo), (True, ""))
     return results
 
@@ -559,6 +570,80 @@ def test_the_allowlist_table(tmp_path):
               for label, passed, reason in results if not passed]
     assert len(results) > 600
     assert not failed, "\n".join(failed)
+
+
+def test_refusals_name_the_wrap_up_forms_and_the_path_that_missed_its_roots(tmp_path):
+    p = build_tree(tmp_path)
+    ok, reason = allowed("Bash", {"command": "git push"}, p["CWD"],
+                         work_roots=[p["WORK"]])
+    assert not ok
+    assert "status" in reason and "add [--] <path>" in reason
+    assert "commit [-a] -m <text>" in reason
+
+    for command in ("git commit --amend --no-edit",
+                    "git commit --no-edit --amend",
+                    "git commit -C HEAD --amend"):
+        ok, reason = allowed("Bash", {"command": command}, p["REPO"],
+                             work_roots=[p["WORK"]])
+        assert not ok and "rewrites a commit the queue already holds" in reason
+        assert "make a new commit" in reason
+
+    outside = p["ELSE"] + "/report.md"
+    ok, reason = allowed("Write", {"file_path": outside}, p["CWD"],
+                         handoff_roots=[p["NOTES"]])
+    assert not ok and repr(outside) in reason and repr(p["NOTES"]) in reason
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS' /var alias")
+def test_macos_var_aliases_name_the_same_root_but_case_does_not(tmp_path):
+    root = os.path.realpath(tmp_path / "reports")
+    os.makedirs(root)
+    if not root.startswith("/private/var/"):
+        pytest.skip("tmp_path has no /private/var alias")
+    alias = root.replace("/private/var/", "/var/", 1)
+    real_report = os.path.join(root, "build.md")
+    alias_report = os.path.join(alias, "build.md")
+    assert allowed("Write", {"file_path": alias_report}, root,
+                   handoff_roots=[root]) == (True, "")
+    assert allowed("Write", {"file_path": real_report}, root,
+                   handoff_roots=[alias]) == (True, "")
+    wrong_case = os.path.join(os.path.dirname(alias), "Reports", "build.md")
+    assert not allowed("Write", {"file_path": wrong_case}, root,
+                       handoff_roots=[root])[0]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows path spellings")
+def test_windows_native_git_paths_long_prefixes_and_short_names(tmp_path):
+    import ctypes
+
+    repo = tmp_path / "repository with a long name"
+    repo.mkdir()
+    plain = str(repo)
+    native_file = str(repo / "tracked file.py")
+
+    ok, reason = allowed("Bash", {"command": f'git add "{native_file}"'}, plain)
+    assert ok, reason
+    ok, reason = allowed("Bash", {"command": f"git add {native_file}"}, plain)
+    assert not ok and "quote the path or write it with /" in reason
+
+    extended_repo = "\\\\?\\" + plain
+    extended_file = extended_repo + "\\tracked file.py"
+    assert allowed("Bash", {"command": f"git add -- '{extended_file}'"}, plain) == (True, "")
+    assert allowed("Bash", {"command": "git status --short"}, plain,
+                   work_roots=[extended_repo]) == (True, "")
+
+    size = ctypes.windll.kernel32.GetShortPathNameW(plain, None, 0)
+    if not size:
+        pytest.skip("the volume gives no short names")
+    buf = ctypes.create_unicode_buffer(size)
+    if not ctypes.windll.kernel32.GetShortPathNameW(plain, buf, size):
+        pytest.skip("the volume gives no short names")
+    short_repo = buf.value
+    if ntpath.normcase(short_repo) == ntpath.normcase(plain):
+        pytest.skip("the volume gives no short name for the test folder")
+    short_report = ntpath.join(short_repo, "handoff.md")
+    assert allowed("Write", {"file_path": short_report}, plain,
+                   handoff_roots=[plain]) == (True, "")
 
 
 def test_the_process_home_expands_a_leading_tilde_when_none_is_given(tmp_path, monkeypatch):
@@ -750,9 +835,94 @@ def test_a_listed_command_with_two_work_paths_words_matches_nothing(tmp_path):
     (ntpath, r"C:\Users\you\notes\sub\a.md", "C:\\Users\\you\\notes\\", True),
     (ntpath, r"c:\users\YOU\Notes\a.md", r"C:\Users\you\notes", True),
     (ntpath, "C:/Users/you/notes/a.md", r"C:\Users\you\notes", True),
+    (ntpath, r"\\?\C:\Users\you\notes\a.md", r"C:\Users\you\notes", True),
+    (ntpath, r"C:\Users\you\notes\a.md", r"\\?\C:\Users\you\notes", True),
+    (ntpath, r"\\?\UNC\server\share\notes\a.md", r"\\server\share\notes", True),
+    (ntpath, r"\\server\share\notes\a.md", r"\\?\UNC\server\share\notes", True),
     (ntpath, r"C:\a.md", "C:\\", True),
     (ntpath, r"C:\Users\you\notes2\a.md", r"C:\Users\you\notes", False),
     (ntpath, r"D:\Users\you\notes\a.md", r"C:\Users\you\notes", False),
 ])
 def test_a_path_is_under_a_root_by_its_own_oss_separator(flavour, path, root, under):
     assert _under(path, root, flavour=flavour) is under
+
+
+# --- OpenCode's tools -------------------------------------------------------------------
+
+def _oc_judge(tmp_path, tool, tool_input):
+    from moxi_usage.allowlist import view
+
+    root = os.path.realpath(tmp_path)
+    work, notes = os.path.join(root, "work"), os.path.join(root, "notes")
+    os.makedirs(work)
+    os.makedirs(notes)
+    filled = {k: v.format(work=work, notes=notes) if isinstance(v, str) else v
+              for k, v in tool_input.items()}
+    seen, seen_input = view("opencode", tool, filled)
+    return allowed(seen, seen_input, work, handoff_roots=[notes], home=root)
+
+
+#: Each OpenCode file tool with each of its path fields, both generations, and the rest of
+#: its input as OpenCode sends it.
+OC_FILE_CALLS = [(tool, field, rest)
+                 for tool, rest in (("write", {"content": "x"}),
+                                    ("edit", {"oldString": "a", "newString": "b",
+                                              "replaceAll": False}),
+                                    ("read", {"offset": 1, "limit": 20}))
+                 for field in ("filePath", "path")]
+
+
+@pytest.mark.parametrize("tool,field,rest", OC_FILE_CALLS)
+def test_each_opencode_file_tool_and_path_field_is_judged_as_its_claude_tool(
+        tmp_path, tool, field, rest):
+    assert _oc_judge(tmp_path, tool, {field: "{notes}/handoff.md", **rest}) == (True, "")
+    ok, why = _oc_judge(tmp_path / "b", tool, {field: "{work}/a.md", **rest})
+    assert not ok and "outside the hand-off roots" in why
+
+
+@pytest.mark.parametrize("tool", ["write", "edit", "read"])
+def test_an_opencode_file_call_naming_two_files_is_refused(tmp_path, tool):
+    ok, _why = _oc_judge(tmp_path, tool, {"filePath": "{notes}/a.md", "path": "{notes}/b.md",
+                                          "limit": 1})
+    assert not ok
+    ok, _why = _oc_judge(tmp_path / "b", tool, {"filePath": "{notes}/a.md",
+                                                "path": "{notes}/a.md", "limit": 1})
+    assert ok
+
+
+def test_an_opencode_read_keeps_the_read_bounds(tmp_path):
+    ok, why = _oc_judge(tmp_path, "read", {"filePath": "{notes}/a.md"})
+    assert not ok and "limit" in why
+
+
+@pytest.mark.parametrize("tool_input,ok", [
+    ({"command": "git status --short", "timeout": 120000, "description": "status"}, True),
+    ({"command": "git status --short", "workdir": "{work}"}, True),
+    ({"command": "git status --short", "workdir": "{notes}"}, False),
+    ({"command": "rm -rf ."}, False),
+])
+def test_opencode_bash_is_judged_as_bash_with_its_workdir(tmp_path, tool_input, ok):
+    assert _oc_judge(tmp_path, "bash", tool_input)[0] is ok
+
+
+def test_opencode_apply_patch_reads_its_patch_text(tmp_path):
+    text = "*** Begin Patch\n*** Add File: {notes}/h.md\n+done\n*** End Patch\n"
+    assert _oc_judge(tmp_path, "apply_patch", {"patchText": text}) == (True, "")
+    ok, _why = _oc_judge(tmp_path / "b", "apply_patch",
+                         {"patchText": text.replace("{notes}/h.md", "{work}/h.py")})
+    assert not ok
+
+
+@pytest.mark.parametrize("tool", ["glob", "grep", "task", "webfetch", "Bash", "Write"])
+def test_any_other_opencode_tool_is_refused_by_its_own_name(tmp_path, tool):
+    ok, why = _oc_judge(tmp_path, tool, {"command": "git status --short",
+                                         "file_path": "{notes}/a.md"})
+    named = f"OpenCode's {tool}" if tool[0].isupper() else tool
+    assert not ok and why == f"{named} is not a wrap-up operation"
+
+
+def test_another_harness_s_call_is_read_as_given():
+    from moxi_usage.allowlist import view
+
+    assert view("codex", "apply_patch", {"command": "x"}) == ("apply_patch", {"command": "x"})
+    assert view("claude", "bash", {"command": "x"}) == ("bash", {"command": "x"})

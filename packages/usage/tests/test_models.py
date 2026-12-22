@@ -258,6 +258,7 @@ def test_the_shipped_table_carries_litellms_license_notice():
 # --- the shipped table's own rows for models newer than its LiteLLM snapshot -------------
 
 NEWER = {"claude-fable-5-2": "anthropic", "claude-mythos-5-2": "anthropic",
+         "claude-opus-5-6": "anthropic", "claude-sonnet-5-6": "anthropic",
          "big-pickle": "opencode", "minimax-m3.1-flash-free": "opencode",
          "space-bunny-free": "opencode"}
 
@@ -281,10 +282,28 @@ def test_the_fable_and_mythos_rows_carry_every_price_the_multipliers_read(model)
     assert thresholds.write_multiplier(facts, 0.0) == (1.25, None)
 
 
+@pytest.mark.parametrize(("model", "prices"), [
+    ("claude-opus-5-6", (4.0, 20.0, 0.2, 5.0, 8.0)),
+    ("claude-sonnet-5-6", (2.0, 10.0, 0.1, 2.5, 4.0))])
+def test_the_opus_and_sonnet_5_6_rows_carry_their_window_and_every_price(model, prices):
+    from moxi_usage import thresholds
+
+    table = models.Table(models.shipped())
+    facts = table.lookup(model)
+    assert step(facts) == (2, model)
+    assert facts.provider == "anthropic" and facts.provenance.filled == ()
+    assert (facts.input, facts.output, facts.cache_read, facts.cache_write_5m,
+            facts.cache_write_1h) == prices
+    assert (facts.window, facts.max_output) == (1000000, 128000)
+    assert thresholds.read_multiplier(model, table=table) == (0.05, None)
+    assert thresholds.write_multiplier(facts, 1.0) == (2.0, None)
+
+
 #: Each fast tier's prices on Anthropic's pricing page: input, output, cache read, 5-minute
 #: and 1-hour cache write. The cache prices are the model's own caching multipliers over
-#: the fast input price (Opus 5.5 reads at 0.05x, Fable and Mythos 5.2 at 0.025x).
-FAST = {"claude-opus-5-5": (8.0, 40.0, 0.4, 10.0, 16.0),
+#: the fast input price (Opus 5.5 and 5.6 read at 0.05x, Fable and Mythos 5.2 at 0.025x).
+FAST = {"claude-opus-5-6": (8.0, 40.0, 0.4, 10.0, 16.0),
+        "claude-opus-5-5": (8.0, 40.0, 0.4, 10.0, 16.0),
         "claude-opus-5": (10.0, 50.0, 1.0, 12.5, 20.0),
         "claude-opus-4-8": (10.0, 50.0, 1.0, 12.5, 20.0),
         "claude-fable-5-2": (16.0, 80.0, 0.4, 20.0, 32.0),
@@ -342,7 +361,8 @@ def test_the_newer_rows_come_from_the_supplement_with_its_source_and_date():
         provenance = rows[model]["provenance"]
         assert provenance["source"] == "supplement" and rows[model]["provider"] == provider
         (cited,) = provenance["supplement"]
-        assert cited["source"] and cited["as_of"] == "2026-11-20"
+        read = "2026-12-21" if model.endswith("-5-6") else "2026-11-20"
+        assert cited["source"] and cited["as_of"] == read
 
 
 # --- Grok Build's and Muse Code's models ------------------------------------------------
@@ -414,3 +434,42 @@ def test_a_request_provider_still_comes_before_the_xai_and_meta_prefixes():
     }))
     assert step(table.lookup("grok-z-1")) == (3, "xai/grok-z-1")
     assert step(table.lookup("grok-z-1", provider="kyma")) == (3, "kyma/grok-z-1")
+
+
+# --- Pi's models ----------------------------------------------------------------------
+
+def pi_request_rows(tmp_path, *calls):
+    """The request rows sessions' Pi reader gives for one assistant message per
+    `(provider, model, api)`."""
+    from moxi_sessions import api as sessions
+    from moxi_usage import store
+
+    session = sessions.testing.PiSession(tmp_path)
+    for provider, model, request_api in calls:
+        session.user("Go.")
+        session.assistant("Done.", provider=provider, model=model, api=request_api)
+    path = str(session.write())
+    source = sessions.Source("pi", path, session.session_id)
+    return [store.request_row(record, lane="pi", path=path)
+            for record in sessions.records(source, kinds={"request"})]
+
+
+def test_a_pi_model_is_kept_as_its_provider_and_id_and_priced_by_them(tmp_path):
+    rows = pi_request_rows(tmp_path, ("anthropic", "claude-a-1", "anthropic-messages"),
+                           ("azure", "gpt-c", "azure-openai-responses"),
+                           ("openrouter", "gpt-c", "openai-completions"))
+    assert [(row.provider, row.model) for row in rows] == [
+        ("anthropic", "claude-a-1"), ("azure", "gpt-c"), ("openrouter", "gpt-c")]
+    table = models.Table(base())
+    found = [table.lookup(row.model, provider=row.provider) for row in rows]
+    assert [step(facts) for facts in found] == [(2, "claude-a-1"), (3, "azure/gpt-c"),
+                                               (7, None)]
+    assert found[0].priced and found[1].priced and not found[2].priced
+
+
+def test_the_research_pairs_pi_model_is_priced_by_the_shipped_table(tmp_path):
+    [row] = pi_request_rows(tmp_path, ("anthropic", "claude-haiku-5-5",
+                                       "anthropic-messages"))
+    facts = api.model_facts(row.model, provider=row.provider)
+    assert facts.priced and step(facts) == (2, "claude-haiku-5-5")
+    assert facts.provider == "anthropic"

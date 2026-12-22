@@ -312,6 +312,21 @@ def test_a_symlink_at_a_card_path_is_refused_not_followed():
     assert "symbolic link" in out and "planner@proj-a" in out
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="a junction is a Windows reparse point")
+def test_a_junction_at_a_card_path_is_refused_as_a_link():
+    """Windows has no `O_NOFOLLOW`: a reparse point that isn't a symlink, such as a
+    junction, is refused by its `lstat` before anything is opened."""
+    import _winapi
+    target = cards.cards_dir().parent / "not-a-card"
+    target.mkdir(parents=True, exist_ok=True)
+    path = cards.card_path("planner@proj-a")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _winapi.CreateJunction(str(target), str(path))
+    code, out = run(["whois", "planner@proj-a"])
+    assert code == 1
+    assert "symbolic link" in out and "planner@proj-a" in out
+
+
 def test_a_dir_at_a_card_path_is_refused():
     """The same guard, the mundane case."""
     cards.card_path("planner@proj-a").mkdir(parents=True)

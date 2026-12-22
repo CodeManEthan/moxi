@@ -24,8 +24,8 @@ from moxi import modules
 from playwright.sync_api import expect
 
 from moxi_sessions import cloud
-from moxi_sessions.testing import ClaudeTranscript
-from test_browser_list import env_of, open_list, sid
+from moxi_sessions.testing import ClaudeTranscript, PiSession
+from test_browser_list import env_of, in_zone, open_list, sid
 from test_browser_opened import open_row
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
@@ -38,6 +38,7 @@ with_launcher = pytest.mark.skipif(not any(found.name == "launcher" for found in
 SID = sid(1)
 CLOUD_KEY = "session_0123456789abcdefABCD"
 CLOUD_SID = cloud.store_id(CLOUD_KEY)
+PI_SID = "0190d000-0000-7000-8000-000000000001"
 PANEL = "#moxi-panel > moxi-sessions-page"
 RESUME = "/m/launcher/api/resume"
 PAST = "**/m/launcher/api/sessions?session=*"
@@ -69,6 +70,17 @@ def seed_cloud(env: dict[str, str]) -> None:
     cloud.change(put, env)
 
 
+def seed_pi(env: dict[str, str]) -> None:
+    """One Pi session flat in the session folder the shell's environment sets, as Pi files
+    it there, so Pi finds it by its id."""
+    session = PiSession(env["PI_CODING_AGENT_SESSION_DIR"], session_id=PI_SID, cwd="/work/proj-pi",
+                        start=time.time() - 300)
+    session.path = Path(env["PI_CODING_AGENT_SESSION_DIR"]) / session.path.name
+    session.user("Rename the flag.")
+    session.assistant("Renamed it.")
+    session.write()
+
+
 def past(**fields) -> dict:
     """Launcher's answer for `SID`: its one past-sessions entry, a slot launch that ended."""
     entry = {"request_id": "r-1", "created_at": "2026-11-08T09:00:00+00:00", "harness": "claude",
@@ -87,9 +99,9 @@ def posts_of(page) -> list[str]:
     return found
 
 
-def asked(page, action):
-    """Runs `action` and waits for launcher's answer about `SID` it makes the page ask."""
-    with page.expect_response(lambda response: f"/m/launcher/api/sessions?session={SID}" in response.url):
+def asked(page, action, session: str = SID):
+    """Runs `action` and waits for launcher's answer about `session` it makes the page ask."""
+    with page.expect_response(lambda response: f"/m/launcher/api/sessions?session={session}" in response.url):
         action()
 
 
@@ -105,20 +117,25 @@ def opened_box(page, posts: list[str]) -> None:
     assert posts == []
 
 
-def session_head(page):
+def session_head(page, harness: str = "claude", session: str = SID):
     """The session page's header, once launcher has answered about its session."""
-    asked(page, lambda: page.goto(f"/m/sessions/claude/{SID}"))
+    asked(page, lambda: page.goto(f"/m/sessions/{harness}/{session}"), session)
     return page.locator(PANEL).locator('[data-part="head"]')
 
 
 @pytest.fixture(scope="module")
 def ui_shell_options(tmp_path_factory) -> dict:
-    return env_of(tmp_path_factory.mktemp("resume-full"))
+    base = tmp_path_factory.mktemp("resume-full")
+    options = env_of(base)
+    return {"env": {**options["env"], "PI_CODING_AGENT_SESSION_DIR": str(base / "pi-sessions")}}
 
 
 @pytest.fixture(scope="module")
 def seeded(ui_shell) -> None:
+    # Times are shown in the zone the shell's time setting names.
+    in_zone(ui_shell)
     seed(ui_shell.env)
+    seed_pi(ui_shell.env)
 
 
 @pytest.fixture(scope="module")
@@ -126,52 +143,81 @@ def small_shell(ui_shells, tmp_path_factory):
     """A shell that holds ui and sessions and nothing else."""
     leave_out = [found.name for found in modules.scan() if found.name not in SMALL]
     shell = ui_shells(leave_out=leave_out, **env_of(tmp_path_factory.mktemp("resume-small")))
+    in_zone(shell)
     seed(shell.env)
     seed_cloud(shell.env)
     return shell
 
 
 @with_launcher
-def test_a_session_launcher_never_launched_draws_no_resume(seeded, ui_page):
-    view = open_list(ui_page)
+def test_a_session_launcher_never_launched_draws_no_resume(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    view = open_list(page)
     detail = None
 
     def open_it() -> None:
         nonlocal detail
         _, detail = open_row(view, "claude", SID)
 
-    asked(ui_page, open_it)
+    asked(page, open_it)
     expect(detail.locator('[data-line="resume"] code')).to_have_text(f"claude --resume {SID}")
     expect(detail.locator('[data-line="resume"] .k')).to_have_text("Resume")
     expect(detail.locator(".foot > *")).to_have_text(["Open", "Copy id"])
     expect(detail.locator('[data-action="box"]')).to_have_count(0)
 
-    head = session_head(ui_page)
+    head = session_head(page)
     expect(head.get_by_role("button", name="Refresh", exact=True)).to_be_visible()
-    expect(ui_page.get_by_role("link", name="Resume", exact=True)).to_have_count(0)
+    expect(page.get_by_role("link", name="Resume", exact=True)).to_have_count(0)
+    ui_times.check(page)
 
 
 @with_launcher
-def test_a_live_session_draws_no_resume(seeded, ui_page):
-    ui_page.route(PAST, lambda route: route.fulfill(json=past(live=True, resumable=False, why="it is live")))
-    view = open_list(ui_page)
+def test_a_pi_session_shows_its_resume_command_and_no_resume_link(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    view = open_list(page)
+    detail = None
+
+    def open_it() -> None:
+        nonlocal detail
+        _, detail = open_row(view, "pi", PI_SID)
+
+    asked(page, open_it, PI_SID)
+    expect(detail.locator('[data-line="resume"] code')).to_have_text(f"pi --session {PI_SID}")
+    expect(detail.locator('[data-line="resume"] .k')).to_have_text("Resume")
+    expect(detail.locator(".foot > *")).to_have_text(["Open", "Copy id"])
+    expect(detail.locator('[data-action="box"]')).to_have_count(0)
+    expect(page.get_by_role("link", name="Resume", exact=True)).to_have_count(0)
+
+    head = session_head(page, "pi", PI_SID)
+    expect(head.get_by_role("button", name="Refresh", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name="Resume", exact=True)).to_have_count(0)
+    ui_times.check(page)
+
+
+@with_launcher
+def test_a_live_session_draws_no_resume(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    page.route(PAST, lambda route: route.fulfill(json=past(live=True, resumable=False, why="it is live")))
+    view = open_list(page)
     detail = None
 
     def open_it() -> None:
         nonlocal detail
         _, detail = open_row(view, "claude", SID)
 
-    asked(ui_page, open_it)
+    asked(page, open_it)
     expect(detail.locator(".foot > *")).to_have_text(["Open", "Copy id"])
-    head = session_head(ui_page)
+    head = session_head(page)
     expect(head.get_by_role("button", name="Refresh", exact=True)).to_be_visible()
+    ui_times.check(page)
 
 
 @with_launcher
-def test_a_session_launcher_can_resume_links_the_box_from_the_row_and_the_transcript(seeded, ui_page):
-    ui_page.route(PAST, lambda route: route.fulfill(json=past()))
-    posts = posts_of(ui_page)
-    view = open_list(ui_page)
+def test_a_session_launcher_can_resume_links_the_box_from_the_row_and_the_transcript(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    page.route(PAST, lambda route: route.fulfill(json=past()))
+    posts = posts_of(page)
+    view = open_list(page)
     _, detail = open_row(view, "claude", SID)
     expect(detail.locator('[data-line="resume"] code')).to_have_text(f"claude --resume {SID}")
     # The command line reads apart from the link beside it.
@@ -180,18 +226,19 @@ def test_a_session_launcher_can_resume_links_the_box_from_the_row_and_the_transc
     expect(link).to_have_attribute("href", f"/m/ui/box/resume/{SID}")
     expect(detail.locator(".foot > *")).to_have_text(["Resume", "Open", "Copy id"])
     link.click()
-    opened_box(ui_page, posts)
+    opened_box(page, posts)
 
-    head = session_head(ui_page)
+    head = session_head(page)
     expect(head.get_by_role("button", name="Refresh", exact=True)).to_be_visible()
     link = head.get_by_role("link", name="Resume", exact=True)
     expect(link).to_have_attribute("href", f"/m/ui/box/resume/{SID}")
     link.click()
-    opened_box(ui_page, posts)
+    opened_box(page, posts)
+    ui_times.check(page)
 
 
-def test_without_launcher_neither_place_draws_resume(small_shell, ui_contexts):
-    page = ui_contexts(small_shell).pages[0]
+def test_without_launcher_neither_place_draws_resume(small_shell, ui_contexts, ui_times):
+    page = ui_times.context(small_shell).pages[0]
     view = open_list(page)
     _, detail = open_row(view, "claude", SID)
     expect(detail.locator('[data-line="resume"] code')).to_have_text(f"claude --resume {SID}")
@@ -205,10 +252,12 @@ def test_without_launcher_neither_place_draws_resume(small_shell, ui_contexts):
     expect(head.locator('[data-action="box"]')).to_have_count(0)
     expect(page.get_by_role("link", name="Resume", exact=True)).to_have_count(0)
     expect(page.locator("moxi-launcher-prompt")).to_have_count(0)
+    ui_times.check(page)
 
 
-def test_a_stored_cloud_copy_links_open_in_claude_in_place_of_resume(small_shell, ui_contexts):
-    page = ui_contexts(small_shell).pages[0]
+def test_a_stored_cloud_copy_links_open_in_claude_in_place_of_resume(small_shell, ui_contexts,
+                                                                       ui_times):
+    page = ui_times.context(small_shell).pages[0]
     view = open_list(page)
     row, detail = open_row(view, "claude", CLOUD_SID)
     expect(row).to_contain_text("cloud")
@@ -218,3 +267,4 @@ def test_a_stored_cloud_copy_links_open_in_claude_in_place_of_resume(small_shell
     expect(link).to_have_attribute("target", "_blank")
     expect(detail.locator('[data-line="resume"]')).to_have_count(0)
     expect(detail.locator('[data-action="box"]')).to_have_count(0)
+    ui_times.check(page)

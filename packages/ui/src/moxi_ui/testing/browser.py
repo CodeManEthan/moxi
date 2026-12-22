@@ -2,8 +2,9 @@
 360 px width check and the clipped-text check (`check_clipped`, which raises on what
 `read_clipped` finds); the shots a render test takes of its page (`shoot_page`, with
 `shot_height` and `shot_stem`); the two helpers a test uses to read back what its page
-copied, `ready_copying` and `copied`, in any engine; and `press`, the click that waits until
-no read that decides the page's layout is out (`settled`).
+copied, `ready_copying` and `copied`, in any engine; `press`, the click that waits until
+no read that decides the page's layout is out (`settled`); and `tab`, the key a keyboard
+user of the page's engine and system presses to move the focus on or back.
 
 The checks take a Playwright page (the sync API) already on the shell's document, signed
 in (`TestShell.sign_in`). They call only the page's own methods, so this module imports
@@ -15,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -61,6 +63,9 @@ READING_MARK = "data-reading"
 _LOOK_MS = 20
 _READING = ("() => (document.getElementById('moxi-panel') ?? document.documentElement)"
             f".getAttribute('{READING_MARK}')")
+#: Resolves once the page has drawn the frame after the next one, so every media query
+#: listener due for a viewport set before it has run.
+_NEXT_FRAME = "() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))"
 
 # The colour properties a token can reach: a component that takes a token shows it in one
 # of these somewhere in its shadow tree.
@@ -658,7 +663,13 @@ def _band_open(page: Any) -> bool:
 
 
 def _flip_band(page: Any, *, show: bool) -> None:
-    """Show or hide the shell's band of pages through its button, as a person would."""
+    """Show or hide the shell's band of pages through its button, as a person would.
+
+    It reads the band only once the page has drawn a frame since the call: the shell
+    shows or hides the band for a new width (`NARROW_BAND`) in a media query listener,
+    which runs at the page's next frame, so a band read sooner still holds the old width's
+    state and, under load, gives way to the new one after the flip."""
+    page.evaluate(_NEXT_FRAME)
     if _band_open(page) != show:
         page.locator(_BAND_BUTTON).click()
     page.locator(_BAND).wait_for(state="visible" if show else "hidden")
@@ -676,7 +687,8 @@ def read_clipped(page: Any, *, module: str | None = None, route: str = "",
     With `toggle_band`, at each width it reads the page with the shell's band of pages
     hidden, shown, hidden again and shown again, toggled through its button, and leaves it
     hidden. Without it, it reads the page once at each width, in the band state the page
-    is in. With `module` it first opens that module's panel at `route` through
+    is in. At each width it reads the band only once the page has drawn a frame at that
+    width. With `module` it first opens that module's panel at `route` through
     `navigate()`; with none it reads the page as it is.
     """
     if module is not None:
@@ -687,6 +699,9 @@ def read_clipped(page: Any, *, module: str | None = None, route: str = "",
     read: list[dict[str, Any]] = []
     for width in widths:
         page.set_viewport_size({"width": width, "height": height})
+        # The shell shows or hides the band for the new width at its next frame (see
+        # `_flip_band`): a band read before then holds the old width's state.
+        page.evaluate(_NEXT_FRAME)
         if module is not None and not read:
             _open_page(page, module, route)
         states = [False, True, False, True] if toggled else [has_band and _band_open(page)]
@@ -803,7 +818,9 @@ def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[
     `shots_dir`, and read the clipped-text check at each shot.
 
     It shoots with the shell's band of pages shown, then hidden, then, with `again`, shown
-    again after the hide; a page with no band is shot once, as `hidden`. Each shot is the
+    again after the hide; a page with no band is shot once, as `hidden`. It reads and
+    flips the band only once the page has drawn a frame, so a viewport set just before the
+    call has first taken the band to that width's state. Each shot is the
     page top down in viewport-high tiles, at most `SHOT_TILES` (3), and is `cut` when the
     page runs past them. Its files are `<stem>-<width>-<band>[-dark]-t<n>.png`, the `-t<n>`
     only when it has more than one tile, and `-dark` when `theme` is `dark`.
@@ -926,3 +943,21 @@ def press(locator: Any, *, wait_ms: int = WAIT_MS, **click_args: Any) -> None:
     locator.wait_for(state="visible", timeout=wait_ms)
     _settle_by(locator.page, deadline, wait_ms)
     locator.click(**click_args)
+
+
+def _focus_keys(page: Any) -> tuple[str, str]:
+    """The keys that move the focus on and back on `page`. WebKit on macOS follows the
+    system's keyboard navigation: a plain Tab there skips links, and buttons too unless
+    Full Keyboard Access is on, and Option-Tab walks every control. Every other engine and
+    system walks every control with Tab."""
+    browser = page.context.browser
+    if sys.platform == "darwin" and browser is not None and browser.browser_type.name == "webkit":
+        return "Alt+Tab", "Alt+Shift+Tab"
+    return "Tab", "Shift+Tab"
+
+
+def tab(page: Any, *, back: bool = False) -> None:
+    """Move the focus on `page` to the next control (`back`: the one before) by the key a
+    keyboard user of its engine and system presses: Option-Tab (Option-Shift-Tab) in WebKit
+    on macOS, Tab (Shift+Tab) elsewhere."""
+    page.keyboard.press(_focus_keys(page)[1 if back else 0])

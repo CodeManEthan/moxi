@@ -9,13 +9,18 @@ queuing a stage's check.
   table's model per harness for that tier, plus `default_model` when the tier names one
   model for every harness), `role`, `lead` and `work`.
 - `check_due(name, stage)` says whether a stage's check is due to be run now, after a
-  job that builds it ended: due, or the first reason it isn't (`DUE_REASONS`).
+  job that builds it ended: due, or the first reason it isn't (`DUE_REASONS`), and
+  whether the parts of the pre-check that run before a verdict are owed now (`early`).
+- `stage_build(name, stage)` reads one stage's build: its state (`STAGE_STATES`), its
+  repo, that repo's `origin` URL, the round's lead and, for an open build, its
+  `worktree` and `scratch` folders, reading git for that stage only.
 
 Nothing here writes: no log, no generated file, and not the index either.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 from . import (brake, builds, check_line, checking, drift, flows, folders, index, leads,
@@ -23,8 +28,8 @@ from . import (brake, builds, check_line, checking, drift, flows, folders, index
                step_workers, steps)
 from . import settings as own
 from . import state as states
-from .errors import BadArgument, NoLog, Refused, Unmet, Unreadable
-from .gitreads import GitError
+from .errors import BadArgument, NoLog, Refused, RoundsError, Unmet, Unreadable
+from .gitreads import Git, GitError, git_env
 
 
 def _resolve_brief(stored: str | None, round_dir: Path) -> str | None:
@@ -216,8 +221,9 @@ CHECK_FAILED_AT_TIP = "check-failed-at-tip"
 CHECK_NOT_READY = "check-not-ready"
 CHECK_IN_LINE = "check-in-line"
 CHECK_STEP_OWNED = "check-step-owned"
+CHECK_WAITS_VERDICT = "check-waits-verdict"
 DUE_REASONS = (BUILD_ENDED, CHECK_PASSED_AT_TIP, CHECK_FAILED_AT_TIP, CHECK_NOT_READY,
-               CHECK_IN_LINE, CHECK_STEP_OWNED)
+               CHECK_IN_LINE, CHECK_STEP_OWNED, CHECK_WAITS_VERDICT)
 
 
 def check_due(name: str, stage: str, *, settings=None) -> dict:
@@ -233,14 +239,19 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
     - `check-in-line`: a ticket of the machine's check line, waiting or holding a
       place, names the round, the stage and the check;
     - `check-step-owned`: the stage's check step has an active worker record, a name
-      or `queued`.
+      or `queued`;
+    - `check-waits-verdict`: the project's check table sets `wait_for_verdict` and the
+      stage's verification does not count at the tip: its `verify-build` step reads
+      neither done nor skipped. A flow with no such step counts as verified.
 
     Returns `{"round", "stage", "due", "reason", "detail", "cwd", "lead", "tip",
-    "run"}`: `detail` a line saying why it isn't due (None when due), `cwd` the build's
+    "run", "early"}`: `detail` a line saying why it isn't due (None when due), `cwd` the build's
     worktree, `lead` the round's lead's name and `tip` the branch's tip, each None where
     it can't be read; `run` is the run at the tip a reason names, as `{"n", "exit",
     "log"}` (the run's event number, its exit code, None for a run ended at its time
-    limit, and its output file), else None. Takes no lock and writes nothing.
+    limit, and its output file), else None. `early` is true with `check-waits-verdict`
+    where the table's `precheck_before_verdict` names any part, and false on every
+    other answer. Takes no lock and writes nothing.
     """
     if not isinstance(name, str) or not name.strip():
         raise BadArgument("nothing says which round to read",
@@ -256,7 +267,7 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
     said = {"round": found.name, "stage": stage, "due": False, "reason": None,
             "detail": None, "cwd": None,
             "lead": None if lead_info is None else lead_info["name"],
-            "tip": None, "run": None}
+            "tip": None, "run": None, "early": False}
 
     def not_due(reason: str, detail: str) -> dict:
         return {**said, "reason": reason, "detail": detail}
@@ -316,6 +327,18 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
     if owner is not None:
         whose = "queued for the pull" if owner.queued else f"held by {owner.worker}"
         return not_due(CHECK_STEP_OWNED, f"the check step of {stage} is {whose}")
+
+    table = own.build_setting(settings, build.repo, "check")
+    table = table if isinstance(table, Mapping) else {}
+    verified = next((one for one in every
+                     if one.step == steps.VERIFY_BUILD and one.stage == stage), None)
+    if (table.get("wait_for_verdict") is True and verified is not None
+            and not verified.settled):
+        which = "its tip" if tip is None else f"its tip {tip[:12]}"
+        return {**not_due(CHECK_WAITS_VERDICT,
+                          f"the check of {stage} waits for a publishable verdict at "
+                          f"{which}"),
+                "early": bool(table.get("precheck_before_verdict"))}
     return {**said, "due": True}
 
 
@@ -348,4 +371,125 @@ def _in_line(name: str, stage: str, settings) -> str | None:
     return None
 
 
-__all__ = ["DUE_REASONS", "check_due", "queue_work", "work_of", "step_launch"]
+#: A stage's state as `stage_build` reads it. An open build reads as `builds.read` gives
+#: it (`building`, `empty`, `gone`, `merged` or `unclear`); an ended one as `finished` or
+#: `dropped`. The rest have no open build to read: `round closed` (the round is no longer
+#: open), `not commissioned` (the round declares the stage and never commissioned it),
+#: `no such stage` (the round neither declares nor ever commissioned it), and
+#: `unreadable` (git or the projects list could not read the build).
+ROUND_CLOSED = "round closed"
+NOT_COMMISSIONED = "not commissioned"
+NO_SUCH_STAGE = "no such stage"
+UNREADABLE = "unreadable"
+STAGE_STATES = (builds.BUILDING, builds.EMPTY, builds.GONE, builds.MERGED, builds.UNCLEAR,
+                builds.FINISHED, builds.DROPPED, ROUND_CLOSED, NOT_COMMISSIONED,
+                NO_SUCH_STAGE, UNREADABLE)
+#: How long `git remote get-url origin` may take, in seconds.
+ORIGIN_TIMEOUT_S = 5.0
+
+
+def _open_dirs(state, build) -> tuple[str | None, str | None]:
+    """An open build's `worktree` and `scratch` folders with `~` expanded, each None
+    when its commission records none."""
+    try:
+        commissioned = checking.commission_of(state, build)
+    except StopIteration:
+        return None, None
+
+    def expanded(key: str) -> str | None:
+        value = commissioned.get(key)
+        return str(places.expand_home(value)) if isinstance(value, str) and value else None
+
+    return expanded("worktree"), expanded("scratch")
+
+
+def stage_build(name: str, stage: str, *, settings=None) -> dict:
+    """One stage's build, read for that stage alone: `{"round", "stage", "state", "why",
+    "repo", "branch", "origin", "origin_why", "lead", "worktree", "scratch"}`.
+
+    `state` is one of `STAGE_STATES` and `why` says what gave it in a line. `repo` is the
+    project key the stage builds in (its build's, else the round's declaration of it,
+    else None) and `branch` its branch. `origin` is the URL `git remote get-url origin`
+    gives in that project's root, None with `origin_why` saying why when there is no
+    repo, no root, no `origin` or git can't answer; nothing here resolves an SSH host
+    alias or reads the network. `lead` is the round's lead's name, the round's own else
+    its project's, or None. `worktree` and `scratch` are the open build's folders with
+    `~` expanded, and None where the stage has no open build.
+
+    An open build is read in its repo's git (`builds.read`) with the landings this
+    round's log records; a build whose head is on its target may then read `unclear`
+    where `moxi rounds builds` would read it against every round's landings. Takes no
+    lock and writes nothing.
+
+    Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
+    `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read.
+    """
+    if not isinstance(name, str) or not name.strip():
+        raise BadArgument("nothing says which round to read",
+                          "name a round as <project>/<slug>")
+    if not isinstance(stage, str) or not questions.STAGE.fullmatch(stage):
+        raise BadArgument(f"{stage!r} is not a stage's id", "name the stage as B<n>")
+    settings = own.load() if settings is None else settings
+    found = showing.show(name, settings=settings, refresh=False)
+    if found.unreadable is not None:
+        raise found.unreadable
+    state = found.state
+    lead_info = leads.of(state, found.project_lead)
+    declared = next((one for one in state.stages if one.id == stage), None)
+    build = builds.current(state, stage)
+    repo = build.repo if build is not None else declared.repo if declared else None
+    said = {"round": found.name, "stage": stage, "state": None, "why": None,
+            "repo": repo,
+            "branch": build.branch if build is not None
+            else declared.branch if declared else None,
+            "origin": None, "origin_why": None,
+            "lead": None if lead_info is None else lead_info["name"],
+            "worktree": None, "scratch": None}
+    said["origin"], said["origin_why"] = _origin(repo)
+    if build is None:
+        if declared is None:
+            return {**said, "state": NO_SUCH_STAGE,
+                    "why": f"{found.name} declares no stage {stage}"}
+        return {**said, "state": NOT_COMMISSIONED,
+                "why": f"{stage} of {found.name} was never commissioned"}
+    if build.ended is not None:
+        return {**said, "state": build.ended,
+                "why": f"{stage} of {found.name}'s last build is {build.ended}"}
+    if state.status != states.OPEN:
+        return {**said, "state": ROUND_CLOSED,
+                "why": f"{found.name} is {state.status}, so {stage} has no open build"}
+    said["worktree"], said["scratch"] = _open_dirs(state, build)
+    try:
+        _key, root = folders.root(build.repo)
+        status = builds.read(build, Git(root), landings=builds.landings(state))
+    except RoundsError as exc:
+        return {**said, "state": UNREADABLE, "why": exc.reason}
+    return {**said, "state": status.state, "why": status.why}
+
+
+def _origin(repo: str | None) -> tuple[str | None, str | None]:
+    """The `origin` URL of project `repo`'s root, or None and why."""
+    import subprocess
+
+    from moxi import proc
+
+    if repo is None:
+        return None, "the stage names no repo"
+    try:
+        _key, root = folders.root(repo)
+    except RoundsError as exc:
+        return None, exc.reason
+    argv = ["git", "-C", str(root), "remote", "get-url", "origin"]
+    try:
+        done = proc.run(argv, timeout_s=ORIGIN_TIMEOUT_S, env=git_env(), stdin_data="")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"git could not read the origin of {root}: {exc}"
+    url = (done.stdout or "").strip()
+    if done.returncode != 0 or not url:
+        return None, f"{root} has no origin remote"
+    return url, None
+
+
+__all__ = ["DUE_REASONS", "NOT_COMMISSIONED", "NO_SUCH_STAGE", "ROUND_CLOSED",
+           "STAGE_STATES", "UNREADABLE", "check_due", "queue_work", "stage_build",
+           "work_of", "step_launch"]

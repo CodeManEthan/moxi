@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import config
 from moxi import exit as codes
 from moxi import harnesses as harness_table
 from moxi import modules
@@ -26,6 +27,9 @@ from moxi_launcher.catalog import NeedsModule
 from moxi_launcher.compose import common
 from moxi_launcher.presets import Request
 # keep-sorted end
+
+#: The launcher's read of turns' reason, before conftest stands in for it.
+REAL_CODEX_HOST_REFUSAL = presets.codex_host_refusal
 
 
 #: Absolute paths as a presets file spells them (TOML strings) and as a launch reads them.
@@ -62,6 +66,19 @@ def problems(text: str, available=NONE, **kw):
 
 def errors(text: str, available=NONE, **kw):
     return [p for p in problems(text, available, **kw) if p.level == presets.ERROR]
+
+
+def test_a_defaults_value_is_judged_for_the_launchs_own_harness():
+    text = '[defaults]\nextra_flags = ["--append-system-prompt=be brief"]\n'
+    assert errors(text) == []
+    warned = [p for p in problems(text) if p.key == "extra_flags"]
+    assert warned and warned[0].level == presets.WARNING
+    got = resolve(text, typed={"harness": "claude"})
+    assert got.values["extra_flags"] == ["--append-system-prompt=be brief"]
+    posture = '[defaults]\nextra_flags = ["--dangerously-skip-permissions"]\n'
+    assert len(errors(posture)) == 1
+    assert [p.level for p in problems(posture) if p.key == "extra_flags"] == [
+        presets.ERROR]
 
 
 # -- a fake projects module ---------------------------------------------------------------
@@ -266,7 +283,7 @@ def test_claude_launch_config_rows_follow_the_normal_layers():
     text = ('[defaults]\nsettings = "/config/default.json"\n'
             '[seat.builder]\nsettings = "/config/builder.json"\n'
             'strict_mcp_config = true\n')
-    got = resolve(text, seat="builder")
+    got = resolve(text, seat="builder", off_posture=True)
     assert got.values["settings"] == "/config/builder.json"
     assert got.values["strict_mcp_config"] is True
     assert got.sources["settings"] == presets.PRESET
@@ -274,11 +291,14 @@ def test_claude_launch_config_rows_follow_the_normal_layers():
 
 
 def test_a_settings_row_with_a_posture_entry_is_refused_in_a_preset():
-    with pytest.raises(presets.BadPreset) as caught:
-        resolve('[seat.s]\nsettings = \'{"permissions":{"defaultMode":"plan"}}\'\n',
-                seat="s")
-    assert caught.value.found.key == "settings"
-    assert caught.value.found.code == "owned"
+    text = '[seat.s]\nsettings = \'{"permissions":{"defaultMode":"plan"}}\'\n'
+    for off_posture in (False, True):
+        with pytest.raises(catalog.PostureKey) as caught:
+            resolve(text, seat="s", off_posture=off_posture)
+        assert caught.value.row == "permission_mode"
+    [problem] = problems(text)
+    assert (problem.key, problem.code, problem.level) == ("settings", "owned",
+                                                          presets.ERROR)
 
 
 def test_typed_flags_win_over_the_preset_through_the_parser():
@@ -338,8 +358,9 @@ def test_a_muse_clashing_defaults_config_is_left_out_only_for_muse():
     assert muse.warnings == (
         "config is left out: the config key sandbox_workspace_write.network_access "
         "sets what the posture row disable_sandbox sets, where the posture check can't "
-        "see it; leave sandbox_workspace_write.network_access out, and set "
-        "disable_sandbox with --disable-sandbox instead, so the posture check sees it",
+        "see it; leave sandbox_workspace_write.network_access out; where disable_sandbox "
+        "is taken (muse or muse exec), set it with --disable-sandbox instead, so the "
+        "posture check sees it",
     )
 
     [warning] = problems(text)
@@ -361,8 +382,9 @@ def test_a_defaults_skills_warns_of_each_plain_harness_it_refuses():
     assert {(p.where, p.key, p.code, p.level) for p in found} == {
         ("defaults", "skills", "not-carried", presets.WARNING)}
     plain_ones = [h for h in catalog.HARNESSES if catalog.plain(h)]
-    assert len(found) == len(plain_ones)
-    for harness in plain_ones:
+    refusing = plain_ones
+    assert len(found) == len(refusing)
+    for harness in refusing:
         name = harness_table.display_name(harness)
         [line] = [p for p in found if f"every {name} launch " in p.problem]
         assert line.problem.startswith(
@@ -396,8 +418,8 @@ def test_a_plain_preset_that_takes_skills_from_defaults_is_warned_at_its_table(k
         f"{kind}.g", "not-carried", presets.WARNING)
 
 
-@pytest.mark.parametrize("harness", ["claude", "codex"])
-def test_a_claude_or_codex_preset_keeps_skills(harness):
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_a_harness_with_a_skills_control_keeps_skills(harness):
     assert problems(f'[seat.r]\nharness = "{harness}"\nskills = ["commit"]\n') == []
 
 
@@ -599,6 +621,27 @@ def test_unreadable_projects_refuse_with_reason_and_fix(projects):
     assert "corrupt" in caught.value.problem and caught.value.hint == "moxi projects doctor"
 
 
+def test_projects_refusal_of_an_upgrade_keeps_its_whole_text(projects):
+    # A stand-in for projects' own error for the core's refusal: a kind of its `TooNew`
+    # whose reason carries the refusal's words whole.
+    words = ("/s/projects.db is at schema version 3; this loose copy of Moxi knows "
+             "version 4, but the store has no store owner claim. Nothing was changed.")
+
+    class UpgradeRefused(TooNew):
+        def __init__(self):
+            super().__init__()
+            self.reason = words
+            self.fix = "set MOXI_CHECKOUT_STORE_UPGRADE=1 for this command"
+
+    projects.fail = UpgradeRefused()
+    with pytest.raises(presets.ProjectsUnreadable) as caught:
+        resolve('[project.p]\nproject = "moxi"\n', available=WITH_PROJECTS,
+                project_preset="p")
+    assert caught.value.exit_code == codes.REFUSED
+    assert words in caught.value.problem and "newer" not in caught.value.problem
+    assert caught.value.hint == "set MOXI_CHECKOUT_STORE_UPGRADE=1 for this command"
+
+
 def test_a_projects_store_too_new_to_read_refuses_like_an_unreadable_one(projects):
     projects.fail = TooNew()
     with pytest.raises(presets.ProjectsUnreadable) as caught:
@@ -658,6 +701,33 @@ def test_codex_posture_rows():
         resolve('[seat.c]\nharness = "codex"\nsandbox = "danger-full-access"\n', seat="c")
     got = resolve('[seat.c]\nharness = "codex"\nsandbox = "workspace-write"\n', seat="c")
     assert got.values["sandbox"] == "workspace-write"
+
+
+def test_a_settings_file_and_a_codex_profile_need_off_posture():
+    with pytest.raises(presets.OffPosture):
+        resolve('[seat.s]\nsettings = "/tmp/s.json"\n', seat="s")
+    got = resolve('[seat.s]\nsettings = "/tmp/s.json"\n', seat="s", off_posture=True)
+    assert got.values["settings"] == "/tmp/s.json"
+    with pytest.raises(presets.OffPosture):
+        resolve('[seat.c]\nharness = "codex"\nprofile = "work"\n', seat="c")
+    got = resolve('[seat.c]\nharness = "codex"\nprofile = "work"\n', seat="c",
+                  off_posture=True)
+    assert got.values["profile"] == "work"
+
+
+def test_known_settings_content_keeps_a_launch_on_its_posture(tmp_path):
+    given = tmp_path / "settings.json"
+    given.write_text('{"apiKeyHelper": "helper"}', encoding="utf-8")
+    text = f'[seat.s]\nsettings = {toml_string(given)}\n'
+    assert resolve(text, seat="s").values["settings"] == str(given)
+    assert resolve(typed={"settings": str(given)}).values["settings"] == str(given)
+    assert problems(text) == []
+
+
+def test_an_unknown_defaults_setting_names_its_source_without_a_launch_flag():
+    [problem] = problems('[defaults]\nsettings = \'{"hooks": {}}\'\n')
+    assert "from [defaults]" in problem.problem
+    assert "--off-posture" not in problem.hint
 
 
 def test_check_warns_of_a_preset_that_needs_off_posture():
@@ -728,15 +798,12 @@ def test_a_go_launch_with_a_first_turn_resolves(first):
     assert resolve(typed={"posture": "go", **first}).posture == "go"
 
 
-def test_a_go_launch_with_no_identity_starts_on_the_words_typed_after_the_dashes():
-    # On a launch that binds no comms identity, any words typed after `--` carry the
-    # task, flags alone included: they go last on the harness's argv.
+def test_a_go_launch_never_starts_on_words_passed_on():
     for tail in (["Carry on."], ["--verbose", "Carry on."], ["--verbose"]):
-        got = resolve(typed={"posture": "go"}, extra=tail, tail=tail)
-        assert got.posture == "go"
-    # comms not installed: the identity is ignored, so the launch binds none.
-    assert resolve(typed={"posture": "go", "identity": "builder"},
-                   extra=["Carry on."], tail=["Carry on."]).posture == "go"
+        with pytest.raises(presets.PostureBrief) as caught:
+            resolve(typed={"posture": "go"}, extra=tail, tail=tail)
+        assert caught.value.hint == (
+            "give it --brief, --brief-file or --handoff, or pick another posture")
 
 
 def test_a_go_launch_does_not_start_on_flags_passed_on_but_not_typed_after_the_dashes():
@@ -744,12 +811,14 @@ def test_a_go_launch_does_not_start_on_flags_passed_on_but_not_typed_after_the_d
     # tail), a preset's `extra_flags` and `[defaults]`' carry no first turn.
     with pytest.raises(presets.PostureBrief) as caught:
         resolve(typed={"posture": "go"}, extra=["--add-dir", "Carry on."])
-    assert "or its task after --" in caught.value.hint
-    with pytest.raises(presets.PostureBrief):
+    assert "after --" not in caught.value.hint
+    with pytest.raises(presets.BadPreset) as preset_refused:
         resolve('[seat.s]\nposture = "go"\nextra_flags = ["--add-dir", "/x"]\n', seat="s")
-    with pytest.raises(presets.PostureBrief):
+    assert preset_refused.value.code == "passed-prompt"
+    with pytest.raises(presets.PostureBrief) as defaults_refused:
         resolve('[defaults]\nextra_flags = ["--append-system-prompt", "be terse"]\n',
                 typed={"posture": "go"})
+    assert defaults_refused.value.code == "posture-brief"
 
 
 def test_a_go_launch_that_binds_an_identity_does_not_start_on_words_passed_on():
@@ -950,6 +1019,89 @@ def test_a_headless_codex_launch_without_an_identity_runs_under_the_host_where_i
     assert "no steer reaches its turn" in warned[0]
 
 
+WINDOWS = "it doesn't run on Windows yet"
+
+
+def refusing(monkeypatch, *, extra=True):
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: WINDOWS)
+    monkeypatch.setattr(presets, "_codex_extra_installed", lambda: extra)
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+    monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("codex"))
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot", "headless"])
+def test_turns_reason_refuses_a_named_codex_launch_before_anything_starts(monkeypatch,
+                                                                          target):
+    refusing(monkeypatch)
+    with pytest.raises(presets.NotYet) as caught:
+        resolve(typed={"harness": "codex", "target": target, "identity": "x"},
+                available=only("comms", "turns"))
+    assert caught.value.exit_code == codes.REFUSED
+    assert caught.value.problem.endswith(
+        "runs under turns' Codex host, which can't start here: it doesn't run on Windows "
+        "yet")
+    assert "launch headless without an identity" in caught.value.hint
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+def test_turns_reason_refuses_an_unnamed_codex_window_only_with_the_extra(monkeypatch,
+                                                                         target):
+    refusing(monkeypatch)
+    with pytest.raises(presets.NotYet) as caught:
+        presets.mode_of("codex", target, available=only("turns"))
+    assert caught.value.exit_code == codes.REFUSED
+    assert caught.value.problem == ("a Codex launch in a window runs under turns' Codex "
+                                    "host, which can't start here: it doesn't run on "
+                                    "Windows yet")
+    assert caught.value.hint.endswith("or launch headless, which runs codex exec")
+    refusing(monkeypatch, extra=False)
+    mode, turns, warned = presets.mode_of("codex", target, available=only("turns"))
+    assert (mode, turns) == ("interactive", False) and "codex extra" in warned[0]
+
+
+def test_turns_reason_leaves_an_unnamed_headless_codex_launch_codex_exec(monkeypatch):
+    refusing(monkeypatch)
+    assert presets.mode_of("codex", "headless", available=only("turns")) == (
+        "exec", False, ["turns' Codex host can't start here: it doesn't run on Windows "
+                        "yet. Launching codex exec without turns, so no steer reaches "
+                        "its turn"])
+    # Without turns the reason isn't asked, and the launch is plain as before.
+    assert presets.mode_of("codex", "terminal", available=only()) == (
+        "interactive", False, [])
+
+
+@pytest.mark.parametrize("api, reason", [
+    (None, None),
+    (SimpleNamespace(), None),
+    (SimpleNamespace(codex_host_refusal=lambda: None), None),
+    (SimpleNamespace(codex_host_refusal=lambda: WINDOWS), WINDOWS),
+], ids=["no-turns", "older-turns", "no-reason", "reason"])
+def test_the_launcher_reads_turns_reason_only_where_turns_gives_one(monkeypatch, api,
+                                                                    reason):
+    from moxi_launcher import first
+
+    monkeypatch.setattr(first, "turns_api", lambda quiet=False: api)
+    assert REAL_CODEX_HOST_REFUSAL() == reason
+
+
+@pytest.mark.parametrize("api, found", [
+    (SimpleNamespace(codex_extra_installed=lambda: True,
+                     codex_host_available=lambda: False), True),
+    (SimpleNamespace(codex_extra_installed=lambda: False), False),
+    (SimpleNamespace(codex_host_available=lambda: True), True),
+    (None, False),
+], ids=["extra", "no-extra", "older-turns", "no-turns"])
+def test_the_extra_counts_whether_or_not_the_host_can_start(monkeypatch, tmp_path, api,
+                                                            found):
+    from moxi import paths
+
+    from moxi_launcher import first
+
+    monkeypatch.setattr(paths, "script", lambda name: tmp_path / name)
+    monkeypatch.setattr(first, "turns_api", lambda quiet=False: api)
+    assert presets._codex_extra_installed() is found
+
+
 def test_a_headless_codex_launch_where_python_has_no_unix_sockets_is_exec(monkeypatch):
     """On Windows Python has no Unix sockets, which turns' Codex host reaches Codex's
     app-server by, so a headless launch stays codex exec; a terminal one is left as it
@@ -999,6 +1151,30 @@ def test_comms_headless_reads_comms_list_with_a_type_guard(value, want):
     api = SimpleNamespace() if value is None else SimpleNamespace(HEADLESS=value)
     assert presets.comms_headless(api) == want
     assert presets.comms_headless(None) == frozenset()
+
+
+@pytest.mark.parametrize("value, codex, opencode", [
+    (frozenset({"codex", "opencode"}), True, True),
+    (["opencode"], False, True),
+    (None, True, False),
+    ("codex", True, False),
+    (3, True, False)])
+def test_comms_wrapper_reads_wrappers_with_older_comms_as_codex_only(value, codex,
+                                                                     opencode):
+    api = SimpleNamespace() if value is None else SimpleNamespace(WRAPPERS=value)
+    assert presets.comms_wrapper("codex", api) is codex
+    assert presets.comms_wrapper("opencode", api) is opencode
+    assert presets.comms_wrapper("claude", api) is False
+
+
+def test_comms_wrapper_reads_comms_api_and_is_false_with_no_comms(monkeypatch):
+    api = SimpleNamespace(WRAPPERS=frozenset({"opencode"}))
+    monkeypatch.setattr(presets, "comms_api", lambda: api)
+    assert presets.comms_wrapper("opencode") is True
+    assert presets.comms_wrapper("codex") is False
+    monkeypatch.setattr(presets, "comms_api", lambda: None)
+    assert presets.comms_wrapper("codex") is False
+    assert presets.comms_wrapper("opencode") is False
 
 
 def test_the_exit_rule_is_checked_with_comms_parser(monkeypatch):
@@ -1143,9 +1319,84 @@ def test_presets_check_takes_keep_warm_off_and_on_on_any_seat(warm_rows):
     assert not [p for p in errors(text, WARM) if p.key == "keep_warm"]
 
 
-def test_keep_warm_is_left_alone_on_a_codex_launch_and_where_it_is_not_offered(warm_rows):
+def test_keep_warm_is_left_alone_on_a_codex_launch_and_where_it_is_not_offered(
+        warm_rows, monkeypatch):
+    """A cache that names Codex in neither of its lists offers no row on Codex."""
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode"))
     assert "keep_warm" not in resolve(typed={"harness": "codex"}, available=WARM).values
     assert "keep_warm" not in resolve(available=only("turns")).values
+
+
+@pytest.fixture
+def timed_hosts(warm_rows, monkeypatch):
+    """cache times Codex too, and turns' Codex and OpenCode hosts can start here."""
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode", "codex"))
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "_opencode_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+@pytest.mark.parametrize("row, value", [("keep_warm", "on"), ("recycle_on_expiry", "clear")])
+def test_a_cache_row_from_defaults_is_left_out_of_a_launch_with_a_window(
+        timed_hosts, harness, target, row, value):
+    """`[defaults]` serves every launch: a value there that the composer would refuse
+    goes back to off, with one warning, and the launch goes on."""
+    got = resolve(f'[defaults]\n{row} = "{value}"\n',
+                  typed={"harness": harness, "target": target}, available=WARM)
+    assert got.mode == "host"
+    assert got.values[row] == "off" and got.sources[row] == presets.LEFT_OUT
+    left = [w for w in got.warnings if w.startswith(f"{row} {value} is left out: ")]
+    assert len(left) == 1 and "with a window can't take" in left[0]
+    assert "half-typed prompt" in left[0]
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+def test_a_cache_row_from_defaults_stays_on_a_headless_host_launch(timed_hosts, harness):
+    got = resolve('[defaults]\nkeep_warm = "on"\nrecycle_on_expiry = "clear"\n',
+                  typed={"harness": harness, "target": "headless", "brief": "b"},
+                  available=WARM)
+    assert got.mode == "host"
+    assert got.values["keep_warm"] == "on" and got.values["recycle_on_expiry"] == "clear"
+    assert not any("is left out" in w for w in got.warnings)
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+@pytest.mark.parametrize("where", ["typed", "preset"])
+def test_a_cache_row_chosen_for_a_windowed_launch_is_kept_for_the_composer_to_refuse(
+        timed_hosts, harness, where):
+    text, request_ = {
+        "typed": ("", {"typed": {"harness": harness, "keep_warm": "on"}}),
+        "preset": (f'[seat.s]\nharness = "{harness}"\nkeep_warm = "on"\n',
+                   {"seat": "s"}),
+    }[where]
+    got = resolve(text, available=WARM, **request_)
+    assert got.values["keep_warm"] == "on"
+    assert not any("keep_warm" in w for w in got.warnings)
+
+
+def test_a_codex_cache_row_from_defaults_is_left_out_outside_the_host(timed_hosts,
+                                                                      monkeypatch):
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+    got = resolve('[defaults]\nkeep_warm = "on"\n',
+                  typed={"harness": "codex", "target": "headless", "brief": "b"},
+                  available=WARM)
+    assert got.mode == "exec" and got.values["keep_warm"] == "off"
+    assert any(w.startswith("keep_warm on is left out: a Codex launch in exec mode")
+               for w in got.warnings)
+
+
+def test_a_codex_cache_row_from_defaults_is_left_out_where_python_has_no_unix_sockets(
+        timed_hosts, monkeypatch):
+    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
+    monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("claude", "codex"))
+    named = resolve('[defaults]\nkeep_warm = "on"\n',
+                    typed={"harness": "codex", "target": "headless", "identity": "x",
+                           "brief": "b"}, available=only("comms", "turns", "cache"))
+    assert named.mode == "host" and named.values["keep_warm"] == "off"
+    assert any("over Unix sockets, which Python has none of here" in w
+               for w in named.warnings)
 
 
 @pytest.mark.parametrize("target", ["terminal", "slot"])
@@ -1247,6 +1498,17 @@ def test_a_presets_extra_flags_pass_through():
     assert got.values["extra_flags"] == ["--verbose"]
 
 
+def test_a_preset_save_refuses_prompt_words_without_changing_the_file():
+    before = '[seat.s]\nharness = "claude"\n'
+    write(before)
+    with pytest.raises(presets.Unsaved) as caught:
+        presets.save("seat", "s", {"extra_flags": ["build it"]})
+    assert caught.value.code == "passed-prompt"
+    assert caught.value.row == "extra_flags"
+    assert "preset seat.s" in caught.value.problem
+    assert presets.path().read_text(encoding="utf-8") == before
+
+
 def test_a_typed_row_this_install_does_not_offer_is_refused():
     with pytest.raises(catalog.NeedsModule):
         resolve(typed={"slot": "3"})
@@ -1311,10 +1573,6 @@ def test_a_good_file_checks_clean(tmp_path):
      "owned"),
     ('[seat.m]\nharness = "muse"\nconfig = ["contributor_mode=false"]\n', "seat.m",
      "config", "owned"),
-    ('[defaults]\nextra_flags = ["--dangerously-skip-permissions"]\n', "defaults",
-     "extra_flags", "owned"),
-    ('[defaults]\nextra_flags = ["--approve-for-me"]\n', "defaults", "extra_flags",
-     "owned"),
     ('[seat."a b"]\nmodel = "opus"\n', "seat.a b", None, "bad-name"),
     ('[seat.s]\nhome = ""\n', "seat.s", "home", "bad-value"),
     ('[seat.s]\nhome = "./rel"\n', "seat.s", "home", "bad-value"),
@@ -1427,6 +1685,43 @@ def test_check_and_save_validate_agent_roles_against_defaults_profile_dir(
         presets.save("seat", "saved_caller_only", {"agent": "reviewer"},
                      env=claude_home, available=NONE)
     assert caught.value.code == "no-role"
+
+
+def test_account_pins_are_checked_once_the_core_lists_the_harness(tmp_path):
+    main = tmp_path / "accounts" / "main"
+    backup = tmp_path / "accounts" / "backup"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ], by="test")
+    text = (
+        f'[seat.same]\naccount = "main"\nprofile_dir = {toml_string(main)}\n'
+        f'[seat.different]\naccount = "main"\nprofile_dir = {toml_string(backup)}\n'
+        '[seat.unknown]\naccount = "missing"\n')
+    found = errors(text)
+    assert [(problem.where, problem.code) for problem in found] == [
+        ("seat.different", "account-conflict"),
+        ("seat.unknown", "account-conflict"),
+    ]
+    assert "backup" in found[0].problem and "main" in found[0].problem
+    assert "missing" in found[1].problem
+
+
+def test_a_defaults_account_is_checked_even_without_a_preset(tmp_path):
+    home = tmp_path / "accounts" / "main"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(home)},
+    ], by="test")
+    found = errors('[defaults]\naccount = "missing"\n')
+    assert [(problem.where, problem.key, problem.code) for problem in found] == [
+        ("defaults", "account", "account-conflict")]
+
+
+def test_pre_list_account_and_profile_pins_keep_loading(tmp_path):
+    profile = tmp_path / "outside" / "profile"
+    assert errors(
+        f'[seat.old]\naccount = "legacy"\nprofile_dir = {toml_string(profile)}\n') == []
 
 
 def test_roles_reads_the_core_harness_tables_dir(tmp_path):
@@ -2314,7 +2609,10 @@ def test_check_warns_of_an_unplaced_item_a_bare_launch_fails(monkeypatch):
                       f"recycle_at_limit relaunch does nothing on {who} launch with no "
                       f"preset: it is a {harness} launch, and only a Claude session can be "
                       "exited and relaunched", "launch the seat on Claude")
-                     for who, harness in (("a Codex", "codex"), ("an OpenCode", "opencode"))]
+                     for who, harness in (("a Codex", "codex"),
+                                          ("a Copilot CLI", "copilot"),
+                                          ("an OpenCode", "opencode"),
+                                          ("a Pi", "pi"))]
 
 
 def test_check_says_nothing_of_defaults_a_bare_launch_takes(monkeypatch):

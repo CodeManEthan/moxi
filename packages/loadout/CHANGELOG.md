@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- With usage installed, the page shows how often each skill was loaded in the last 30
+  days: a sparkline and count on its shelf row, the figure, the sessions and the last load
+  in its pane, a `Most used` sort, and the skills loaded from outside your loadout with
+  their counts. A skill no harness loaded reads `unused in 30 days`, and `Unused N`
+  narrows the shelf to those and adds up their descriptions' characters. The page says so
+  only when usage read every transcript; otherwise a line names what it did not read. A
+  skill placed in a harness whose skill loads usage doesn't count (Pi) never reads unused,
+  and its pane says so. The page asks usage to count again when the count is over 10 minutes old.
+- Fixed: `Claude only` and the Show lens on the page turn off again. Once on, they stayed
+  on until you opened another address.
+
+## 0.1.6 (2026-12-18)
+
+- Pi is a shipped loadout adapter. Its agent folder, including `PI_CODING_AGENT_DIR`
+  and Pi's `file://` path form, takes the managed `AGENTS.md`, user skills and
+  `mcp.json`; project skills default to `.pi/skills`. Pi has no loadout agent, hook or
+  permission form. With the optional turns link, loadout refuses MCP names a launch
+  registers, including each contributing module's own name even in a plain shell.
+- When `push.sets` leaves out `private-names`, `moxi loadout push` checks whether any of
+  the remote's push URLs reads without credentials. A public destination is also scanned
+  for private names without private allowances; a private or unknown destination keeps
+  the setting.
+- Tests: the per-harness losses row writes its agent file as bytes, so it holds LF
+  endings on Windows too, where a text-mode write gave CRLF and the served text didn't end
+  in the row's LF line.
 - The push's scan reads every line it judges through repo's shared reader of what a push
   adds (`read_added`, repo's interface 3), which the push now reaches repo through, and
   keeps no git reader of its own. What it refuses, allows and advises is unchanged.
@@ -50,6 +75,15 @@
 - The page's `changed` problem for an edited copy offers `Copy your edit into the
   folder` beside Replace, through `/api/copy-back` (`{id, user, project, job}`), and
   names where each of the folder's files it wrote over is kept.
+
+- The Loadout page is now a searchable shelf with source, module and project sections,
+  a per-harness lens, a Claude-only filter and recent-change sorting. Each item opens in
+  the shared reading pane with its description, harness lanes, generated forms, source
+  files and recent commits; the pane can pop into a read-only window. The page also
+  shows harness-folder strays and can move one into the loadout, records copies kept by
+  page jobs until dismissed, and uses the shared keyboard, Markdown and responsive
+  reading controls. New bounded reads are `/api/items`, `/api/item` and `/api/kept`;
+  `/api/take` and `/api/kept-dismiss` provide the new desk actions.
 
 - Three doctor rows that are `off` because a module is not installed now say which in
   a field of its own, `needs`, which `moxi doctor --json` writes: `projects` (needing

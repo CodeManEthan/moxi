@@ -36,9 +36,9 @@ history of cloud session`, `invalid session ID`); anything else is `failed` with
 line cut at 200 characters: no copy, more than one, a copy with no line of the cloud's, no
 exit within the bound, or a store that couldn't be written.
 
-After a pull run that stored lines, each entry point of the group `moxi.sessions.cloud` is
-called with the store ids that changed, a tuple of str; memory registers one that starts
-its walk.
+After a pull run that stored lines, each entry point of the group `moxi.sessions.stored` is
+called as after an upload, with the harness (`claude`) and the store ids that changed, a
+tuple of str; memory registers one that starts its walk.
 """
 
 from __future__ import annotations
@@ -55,11 +55,10 @@ from pathlib import Path
 from moxi import files, modules, paths, proc, terminal
 
 from . import cloud, cloudmerge
+from .formats import STORED_GROUP
 
 PROMPT = "Reply with the single word ok."
 MODEL = "haiku"
-#: The group whose entry points hear of the store ids a pull run changed.
-STORED_GROUP = "moxi.sessions.cloud"
 NOT_FOUND_TEXT = "Session not found"
 NO_HISTORY_TEXT = "Couldn't load the history of cloud session"
 REFUSED_TEXT = "invalid session ID"
@@ -348,12 +347,13 @@ def pull(key: str, *, wait_s: float, env: Mapping[str, str] | None = None,
 
 
 def tell_stored(store_ids: Sequence[str]) -> None:
-    """Call each entry point of `STORED_GROUP` with the store ids a run changed."""
+    """Call each entry point of `STORED_GROUP` with Claude Code's name and the store ids a
+    run changed."""
     if not store_ids:
         return
     for ext in modules.extensions(STORED_GROUP):
         try:
-            ext.load()(tuple(store_ids))
+            ext.load()(cloud.HARNESS, tuple(store_ids))
         except Exception as exc:  # noqa: BLE001 - a hearer's failure never fails a pull
             _log.warning("cloud pull: %s didn't take the stored ids: %s", ext.name, exc)
 
@@ -450,7 +450,7 @@ def cloud_pull(session: str | None = None, *,
 
 
 __all__ = ["OFF_LINE", "Off", "cloud_pull", "MANY_COPIES", "MODEL", "NO_CLAUDE", "NO_CLOUD_LINE", "NO_COPY", "NOT_LISTED", "PROMPT",
-           "Pulled", "STORED_GROUP", "command", "copies", "miss_of", "projects_root",
+           "Pulled", "command", "copies", "miss_of", "projects_root",
            "pull", "pull_env", "pull_locked", "purge_command", "read_record",
            "record_outcome", "remove", "remove_old", "run_due", "settle_due",
            "tell_stored", "turn_of"]

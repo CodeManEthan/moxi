@@ -22,7 +22,8 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   on PATH, or, where they are the default `gh` commands, when
   `gh auth status` does not exit 0 (only its exit code is read), naming `moxi rounds
   check --full` as the way through; else `ok`. A repo whose `ci.local` is `"none"` is
-  named as meeting the check gate on CI alone.
+  named as meeting the check gate on CI alone, and a queue project whose builds are
+  checked by CI (`check_by = "ci"`) as such, with the build workflows it reads.
 - queues: for each queue project (`land = "queue"`), `warn` while its queue is paused,
   with the reason and `moxi rounds queue --repo KEY --resume`, and while a member waits
   with no lander running, read from the pid in the lander's lock file without taking
@@ -55,13 +56,14 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   that came from another machine (a lane's run, served here) names it. When the first in
   line waits beside held places for memory, the reading, the room kept for the running
   checks to grow when `check_lock.reserve_growth` or `by_memory` is on, and the need, with its
-  estimate and both headroom figures when `check_lock.by_package` gives the first in
-  line its own (`check_line.own_need`); when it waits for test workers, those in use,
+  estimate, or with none its declared memory_mib, and both headroom figures when
+  `check_lock.by_package` gives the first in line its own (`check_line.own_need`); when it waits for test workers, those in use,
   the budget and its own; when it waits for memory pressure, the reading and the
   figure; when it waits for disk, the free disk and the figure; when it waits because it
   or a holder must run alone, who. `warn`, per
   place, when the holder's output has not been written for `check_line.QUIET_S` (an
-  empty output counts from when the place was taken), for a place held by a live
+  empty output counts from when the place was taken; a command held by hand names none, so
+  it is never called quiet), for a place held by a live
   process that wrote no holder record, and for an orphan's run, one whose rounds
   process is gone while it still runs (`check_line.orphan`), naming its pid; and for a
   ticket not touched for `check_line.TICKET_STALE_S`.
@@ -160,8 +162,14 @@ def _queues() -> Iterator[Row]:
     except config.ConfigError:
         return
     for repo in repos:
+        if queue_file.ends_partly(repo):
+            yield Row(MODULE, f"queue {repo}", "warn",
+                      "the queue file ends in a line with no line end, so nothing joins "
+                      "or lands",
+                      f"mend or remove the last line of {queue_file.queue_file(repo)}")
+            continue
         queue = queue_file.read(repo)
-        waiting = queue.queued()
+        waiting = queue.live()
         name = f"queue {repo}"
         if queue.paused is not None:
             yield Row(MODULE, name, "warn", f"the queue is paused: {queue.paused}",
@@ -184,7 +192,7 @@ AUTH_TIMEOUT_S = 10.0
 
 
 def _ci() -> Iterator[Row]:
-    from . import ci
+    from . import checking, ci
     from . import settings as own
 
     try:
@@ -198,21 +206,27 @@ def _ci() -> Iterator[Row]:
         found = ci.declared(settings, repo)
         name, way = f"ci {repo}", "moxi rounds check ROUND B<n> --full, in place of CI"
         # Each such repo is named at any level of its row: its check rests on CI.
-        alone = (" It meets the check gate on CI alone: its ci.local is \"none\"."
+        about = (" It meets the check gate on CI alone: its ci.local is \"none\"."
                  if found.local is None else "")
-        commands = (found.status, found.ids, *((found.jobs,) if found.reads_jobs else ()))
+        if checking.by_ci(settings, repo):
+            about += (" Its builds are checked by CI, read under "
+                      + ", ".join(one.path for one in found.build_workflows) + ".")
+        jobs = ((found.jobs or ci.JOBS),) if found.reads_jobs else ()
+        commands = (found.status, found.ids, *jobs)
         missing = [argv[0] for argv in commands if shutil.which(argv[0]) is None]
         if missing:
             yield Row(MODULE, name, "warn",
                       f"{', '.join(dict.fromkeys(missing))} is not on PATH, so CI can't be "
-                      f"read for a build in it.{alone}", way)
+                      f"read for a build in it.{about}", way)
             continue
-        if (found.status, found.ids) == (ci.STATUS, ci.IDS) and not _gh_logged_in():
+        uses_default_gh = ((found.status, found.ids) == (ci.STATUS, ci.IDS)
+                           or (found.reads_jobs and found.jobs is None))
+        if uses_default_gh and not _gh_logged_in():
             yield Row(MODULE, name, "warn",
                       "gh auth status does not exit 0: gh is not logged in to the repo's "
-                      f"host, so CI can't be read.{alone}", f"gh auth login, or {way}")
+                      f"host, so CI can't be read.{about}", f"gh auth login, or {way}")
             continue
-        yield Row(MODULE, name, "ok", f"the commands that read CI are there.{alone}")
+        yield Row(MODULE, name, "ok", f"the commands that read CI are there.{about}")
 
 
 def _gh_logged_in() -> bool:
@@ -360,10 +374,10 @@ def _place(path: Path, k: int, now_s: float) -> _Place:
         run = (f"pid {gone['run_pid']}" if gone.get("run_pid") is not None
                else f"the processes carrying its tag {gone.get('run_tag')}")
         return _Place(
-            f"its holder, pid {gone.get('pid')} ({gone.get('round')} {gone.get('stage')}), "
+            f"its holder, pid {gone.get('pid')} ({check_line.run_name(gone)}), "
             f"is gone, but its run still runs, so it stays taken",
             [f"the run of a gone holder still runs: {run}"],
-            [f"look at {run} ({gone.get('round')} {gone.get('stage')}): the place frees "
+            [f"look at {run} ({check_line.run_name(gone)}): the place frees "
              "once every process of its run has ended; end them if it is hung"],
             check_line.Held(k, gone, orphan=True))
     pid = check_line.lock_pid(path)
@@ -484,7 +498,7 @@ def _waiting_words(path, line, held, limits) -> str:
     """When the first in line waits beside the held places of the check lock `path`:
     because it or a holder must run alone, who; for memory, the reading, the room kept
     for the running checks to grow when `limits` reserve it (or places follow memory),
-    and the need, its own by its pick when `limits` give it one; for test workers, those
+    and the need, its own (its estimate or its declared figure) when `limits` give it one; for test workers, those
     in use, the budget and its own; for disk, the free disk where it runs and the
     figure; as it reads them now. Else nothing."""
     from . import check_line
@@ -530,15 +544,15 @@ def _origin(found) -> str:
 
 
 def _held_words(found) -> str:
-    """The round, stage and repo a holder names, the machine it came from, and for how
-    long it has held its place."""
+    """The round and stage a holder names, or a held command's name, its repo, the machine
+    it came from, and for how long it has held its place."""
     from . import check_line
 
     picked = found.get("pick")
     pick = (f", pick {', '.join(str(one) for one in picked) or 'no packages'}"
             if isinstance(picked, list) else "")
     alone = ", runs alone" if found.get("alone") is True else ""
-    return (f"({found.get('round')} {found.get('stage')}, repo {found.get('repo')}"
+    return (f"({check_line.run_name(found)}, repo {found.get('repo')}"
             f"{pick}{alone}{_origin(found)}) for {check_line.age(found.get('since'))}")
 
 
@@ -551,7 +565,7 @@ def _waiter(ticket) -> str:
 
     fields = ticket.fields
     came = f" from {fields.get('from_host')}" if fields.get("from_host") else ""
-    return (f"pid {fields.get('pid')} {fields.get('round')} {fields.get('stage')}{came} "
+    return (f"pid {fields.get('pid')} {check_line.run_name(fields)}{came} "
             f"for {check_line.age(fields.get('since'))}")
 
 
@@ -563,6 +577,10 @@ def _output_stat(found) -> os.stat_result | None:
 
 
 def _output_words(found, now_s: float) -> str:
+    from . import check_line
+
+    if found.get("step") == check_line.HOLD_STEP and found.get("output") is None:
+        return "its output is its caller's own"
     seen = _output_stat(found)
     if seen is None:
         return "its output is not there yet"

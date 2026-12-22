@@ -105,7 +105,7 @@ def test_the_guard_is_declared_as_turns_reads_it():
     assert isinstance(g, turns.Guard)
     assert (g.name, g.who, g.judge, g.switch, g.on_error) == (
         "ceiling", "agents", "moxi_usage.ceiling:judge", "ceiling.enabled", "allow")
-    assert g.calls == {"claude": ("*",), "codex": ("*",)}
+    assert g.calls == {"claude": ("*",), "codex": ("*",), "opencode": ("*",)}
     assert g.problems() == []
 
 
@@ -557,7 +557,7 @@ def test_past_the_ceiling_the_allowlist_lets_the_hand_off_through(tmp_path):
     assert ceiling.judge(a.call("Bash", {"command": f"cd {repo.as_posix()} && make handoff"},
                                 cwd=cwd)) is None
     got = ceiling.judge(a.call("Bash", {"command": f"git -C {repo.as_posix()} push"}, cwd=cwd))
-    assert isinstance(got, turns.Deny) and "git push is not a wrap-up git form" in got.reason
+    assert isinstance(got, turns.Deny) and "wrap-up git takes status, diff" in got.reason
     got = ceiling.judge(a.call("Write", {"file_path": str(tmp_path / "r.md")}, cwd=cwd))
     assert isinstance(got, turns.Deny)
 
@@ -632,10 +632,39 @@ def test_a_latched_codex_agent_can_still_write_its_hand_off_and_commit(tmp_path)
                                           f"*** Move to: {notes}/moved.md", "@@", "+x")},
          "moves a file"),
         ("apply_patch", {"input": patch(f"*** Add File: {report}", "+x")}, "no patch text"),
-        ("Bash", {"command": f"git -C {repo.as_posix()} push"}, "git push is not a wrap-up git form"),
+        ("Bash", {"command": f"git -C {repo.as_posix()} push"}, "wrap-up git takes status, diff"),
     ]:
         got = ceiling.judge(call(tool, tool_input))
         assert isinstance(got, turns.Deny) and why in got.reason, (tool_input, got)
+
+
+@pytest.mark.parametrize("scoped_rule", [False, True])
+def test_a_latched_agent_takes_path_add_and_a_new_commit_but_refuses_amend(
+        tmp_path, scoped_rule):
+    from moxi_usage.allowlist import allowed
+
+    repo = tmp_path / "work"
+    repo.mkdir()
+    if scoped_rule:
+        root = tmp_path / "round"
+        root.mkdir()
+        write_config(scope_config())
+        a = scoped(root)
+        a.child.compaction(pre_tokens=scope_at("1x"))
+        a.t.write()
+    else:
+        write_config(THRESHOLDS)
+        a = started()
+        a.context(20_000 + HARD)
+    assert isinstance(ceiling.judge(a.call(cwd=str(repo))), turns.Deny)
+    for command in ("git add tracked.py nested/new.py",
+                    "git commit -am 'finish the slice'"):
+        assert ceiling.judge(a.call("Bash", {"command": command}, cwd=str(repo))) is None
+    command = "git commit --amend --no-edit"
+    got = ceiling.judge(a.call("Bash", {"command": command}, cwd=str(repo)))
+    ok, reason = allowed("Bash", {"command": command}, str(repo))
+    assert not ok
+    assert isinstance(got, turns.Deny) and got.reason.endswith(f"({reason})")
 
 
 # --- markers ----------------------------------------------------------------------------
@@ -836,3 +865,36 @@ def test_the_judge_below_the_warning_band_takes_under_two_milliseconds(timed_rea
     per_call = (time.perf_counter() - t0) / 50 * 1000
     timed_reading(per_call, 2.0, "ms")
     assert per_call < 2.0 * timed_slack(), f"{per_call:.3f} ms per call"
+
+
+def test_an_opencode_child_session_past_the_ceiling_hands_off_by_opencodes_tools(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    write_config(THRESHOLDS + f'handoff_roots = [{toml_string(notes)}]\n')
+    root = Path(sessions.root("opencode"))
+    db = sessions.testing.OpenCodeDb(root.parent, name=root.name)
+    main = db.session(model=("anthropic", MODEL))
+    kid = main.child(title="look")
+
+    def context(tokens):
+        kid.user("look", model=("anthropic", MODEL))
+        reply = kid.assistant(model=("anthropic", MODEL))
+        reply.step(input_tokens=tokens - 10, cache_read=10, output=10)
+        reply.complete()
+        db.write()
+
+    def call(tool, tool_input):
+        return SimpleNamespace(harness="opencode", session_id=kid.id, agent_id=kid.id,
+                               tool=tool, tool_use_id="call_1", input=tool_input,
+                               cwd=str(tmp_path), record_path=None, env={}, prompts=())
+
+    context(20_000)
+    context(20_000 + HARD)
+    for field in ("filePath", "path"):
+        assert ceiling.judge(call("write", {field: str(notes / "r.md"), "content": "x"})) \
+            is None
+    assert ceiling.judge(call("bash", {"command": "git status --short"})) is None
+    got = ceiling.judge(call("bash", {"command": "pytest -q"}))
+    assert isinstance(got, turns.Deny) and "pytest is not a wrap-up command" in got.reason
+    got = ceiling.judge(call("write", {"filePath": str(tmp_path / "r.md"), "content": "x"}))
+    assert isinstance(got, turns.Deny)

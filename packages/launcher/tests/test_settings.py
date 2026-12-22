@@ -28,6 +28,7 @@ DEFAULTS = {
     "relaunch.name_wait_s": 15,
     "relaunch.follow_s": 300,
     "relaunch.fallback": "",
+    "relaunch.stuck": "off",
     "relaunch.pass_env": [],
     "relaunch.director_pass_env": [],
     "relaunch.notice_retry_s": 30,
@@ -42,6 +43,7 @@ DEFAULTS = {
     "child.end_grace_s": 15,
     "records.keep_days": 90,
     "declare.rules": [],
+    "declare.names": [],
     "declare.new_name": "note",
     "declare_guard.enabled": False,
     "scope_guard.enabled": False,
@@ -50,7 +52,10 @@ DEFAULTS = {
     "queue.stall_notice_minutes": 60,
     "queue.keep_days": 90,
     "queue.commands_max": 4,
+    "queue.run_waits_max": 0,
+    "queue.watchers_max": 0,
     "queue.command_wall_clock_s": 14400,
+    "queue.held_screen_end_s": 1800,
     "queue.wall_clock_cutoffs": 3,
     "queue.context_handoffs": 3,
     "queue.notify_default": "",
@@ -64,6 +69,11 @@ DEFAULTS = {
     "memory.job_swap_mib": 0,
     "memory.session_max_mib": 0,
     "memory.session_swap_mib": 0,
+    "scratch.enabled": True,
+    "scratch.keep_days": 3,
+    "scratch.done_keep_days": 0,
+    "scratch.quiet_hours": 1,
+    "muse.use_api_key": False,
 }
 #: The list settings whose defaults are texts: checked for their count only.
 TEXTS = {"keep_warm.subagent_texts": 3, "keep_warm.director_texts": 2,
@@ -88,6 +98,12 @@ def test_the_schema_declares_exactly_these_keys():
         assert len(current[key]) == count and all(isinstance(t, str) for t in current[key])
 
 
+def test_relaunch_stuck_includes_restart_but_still_ships_off():
+    key = settings.schema().keys["relaunch.stuck"]
+    assert key.values == ("off", "tell", "restart")
+    assert key.default == "off"
+
+
 def test_the_startup_keys_need_slots():
     schema = settings.schema()
     for key in ("startup.wait_s", "startup.trust_dialog", "startup.dev_channels_dialog",
@@ -108,7 +124,7 @@ def test_a_key_set_in_the_file_wins():
 
 
 @pytest.mark.parametrize("key", ["pass_env", "director_pass_env"])
-def test_relaunch_cannot_pass_the_usage_store_locator(key):
+def test_relaunch_cannot_pass_the_usage_state_home(key):
     text = f'[relaunch]\n{key} = ["MOXI_USAGE_STATE_HOME"]\n'
     with pytest.raises(ConfigError, match="canonical store"):
         settings.check(text)
@@ -117,6 +133,16 @@ def test_relaunch_cannot_pass_the_usage_store_locator(key):
     path.write_text(text, encoding="utf-8")
     with pytest.raises(ConfigError, match="canonical store"):
         settings.current()
+
+
+@pytest.mark.parametrize("key", ["pass_env", "director_pass_env"])
+def test_a_relaunch_pass_env_may_list_the_harness_home_and_still_loads(key):
+    text = f'[relaunch]\n{key} = ["CLAUDE_CONFIG_DIR"]\n'
+    settings.check(text)
+    path = Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    assert settings.current()[f"relaunch.{key}"] == ["CLAUDE_CONFIG_DIR"]
 
 
 # -- page fields: how the settings page shows each key --------------------------------------
@@ -130,21 +156,28 @@ GROUPS = {
               "page.launch_wait_s", "park.wait_s", "child.end_grace_s"],
     "Context": ["compaction.enabled"],
     "Relaunch": ["relaunch.wait_s", "relaunch.person_s", "relaunch.dialog_s",
-                 "relaunch.name_wait_s", "relaunch.follow_s", "relaunch.director_pass_env",
-                 "relaunch.notice_retry_s", "wake_guard.enabled"],
+                 "relaunch.name_wait_s", "relaunch.follow_s", "relaunch.stuck",
+                 "relaunch.director_pass_env", "relaunch.notice_retry_s",
+                 "wake_guard.enabled"],
     "Keep warm": ["keep_warm.subagent_cap", "keep_warm.director_cap",
                   "keep_warm.subagent_texts", "keep_warm.director_texts",
                   "keep_warm.directing_texts", "asks.quiet_lines"],
-    "Declare": ["declare.rules", "declare.new_name", "declare_guard.enabled"],
+    "Declare": ["declare.rules", "declare.names", "declare.new_name",
+                "declare_guard.enabled"],
     "Memory cap": ["scope_guard.enabled"],
     "Queue": ["queue.enabled", "queue.on_switch_off", "queue.stall_notice_minutes",
-              "queue.keep_days", "queue.commands_max", "queue.command_wall_clock_s",
+              "queue.keep_days", "queue.commands_max", "queue.run_waits_max",
+              "queue.watchers_max", "queue.command_wall_clock_s",
+              "queue.held_screen_end_s",
               "queue.wall_clock_cutoffs", "queue.context_handoffs",
               "queue.notify_default", "foreground_guard.enabled", "watch.enabled",
               "watch.queue_stop_minutes", "watch.queue_failed_runs", "watch.cold_notice_minutes",
               "watch.queue_stop_to"],
     "Memory caps": ["memory.job_max_mib", "memory.job_swap_mib", "memory.session_max_mib",
                     "memory.session_swap_mib"],
+    "Scratch": ["scratch.enabled", "scratch.keep_days", "scratch.done_keep_days",
+                "scratch.quiet_hours"],
+    "Muse": ["muse.use_api_key"],
 }
 #: The keys edited on another page, which carry no label here.
 TEMPLATES = {"name.template", "name.templates"}
@@ -184,7 +217,8 @@ def test_show_json_gives_every_key_but_the_templates_a_label(capsys):
     assert keys["keep_warm.subagent_cap"]["label"] == "Nudges in a row, waiting on subagents"
     for name, key in keys.items():
         assert key["pick"] is False and key["terminal"] is None
-        assert key["choices"] is None or name in ("declare.new_name", "queue.on_switch_off")
+        assert key["choices"] is None or name in (
+            "declare.new_name", "queue.on_switch_off", "relaunch.stuck")
     assert keys["declare.new_name"]["label"] == "A name never launched"
     assert keys["declare.new_name"]["choices"] == [
         {"value": "note", "words": "give the mark, with a note"},
@@ -208,6 +242,8 @@ def test_show_json_gives_each_wait_and_count_its_unit(capsys):
             assert key["unit"] == "seconds", name
         elif name.endswith("_days"):
             assert key["unit"] == "days", name
+        elif name.endswith("_hours"):
+            assert key["unit"] == "hours", name
         elif name.endswith("_minutes"):
             assert key["unit"] == "minutes", name
         elif name.endswith("_cap"):
@@ -218,14 +254,16 @@ def test_show_json_gives_each_wait_and_count_its_unit(capsys):
             assert key["unit"] is None, name
 
 
-def test_show_json_marks_the_ten_changes_that_can_hurt(capsys):
+def test_show_json_marks_the_eleven_changes_that_can_hurt(capsys):
     keys = show_json(capsys)
     hurts = {name: key["hurts"] for name, key in keys.items() if key["hurts"]}
     assert set(hurts) == {"startup.trust_dialog", "startup.dev_channels_dialog",
                           "startup.bypass_warning", "relaunch.pass_env",
                           "relaunch.director_pass_env", "wake_guard.enabled",
                           "declare_guard.enabled", "scope_guard.enabled",
-                          "queue.enabled", "foreground_guard.enabled"}
+                          "queue.enabled", "foreground_guard.enabled",
+                          "muse.use_api_key"}
+    assert hurts["muse.use_api_key"]["when"] == "on"
     assert hurts["queue.enabled"]["when"] == "on"
     trust = hurts["startup.trust_dialog"]
     assert (trust["when"], trust["stays"]) == ("on", True)

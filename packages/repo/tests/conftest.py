@@ -29,7 +29,7 @@ from pathlib import Path
 import pytest
 from moxi_dev.testing import need_symlinks
 
-from moxi_repo import gitconf
+from moxi_repo import checks, gitconf
 
 POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32",
                                 reason="POSIX sh git hooks; the Windows run is owed")
@@ -46,10 +46,16 @@ def _git_found() -> tuple[int, int, int] | None:
 
 
 GIT_FOUND = _git_found()
+#: Whether this run is on one of GitHub's Linux runners, whose git runs config entries.
+#: Read at import, since the test fence takes `GITHUB_ACTIONS` out of the environment a
+#: test sees.
+ON_GITHUB_LINUX = (sys.platform.startswith("linux")
+                   and os.environ.get("GITHUB_ACTIONS") == "true")
 #: For a test that needs git to run repo's config entries: skipped under an older git,
-#: which ignores them by design.
+#: which ignores them by design. On GitHub's Linux runners it never skips, so a runner
+#: whose git is too old fails the test.
 NEEDS_CONFIG_GIT = pytest.mark.skipif(
-    GIT_FOUND is None or GIT_FOUND < gitconf.CONFIG_FROM,
+    not ON_GITHUB_LINUX and (GIT_FOUND is None or GIT_FOUND < gitconf.CONFIG_FROM),
     reason=f"needs git {gitconf.version_text(gitconf.CONFIG_FROM)} or later to run config "
            f"entries; the git found is "
            f"{gitconf.version_text(GIT_FOUND) if GIT_FOUND else 'none'}")
@@ -307,6 +313,10 @@ def demo(hook_env, tmp_path, monkeypatch) -> "Demo":
     monkeypatch.syspath_prepend(str(hook_env["site"]))
     python = str(hook_env["python"])
     monkeypatch.setattr(gitconf, "interpreter", lambda: python)
+    # The machine's other gits are the machine's: a macOS runner's /usr/bin/git, older
+    # than the one on PATH, would add the doctor a row no test asked for. A test that
+    # means to read that row sets its own.
+    monkeypatch.setattr(checks, "OTHER_GITS", {})
     gitconfig = tmp_path / "gitconfig"
     gitconfig.write_text("[user]\n\tname = sample-bot\n\temail = bot@example.invalid\n"
                          "[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n"

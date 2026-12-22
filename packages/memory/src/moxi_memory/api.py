@@ -1,5 +1,8 @@
-"""memory's interfaces 2 and 3, the module other Moxi modules reach (`moxi_memory.api`).
-Interface 3 is interface 2 and `export`.
+"""memory's interfaces 2 to 5, the module other Moxi modules reach
+(`moxi_memory.api`). Interface 3 is interface 2 and `export`. Interface 4 is interface 3
+and `weigh`, `note` and `Weighing`. Interface 5 is interface 4 and a seat on a memory
+snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
+`SnapshotRefused` and `SNAPSHOT_ENV`.
 
 * `search(query, *, project=None, since=None, harness=None, results=False,
   subagents=False, scratch=False, forks=False, limit=10) -> Result`: search past
@@ -21,6 +24,25 @@ Interface 3 is interface 2 and `export`.
   through repo's committer when repo is installed (`moxi_memory.export`). It never
   raises for a case it refuses: `Exported.ok` is false, `refused` says why, and `lines`
   holds every line the CLI prints.
+* `weigh(text, *, project=None, session_id=None, scratch=False, forks=False,
+  subagents=False, timeout_s=None, env=None) -> Weighing`: which parts of a prompt past
+  sessions hold, in how many and when last, which units none or one holds, and the two
+  past sessions closest to it (`moxi_memory.weigh`). With `timeout_s` it returns what
+  it counted in that time, `partial` true, and never raises for lateness; a missing or
+  unreadable index or state store raises as `search` does. `note(weighing)` is the
+  short text a session reads, or None when there was nothing to weigh.
+* `snapshot_plan(name, *, launch_id, work_dir, env=None) -> SnapshotPlan`: what a seat
+  on the memory snapshot `name` runs with (the variables, the run folder, the seat's
+  working folder in the run's clone of the repo `work_dir` lies in), read without making
+  anything; `name` may instead be the caller's run folder,
+  for a launch made from inside a seat (`moxi_memory.snapshot_seat`).
+* `make_snapshot_run(name, *, launch_id, work_dir, notes_dir=None, env=None) ->
+  SnapshotRun`: make the run folder, with its state, its protected paths, its lock,
+  which the returned run holds until `release`, and that run's own clone under `work/` of
+  the repo `work_dir` lies in. Both raise `SnapshotRefused`, with `what` and `fix`, for a
+  snapshot a seat can't run on, and for a `work_dir` in no git repository or in a work
+  tree the snapshot holds no clone of.
+* `SNAPSHOT_ENV`: the variable that names a seat's run folder.
 
 Reading a session is sessions' (`moxi sessions read`), not memory's: a hit names its
 harness, session and time for that.
@@ -31,7 +53,13 @@ from __future__ import annotations
 from .export import Exported, export
 from .index import IndexMissing, IndexUnreadable, StateUnreadable
 from .search import Filling, Hit, Result, cut, search
+from .snapshot import Refused as SnapshotRefused
+from .snapshot_seat import (SNAPSHOT_ENV, SnapshotPlan, SnapshotRun, make_snapshot_run,
+                            snapshot_plan)
 from .status import Status, status
+from .weigh import Weighing, note, weigh
 
 __all__ = ["search", "Result", "Hit", "Filling", "status", "Status", "IndexMissing",
-           "IndexUnreadable", "StateUnreadable", "cut", "export", "Exported"]
+           "IndexUnreadable", "StateUnreadable", "cut", "export", "Exported", "weigh",
+           "Weighing", "note", "snapshot_plan", "make_snapshot_run", "SnapshotPlan",
+           "SnapshotRun", "SnapshotRefused", "SNAPSHOT_ENV"]

@@ -15,6 +15,7 @@ OpenCode 2 alike."""
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -78,8 +79,16 @@ if (shape === '2') {
   } } }
   const hooks = await def.server({ client, directory: process.cwd() })
   const hook = hooks['tool.execute.before']
-  before = (c) => hook({ tool: c.tool, sessionID: c.session, callID: c.call ?? 'c-1' },
-                       { args: c.args })
+  const afterHook = hooks['tool.execute.after']
+  before = async (c) => {
+    if (!c.after)
+      return hook({ tool: c.tool, sessionID: c.session, callID: c.call ?? 'c-1' },
+                  { args: c.args })
+    const output = { title: 't', output: 'ran', metadata: {} }
+    await afterHook({ tool: c.tool, sessionID: c.session, callID: c.call ?? 'c-1',
+                      args: c.args }, output)
+    throw new Error(`output: ${output.output}`)
+  }
 }
 const out = { exports: Object.keys(mod), id: def.id, keys: Object.keys(def).sort(), answers: [] }
 async function runCase(c) {
@@ -152,6 +161,97 @@ def run_plugin(tmp_path, cases, *, ping, record=None, hook_results=None, setting
                           env=dict(os.environ), cwd=tmp_path)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+# -- host mode ---------------------------------------------------------------------------
+
+#: A ping that keeps its argv and the call, and answers by its point: a refusal of `rm`
+#: before, a text after.
+HOST_PING = r"""
+import json, sys
+argv = sys.argv[1:]
+call = json.loads(sys.stdin.read())
+with open(sys.argv[0] + ".seen", "a") as fh:
+    fh.write(json.dumps([argv, call]) + "\n")
+if "--point" in argv and argv[argv.index("--point") + 1] == "after":
+    print(json.dumps({"context": "told " + call["tool_name"]}))
+elif "rm" in call["tool_input"].get("command", ""):
+    print(json.dumps({"deny": "host says no"}))
+else:
+    print("{}")
+"""
+
+
+@needs_node
+def test_under_a_host_it_asks_the_host_before_and_after_and_appends_its_text(
+        turns_env, tmp_path, monkeypatch):
+    script = tmp_path / "host_ping.py"
+    script.write_text(HOST_PING)
+    monkeypatch.setenv(opencode_plugin.HOST_ENV, "host-1")
+    ping = [sys.executable, str(script), "--guards-only", "--harness", "opencode"]
+    got = run_plugin(tmp_path, [SHELL_RM, SHELL_LS, {**SHELL_LS, "after": True}], ping=ping)
+    assert got["answers"] == ["host says no", None, "output: ran\n\ntold bash"]
+    seen_calls = [json.loads(line) for line in
+                  Path(f"{script}.seen").read_text().splitlines()]
+    assert [argv for argv, _ in seen_calls] == [
+        ["--harness", "opencode", "--point", "pre"],
+        ["--harness", "opencode", "--point", "pre"],
+        ["--harness", "opencode", "--point", "after"]]
+    assert {call["session_id"] for _, call in seen_calls} == {"main-1"}
+
+
+@needs_node
+def test_without_a_host_the_after_hook_adds_nothing_and_runs_no_ping(
+        turns_env, tmp_path, monkeypatch):
+    script = tmp_path / "host_ping.py"
+    script.write_text(HOST_PING)
+    monkeypatch.delenv(opencode_plugin.HOST_ENV, raising=False)
+    ping = [sys.executable, str(script), "--guards-only", "--harness", "opencode"]
+    got = run_plugin(tmp_path, [SHELL_LS, {**SHELL_LS, "after": True}], ping=ping)
+    assert got["answers"] == [None, "output: ran"]
+    [(argv, _)] = [json.loads(line) for line in Path(f"{script}.seen").read_text().splitlines()]
+    assert argv == ["--guards-only", "--harness", "opencode"]
+
+
+# -- the points ------------------------------------------------------------------------
+
+def _points_both(env=None):
+    import moxi_turns as turns
+
+    read = turns.opencode_points(env)
+    assert opencode.OpenCodeHarness.tool_points() == {"pre": read["pre"],
+                                                      "after": read["after"]}
+    return read
+
+
+def test_the_points_read_false_with_no_plugin_placed():
+    read = _points_both(dict(os.environ))
+    assert (read["pre"], read["after"]) == (False, False)
+    assert "is not in" in read["reason"]
+
+
+def test_the_points_read_true_only_for_this_turns_own_plugin_naming_this_ping(
+        some_opencode):
+    opencode_plugin.place()
+    assert _points_both(dict(os.environ)) == {"pre": True, "after": True, "reason": ""}
+    target = plugins_dir() / opencode_plugin.PLUGIN_FILE
+    target.write_bytes(target.read_bytes() + b"\n// older\n")
+    read = _points_both(dict(os.environ))
+    assert (read["pre"], read["after"]) == (False, False)
+    assert "differs from the plugin this turns ships" in read["reason"]
+    opencode_plugin.place(ping=["/another/env/moxi-turns-ping", "--guards-only"])
+    read = _points_both(dict(os.environ))
+    assert (read["pre"], read["after"]) == (False, False)
+    assert "doesn't name this environment's ping" in read["reason"]
+    opencode_plugin.place()
+    assert _points_both()["pre"] is True
+
+
+def test_the_points_are_read_for_the_env_named(some_opencode, tmp_path):
+    opencode_plugin.place()
+    elsewhere = {**os.environ, "XDG_CONFIG_HOME": str(tmp_path / "elsewhere")}
+    assert opencode_plugin.points(elsewhere)["pre"] is False
+    assert opencode_plugin.points(dict(os.environ))["pre"] is True
 
 
 # -- the copies ------------------------------------------------------------------------
@@ -242,7 +342,9 @@ def test_each_kind_of_refusal_is_recorded_before_it_is_thrown(turns_env, tmp_pat
          "outcome": "refused", "text": seen.STAND_IN_REASONS["no_nested_agents"],
          "text_bytes": len(seen.STAND_IN_REASONS["no_nested_agents"].encode())},
     ]
-    assert all(isinstance(record["at"], float) for record in records)
+    # A refusal stamped on a whole second is written with no fraction and reads as an int.
+    assert all(isinstance(record["at"], (int, float)) and not isinstance(record["at"], bool)
+               and math.isfinite(record["at"]) for record in records)
 
 
 @needs_node
@@ -662,6 +764,16 @@ def opencode_cli(monkeypatch):
         raise AssertionError(argv)
 
     monkeypatch.setattr(subprocess, "run", run)
+
+    def run_through_tree(binary, args, *, include_stderr=False, **_kwargs):
+        try:
+            done = run([binary, *args])
+        except OSError:
+            return opencode.COULD_NOT_RUN, ""
+        output = f"{done.stderr}\n{done.stdout}" if include_stderr else done.stdout
+        return done.returncode, output
+
+    monkeypatch.setattr(opencode, "run_opencode", run_through_tree)
     return report
 
 

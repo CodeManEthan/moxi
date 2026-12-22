@@ -242,7 +242,7 @@ def report(round_dir, head, *, findings_=(), waits_=(), decisions_=(),
            verdict="fold-first", name="review.md"):
     """Write a report of B1 read at `head`. `findings_` are `(id, severity, state)`,
     `waits_` ids, `decisions_` `(id, weight)`. Returns its path."""
-    keys = ['kind = "build"', f'verdict = "{verdict}"', 'pass = "full"',
+    keys = ['kind = "build"', 'switches = "none"', f'verdict = "{verdict}"', 'pass = "full"',
             'by = "critic"', 'model = "a-model"', 'stage = "B1"', f'head = "{head}"']
     more = "".join(f'\n\n[[finding]]\nid = "{id_}"\nseverity = "{severity}"\n'
                    f'state = "{state_}"\ntext = "a finding {id_}"'

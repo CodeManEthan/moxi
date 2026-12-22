@@ -10,7 +10,12 @@ answer.
    or the flow has no such step.
 2. **Findings.** No finding of the stage's build is open. Each open one is named.
 3. **The check.** The `check` step is done at `T` (the full check, or CI's form apart
-   from the target), or skipped, or the repo declares no check.
+   from the target, or in a queue project checked by CI or in a cloud session that
+   check), or skipped,
+   or the repo declares no check. For a stage that names `systems`, the step is done
+   only once the newest read of its target systems at `T` is met for each
+   (`system_check.owed`), and the gate's fix is that read while it is all the step
+   owes.
 4. **Questions.** No question holds the stage, in any flow.
 5. **Drift.** The drift rule owes no re-check against `P`: not for the build's
    verification, nor for a report step of the user's own read on its own reports. A
@@ -32,7 +37,10 @@ answer.
    setting of the user's hides one; ignored paths are left to the removal. One made on
    another machine can't be read here and does not hold. The branch, while it exists,
    is at `T`.
-8. **Steps of the user's own.** Each is done at `T`, or skipped for the stage.
+8. **Steps of the user's own, and render.** Each is done at `T`, or skipped for the
+   stage. The `render` step, where the flow has it, reads its row: done when the owed
+   rule owes no look at the pages at `T`, which a judge's render report or an empty set
+   settles.
 9. **Work.** The build reads `building` or `merged`.
 10. **Sharing.** The build overlaps no other build, and is held by none
     (`builds.order`): of two builds one strictly inside the other, the inner one is
@@ -52,8 +60,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import (builds, checking, findings, flows, private_files, rebuilding, report_block,
-               skips)
+from . import (builds, checking, findings, flows, private_files, rebuilding, render_step,
+               report_block, skips)
 from .settings import LAND_QUEUE
 from . import state as states
 from .errors import Unmet
@@ -148,9 +156,15 @@ def unmet(state: states.State, stage: str, *, seen, tip: str | None = None,
 
     checked = steps.one(state, checking.CHECK, stage, **every)
     if checked is not None and not checked.settled:
+        from . import system_check
+
+        systems_only = bool(checked.owes) and all(
+            one.startswith(system_check.OWED) for one in checked.owes)
         add(CHECKED, f"the check of {stage} has not passed at {_short(at)}"
             f"{_why(checked)}",
-            f"moxi rounds check {name} {stage}; or {_skip(name, checking.CHECK, stage)}")
+            f"moxi rounds check {name} {stage}"
+            + (" --systems" if systems_only else "")
+            + f"; or {_skip(name, checking.CHECK, stage)}")
 
     for one in steps.held_by(state, stage, name=name, on_closed=on_closed):
         add(QUESTIONS, one.reason, one.fix)
@@ -212,6 +226,14 @@ def unmet(state: states.State, stage: str, *, seen, tip: str | None = None,
                  f"{name} <your report>")
         add(USER_STEPS, f"the step {step} of {stage} is not done at {_short(at)}"
             f"{_why(own)}", f"{meets}; or {_skip(name, step, stage)}")
+    if flows.has(state.steps, render_step.RENDER):
+        shot = steps.one(state, render_step.RENDER, stage, **every)
+        if shot is not None and not shot.settled:
+            add(USER_STEPS, f"the step {render_step.RENDER} of {stage} is not done at "
+                f"{_short(at)}{_why(shot)}",
+                f"moxi rounds render {name} {stage}, then the judge's report: moxi "
+                f"rounds verdict {name} <your report>; or "
+                f"{_skip(name, render_step.RENDER, stage)}")
 
     if seen.state not in checking.WITH_WORK:
         fix = ("commit the build's work on its branch" if seen.state == builds.EMPTY

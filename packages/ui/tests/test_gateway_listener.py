@@ -1,6 +1,10 @@
 """The gateway's listener in process: the hold on both endpoints, the off answer, the
 provider check on real connections, the address rule and the mount at each tick, the
-signal owner and the idle exit."""
+signal owner and the idle exit.
+
+On Linux the provider check on TCP reads the real `/proc/net/tcp`. Elsewhere there is no
+`/proc`, so the test gateway reads a stand-in that each request writes with its own
+connection's rows, as Linux's would hold them, and the check runs at the same strictness."""
 
 from __future__ import annotations
 
@@ -9,14 +13,16 @@ import os
 import signal
 import socket
 import sys
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import pytest
 from gateway_kit import windows_profile_env
+from moxi_dev.testing import short_dir
+from shell_kit import connection_rows, record_proc
 from moxi.paths import Layout
 from moxi_ui.loopback.api import Table
 from moxi_ui import listen
@@ -29,6 +35,9 @@ from moxi_ui.serve import Shell
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX endpoints and /proc")
 
 HOST = "gw.example.test"
+
+#: Whether the provider check on TCP reads the system's own `/proc` (module doc).
+REAL_PROC = sys.platform == "linux"
 
 
 @dataclass(frozen=True)
@@ -145,14 +154,17 @@ def loop():
 
 
 @pytest.fixture
-def env(tmp_path_factory):
-    """An environment with no Moxi locator, whose runtime directory is short and private."""
-    root = tempfile.mkdtemp(prefix="gw", dir=tmp_path_factory.getbasetemp())
-    shell_env = {"HOME": os.path.join(root, "h"), "XDG_RUNTIME_DIR": os.path.join(root, "r"),
-                 **windows_profile_env(os.path.join(root, "h"))}
-    os.makedirs(shell_env["XDG_RUNTIME_DIR"], mode=0o700)
-    Layout("ui").runtime_dir(shell_env, create=True)
-    return shell_env
+def env():
+    """An environment with no Moxi locator, whose runtime directory is short and private.
+    Its root is a short directory, not pytest's numbered root, so the gateway's Unix
+    socket under it stays inside macOS's 104-byte limit wherever the run's temp is."""
+    with short_dir("gw") as short:
+        root = str(short)
+        shell_env = {"HOME": os.path.join(root, "h"), "XDG_RUNTIME_DIR": os.path.join(root, "r"),
+                     **windows_profile_env(os.path.join(root, "h"))}
+        os.makedirs(shell_env["XDG_RUNTIME_DIR"], mode=0o700)
+        Layout("ui").runtime_dir(shell_env, create=True)
+        yield shell_env
 
 
 def address(world, *, state="on", change="r1.1", host=HOST, port=443, provider="cloudflare",
@@ -170,6 +182,8 @@ def address(world, *, state="on", change="r1.1", host=HOST, port=443, provider="
 def _gateway(world, hooks, env, **kwargs) -> Gateway:
     kwargs.setdefault("kind", "tcp")
     kwargs.setdefault("system", "linux")
+    if not REAL_PROC:
+        kwargs.setdefault("proc", os.path.join(os.path.dirname(env["HOME"]), "proc"))
     gw = Gateway(Layout("ui"), parts=hooks.parts(), settings=world.settings,
                  extra=lambda: world.extra, tunnel=world.tunnel,
                  find_uid=lambda name: world.uid, remove=world.remove, env=env,
@@ -188,6 +202,9 @@ def _request(gw, path="/m/ui/api/read", lines=(), host=HOST):
         sock.connect(gw.path)
     else:
         sock = socket.create_connection(("127.0.0.1", gw.port), timeout=10)
+        if gw.proc != "/proc":      # this connection's rows, before the gateway reads them
+            record_proc(Path(gw.proc), tcp=connection_rows(sock.getsockname()[:2],
+                                                           ("127.0.0.1", gw.port), os.getuid()))
     with sock:
         sock.sendall(head)
         data = b""

@@ -374,15 +374,18 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_13_and_no_other():
+def test_usage_offers_interfaces_1_to_15_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=14).ok
+    assert not modules.load("usage", interface=16).ok
+    # what interface 15 adds is the read-only stored sign-in reads
+    assert callable(api.signin_state) and callable(api.signin_states)
+    assert "state" in api.SigninResult.__slots__
     # what interface 13 adds is the commit switch's stamp
     assert api.STOP_AT_COMMIT_ENV == "MOXI_USAGE_STOP_AT_COMMIT"
     # what interface 11 adds is the stop's hand-in: the round folder's stamp and two reads
@@ -397,7 +400,7 @@ def test_usage_offers_interfaces_1_to_13_and_no_other():
     # what interface 9 adds is the queue stop's stamps and fired-purpose reading
     assert callable(api.fired_purposes)
     assert api.session_readers() == (
-        "claude", "codex", "opencode", "muse", "grok", "antigravity")
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi")
     assert (api.STOP_HANDOFF_ENV, api.STOP_WAY_OUT_ENV) == (
         "MOXI_USAGE_STOP_HANDOFF", "MOXI_USAGE_STOP_WAY_OUT")
     assert api.QUEUE_STOP_WAY_OUT == "queue"
@@ -927,6 +930,8 @@ def test_status_cuts_the_lane_facts_and_held_reasons_to_declared_lists(seeded):
         conn.close()
     body = get("/api/status")
     assert body["harness_names"]["grok"] == "Grok Build"
+    assert body["harness_names"]["pi"] == "Pi"
+    assert set(body["harness_names"]) == set(page.HARNESSES)
     by_lane = {lane["lane"]: lane for lane in body["lanes"]}
     assert set(by_lane) == {"claude", "codex", "opencode"}
     claude, codex = by_lane["claude"], by_lane["codex"]
@@ -1464,10 +1469,52 @@ def test_limits_sends_each_window_with_its_dollars_as_a_list():
     assert five["dollars"] == [{"name": "usedDollars", "value": 3.5},
                                {"name": "credits limit_usd", "value": 20.0}]
     assert five["observed_at"].endswith("Z") and five["unknown"] == []
+    assert (five["usage_account_id"], five["usage_account_name"]) == ("codex", "Codex")
     seven = windows[("codex", "7d")]
     assert seven["state"] == "unavailable" and seven["used_percent"] is None
     assert "used_percent" in seven["unknown"] and "age_s" not in seven["unknown"]
     assert windows[("claude", "5h")]["state"] == "unavailable"
+
+
+def test_limits_name_the_account_of_each_row(tmp_path):
+    homes = {ident: tmp_path / ident for ident in ("one", "two")}
+    write_config(
+        f'[[usage_account]]\nid = "one"\nname = "One"\nharness = "codex"\n'
+        f'home = {json.dumps(str(homes["one"]))}\ndefault = true\n'
+        f'[[usage_account]]\nid = "two"\nname = "Two"\nharness = "codex"\n'
+        f'home = {json.dumps(str(homes["two"]))}\n')
+    now = time.time()
+    put_readings(*(Reading("codex", "codex", 300, "primary", used, now + 3600, now - 60,
+                           "rollout", source_root=str(homes[ident] / "sessions"),
+                           usage_account_id=ident)
+                   for ident, used in (("one", 10.0), ("two", 80.0))))
+    body = get("/api/limits")
+    five = {(r["usage_account_id"], r["usage_account_name"]): r["used_percent"]
+            for r in body["rows"] if (r["harness"], r["label"]) == ("codex", "5h")}
+    assert five == {("one", "One"): 10.0, ("two", "Two"): 80.0}
+    assert all(set(row) == set(page.WINDOW.items) for row in body["rows"])
+
+
+def test_limits_carries_stored_signin_state_on_window_rows(tmp_path, monkeypatch):
+    import subprocess
+    import moxi.config
+    from moxi_usage import signin
+
+    moxi.config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": "default", "default": True},
+    ], by="test")
+    before = [row for row in get("/api/limits")["rows"] if row["usage_account_id"] == "main"]
+    assert before and all(row["signin_state"] is None for row in before)
+
+    monkeypatch.setattr("moxi.harnesses.binary", lambda *args, **kwargs: "/bin/claude")
+    monkeypatch.setattr(
+        signin.proc, "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(
+            command, 1, stdout=b'{"loggedIn": false}', stderr=b""))
+    signin.refresh_all(now=time.time(), force=True)
+
+    after = [row for row in get("/api/limits")["rows"] if row["usage_account_id"] == "main"]
+    assert after and all(row["signin_state"] == "signed-out" for row in after)
 
 
 def test_limits_carry_when_each_window_opened():
@@ -1553,7 +1600,7 @@ def test_the_summary_is_the_one_route_the_gateway_reaches_and_carries_no_mark():
     assert (summary["kind"], summary["query"], summary["stream"]) == ("read", {}, False)
     assert not summary["confirmed"]
     assert {key: _marks(shape, key) for key, shape in summary["returns"].items()} == {
-        "now": {}, "limits": {}, "cost": {}}
+        "now": {}, "limits": {}, "plans": {}, "cost": {}}
 
 
 def test_the_summary_takes_the_fresh_main_windows_of_the_harness_read_last():
@@ -1566,15 +1613,45 @@ def test_the_summary_takes_the_fresh_main_windows_of_the_harness_read_last():
         window_reading("claude", 12.0, ago=5 * MINUTE, now=now, minutes=readings.SEVEN_DAY,
                        resets=4 * 86400))
     body = get("/api/summary")
-    assert set(body) == {"now", "limits", "cost"} and body["cost"] is None
+    assert set(body) == {"now", "limits", "plans", "cost"} and body["cost"] is None
+    opened = {row["window_minutes"]: row["opened"] for row in get("/api/limits")["rows"]
+              if row["harness"] == "claude"}
     assert body["limits"] == {
         "harness": "claude", "observed_at": limits.iso(now - MINUTE),
         "seen_at": limits.iso(now - MINUTE),
         "windows": [
             {"window": "5h", "used_percent": 49.0, "resets_at": limits.iso(now + 3600),
-             "full_at": None},
+             "full_at": None, "opened": opened[readings.FIVE_HOUR]},
             {"window": "7d", "used_percent": 12.0, "resets_at": limits.iso(now + 4 * 86400),
-             "full_at": None}]}
+             "full_at": None, "opened": opened[readings.SEVEN_DAY]}]}
+    assert opened[readings.FIVE_HOUR] == limits.iso(now + 3600 - 5 * 3600)
+
+
+def test_the_summary_plans_hold_every_harness_in_the_limits_order():
+    now = time.time()
+    put_readings(
+        window_reading("codex", 41.0, ago=MINUTE, now=now),
+        window_reading("codex", 60.0, ago=MINUTE, now=now, minutes=readings.SEVEN_DAY,
+                       resets=3 * 86400),
+        window_reading("claude", 49.0, ago=2 * MINUTE, now=now))
+    body = get("/api/summary")
+    assert [plan["harness"] for plan in body["plans"]] == ["claude", "codex"]
+    assert body["plans"][1] == body["limits"]
+    codex = body["plans"][1]
+    assert (codex["observed_at"], codex["seen_at"]) == (limits.iso(now - MINUTE),) * 2
+    assert [(w["window"], w["used_percent"]) for w in codex["windows"]] == [
+        ("5h", 41.0), ("7d", 60.0)]
+    rows = {row["window_minutes"]: row for row in get("/api/limits")["rows"]
+            if row["harness"] == "codex"}
+    assert [w["opened"] for w in codex["windows"]] == [
+        rows[readings.FIVE_HOUR]["opened"], rows[readings.SEVEN_DAY]["opened"]]
+
+
+def test_with_no_main_window_read_there_are_no_plans():
+    now = time.time()
+    put_readings(window_reading("codex", 80.0, ago=MINUTE, now=now, limit_id="codex_other"))
+    body = get("/api/summary")
+    assert (body["limits"], body["plans"]) == (None, [])
 
 
 def test_the_summary_counts_from_the_last_report_of_the_figures():
@@ -2271,11 +2348,16 @@ def test_the_poller_publishes_limits_only_when_they_change(monkeypatch):
 def test_the_poller_starts_with_the_first_stream_and_runs_for_the_servers_life(monkeypatch):
     monkeypatch.setattr(pagehandlers, "PERIOD", 0.1)
     gathered = []
+    gathering = threading.Event()
     real = pagehandlers.gather_limits
 
     def counted():
+        gathering.set()
         gathered.append(1)
-        return real()
+        try:
+            return real()
+        finally:
+            gathering.clear()
 
     monkeypatch.setattr(pagehandlers, "gather_limits", counted)
 
@@ -2293,9 +2375,15 @@ def test_the_poller_starts_with_the_first_stream_and_runs_for_the_servers_life(m
         await one.close()
         await two.close()
         count = len(gathered)
-        await asyncio.sleep(0.4)
+        try:
+            await until(lambda: len(gathered) > count)
+        except TimeoutError as exc:
+            exc.add_note(
+                f"gather count did not grow: before={count}, after={len(gathered)}, "
+                f"gather running={gathering.is_set()}"
+            )
+            raise
         assert feed.poller is poller and not poller.done()
-        assert len(gathered) > count
         again = Stream(app, "limits")
         assert (await again.next(PROC_WAIT_S))[0] == "limits"
         assert feed.poller is poller

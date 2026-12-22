@@ -34,6 +34,11 @@ def test_comms_declares_its_own_kinds_in_the_group():
     assert declared == {"claude-shim": "moxi_comms.kinds:CLAUDE_SHIM",
                         "codex": "moxi_comms.kinds:CODEX",
                         "opencode": "moxi_comms.kinds:OPENCODE",
+                        "pi": "moxi_comms.kinds:PI",
+                        "copilot": "moxi_comms.kinds:COPILOT",
+                        "muse": "moxi_comms.kinds:MUSE",
+                        "antigravity": "moxi_comms.kinds:ANTIGRAVITY",
+                        "grok": "moxi_comms.kinds:GROK",
                         "connector": "moxi_comms.kinds:CONNECTOR",
                         "speech": "moxi_comms.kinds:SPEECH"}
     assert tuple(declared) == tuple(kinds.BUILT_IN) == ADAPTER_KINDS
@@ -52,6 +57,8 @@ def test_the_built_ins_are_known_with_no_metadata():
     assert got.names() == ADAPTER_KINDS
     assert [(k.cache, k.harness) for k in got.kinds] == [
         ("harness", "claude"), ("harness", "codex"), ("harness", "opencode"),
+        ("harness", "pi"), ("harness", "copilot"), ("harness", "muse"),
+        ("harness", "antigravity"), ("harness", "grok"),
         ("person", None), ("person", None)]
     assert all(k.built_in and k.evidence is None for k in got.kinds)
 
@@ -127,7 +134,8 @@ def test_the_daemon_accepts_a_declared_kind_and_refuses_an_unknown_one(rig):
             client.bind(name="planner", scope="proj-a",
                             adapter="no-such-kind")
         assert "unknown adapter kind 'no-such-kind'" in str(e.value)
-        assert "claude-shim, codex, opencode, connector, speech, person-kind" in str(e.value)
+        assert ("claude-shim, codex, opencode, pi, copilot, muse, antigravity, grok, "
+                "connector, speech, person-kind") in str(e.value)
         answer = client.bind(name="planner", scope="proj-a",
                                  adapter="person-kind")
         assert answer["identity"]["qualified"] == "planner@proj-a"

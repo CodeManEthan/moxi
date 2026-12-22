@@ -97,6 +97,8 @@ builds: 0
 
 waiting items: none
 
+switches: none
+
 decisions: none
 
 questions: none
@@ -115,12 +117,14 @@ history: 1 event
                            "ended", "description", "lead", "parent", "inherits",
                            "flow",
                            "steps", "checklist", "step", "close", "skips",
-                           "stages", "step_workers", "step_claims", "versions",
+                           "stages", "on_hold", "step_workers", "step_claims",
+                           "versions",
                            "standing", "trace", "threads",
-                           "register_unreadable", "builds", "waits", "decisions",
+                           "register_unreadable", "builds", "waits", "switches",
+                           "decisions",
                            "questions",
                            "rulings", "verdicts", "repairs", "history"]
-    assert {key: found[key] for key in list(found)[:25]} == {
+    assert {key: found[key] for key in list(found)[:26]} == {
         "name": B, "project": "proj-a", "slug": "b-round",
         "folder": str(rounds / "b-round"), "notice": None, "status": "open",
         "ended": None, "description": "a placeholder round", "lead": None,
@@ -130,7 +134,7 @@ history: 1 event
         "step": {"step": "commission", "stage": None, "state": "ready",
                  "waits": [], "questions": []},
         "close": {"waits": [*OPENED_WAITS]},
-        "skips": [], "stages": [], "step_workers": [], "step_claims": [],
+        "skips": [], "stages": [], "on_hold": [], "step_workers": [], "step_claims": [],
         "versions": [],
         "standing": "none", "trace": None, "threads": [],
         "register_unreadable": None}
@@ -318,7 +322,7 @@ rulings: 3
         "reason": "it is only a display", "kind": "substance", "rules": None,
         "stages": "all", "chose": None, "by": "planner", "at": T2,
         "said": "the operator's words", "answers": None, "supersedes": None,
-        "revokes": None, "replaced_by": None, "revoked_by": None}
+        "revokes": None, "replaced_by": None, "revoked_by": None, "tags": []}
 
 
 def test_a_ruling_is_shown_with_the_operators_words_and_the_question_it_answers(

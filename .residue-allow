@@ -47,6 +47,7 @@ packages/rounds/tests/test_report_block.py	L9	data: a finding id in the report b
 packages/rounds/tests/test_state.py	L1	data: the finding id of a made-up finding the state test records
 packages/rounds/tests/test_verdict.py	L1	data: a finding id in the made-up reports the verdict tests record
 packages/rounds/tests/test_verdict.py	L2	data: a finding id in the made-up reports the verdict tests record
+packages/rounds/tests/test_render_rule.py	L1	data: a finding id in the made-up render reports the owed rule's tests record
 packages/rounds/tests/test_briefing.py	L1	data: a finding id in the made-up reports and slices files the brief tests feed the fix role
 packages/rounds/tests/test_briefing.py	L2	data: a finding id in the made-up reports and slices files the brief tests feed the fix role
 packages/rounds/tests/test_briefing.py	L3	data: a finding id in the made-up reports and slices files the brief tests feed the fix role
@@ -76,3 +77,8 @@ packages/sessions/src/moxi_sessions/cloud.py	claude.ai/code/session	the cloud se
 packages/sessions/web/test/list.test.mjs	claude.ai/code/session	data: a made-up link the list's cloud row test shows
 packages/sessions/web/test/opened.test.mjs	claude.ai/code/session	data: a made-up link the opened view's Open in Claude test shows
 packages/sessions/src/moxi_sessions/doctor.py	(X86)	data: the Windows variable name PROGRAMFILES(X86), not a tag
+packages/cloud/tests/test_guard.py	round acme/gate	data: the trigger gate's tests feed a made-up commission line to the guard they test
+packages/cloud/tests/test_ledger.py	round acme/gate	data: the trigger ledger's tests feed a made-up commission line to the briefs the ledger reads
+packages/cloud/tests/test_start.py	round acme/gate	data: the start's tests feed a made-up commission line to the task the trigger gate judges
+packages/cloud/tests/test_trigger_check.py	round acme/gate	data: the trigger check's tests feed a made-up commission line to the briefs the ledger and the admissions hold
+packages/cloud/tests/test_triggers.py	round acme/gate	data: the trigger judge's tests feed a made-up commission line to the brief reader they test

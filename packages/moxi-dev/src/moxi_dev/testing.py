@@ -55,6 +55,12 @@ fixture returns its value):
   OpenCode reads its homes through `XDG_*`; its content variables (`OPENCODE_*`) are
   cleared with the rest. A package that starts reading another home adds it to
   `HARNESS_HOMES`.
+  `PYTHON_KEYRING_BACKEND` names keyring's null backend on every system, so neither the
+  test nor any child it starts reaches the user's keychain (the macOS Keychain, Windows'
+  Credential Manager, a Linux desktop's Secret Service); on macOS a write there waits
+  for a password prompt no one sees. If keyring is already loaded in the test's process,
+  its chosen backend is cleared for the test, so its next use reads the variable. A test
+  that drives a keychain injects its own backend.
   On Windows the fence does the same for the user's own folders, so no test sees or
   writes the real profile: `USERPROFILE` is the test's home, `HOMEDRIVE` and `HOMEPATH`
   are that home split at its drive, `LOCALAPPDATA` and `APPDATA` are under it, and so
@@ -68,7 +74,9 @@ fixture returns its value):
   test compares the fence's directories with paths Windows hands back resolved. `TEMP`
   and `TMP` point where `TMPDIR` does. The system's own variables a process needs
   (`SYSTEMROOT`, `PATHEXT`, `COMSPEC` and the rest of `WINDOWS_KEPT_ENV`) are kept.
-  Off Windows none of these is set or kept.
+  Off Windows none of these is set or kept. On macOS too every directory the fence gives
+  is its real path: `/tmp` is a link to `/private/tmp`, the products resolve the paths
+  they are given, and a test builds what it expects from the fence's directories.
   `MOXI_ANCHOR_HOME` stands in for the account's own folder, which the core reads from
   the user database or the shell and no other variable moves: it is the test's home (on
   Windows the test's `LOCALAPPDATA`), so the core's anchor, and the record of the
@@ -137,7 +145,7 @@ configure, before collection, before any fixture and before xdist starts a worke
 kit removes from its own process's environment what a harness or a Moxi program stamps
 into an agent's session, so a run started in one sees what a run in CI sees
 (`clear_run_env`). It removes every name starting with a harness's prefix
-(`AGENT_ENV_PREFIXES`: `CLAUDE`, `CODEX_`, `OPENCODE`, `GROK_`, `MUSE_`), and Claude
+(`AGENT_ENV_PREFIXES`: `CLAUDE`, `CODEX_`, `OPENCODE`, `GROK_`, `MUSE_`, `PI_`), and Claude
 Code's names outside its prefix (`AGENT_ENV_NAMES`). If the environment has a non-empty
 Grok or Muse marker (`HARNESS_MARKER_ENV`), it also removes the generic names those
 harnesses set (`MARKED_HARNESS_ENV`): Grok's pagers, color switches, git prompt,
@@ -393,8 +401,9 @@ every timed test the gate meets is "not measured: no gauge on this system".
 
 A timed test reports what it measured through the `timed_reading` fixture, called once:
 `timed_reading(value, budget, unit)`, with `clock="child"` when a child process measured
-itself and the test read what it printed. A test that doesn't call it still records its
-outcome.
+itself and the test read what it printed. Under the gate, a timed test that passes
+without calling it fails and says what call is missing. A test that fails or skips
+without a reading records its cause.
 
 Selection. Five variables, read from the environment pytest starts with, change what
 runs; `moxi-dev check` sets them for each suite, and a contributor may set them by hand:
@@ -430,9 +439,9 @@ under `MOXI_TEST_TIMED=hold`, the `held` tests' ids. Under the idle gate each ti
 has a `timed` entry: `outcome`, `clock` (`wall` or `child`), `gauge` (`stat`, `systimes`,
 `loadavg` or `none`), `other` (other work over its window, or at the gate's last sample when it
 never ran), `line`, `reading`, `budget` and `unit` (from `timed_reading`, else null),
-`failure` (a failure's text, kept when the gate voided it) and `waited_s`; and the file
-has a `gate` entry: the gauge, the line, the deadline, the gate's first sample and the
-seconds it waited in all. It goes to the path in
+`failure` (a failure's text, kept when the gate voided it), `reason` (a skip's or
+xfail's reason) and `waited_s`; and the file has a `gate` entry: the gauge, the line,
+the deadline, the gate's first sample and the seconds it waited in all. It goes to the path in
 `MOXI_TEST_DURATIONS`, else to
 `moxi-dev/durations.json` in pytest's cache directory; with neither (the cache plugin
 off) nothing is written. While the run is live, its controller flushes each phase's
@@ -453,7 +462,9 @@ process (SIGSEGV) when a thread is running Python at that moment. pytest's fault
 plugin cancels only its own timer, so a failed or errored test earlier in the process
 doesn't stop the dump. A process stuck in C code that never lets go of the GIL writes
 nothing. Each process opens its file at the start, so one that ended in time leaves it
-empty. `moxi-dev check` sets both for each package's run, shortly before
+empty. The thread's clock and sleep are the kit's own, bound when the kit is imported, as
+are the parent watcher's sleep and liveness read below, so no test's patch of
+`time.sleep`, `time.time` or `moxi.proc.alive` reaches either thread. `moxi-dev check` sets both for each package's run, shortly before
 its bound (`arm_stacks`). It also sets `MOXI_TEST_PARENT_PID` to its own pid: the run's
 first process watches that process (`watch_parent`) and, once it has ended by any death
 (a SIGKILL, a TerminateProcess), ends every process under it, SIGTERM and then SIGKILL,
@@ -575,6 +586,13 @@ TIMED_MODES = ("hold", "only")
 PARENT_POLL_S = 1.0
 #: How long the run's processes get after SIGTERM when its parent is gone, before SIGKILL.
 PARENT_GRACE_S = 2.0
+#: The clock, sleep and liveness read of the kit's own threads (module doc, Stacks), bound
+#: when the kit is imported: a test that patches `time.sleep`, `time.time` or
+#: `moxi.proc.alive` patches them for every thread, and its stand-in must never run on
+#: the stacks thread or the parent watcher.
+_alive = proc.alive
+_sleep = time.sleep
+_time = time.time
 
 #: The marker of a test that asserts a wall-clock budget (module doc, Timed tests).
 TIMED = "timed"
@@ -612,6 +630,11 @@ REAL_SUPERVISOR_ENV = "MOXI_TEST_REAL_SUPERVISOR"
 #: its configure: the core's agent test stops at that run (module doc, The run's name).
 RUN_PID_ENV = "MOXI_TEST_RUN_PID"
 
+#: The keyring variable the fence sets, and the backend it names: keyring's null one,
+#: which keeps no secret and reaches no keychain (module doc, The environment).
+KEYRING_BACKEND_ENV = "PYTHON_KEYRING_BACKEND"
+NULL_KEYRING = "keyring.backends.null.Keyring"
+
 #: Variables carried into the fence unchanged, when set.
 KEPT_ENV = ("PATH", "LANG", "LANGUAGE", "PYTEST_CURRENT_TEST", "PYTEST_VERSION",
             "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID",
@@ -622,15 +645,21 @@ KEPT_ENV = ("PATH", "LANG", "LANGUAGE", "PYTEST_CURRENT_TEST", "PYTEST_VERSION",
 #: it.
 WINDOWS = os.name == "nt"
 
+#: Whether this is macOS, where the fence spells its directories by their real paths
+#: (`_spelled_long`); tests replace it.
+MACOS = sys.platform == "darwin"
+
 #: The prefixes of the variables a harness keeps in an agent's session, which the
 #: run-level clear removes (module doc, The run-level clear): Claude Code's (`CLAUDECODE`,
 #: `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR` and the rest), Codex's, OpenCode's, Grok's
 #: (`GROK_AGENT`, `GROK_SESSION_ID` on its shell commands, and its settings such as
 #: `GROK_SANDBOX`) and Muse's (`MUSE_SESSION_ID`, `MUSE_THREAD_ID`,
-#: `MUSE_HUMAN_CONFIRMATION` on its shell commands, `MUSE_RELEASE_INFO` from its launcher):
+#: `MUSE_HUMAN_CONFIRMATION` on its shell commands, `MUSE_RELEASE_INFO` from its launcher)
+#: and Pi's (`PI_CODING_AGENT`, `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER` and
+#: `PI_MODEL` on its shell commands, `PI_CODING_AGENT_DIR` and its other settings):
 #: the harnesses whose session variables the kit knows, each one the core's agent
 #: test knows. Every tool mark a built-in harness row ships starts with one of them.
-AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE", "GROK_", "MUSE_")
+AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE", "GROK_", "MUSE_", "PI_")
 #: Claude Code's names outside its prefix, which the clear removes on every run. It sets
 #: `AI_AGENT`, and on its tool commands `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN` and
 #: `NoDefaultCurrentDirectoryInExePath`.
@@ -1020,8 +1049,14 @@ def _modules() -> list[str]:
 def _spelled_long(path: _P) -> _P:
     """On Windows, `path` in its long form: its real path, each part spelled in full
     (`C:\\Users\\RUNNER~1` reads `C:\\Users\\runneradmin`; noqa: MX6 -- GitHub's
-    Windows runner profile). Elsewhere `path` as it is."""
-    return type(path)(ntpath.realpath(path)) if WINDOWS else path
+    Windows runner profile). On macOS its real path (`/tmp/mx-...` reads
+    `/private/tmp/mx-...`), 8 bytes longer, which the socket budget allows for.
+    Elsewhere `path` as it is."""
+    if WINDOWS:
+        return type(path)(ntpath.realpath(path))
+    if MACOS:
+        return type(path)(os.path.realpath(path))
+    return path
 
 
 def _module_home(home: _P, short: _P, module: str) -> _P:
@@ -1041,6 +1076,7 @@ def _fenced_env(source: Mapping[str, str], home: Path, runtime: Path, short: Pat
     for key, rel in HARNESS_HOMES.items():
         env[key] = str(home if rel == "." else home / rel)
     env["XDG_RUNTIME_DIR"] = str(runtime)
+    env[KEYRING_BACKEND_ENV] = NULL_KEYRING
     for module in modules:
         env[f"MOXI_{module.upper()}_HOME"] = str(_module_home(home, short, module))
     if WINDOWS:
@@ -1612,8 +1648,8 @@ def _write_stacks(fh: Any, at: float) -> None:
     """Wait for `at`, then write every thread's stack to `fh`. Called from a Python
     thread, `faulthandler.dump_traceback` holds the GIL while it reads the frames, so no
     other thread changes them under it (module doc, Stacks)."""
-    while (left_s := at - time.time()) > 0:
-        time.sleep(min(left_s, 1.0))
+    while (left_s := at - _time()) > 0:
+        _sleep(min(left_s, 1.0))
     try:
         faulthandler.dump_traceback(file=fh, all_threads=True)
         fh.flush()
@@ -1641,8 +1677,8 @@ def watch_parent(env: Mapping[str, str]) -> threading.Thread | None:
     parent = proc.identity(pid)
 
     def watch() -> None:
-        while parent is not None and proc.alive(parent):
-            time.sleep(PARENT_POLL_S)
+        while parent is not None and _alive(parent):
+            _sleep(PARENT_POLL_S)
         _end_this_run(pid)
 
     thread = threading.Thread(target=watch, name="moxi-dev-parent", daemon=True)
@@ -2769,7 +2805,7 @@ class _Gate:
             "outcome": report.outcome, "clock": "wall", "gauge": self.gauge.kind,
             "other": None, "line": self.line, "reading": None, "budget": None,
             "unit": None, "failure": report.longreprtext if report.failed else None,
-            "waited_s": 0.0}
+            "reason": None, "waited_s": 0.0}
         entry.update(item.stash.get(_READING, {}))
         kept_out = item.stash.get(_KEPT_OUT, None) if call.when == "call" else None
         if kept_out is not None:
@@ -2791,6 +2827,21 @@ class _Gate:
                 report.outcome = "skipped"
                 # The shape pytest gives a skip: where, and the reason after `Skipped: `.
                 report.longrepr = (os.fspath(where), (line or 0) + 1, f"Skipped: {reason}")
+        if call.when == "call" and report.passed and not hasattr(report, "wasxfail") \
+                and _READING not in item.stash:
+            failure = (f"{item.nodeid} passed with no reading: a timed test reports what "
+                       "it measured with timed_reading(value, budget, unit), or fails or "
+                       "skips with its cause")
+            report.outcome = "failed"
+            report.longrepr = failure
+            entry.update(outcome="failed", failure=failure)
+        wasxfail = getattr(report, "wasxfail", None)
+        if wasxfail is not None:
+            entry["reason"] = str(wasxfail)
+        elif report.skipped:
+            text = (str(report.longrepr[2]) if isinstance(report.longrepr, tuple)
+                    else report.longreprtext)
+            entry["reason"] = (text.rpartition("Skipped: ")[2] or text).strip()
         setattr(report, _TIMED_REPORT, entry)
         return report
 
@@ -2950,6 +3001,8 @@ def _moxi_dev_fence(request: pytest.FixtureRequest, tmp_path: Path,
         for key, value in env.items():
             patcher.setenv(key, value)
         patcher.setattr(tempfile, "tempdir", str(short))
+        if (keyring_core := sys.modules.get("keyring.core")) is not None:
+            patcher.setattr(keyring_core, "_keyring_backend", None)
         _stop_bytecode()
         if not request.node.get_closest_marker("honest_fsync"):
             patcher.setattr(os, "fsync", _quiet_fsync)
@@ -3639,8 +3692,8 @@ def assert_no_raw_times(text: str, clock: str) -> None:
 __all__ = ["ANCHOR_HOME_ENV", "BROWSERS_ENV", "CHANGED_ENV", "CHILD_ENV", "DURATIONS_ENV",
            "FAR_ZONES", "FINDING_ENV", "Fence", "FenceError", "GATE_CHAIN_S",
            "GATE_RESAMPLE_S", "GATE_SAMPLE_S", "GAUGES", "Gauge", "GaugeReading",
-           "HARNESS_HOMES", "IDLE_ENV", "Idle", "KEPT_ENV", "LEAVE_OUT_ENV", "LIFTED",
-           "LIVE_ENV", "MARKERS", "NOT_MEASURED", "NO_BYTE_CODE_ENV", "PARENT_GRACE_S",
+           "HARNESS_HOMES", "IDLE_ENV", "Idle", "KEPT_ENV", "KEYRING_BACKEND_ENV", "LEAVE_OUT_ENV", "LIFTED",
+           "LIVE_ENV", "MARKERS", "NOT_MEASURED", "NO_BYTE_CODE_ENV", "NULL_KEYRING", "PARENT_GRACE_S",
            "PARENT_PID_ENV", "PARENT_POLL_S", "PROC_STAT", "PROC_WAIT_S",
            "PYCACHE_PREFIX_ENV", "REAL_SUPERVISOR_ENV", "RECORD_FORMAT", "RUN_PID_ENV",
            "SELECTION_ENV", "SHARD_ENV",

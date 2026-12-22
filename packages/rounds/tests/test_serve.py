@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 from moxi import config, proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
+from test_check_slots import refuse_holder_reads
 
 from moxi_rounds import check_line, checking, frames, paths, serving
 
@@ -546,6 +547,16 @@ STUBBORN = textwrap.dedent("""
     time.sleep(120)
     """)
 
+#: A far command that runs long and names itself in `argv[1]` once it runs. The file
+#: appears with its pid in it, so a test may wait for the file and then read it.
+LONG_RUN = textwrap.dedent("""
+    import os, sys, time
+    with open(sys.argv[1] + ".tmp", "w") as fh:
+        fh.write(str(os.getpid()))
+    os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+    time.sleep(120)
+    """)
+
 
 def _stubborn_run(far, work, tmp_path) -> tuple[Far, int, Path]:
     marker = tmp_path / "stubborn.pid"
@@ -581,10 +592,8 @@ def test_serve_outlives_its_run_when_the_near_side_goes(far, work, tmp_path, std
 def test_the_near_side_gone_ends_a_long_far_command_at_once_on_every_system(
         far, work, tmp_path):
     marker = tmp_path / "long.pid"
-    long_run = (f"import os, time; open({str(marker)!r}, 'w').write(str(os.getpid())); "
-                "time.sleep(120)")
     one = far()
-    one.send(frames.REQUEST, request(work, [PY, "-c", long_run], timeout_s=300))
+    one.send(frames.REQUEST, request(work, [PY, "-c", LONG_RUN, str(marker)], timeout_s=300))
     send_all(one, work, tmp_path)
     one.until(frames.STARTED)
     wait_for(marker.exists, timeout=PROC_WAIT_S, what="the far command's start")
@@ -605,10 +614,8 @@ def test_on_windows_the_near_side_gone_stops_the_far_run_of_the_place_held(
         far, work, tmp_path):
     marker = tmp_path / "long.pid"
     stopped = tmp_path / "stopped.txt"
-    long_run = (f"import os, time; open({str(marker)!r}, 'w').write(str(os.getpid())); "
-                "time.sleep(120)")
     one = far(str(stopped), script=AS_WINDOWS)
-    one.send(frames.REQUEST, request(work, [PY, "-c", long_run], timeout_s=300))
+    one.send(frames.REQUEST, request(work, [PY, "-c", LONG_RUN, str(marker)], timeout_s=300))
     send_all(one, work, tmp_path)
     one.until(frames.STARTED)
     wait_for(marker.exists, timeout=PROC_WAIT_S, what="the far command's start")
@@ -644,6 +651,27 @@ def test_stop_first_ends_the_run_this_process_holds_a_place_for(fenced):
             assert serving.stop_first(taken.path) is True
             child.wait(timeout=PROC_WAIT_S)
             assert serving.stop_first(taken.path) is False
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+def test_on_windows_stop_first_ends_the_run_when_its_first_read_is_refused(
+        fenced, monkeypatch):
+    lock_path = checking.lock_file()
+    child = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
+    try:
+        fields = {**check_line.me(), "round": "proj-a/lane", "stage": "B1",
+                  "step": "check", "repo": "proj-a"}
+        with check_line.slot(lock_path, fields, wait=False) as taken:
+            first = wait_for(lambda: proc.identity(child.pid), timeout=PROC_WAIT_S)
+            check_line.name_first(taken.path, first)
+            opens = refuse_holder_reads(monkeypatch, taken.path, 1, windows=True)
+
+            assert serving.stop_first(taken.path) is True
+            assert len(opens) == 2
+            child.wait(timeout=PROC_WAIT_S)
     finally:
         if child.poll() is None:
             child.kill()

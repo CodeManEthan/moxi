@@ -25,11 +25,13 @@ import sys
 import tempfile
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
 
-from moxi_rounds import paths, sweeping
+from moxi import owned
+from moxi_rounds import paths
 
 if TYPE_CHECKING:
     from lane_record import MachinesRecord
@@ -75,6 +77,28 @@ def fenced(fence, tmp_path):
     if refused is not None:
         pytest.fail(refused, pytrace=False)
     return fence
+
+
+@pytest.fixture(autouse=True)
+def source_prefix(fenced, tmp_path, monkeypatch) -> Path:
+    """Keep every default source-record read inside this test's temporary folder."""
+    from moxi_rounds import install_steps
+
+    prefix = tmp_path / "source-prefix"
+    monkeypatch.setattr(install_steps, "sys", SimpleNamespace(prefix=str(prefix)))
+    return prefix
+
+
+@pytest.fixture(autouse=True)
+def own_check_temp(fenced, monkeypatch) -> Path:
+    """A command's temp folder goes in the test's own short directory, never the
+    machine's `/tmp`, where a kept folder of a real check would be counted with a
+    test's: the fence's temp folders are all too long to fit, so the short place is
+    where each goes."""
+    from moxi_rounds import check_temp
+
+    monkeypatch.setattr(check_temp, "SHORT_PLACE", str(fenced.short))
+    return fenced.short
 
 
 def own_path(path: Path, tmp_path: Path, fence) -> Path:
@@ -199,7 +223,7 @@ def holder(fenced):
 
 
 #: The sweep's read of open files as rounds ships it, kept before any test narrows it.
-PLAIN_OPEN_FILES_READ = sweeping._OPEN_FILES_READ
+PLAIN_OPEN_FILES_READ = owned._OPEN_FILES_READ
 
 
 def own_processes_read(pid: int) -> str:
@@ -221,7 +245,7 @@ def own_processes_only(fenced, monkeypatch) -> str:
     while the copy is open, a git that has just written an object to a temp file can't
     rename it, and fails with "unable to write file ...: Permission denied". Under xdist
     the other workers' git processes are the user's too. Gives the read as shipped."""
-    monkeypatch.setattr(sweeping, "_OPEN_FILES_READ",
+    monkeypatch.setattr(owned, "_OPEN_FILES_READ",
                         own_processes_read(os.getpid()) + PLAIN_OPEN_FILES_READ)
     return PLAIN_OPEN_FILES_READ
 
@@ -294,7 +318,7 @@ def _holders(top_dir: Path) -> list[str]:
     try:
         done = subprocess.run([sys.executable, "-I", "-c", PLAIN_OPEN_FILES_READ,
                                str(os.getpid())], capture_output=True, text=True,
-                              timeout=sweeping.OPEN_FILES_TIMEOUT_S, check=False)
+                              timeout=owned.OPEN_FILES_TIMEOUT_S, check=False)
         rows = json.loads(done.stdout) if done.returncode == 0 else None
     except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
         done, rows = None, None
@@ -305,9 +329,22 @@ def _holders(top_dir: Path) -> list[str]:
         held = [one for one in used if os.path.normcase(one).startswith(under)]
         if held:
             said.append(f"  pid {pid}: {', '.join(held)}")
-    for one in psutil.process_iter(["pid", "name", "cmdline"]):
-        if "git" in (one.info["name"] or "").lower():
-            said.append(f"  git still running: {one.info['pid']} {one.info['cmdline']}")
+    for one in psutil.process_iter():
+        try:
+            name = one.name()
+        except (psutil.AccessDenied, psutil.ZombieProcess):
+            name = None
+        except (psutil.NoSuchProcess, SystemError):
+            continue
+        if "git" not in (name or "").lower():
+            continue
+        try:
+            argv = one.cmdline()
+        except (psutil.AccessDenied, psutil.ZombieProcess):
+            argv = None
+        except (psutil.NoSuchProcess, SystemError):
+            continue
+        said.append(f"  git still running: {one.pid} {argv}")
     return said
 
 

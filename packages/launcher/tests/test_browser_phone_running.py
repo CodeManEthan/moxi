@@ -3,7 +3,7 @@
 label, each session's where on its second line and no act, time or message; the one
 launcher route the phone reaches, which carries no message text; the row reading that
 route again every 30 s while the page is shown, and when it is shown again; and Home's
-Launches row, which shows nothing on the phone.
+Launches and Queue rows, which show nothing on the phone.
 
 The shell runs the fake turns in turns' place and reads the real cache and sessions over
 transcripts the tests write; its launches are slot launches whose process is this test's
@@ -22,6 +22,7 @@ from moxi_dev.testing import wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
+from moxi_launcher import queue_store
 
 pytest.importorskip("moxi_cache.api", reason="cache is not installed")
 pytest.importorskip("moxi_sessions.api", reason="sessions is not installed")
@@ -39,6 +40,8 @@ RUNNING = "/m/launcher" + ROUTE
 ANSWER = "The login form is fixed."
 #: Seconds within which the phone's first reads carry what a joiner pass read.
 PASS_MS = 30_000
+#: How often the phone's row reads the route again while it is shown (`running.ts`).
+POLL_MS = 30_000
 
 
 @pytest.fixture(scope="module")
@@ -151,10 +154,14 @@ def test_the_phone_alone_shows_the_row_open_with_the_count_by_its_label_and_wher
     expect(_entry(page).get_by_role("button")).to_have_count(0)
 
     # The phone's reads alone start the feed and its joiner: the loud session is the third
-    # case, heavy, and the covered one says only that it is kept warm.
+    # case, heavy, and the covered one says only that it is kept warm. A read can land while
+    # the joiner's pass for these launches runs, and then the page has the pass's facts at
+    # its next read, a poll after that read. The pass has ended by the time the desk has the
+    # cache's until, so the page's wait for the fact runs a poll and its own wait from then.
     row = _session(page, loud)
-    expect(row.locator(".fact.strong")).to_have_text(
-        f"goes cold at {kit.clock_text(_cold_at(shell, loud), ui_times)}, est.", timeout=PASS_MS)
+    cold = kit.clock_text(_cold_at(shell, loud), ui_times)
+    expect(row.locator(".fact.strong")).to_have_text(f"goes cold at {cold}, est.",
+                                                     timeout=POLL_MS + WAIT_MS)
     expect(row.locator(".lead.strong")).to_have_text("waiting on 1 subagent")
     expect(row.locator(".name")).to_have_text("planner")
     expect(row.locator(".rest")).to_have_text("opus · slot 3 · page")
@@ -289,3 +296,47 @@ def test_the_phone_shows_no_launches_row_and_never_asks_for_the_launch_log(gw, p
     expect(launches).to_be_hidden()
     expect(launches.locator(".row")).to_have_count(0)
     assert not [url for url in asked if "/api/launches" in url or "/api/state" in url or "/api/sessions" in url], asked
+
+
+#: Keeps in the page what Home's Queue row reports, in order.
+_KEEP_QUEUE_REPORTS = """(() => {
+  window.__queueReports = [];
+  window.addEventListener("moxi-home-row", (event) => {
+    if (event.composedPath()[0].localName === "moxi-launcher-queue-row") {
+      window.__queueReports.push(event.detail);
+    }
+  }, true);
+})()"""
+
+
+def test_the_phone_shows_no_queue_row_and_never_asks_for_the_queue(gw, phones, seeded, tmp_path):
+    shell, bridge, _ = gw
+    seeded("planner")
+    with kit.launch_log(shell) as conn:
+        job = queue_store.add(
+            conn, job_id=f"phone-{uuid.uuid4().hex[:8]}", by="ann", work="build",
+            harness="claude", chain="c-phone", notify="lead", cwd=str(tmp_path),
+            brief="Waits while the phone looks.",
+            settings={"harness": ["claude"], "cwd": str(tmp_path)},
+        )
+    # The queue has a job the desk's row would count.
+    status, queue = kit.session(shell).get("/m/launcher/api/queue")
+    assert status == 200, (status, queue)
+    assert job.job_id in [entry["job_id"] for entry in queue["jobs"]], queue
+
+    context = phones(bridge)
+    context.add_init_script(script=_KEEP_QUEUE_REPORTS)
+    asked: list[str] = []
+    context.on("request", lambda request: asked.append(request.url))
+    page = pair_page(context, shell)
+    expect(_entry(page).locator(".row .time")).to_have_text("1 running")
+    # The Queue row is placed on the phone's Home too, and says there that it has nothing
+    # to show: the queue is a route the gateway doesn't reach.
+    row = _home(page).locator(".entry[data-row='launcher.queue-row']")
+    expect(row.locator("moxi-launcher-queue-row")).to_be_attached()
+    page.wait_for_function("() => window.__queueReports.length > 0")
+    expect(row).to_be_hidden()
+    expect(row.locator(".row")).to_have_count(0)
+    reports = page.evaluate("() => window.__queueReports")
+    assert all(report is None for report in reports), reports
+    assert not [url for url in asked if "/api/queue" in url], asked

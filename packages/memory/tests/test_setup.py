@@ -74,8 +74,9 @@ def test_setup_and_teardown_on_a_fresh_env_with_no_harness_roots(spawned,
                                                                        settings_file):
     code, said = run()
     assert code == 0
-    for name in ("Claude Code", "Codex", "OpenCode"):
+    for name in ("Claude Code", "Codex", "OpenCode", "Pi"):
         assert f"memory: {name}: no sessions found" in said
+    assert not any(name in said.lower() for name in ("grok", "muse", "antigravity"))
     assert "not started through turns" not in said
     assert "auto memory" not in said            # no Claude Code here: nothing to turn off
     assert f"start the first full ingest with: {setup.INGEST_LINE}" in said
@@ -125,6 +126,7 @@ def test_root_lines_name_harnesses_from_the_core_table():
     assert setup._harness_name("claude") == "Claude Code"
     assert setup._harness_name("codex") == "Codex"
     assert setup._harness_name("opencode") == "OpenCode"
+    assert setup._harness_name("pi") == "Pi"
     assert setup._harness_name("grok") == "Grok Build"
     assert setup._harness_name("copilot") == "Copilot CLI"
     assert setup._harness_name("unlisted") == "unlisted"
@@ -135,14 +137,20 @@ def test_root_lines_name_harnesses_from_the_core_table():
 def test_the_retention_lines_come_from_sessions(spawned, settings_file):
     write_settings(settings_file, {"cleanupPeriodDays": 90, "autoMemoryEnabled": False})
     code, said = run()
-    harnesses = settings.read()["harnesses"]
+    harnesses = set(settings.read()["harnesses"]) - {"grok", "muse", "antigravity"}
+    # with no store here of those three
     items = api.retention()
     for item in items:
         for line in item.lines:
             assert (f"memory: {line}" in said) == (item.harness in harnesses)
-    grok = [item for item in items if item.harness == "grok"]
-    assert grok and "grok" not in harnesses
-    assert "Grok Build" not in said
+    assert not any(name in said for name in ("Grok Build", "Muse Code", "Antigravity"))
+    made = T.GrokSession(api.root("grok"))
+    made.user("hello")
+    made.write()
+    _, said = run()
+    assert "memory: Grok Build: 1 session in " in said and "Muse Code" not in said
+    for item in items:
+        assert all(f"memory: {line}" in said for line in item.lines if item.harness == "grok")
     assert "cleanupPeriodDays is 90" in said
     assert "Setup changes no retention setting" in said
 

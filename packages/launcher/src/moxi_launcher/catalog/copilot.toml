@@ -1,0 +1,77 @@
+# The Copilot flag catalog. One table per row, keyed by the launcher's name for it;
+# moxi_launcher.catalog documents the fields. Copilot runs over ACP only, under
+# turns' shared ACP host, so it has no composer of its own here and no mode but
+# the ACP host's (compose/acp.py), which sets the model and session_mode on the
+# session once it is open and passes any other row's flag to Copilot. `moxi doctor`
+# checks the rows against the installed copilot --help.
+
+[model]
+type = "string"
+default = ""
+doc = "The model."
+fork = "copy"
+group = "model"
+label = "Model"
+flag = "--model"
+modes = ["acp"]
+
+[effort]
+type = "enum"
+default = ""
+values = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+doc = "The reasoning effort; which levels are taken depends on the model."
+fork = "copy"
+group = "model"
+label = "Effort / reasoning"
+flag = "--reasoning-effort"
+modes = ["acp"]
+
+[session_mode]
+type = "enum"
+default = "agent"
+values = ["autopilot", "allow-all", "agent", "plan"]
+posture = true
+doc = "When Copilot asks before a tool runs: agent asks, plan asks and only plans, allow-all asks nobody, and autopilot asks nobody and works on until the task is done."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "Session mode"
+flag = "--mode"
+hidden = true
+modes = ["acp"]
+
+[catalog]
+harness = "copilot"
+checked = "1.0.129"
+
+[catalog.traits]
+resume = true
+turns = "host"
+
+[catalog.modes.acp]
+words = "copilot --acp"
+
+[catalog.help.copilot]
+command = ["copilot", "--help"]
+modes = ["acp"]
+others = [
+  "--acp", "--add-dir", "--add-github-mcp-tool", "--add-github-mcp-toolset",
+  "--additional-mcp-config", "--agent", "--allow-all",
+  "--allow-all-mcp-server-instructions", "--allow-all-paths", "--allow-all-tools",
+  "--allow-all-urls", "--allow-tool", "--allow-url", "--assisted-approval",
+  "--attachment", "--auto-tier", "--autopilot", "--available-tools", "--banner",
+  "--bash-env", "--blind", "--choice", "--connect", "--context", "--continue",
+  "--decision", "--deny-tool", "--deny-url", "--disable-builtin-mcps",
+  "--disable-client-telemetry", "--disable-mcp-server", "--disallow-temp-dir",
+  "--dynamic-retrieval", "--enable-all-github-mcp-tools", "--enable-mcp-server",
+  "--enable-memory", "--excluded-tools", "--experimental", "--extension-preload",
+  "--extension-sdk-path", "--fleet", "--help", "--interactive", "--log-dir",
+  "--log-level", "--max-ai-credits", "--max-autopilot-continues", "--mcp-github-auth",
+  "--mode", "--mouse", "--name", "--no-ask-user", "--no-auto-update", "--no-bash-env",
+  "--no-color", "--no-custom-instructions", "--no-eager-powershell-resolution",
+  "--no-experimental", "--no-mouse", "--output-format", "--plan", "--plugin-dir",
+  "--prompt", "--resume", "--sandbox", "--screen-reader", "--secret-env-vars",
+  "--session-id", "--share", "--share-gist", "--silent", "--stream", "--sync-session",
+  "--trust-folder", "--usage-output-file", "--version", "--yolo", "-C", "-h", "-i",
+  "-n", "-p", "-r", "-s", "-v",
+]

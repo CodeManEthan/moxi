@@ -8,7 +8,7 @@ sessions run. comms, the launcher, notes and repo are optional links.
 """
 
 ANNOUNCES = 1
-INTERFACES = frozenset({2, 3})
+INTERFACES = frozenset({2, 3, 4, 5})
 API = "moxi_memory.api"
 #: What `moxi memory` runs, in process, as `main(argv, prog="moxi memory")`.
 CLI = "moxi_memory.cli:main"
@@ -17,10 +17,10 @@ SUMMARY = ("Search past sessions: a stemmed keyword index of every harness's tra
 OPTIONAL = {
     "comms": "Each session's comms identity at start, so the start lists show an agent "
              "its own recent sessions and name the agent behind each project session.",
-    "launcher": "The subconscious and chat recall: the child presets memory ships run "
-                "through the launcher, the subconscious at each prompt of a session that "
-                "turns it on, chat recall from the recall tool. Without it neither runs; "
-                "search still works. It also gives each session's launch kind, so "
+    "launcher": "Chat recall: the child preset memory ships runs through the launcher "
+                "from the recall tool. A child preset of your own can use memory's recall "
+                "brief. Without the launcher no recall child runs; search still works. "
+                "It also gives each session's launch kind, so "
                 "scratch and fork launches stay out of default search and out of the "
                 "start lists, and where each fork began, so an export holds a fork's own "
                 "turns; without it an export leaves every fork out.",
@@ -30,12 +30,25 @@ OPTIONAL = {
     "notes": "The notes a recall reads beside past sessions: the session's notes "
              "directory, or the notes root.",
     "repo": "The commit and push of a project's export (moxi memory export) through "
-            "repo's committer; without it the export writes its files for you to commit.",
+            "repo's committer, and a memory snapshot's clones of the repos it freezes. "
+            "Without it the export writes its files for you to commit, and a snapshot "
+            "freezes no repo.",
     "secrets": "secrets' personal-data set, by name. secrets is already one of memory's "
                "dependencies and the connector extra brings the set's validators, so "
                "search_memory redacts with every chat set without this extra.",
 }
 GATED = {}
+#: Each variable of memory's prefix it reads outside moxi.paths and moxi.config, and why.
+INTERNAL_ENV = {
+    "MOXI_MEMORY_SNAPSHOT": "launch stamp: the run folder of the memory snapshot seat the "
+                            "session runs in, whose protected paths the snapshot-read "
+                            "guard reads",
+}
+#: The variables a launch stamps per session, which a launcher scrubs before every
+#: launch so no session inherits another's seat.
+SESSION_ENV = {
+    "MOXI_MEMORY_SNAPSHOT": "the run folder of the memory snapshot seat the session runs in",
+}
 #: The config schema; every key is read at its use.
 SETTINGS = "settings.toml"
 #: The module's whole loader over a config text: the schema, then the rules it can't say.
@@ -59,7 +72,10 @@ TIMERS = {"ingest": {"command": "moxi-memory-ingest", "args": ["--walk"], "every
 #: their locks and the pointer, and is rebuilt with `moxi memory reindex`; and the
 #: recall folder: the chat recall's state and locks, and the log earlier recalls wrote,
 #: which keeps their forks' transcripts out of the index. The folder keeps the name
-#: earlier versions gave it, `subconscious`, so nothing in it moves.
+#: earlier versions gave it, `subconscious`, so nothing in it moves. The snapshots folder
+#: holds each memory snapshot (`moxi memory snapshot add`): a frozen copy of the index,
+#: the session table, a list of the transcript files and the notes as they stood at a
+#: moment, which can't be cut again once its sources are gone.
 STORES = {
     "sessions": {"root": "state", "path": "state.db", "kind": "sqlite", "private": True,
                  "retention": "keep", "rebuildable": False, "lazy": True},
@@ -67,5 +83,7 @@ STORES = {
               "retention": "keep", "rebuildable": True, "lazy": True},
     "recall": {"root": "state", "path": "subconscious", "kind": "dir", "private": True,
                "retention": "keep", "rebuildable": False, "lazy": True},
+    "snapshots": {"root": "data", "path": "snapshots", "kind": "dir", "private": True,
+                  "retention": "keep", "rebuildable": False, "lazy": True},
 }
 SEGMENT = None

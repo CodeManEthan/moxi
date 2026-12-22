@@ -449,4 +449,4 @@ def test_interface_8_exports():
                  "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN"):
         assert name in api.__all__
         assert hasattr(api, name)
-    assert set(HELD_IN) == {LIVE, COWORK, "cloud", "uploaded", ARCHIVE}
+    assert set(HELD_IN) == {LIVE, COWORK, "cloud", "uploaded", ARCHIVE, "cut"}

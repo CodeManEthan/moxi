@@ -1,6 +1,15 @@
 # The services module's config schema. The file it governs is CONFIG/services/config.toml;
 # `moxi config services` shows every key.
 
+[alerts.enabled]
+type = "bool"
+default = false
+doc = "Run the 15-minute alert timer, which runs moxi doctor and tells comms' queue owner when a doctor row or a timer's run starts failing, reminds once a day while it keeps failing, and says when it clears; an alert the owner doesn't read goes to the operator's comms mail with a ring of the chat."
+read = "use"
+label = "Alert on failing checks"
+line = "Tells the queue owner when a doctor row or a timer's run starts failing, and when it clears."
+group = "Alerts"
+
 [adopted]
 type = "table"
 items = "bool"

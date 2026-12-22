@@ -150,6 +150,8 @@ PARSES = [
     (["handoffs", "--key", "planner"], {"verb": "handoffs", "key": "planner"}),
     (["deliver", "r-1", "--pid", "4242"],
      {"verb": "deliver", "request_id": "r-1", "pid": 4242}),
+    (["queue", "release", "--room", "neon"],
+     {"verb": "queue", "action": "release", "job": None, "room": "neon"}),
 ]
 
 
@@ -170,6 +172,7 @@ def test_every_verb_has_a_handler():
         "end-child",
         "exit-session",
         "exits",
+        "feed-child",
         "fire",
         "fork",
         "handoff",
@@ -184,6 +187,7 @@ def test_every_verb_has_a_handler():
         "restore",
         "resume",
         "run",
+        "scratch",
         "serve",
         "sessions",
         "show",
@@ -220,6 +224,8 @@ REFUSED = [
     ["handoff", "dir", "h.md"],
     ["handoff", "dir", "--key", "lead"],
     ["deliver", "r-1"],
+    ["queue", "release"],
+    ["queue", "release", "j", "--room", "neon"],
 ]
 
 
@@ -236,7 +242,10 @@ def test_run_help_says_where_a_slot_launch_goes(capsys):
     assert done.value.code == 0
     said = " ".join(capsys.readouterr().out.split())
     assert "--target slot --slot N runs the session in slot N" in said
-    assert "making its session again when it is missing" in said
+    # A missing slot is refused, not made: the help names what makes it.
+    assert "when it is missing" not in said
+    assert "A slot N that does not exist is refused (moxi slots create N makes it)" in said
+    assert "a slot whose session is gone has that session made again" in said
     assert "park's reservation among them, is refused" in said
 
 
@@ -313,6 +322,12 @@ def test_run_hands_launch_the_typed_flags_and_the_warn_line_printer(work, monkey
     assert err.splitlines() == [
         "warning: passing on, last on the argv, flags the catalog does not know: --verbose",
         "warning: identity planner is ignored"]
+
+
+def test_the_command_line_names_where_an_unknown_word_came_from(work, capsys):
+    code, out, err = run(["preview", "--", "--brand-new"], capsys)
+    assert code == codes.REFUSED and out == ""
+    assert "from the command line" in err
 
 
 def test_run_reads_the_flags_against_the_presets_harness(work, monkeypatch, capsys):
@@ -469,8 +484,8 @@ def test_preview_json_is_one_object_with_argv_and_env(work, capsys):
 def test_preview_names_the_first_turn_owed_and_the_rows_not_applied(work, monkeypatch, capsys):
     monkeypatch.setattr(api, "preview", lambda request, **kw: common.Composition(
         harness="claude", mode="interactive", target="terminal", argv=("claude",),
-        env={common.REQUEST_ENV: "r-1"}, values={}, first="Brief from launcher\n\nGo.",
-        not_applied=("effort",), warnings=("a warning",)))
+        env={common.REQUEST_ENV: "r-1"}, values={"cwd": str(work)},
+        first="Brief from launcher\n\nGo.", not_applied=("effort",), warnings=("a warning",)))
     code, out, err = run(["preview"], capsys)
     assert code == codes.OK and err == "warning: a warning\n"
     assert out.splitlines()[-5:] == ["not applied in this mode: effort",
@@ -478,12 +493,30 @@ def test_preview_names_the_first_turn_owed_and_the_rows_not_applied(work, monkey
                                      "  Brief from launcher", "", "  Go."]
 
 
+def test_preview_puts_linked_worktree_reads_on_the_trust_line(
+        work, monkeypatch, capsys):
+    monkeypatch.setattr(api, "preview", lambda request, **kw: common.Composition(
+        harness="antigravity", mode="interactive", target="slot", argv=("agy",),
+        env={}, values={"trust": {
+            "line": "the folder is trusted for this launch",
+            "git": {"line": "git: reads .git and the common directory"},
+        }, "reach": {"dirs": ["/state/queue/j"],
+                     "line": "adds /state/queue/j to add_dir for this launch"}}))
+    code, out, err = run(["preview"], capsys)
+    assert code == codes.OK and err == ""
+    lines = out.splitlines()
+    trust = ("folder trust: the folder is trusted for this launch; git: reads .git and "
+             "the common directory")
+    assert trust in lines
+    assert lines[lines.index(trust) + 1] == (
+        "reach: adds /state/queue/j to add_dir for this launch")
+
+
 def test_a_go_preview_starts_on_a_typed_handoff_or_on_words_after_the_dashes(
         work, tmp_path, capsys):
     # A go launch needs a first turn. A typed --handoff is one, sent as the session's
-    # first turn. On a launch with no identity, so is any tail typed after `--`, flags
-    # alone included: it goes last on the harness's argv. An unknown flag typed before
-    # `--` is passed on too, but carries no first turn.
+    # first turn. Words typed after `--` carry no first turn, flags alone included,
+    # and an unknown flag typed before `--` carries none either.
     handoff = tmp_path / "handoff.md"
     handoff.write_text("Carry on with the build.\n")
     code, out, err = run(["preview", "--posture", "go", "--handoff", str(handoff),
@@ -492,12 +525,12 @@ def test_a_go_preview_starts_on_a_typed_handoff_or_on_words_after_the_dashes(
     assert any("Carry on with the build." in word for word in json.loads(out)["argv"])
     code, out, err = run(["preview", "--posture", "go", "--json", "--", "Carry on."],
                          capsys)
-    assert code == codes.OK, err
-    assert json.loads(out)["argv"][-1] == "Carry on."
+    assert code == codes.REFUSED and out == "", err
+    assert any(line.endswith("[posture-brief]") for line in err.splitlines())
     code, out, err = run(["preview", "--posture", "go", "--json", "--", "--verbose"],
                          capsys)
-    assert code == codes.OK, err
-    assert json.loads(out)["argv"][-1] == "--verbose"
+    assert code == codes.REFUSED and out == "", err
+    assert any(line.endswith("[posture-brief]") for line in err.splitlines())
     status, out, err = run(["preview", "--posture", "go", "--verbose"], capsys)
     assert status == codes.REFUSED and out == ""
     assert any(line.endswith("[posture-brief]") for line in err.splitlines())
@@ -508,7 +541,7 @@ def test_a_go_preview_starts_on_a_typed_handoff_or_on_words_after_the_dashes(
     (["preview", "--model"], codes.USAGE, "bad-value"),
     (["preview", "--", "--resume", "x"], codes.REFUSED, "owned"),
     (["preview", "--harness", "codex", "--target", "headless", "--brief", "b",
-      "--search"], codes.REFUSED, "not-taken"),
+      "--search", "--off-posture"], codes.REFUSED, "not-taken"),
     (["preview", "--harness", "codex", "-a", "never"], codes.REFUSED, "owned"),
 ])
 def test_preview_refuses_with_the_launchs_code(work, argv, code, short, capsys):
@@ -692,7 +725,7 @@ def none_shipped(monkeypatch):
     """No installed module ships a child preset, whatever is installed here."""
     from moxi_launcher import children
 
-    monkeypatch.setattr(children, "shipped", lambda entries=None: ({}, {}))
+    monkeypatch.setattr(children, "_read_shipped", lambda entries=None: ({}, {}, {}))
 
 
 def test_presets_list_with_no_file(capsys, none_shipped):
@@ -941,8 +974,8 @@ def test_catalog_lists_every_group_with_its_rows(capsys):
     assert cli.main(["catalog"]) == codes.OK
     out = capsys.readouterr().out
     groups = [line for line in out.splitlines() if not line.startswith(" ")]
-    assert groups == ["launcher", "claude", "codex", "grok", "muse", "antigravity",
-                      "opencode"]
+    assert groups == ["launcher", "antigravity", "claude", "codex", "copilot", "grok",
+                      "muse", "opencode", "pi"]
     assert "--permission-mode" in out
     assert "set by the launcher" in out
 
@@ -999,7 +1032,7 @@ def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
     assert left.startswith(
         "  grok launches leave out the launcher rows inbox, usage_state_home, identity, scope, ")
     assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
-    assert not any("leave out" in line for line in out[:out.index("grok")])
+    assert not any("leave out" in line for line in out[:out.index("antigravity")])
 
 
 def test_catalog_of_an_unknown_harness_exits_2(capsys):
@@ -1206,6 +1239,52 @@ def test_deliver_calls_the_sender_with_its_pid(monkeypatch, capsys):
 def test_deliver_of_an_unknown_launch_exits_3(capsys):
     code, out, _ = run(["deliver", "r-1", "--pid", "1"], capsys)
     assert code == codes.REFUSED and out == "no launch r-1 in the launch log\n"
+
+
+def refusal(path="launcher.db"):
+    """The core's refusal of a launch log that this code may not upgrade."""
+    return core_store.StoreUpgradeRefused(path, 11, 12, SimpleNamespace(kind="loose"), None)
+
+
+def test_a_launch_log_this_code_may_not_upgrade_is_refused_with_its_own_words(
+        monkeypatch, capsys):
+    def refused(*args, **kwargs):
+        raise refusal()
+    monkeypatch.setattr(store, "connect", refused)
+    code, _, err = run(["deliver", "r-1", "--pid", "1"], capsys)
+    line, hint = err.splitlines()
+    assert code == codes.REFUSED == 3
+    assert line == f"moxi launcher deliver: {refusal()} [store-upgrade-refused]"
+    assert "a newer" not in line and "Nothing was changed" in line
+    assert hint == ("hint: use or upgrade the installed Moxi, or set "
+                    "MOXI_CHECKOUT_STORE_UPGRADE=1 for this command")
+
+
+#: The launcher's entries, and comms' wrappers that start agents: each takes the core's
+#: upgrade answer out of its environment as it is imported, before its own code runs.
+ENTRIES = ("moxi-comms-claude", "moxi-comms-codex", "moxi-comms-opencode", "moxi-comms-pi",
+           "moxi-comms-shim", "moxi-launcher-job", "moxi-launcher-queue")
+
+
+@pytest.mark.parametrize("name", ENTRIES)
+def test_an_entrys_child_does_not_get_the_upgrade_answer(tmp_path, name):
+    child = "import os; print(os.environ.get('MOXI_CHECKOUT_STORE_UPGRADE', 'absent'))"
+    file = tmp_path / "entry.py"
+    file.write_text(
+        "import subprocess, sys\n"
+        "from importlib.metadata import entry_points\n"
+        f"found = [e for e in entry_points(group='console_scripts') if e.name == {name!r}]\n"
+        "if not found:\n    print('not installed')\n    raise SystemExit(0)\n"
+        "found[0].load()\n"
+        "sys.stdout.flush()\n"
+        f"subprocess.run([sys.executable, '-c', {child!r}], check=True)\n")
+    env = {**os.environ, "MOXI_CHECKOUT_STORE_UPGRADE": "1"}
+    done = subprocess.run([sys.executable, str(file)], env=env, text=True,
+                          capture_output=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    if done.stdout.strip() == "not installed":
+        pytest.skip(f"{name} is not installed")
+    assert done.stdout.splitlines()[-1] == "absent"
 
 
 def test_deliver_into_a_newer_launch_log_is_refused(monkeypatch, capsys):

@@ -21,7 +21,9 @@ An unclosed block, an end with no start and a start inside a block are refused t
 heading of its `README.md` outside code fences, which may not start with a number.
 `unguarded` names each package under the repository's `packages/` that holds a block in
 a `.py` or `.ts` file and has no `tests/test_keep_sorted.py` to run the check. `check`
-is both, and is what a package's own `tests/test_keep_sorted.py` asserts empty.
+is both, and is what a package's own `tests/test_keep_sorted.py` asserts empty. In a
+copy of the files that is in no git repository, `check` raises `unittest.SkipTest`, which
+pytest reports as a skip.
 
 Files are those git lists (tracked, and untracked but not ignored), read as UTF-8 with
 universal newlines. Each hit names the file by its path from the repository's root,
@@ -30,12 +32,14 @@ with `/`, and its line.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
+import unittest
 from dataclasses import dataclass
 from pathlib import Path
 
-from .release import prose_lines
+from .prose import prose_lines
 
 #: Where each fix points.
 FIX = "see CONTRIBUTING.md, Lists that changes add to"
@@ -80,6 +84,13 @@ def _top(package_dir: Path) -> tuple[Path, str]:
     up = _git(package_dir, "rev-parse", "--show-cdup").strip()
     prefix = _git(package_dir, "rev-parse", "--show-prefix").strip()
     return package_dir / up if up else package_dir, prefix
+
+
+def _in_repository(package_dir: Path) -> bool:
+    """Whether `package_dir` or a directory above it holds a `.git`, whatever git makes
+    of it."""
+    package_dir = package_dir.resolve()
+    return any(os.path.lexists(at / ".git") for at in (package_dir, *package_dir.parents))
 
 
 def _read(path: Path) -> str | None:
@@ -290,8 +301,13 @@ def unguarded(repo_root: Path) -> list[Hit]:
 
 def check(package_dir: Path) -> list[Hit]:
     """`scan` of the package at `package_dir`, and `unguarded` of the repository holding
-    it."""
-    root, _prefix = _top(Path(package_dir))
+    it. Raises `unittest.SkipTest` where neither `package_dir` nor any directory above it
+    holds a `.git`: with no repository, git lists no files to read. Where one does and git
+    fails, git's failure is raised."""
+    package_dir = Path(package_dir)
+    if not _in_repository(package_dir):
+        raise unittest.SkipTest(f"the files are not in a git repository: {package_dir}")
+    root, _prefix = _top(package_dir)
     return scan(package_dir) + unguarded(root)
 
 

@@ -14,8 +14,10 @@ so each reading has one owner: `read_changelog` (the `## Unreleased` headings, t
 section under the first, the version headings above the newest dated one, and that
 dated heading), `requirement_floor` (a requirement's floor, and whether it has a clause
 other than `>=` and `<`), `release_commit` (the commit of a member's release tag at a
-version among the repo's local tags; without one the version is not released here) and
-`why_not_ready` (check 4's reading, which check 4 calls).
+version among the repo's local tags; without one the version is not released here),
+`why_not_ready` (check 4's reading, which check 4 calls) and `release_siblings` (the
+siblings the release test installs, and which of them it builds from the tagged tree,
+which check 5's notes and `moxi publishing ci notes` read too).
 
 The repo's release settings sit in its root `pyproject.toml`, so the workflow reads the
 same values the local gate does:
@@ -26,10 +28,16 @@ same values the local gate does:
     check-workflow = "ci.yml"            # the workflow file of the check job
     check-job = "linux"                  # the job that must pass on main at the commit
     full-jobs = ["other (windows-latest)", "secrets-windows"]   # and these, in that run
+    excusable-systems = ["windows"]      # the systems a tag may excuse a failed job on
 
 When the table holds `ready`, every member must be on exactly one of the two lists, so a
 member added later is never ready by default: one on neither or on both counts as not
 ready, and `moxi-dev check` refuses it. Without `ready`, only `not-ready` counts.
+
+`excusable-systems` names the systems, from `linux`, `macos` and `windows`, on which a tag
+may excuse a `full-jobs` job that did not pass. It defaults to none, so every `full-jobs`
+job must pass. Check 3 reads it, and a value that is not a list of those names refuses.
+`check-job` is never excusable, whatever the setting says.
 
 `gate` decides whether a tag may release. `moxi publishing tag`, the push piece and
 `moxi publishing ci gate` all call it; only where the main ref comes from differs. Its
@@ -42,10 +50,15 @@ seven checks, for a tag on commit C naming distribution D and version V:
 3. main and green: C is on the first-parent line of the main ref, and GitHub has a run
    of `check-workflow`, from a push to the main branch, at C, in which `check-job`
    concluded `success` and so did every job named exactly as a `full-jobs` name. A
-   `full-jobs` name with no such job, a job concluded any other way, or a missing or
-   empty `full-jobs` refuses; a job still running refuses with "wait for it". The jobs
-   read are the run's latest attempt (the jobs list's default), and each `full-jobs`
-   job's conclusion goes in the verdict's notes;
+   `full-jobs` name with no such job, a job concluded any other way unless it is
+   excused (below), a missing or empty `full-jobs`, or an `excusable-systems` that is not
+   a list of systems refuses; a job still running refuses with "wait for it". A
+   `full-jobs` job is excused when the tag's message ends with an `Excused: JOB (REASON)`
+   line naming it exactly, it is not `check-job`, and its runner labels in the jobs list
+   name exactly one system, one that `excusable-systems` names. A name with no job in
+   the run and a job still running are never excused. The jobs read are the run's latest
+   attempt (the jobs list's default), and each `full-jobs` job's conclusion goes in the
+   verdict's notes, with the reason of each job excused;
 4. ready: D is not on the not-ready list at C, and, where the table keeps a ready list,
    D is on that list;
 5. siblings: each required dependency of D on another member admits at least one
@@ -81,6 +94,15 @@ READY = "ready"
 CHECK_WORKFLOW = "check-workflow"
 CHECK_JOB = "check-job"
 FULL_JOBS = "full-jobs"
+EXCUSABLE_SYSTEMS = "excusable-systems"
+#: The systems `excusable-systems` may name, as a job's runner labels tell them.
+SYSTEMS = ("linux", "macos", "windows")
+#: A hosted runner's label prefix, and a self-hosted runner's label, for each system. A
+#: label is read without regard to case.
+HOSTED_LABELS = {"ubuntu-": "linux", "macos-": "macos", "windows-": "windows"}
+SELF_HOSTED_LABELS = {"linux": "linux", "macos": "macos", "windows": "windows"}
+#: What starts a line of a release tag's message that excuses a job: `Excused: JOB (REASON)`.
+EXCUSED = "Excused: "
 #: Where GitHub's API and the package index are read; tests point these at a fake.
 GITHUB_API_ENV = "MOXI_PUBLISHING_GITHUB_API_URL"
 PYPI_ENV = "MOXI_PUBLISHING_PYPI_URL"
@@ -89,6 +111,10 @@ PYPI = "https://pypi.org"
 #: Each read's bound, and the most one answer may hold.
 READ_TIMEOUT_S = 10.0
 READ_CAP_BYTES = 16 * 1024 * 1024
+#: The most runs or jobs asked for in one GitHub API answer.
+GITHUB_PAGE_ITEMS = 50
+#: The most pages read from one GitHub runs or jobs list.
+GITHUB_PAGE_CAP_PAGES = 20
 #: The gate's checks, by number.
 CHECKS = {1: "shape", 2: "changelog", 3: "main and green", 4: "ready", 5: "siblings",
           6: "new", 7: "catalogue"}
@@ -359,6 +385,16 @@ class Workspace:
             raise ReleaseError(f"[tool.{TABLE}] {FULL_JOBS} is not a list of job names")
         return listed
 
+    def excusable_systems(self) -> frozenset[str]:
+        """The systems `excusable-systems` names; empty when the key is missing or empty.
+        Raises `ReleaseError` when it is not a list of names from `SYSTEMS`."""
+        listed = self.table.get(EXCUSABLE_SYSTEMS, [])
+        if not isinstance(listed, list) or not all(
+                isinstance(x, str) and x in SYSTEMS for x in listed):
+            raise ReleaseError(f"[tool.{TABLE}] {EXCUSABLE_SYSTEMS} is not a list of "
+                               f"systems from {', '.join(SYSTEMS)}: {listed!r}")
+        return frozenset(listed)
+
     def setting(self, key: str) -> str | None:
         value = self.table.get(key)
         return value if isinstance(value, str) and value.strip() else None
@@ -552,6 +588,43 @@ class Web:
             headers["Authorization"] = f"Bearer {self.token}"
         return self._json(self.github_api + path, headers, what)
 
+    def github_pages(self, path: str, field: str, what: str) -> list:
+        """Every item under `field` in GitHub's paged answer at `path`.
+
+        A short page or the first answer's `total_count` ends the read. A list beyond
+        the fixed page cap, or any page that cannot be read, fails the whole read.
+        """
+        items = []
+        separator = "&" if "?" in path else "?"
+        page = 1
+        page_cap = None
+        total_count = None
+        while page_cap is None or page <= page_cap:
+            page_what = f"{what} page {page}"
+            data = self.github(
+                f"{path}{separator}per_page={GITHUB_PAGE_ITEMS}&page={page}", page_what)
+            if data is None:
+                raise ReleaseError(f"{page_what} can't be read: HTTP 404")
+            if not isinstance(data, dict):
+                raise ReleaseError(f"{page_what} is not an object")
+            found = data.get(field)
+            if not isinstance(found, list):
+                raise ReleaseError(f"{page_what} has no {field} list")
+            if total_count is None:
+                total_count = data.get("total_count")
+                if type(total_count) is not int or total_count < 0:
+                    raise ReleaseError(f"{page_what} has no nonnegative total_count")
+                page_cap = max(1, (total_count + GITHUB_PAGE_ITEMS - 1) // GITHUB_PAGE_ITEMS)
+                if page_cap > GITHUB_PAGE_CAP_PAGES:
+                    raise ReleaseError(
+                        f"{page_what} reports more than "
+                        f"{GITHUB_PAGE_CAP_PAGES * GITHUB_PAGE_ITEMS:,} items")
+            items.extend(found)
+            if len(found) < GITHUB_PAGE_ITEMS or len(items) >= total_count:
+                break
+            page += 1
+        return items
+
     def pypi(self, path: str, what: str):
         """The index's JSON answer at `path` (from `/pypi/...`), or None for a 404."""
         return self._json(self.pypi_url + path, {"Accept": "application/json",
@@ -627,6 +700,7 @@ class Verdict:
     version: str | None = None
     checks: list[Check] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    excused: dict[str, str] = field(default_factory=dict)   # {job: reason} check 3 took
 
     @property
     def passed(self) -> bool:
@@ -701,20 +775,109 @@ def release_commit(git, dist: str, version: str) -> str | None:
     return commit
 
 
+#: The starts of the lines git takes to begin a signature appended to a tag's message.
+_SIGNATURES = (b"-----BEGIN PGP SIGNATURE-----", b"-----BEGIN PGP MESSAGE-----",
+               b"-----BEGIN SSH SIGNATURE-----", b"-----BEGIN SIGNED MESSAGE-----")
+
+
+def without_signature(message: bytes) -> bytes:
+    """Tag `message` up to the signature appended to it, cut where git cuts it: at the
+    last line that starts as a signature does. Whole when no line does."""
+    cut = len(message)
+    at = 0
+    while at < len(message):
+        if message.startswith(_SIGNATURES, at):
+            cut = at
+        end = message.find(b"\n", at)
+        at = len(message) if end < 0 else end + 1
+    return message[:cut]
+
+
+def tag_object_message(git, obj: str) -> str:
+    """The message of tag object `obj`, without a signature appended to it; empty when
+    `obj` is no tag object. Raises `ReleaseError` when it can't be read."""
+    from moxi_publishing.content import ScanError, read_objects
+
+    try:
+        found = read_objects(git, [obj])[obj]
+    except ScanError as exc:
+        raise ReleaseError(str(exc)) from None
+    if found is None or found[0] != "tag":
+        return ""
+    return without_signature(found[1].partition(b"\n\n")[2]).decode("utf-8", "replace")
+
+
+def excused_line(job: str, reason: str) -> str:
+    """The line of a release tag's message that excuses `job` for `reason`."""
+    return f"{EXCUSED}{job} ({reason})"
+
+
+def read_excuses(message: str, names) -> tuple[dict[str, str], list[str]]:
+    """({job: reason} of the `Excused: JOB (REASON)` lines that end tag `message`, read
+    against the job names `names`; the lines of that block that name none of them). The
+    block is the run of such lines at the message's end, after any blank lines there; a
+    line names the longest of `names` it starts with, followed by its reason in
+    parentheses. A job excused twice keeps its first reason."""
+    lines = message.split("\n")
+    while lines and not lines[-1].strip():
+        lines.pop()
+    block = []
+    while lines and lines[-1].startswith(EXCUSED):
+        block.append(lines.pop().rstrip("\r"))
+    found: dict[str, str] = {}
+    stray = []
+    for line in reversed(block):
+        rest = line[len(EXCUSED):]
+        job = max((n for n in names if rest.startswith(n + " (") and rest.endswith(")")
+                   and len(rest) > len(n) + 3), key=len, default=None)
+        if job is None:
+            stray.append(line)
+        else:
+            found.setdefault(job, rest[len(job) + 2:-1])
+    return found, stray
+
+
+def runner_systems(job: dict) -> set[str]:
+    """The systems a job's runner labels in GitHub's jobs list name: `linux`, `macos` or
+    `windows` for a label that starts with a hosted runner's prefix (`ubuntu-`, `macos-`,
+    `windows-`) or is a self-hosted runner's system label (`Linux`, `macOS`, `Windows`),
+    each read without regard to case. Empty when the labels name none."""
+    labels = job.get("labels")
+    found = set()
+    for label in labels if isinstance(labels, list) else []:
+        if not isinstance(label, str):
+            continue
+        label = label.lower()
+        found.update(system for prefix, system in HOSTED_LABELS.items()
+                     if label.startswith(prefix))
+        if label in SELF_HOSTED_LABELS:
+            found.add(SELF_HOSTED_LABELS[label])
+    return found
+
+
 def gate(git, tag: str, *, where: Where, tag_object: str | None = None,
          commit: str | None = None, web: Web | None = None,
-         artifact: str | None = None, files_checked_later: bool = False) -> Verdict:
+         artifact: str | None = None, files_checked_later: bool = False,
+         excuses: dict[str, str] | None = None) -> Verdict:
     """The gate for release tag `tag`. With `tag_object` the tag exists and check 1 reads
-    it; without, the tag is about to be made at `commit`. `artifact` is a directory of
-    the build's files, which check 6 compares with what the index holds;
+    it, and check 3 the excuses its message ends with; without, the tag is about to be
+    made at `commit`, with `excuses` ({job: reason}) in its message. `artifact` is a
+    directory of the build's files, which check 6 compares with what the index holds;
     `files_checked_later` lets check 6 pass a version the index already holds files of,
     for a caller that runs the gate again with the files before publishing. A read that
     fails refuses its check."""
     verdict = Verdict(tag)
+    message = None
     if tag_object is not None:
         commit, why = peel(git, tag_object)
         if commit is None:
             verdict.checks.append(Check(1, passed=False, said=f"{tag}: {why}"))
+            return verdict
+        try:
+            message = tag_object_message(git, tag_object)
+        except ReleaseError as exc:
+            verdict.checks.append(Check(1, passed=False, said=f"{tag}'s message can't be "
+                                                              f"read: {exc}"))
             return verdict
     verdict.commit = commit
     try:
@@ -742,11 +905,25 @@ def gate(git, tag: str, *, where: Where, tag_object: str | None = None,
         try:
             passed, said = run(git=git, ws=ws, member=member, version=version, where=where,
                                web=web, verdict=verdict, artifact=artifact,
-                               later=files_checked_later)
+                               later=files_checked_later, message=message,
+                               excuses=excuses)
         except ReleaseError as exc:
             passed, said = False, str(exc)
         verdict.checks.append(Check(number, passed, said))
     return verdict
+
+
+def excuses_taken(git, ws: Workspace, *, where: Where, web: Web,
+                  message: str) -> dict[str, str]:
+    """{job: reason} of the excuses tag `message` ends with that check 3 takes at
+    `ws.commit` now: those of jobs whose latest attempt did not pass. An excuse of a job
+    that passed is left out. Raises `ReleaseError` with check 3's refusal."""
+    verdict = Verdict("")
+    passed, said = _main(git=git, ws=ws, where=where, web=web, verdict=verdict,
+                         message=message, excuses=None)
+    if not passed:
+        raise ReleaseError(said)
+    return verdict.excused
 
 
 def _changelog(*, git, ws, member, version, **_):
@@ -778,7 +955,7 @@ def _changelog(*, git, ws, member, version, **_):
     return True, f"{path} is headed {heading.line.strip()}"
 
 
-def _main(*, git, ws, where, web, verdict, **_):
+def _main(*, git, ws, where, web, verdict, message, excuses, **_):
     done = git("rev-list", "--first-parent", where.main_ref, "--")
     if done.returncode != 0:
         return False, f"{where.main_ref} can't be read; fetch first"
@@ -793,34 +970,43 @@ def _main(*, git, ws, where, web, verdict, **_):
     if not full:
         return False, (f"[tool.{TABLE}] has no {FULL_JOBS}, so nothing says which jobs "
                        f"beside {job} to wait for")
+    excusable = ws.excusable_systems()  # a bad value refuses before GitHub is read
+    if excuses is None:
+        excuses, stray = read_excuses(message or "", full)
+        verdict.notes.extend(f"{line!r} names no {FULL_JOBS} job, so it excuses nothing"
+                             for line in stray)
     if not where.github:
         return False, "no GitHub repo is set (moxi-publishing.github); enable with --github"
     from urllib.parse import quote
 
     short = ws.commit[:12]
-    runs = web.github(f"/repos/{where.github}/actions/workflows/{quote(workflow)}/runs"
-                      f"?head_sha={ws.commit}&event=push&branch={quote(where.main_branch)}"
-                      f"&per_page=100", f"{workflow}'s runs at {short}")
+    runs = web.github_pages(
+        f"/repos/{where.github}/actions/workflows/{quote(workflow)}/runs"
+        f"?head_sha={ws.commit}&event=push&branch={quote(where.main_branch)}",
+        "workflow_runs", f"{workflow}'s runs at {short}")
     first_refusal = None
-    for run in (runs or {}).get("workflow_runs", []) if isinstance(runs, dict) else []:
+    for run in runs:
         if not isinstance(run, dict) or run.get("head_sha") != ws.commit or run.get(
                 "event") != "push" or run.get("head_branch") != where.main_branch:
             continue
         # The jobs list's default filter is `latest`: the jobs of the run's latest
         # attempt, so a re-run reads as its last attempt went.
-        jobs = web.github(f"/repos/{where.github}/actions/runs/{run.get('id')}/jobs"
-                          f"?per_page=100", f"the jobs of run {run.get('id')}")
-        jobs = [one for one in ((jobs or {}).get("jobs", []) if isinstance(jobs, dict)
-                                else []) if isinstance(one, dict)]
+        jobs = web.github_pages(f"/repos/{where.github}/actions/runs/{run.get('id')}/jobs",
+                                "jobs", f"the jobs of run {run.get('id')}")
+        jobs = [one for one in jobs if isinstance(one, dict)]
         if not any(isinstance(name := one.get("name"), str) and (
                 name == job or name.startswith(job + " (")) and one.get(
                 "conclusion") == "success" for one in jobs):
             continue
-        notes, wrong, pending = _full_jobs(jobs, full, workflow=workflow, short=short)
+        notes, wrong, pending, taken = _full_jobs(
+            jobs, full, workflow=workflow, short=short, check_job=job, excuses=excuses,
+            excusable=excusable)
         if not wrong and not pending:
             verdict.notes.extend(notes)
+            verdict.excused = taken
+            how = f"passed, or {len(taken)} of them were excused," if taken else "passed"
             return True, (f"{short} is on {where.main_ref}, and {workflow}'s {job} and "
-                          f"the {len(full)} jobs {FULL_JOBS} names passed there on a push "
+                          f"the {len(full)} jobs {FULL_JOBS} names {how} there on a push "
                           f"to {where.main_branch}")
         if first_refusal is None:
             said = f"{workflow}'s {job} passed on a push to {where.main_branch} at {short}, but "
@@ -835,26 +1021,61 @@ def _main(*, git, ws, where, web, verdict, **_):
                    f"{where.main_branch} at {short}; wait for it, or push main")
 
 
-def _full_jobs(jobs, full, *, workflow, short):
-    """(a note per job matching a `full-jobs` name, what refuses, what is still running)
-    for one run's `jobs`. A name matches a job of exactly that name; every match must have
-    concluded `success`."""
-    notes, wrong, pending = [], [], []
+def _full_jobs(jobs, full, *, workflow, short, check_job, excuses, excusable):
+    """(a note per job matching a `full-jobs` name, what refuses, what is still running,
+    {job: reason} of each excuse taken) for one run's `jobs`. A name matches a job of
+    exactly that name; every match must have concluded `success`, or be excused: the tag
+    names it in `excuses`, it is not `check_job`, and its runner labels name exactly one
+    system, which `excusable` holds. A name with no job and a job still running are never
+    excused."""
+    notes, wrong, pending, taken = [], [], [], {}
     for name in full:
         matched = [one for one in jobs if one.get("name") == name]
+        excused = name in excuses
         if not matched:
-            wrong.append(f"no job is named {name!r}")
+            wrong.append(f"no job is named {name!r}" + (
+                "; a job missing from the run can't be excused, only a rerun runs it"
+                if excused else ""))
             notes.append(f"{workflow}'s {name} at {short}: no such job")
         for one in matched:
             if one.get("status", "completed") != "completed":
                 pending.append(f"{name} is {one.get('status')}")
                 notes.append(f"{workflow}'s {name} at {short}: {one.get('status')}")
+                continue
+            conclusion = one.get("conclusion")
+            note = f"{workflow}'s {name} at {short}: {conclusion}"
+            why = "" if conclusion == "success" or not excused else _not_excusable(
+                one, name, check_job=check_job, excusable=excusable)
+            if conclusion == "success":
+                pass
+            elif not excused:
+                wrong.append(f"{name} concluded {conclusion}")
+            elif why:
+                wrong.append(f"{name} concluded {conclusion}, and its excuse is refused: {why}")
             else:
-                conclusion = one.get("conclusion")
-                notes.append(f"{workflow}'s {name} at {short}: {conclusion}")
-                if conclusion != "success":
-                    wrong.append(f"{name} concluded {conclusion}")
-    return notes, wrong, pending
+                taken[name] = excuses[name]
+                note += f", excused: {excuses[name]}"
+            notes.append(note)
+    return notes, wrong, pending, taken
+
+
+def _not_excusable(job: dict, name: str, *, check_job: str, excusable) -> str:
+    """Why job `job`, named `name`, can't be excused; empty when it can."""
+    if name == check_job or name.startswith(check_job + " ("):
+        return f"{CHECK_JOB} is never excusable"
+    systems = runner_systems(job)
+    labels = job.get("labels")
+    shown = ", ".join(map(str, labels)) if isinstance(labels, list) and labels else "none"
+    if not systems:
+        return f"its runner labels ({shown}) name no system"
+    if len(systems) > 1:
+        return (f"its runner labels ({shown}) name more than one system "
+                f"({', '.join(sorted(systems))})")
+    system = next(iter(systems))
+    if system not in excusable:
+        named = ", ".join(sorted(excusable)) if excusable else "none"
+        return f"it ran on {system}, and {EXCUSABLE_SYSTEMS} names {named}"
+    return ""
 
 
 def why_not_ready(ws: Workspace, dist: str) -> str | None:
@@ -903,26 +1124,166 @@ def admitted(req, published) -> list[str]:
     return list(req.specifier.filter(published, prereleases=True))
 
 
-def _siblings(*, ws, member, web, verdict, **_):
+@dataclass
+class FromTree:
+    """A sibling the release test builds from the tagged tree, since the index has no
+    version of it that the requirement admits."""
+
+    dist: str
+    version: str
+    extras: set[str] = field(default_factory=set)   # the extras requirements name on it
+
+
+@dataclass
+class ReleaseSiblings:
+    """What the release test of one member installs besides its wheel, as
+    `release_siblings` reads it."""
+
+    required: list = field(default_factory=list)    # `dependencies` on members, admitted
+    missing: list[str] = field(default_factory=list)    # those no published version admits
+    extras: list[str] = field(default_factory=list)     # the extras installed, sorted
+    indexed: list = field(default_factory=list)     # their requirements the index serves
+    own: set[str] = field(default_factory=set)      # the member's own extras they name
+    tree: dict[str, FromTree] = field(default_factory=dict)  # built from the tagged tree
+    taken: dict[str, list[str]] = field(default_factory=dict)  # extra: `name version`s
+    left_out: dict[str, list[str]] = field(default_factory=dict)  # extra: what it lacks
+
+    def lines(self) -> list[str]:
+        """A line per extra, in name order: installed, with the siblings it takes from the
+        tagged tree, or left out, with what no published version serves."""
+        out = []
+        for extra in sorted([*self.extras, *self.left_out]):
+            if extra in self.left_out:
+                out.append(f"extra {extra}: left out, no published "
+                           + ", ".join(self.left_out[extra]))
+            elif self.taken.get(extra):
+                out.append(f"extra {extra}: installed, with {', '.join(self.taken[extra])} "
+                           "from the tagged tree")
+            else:
+                out.append(f"extra {extra}: installed")
+        return out
+
+
+def _buildable(ws: Workspace, req, published: list[str]) -> bool:
+    """Whether the release test builds `req`'s member from the tagged tree: the member
+    is ready there, at a `project.version` that `req` admits and the index (`published`)
+    lacks."""
+    from packaging.version import InvalidVersion, Version
+
+    member = ws.members[_canonical(req.name)]
+    if why_not_ready(ws, member.dist) is not None:
+        return False
+    try:
+        version = Version(member.version or "")
+    except InvalidVersion:
+        return False
+    return (not any(same_version(v, str(version)) for v in published)
+            and req.specifier.contains(version, prereleases=True))
+
+
+def _canonical(name: str) -> str:
     from packaging.utils import canonicalize_name
 
-    missing = []
-    seen = []
+    return canonicalize_name(name)
+
+
+def _optional(member: Member) -> dict:
+    groups = member.project.get("optional-dependencies", {})
+    return groups if isinstance(groups, dict) else {}
+
+
+def release_siblings(ws: Workspace, member: Member, version: str, web: Web
+                     ) -> ReleaseSiblings:
+    """The siblings the release test of `member` at `version` installs. A requirement in
+    `dependencies` comes from the index; one no published version admits is `missing`.
+    An extra is installed when each requirement it places on a member is served:
+
+    - by the index, when a published version of the member admits it;
+    - by `member`'s own wheel, when it names `member` at a version it admits; the extras
+      it names on `member` are then served the same way;
+    - from the tagged tree, when the member is ready there, at a `project.version` the
+      index lacks and the requirement admits (`FromTree`). Each requirement that
+      member places on another, in its `dependencies` and in the extras named on it, is
+      then served the same way.
+
+    Otherwise the extra is left out, and each requirement not served is named. The index
+    is read once per member. Raises `ReleaseError` when it can't be read."""
+    from packaging.version import Version
+
+    published: dict[str, list[str]] = {}
+
+    def index(name: str) -> list[str]:
+        if name not in published:
+            published[name] = web.published(name)
+        return published[name]
+
+    found = ReleaseSiblings()
     for req in _member_requirements(ws, member.project.get("dependencies", [])):
-        name = canonicalize_name(req.name)
-        if not admitted(req, web.published(name)):
-            missing.append(f"{name}{req.specifier}")
-        seen.append(name)
-    extras = member.project.get("optional-dependencies", {})
-    for extra, reqs in sorted(extras.items()) if isinstance(extras, dict) else []:
-        for req in _member_requirements(ws, reqs):
-            name = canonicalize_name(req.name)
-            if not admitted(req, web.published(name)):
-                verdict.notes.append(f"extra {extra}: no published {name}{req.specifier}; "
-                                     "it is left out of the release tests")
-    if missing:
-        return False, ("no published version admits " + ", ".join(missing)
+        name = _canonical(req.name)
+        if admitted(req, index(name)):
+            found.required.append(req)
+        else:
+            found.missing.append(f"{name}{req.specifier}")
+    groups = _optional(member)
+    for extra in sorted(groups):
+        indexed, own, tree, lacking = [], set(), {}, []
+        todo = [(req, "") for req in _member_requirements(ws, groups[extra])]
+        while todo:
+            req, via = todo.pop(0)
+            name = _canonical(req.name)
+            if name == member.dist:
+                if not req.specifier.contains(Version(version), prereleases=True):
+                    lacking.append(f"{name}{req.specifier}{via}")
+                    continue
+                new = sorted(set(req.extras) - own)
+                own.update(new)
+                todo += [(r, "") for r in _member_requirements(
+                    ws, [text for e in new for text in groups.get(e, [])])]
+            elif name in tree and not req.specifier.contains(Version(tree[name].version),
+                                                              prereleases=True):
+                lacking.append(f"{name}{req.specifier}{via}")
+            elif name not in tree and admitted(req, index(name)):
+                if not via:
+                    indexed.append(req)
+            elif name not in tree and not _buildable(ws, req, index(name)):
+                lacking.append(f"{name}{req.specifier}{via}")
+            else:  # its wheel built from the tree serves every requirement on it
+                sibling = ws.members[name]
+                first = name not in tree
+                taken = tree.setdefault(name, FromTree(name, sibling.version or ""))
+                new = sorted(set(req.extras) - taken.extras)
+                taken.extras.update(new)
+                theirs = _optional(sibling)
+                texts = list(sibling.project.get("dependencies", [])) if first else []
+                texts += [text for e in new for text in theirs.get(e, [])]
+                todo += [(r, f", which {name} from the tagged tree requires")
+                         for r in _member_requirements(ws, texts)]
+        if lacking:
+            found.left_out[extra] = lacking
+            continue
+        found.extras.append(extra)
+        found.indexed += indexed
+        found.own |= own
+        found.taken[extra] = [f"{n} {tree[n].version}" for n in sorted(tree)]
+        for name, taken in tree.items():
+            found.tree.setdefault(name, FromTree(name, taken.version)).extras |= taken.extras
+    found.tree = dict(sorted(found.tree.items()))
+    return found
+
+
+def _siblings(*, ws, member, version, web, verdict, **_):
+    found = release_siblings(ws, member, version, web)
+    for extra, lacking in sorted(found.left_out.items()):
+        verdict.notes.append(f"extra {extra}: no published {', '.join(lacking)}; it is "
+                             "left out of the release tests")
+    for extra, taken in sorted(found.taken.items()):
+        if taken:
+            verdict.notes.append(f"extra {extra}: the release tests build "
+                                 f"{', '.join(taken)} from the tagged tree")
+    if found.missing:
+        return False, ("no published version admits " + ", ".join(found.missing)
                        + "; release those first")
+    seen = [_canonical(req.name) for req in found.required]
     return True, (f"every sibling {member.dist} requires has a published version it admits"
                   + (f" ({', '.join(seen)})" if seen else " (it requires none)"))
 
@@ -1016,8 +1377,12 @@ __all__ = [
     "CORE",
     "Changelog",
     "Check",
+    "EXCUSABLE_SYSTEMS",
+    "EXCUSED",
     "Floor",
+    "FromTree",
     "GITHUB_API_ENV",
+    "HOSTED_LABELS",
     "Heading",
     "Member",
     "NOT_READY",
@@ -1025,7 +1390,10 @@ __all__ = [
     "READY",
     "READ_TIMEOUT_S",
     "ReleaseError",
+    "ReleaseSiblings",
+    "SELF_HOSTED_LABELS",
     "SEPARATOR",
+    "SYSTEMS",
     "TABLE",
     "Verdict",
     "Web",
@@ -1034,6 +1402,8 @@ __all__ = [
     "admitted",
     "changelog_section",
     "default_web",
+    "excused_line",
+    "excuses_taken",
     "file_hashes",
     "first_version_heading",
     "gate",
@@ -1043,17 +1413,22 @@ __all__ = [
     "parse_tag",
     "peel",
     "read_changelog",
+    "read_excuses",
     "read_file",
     "release_commit",
+    "release_siblings",
     "release_table",
     "released",
     "repo_git",
     "requirement_floor",
     "resolve",
+    "runner_systems",
     "same_version",
     "tag_name",
+    "tag_object_message",
     "version_headings",
     "why_not_ready",
+    "without_signature",
     "work_tree_workspace",
     "workspace",
 ]

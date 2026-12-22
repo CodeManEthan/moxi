@@ -12,10 +12,11 @@ import pytest
 from moxi_dev.testing import toml_string
 
 from moxi_sessions import catalog as catalog_module
+from moxi_sessions import find
 from moxi_sessions.catalog import (ACTIVITY_BYTES, Catalog, Details, Said, Unread,
                                    by_program, cut, reset, shared)
 from moxi_sessions.errors import Unreadable
-from moxi_sessions.shape import CLAUDE, CODEX, OPENCODE, UNKNOWN
+from moxi_sessions.shape import ANTIGRAVITY, CLAUDE, CODEX, OPENCODE, UNKNOWN
 from moxi_sessions.source import HEAD_LINES
 from moxi_sessions.view import TEXT_MAX
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
@@ -23,6 +24,9 @@ from moxi_sessions.testing.claude import START
 from moxi_sessions.testing.codex import spawn_meta
 
 from conftest import write_config
+from test_cut_read import AT, own_roots
+from test_cut_read import cut as cut_at
+from test_find import conversation
 
 
 def sid(n: int) -> str:
@@ -127,6 +131,22 @@ def test_opencode_lists_sessions_with_no_parent_and_counts_their_children(roots)
     assert entries[parent.id].path == str(roots[OPENCODE])
     assert entries[parent.id].size is None
     assert entries[alone.id].changed == START + 60
+
+
+def test_antigravity_counts_the_children_its_tracking_files_name(tmp_path):
+    root = tmp_path / "antigravity"
+    parent = conversation(root, "parent", "child-a", "child-b", "ghost")
+    conversation(root, "child-a", "grandchild")
+    for name in ("child-b", "grandchild"):
+        conversation(root, name)
+    conversation(root, "orphan")
+
+    gathered = Catalog({ANTIGRAVITY: root}).gather()
+    entries = {e.session: e for e in gathered.entries if e.harness == ANTIGRAVITY}
+
+    assert {name: e.subagents for name, e in entries.items()} == {"parent": 2, "orphan": 0}
+    assert entries["parent"].path == str(parent)
+    assert [r for r in gathered.roots if r.harness == ANTIGRAVITY] == []
 
 
 def test_codex_leaves_spawned_threads_out_and_keeps_a_fork(roots):
@@ -356,6 +376,20 @@ def test_a_session_whose_subagents_dir_cannot_be_listed_has_no_count(roots, lock
     assert entries[sid(1)].subagents is None and entries[sid(2)].subagents == 0
     # A subagents folder holds no main session, so nothing is lost.
     assert gathered.roots == (Unread(CLAUDE, str(roots[CLAUDE]), None, 1),)
+
+
+@not_root
+def test_an_antigravity_tracking_dir_that_cannot_be_listed_gives_no_count(tmp_path,
+                                                                         locked):
+    root = tmp_path / "antigravity"
+    locked(conversation(root, "parent", "child").parents[1] / "subagents")
+    conversation(root, "alone")
+
+    gathered = Catalog({ANTIGRAVITY: root}).gather()
+
+    assert {e.session: e.subagents for e in gathered.entries} == {"parent": None, "alone": 0}
+    # A tracking folder holds no main session, so nothing is lost.
+    assert gathered.roots == (Unread(ANTIGRAVITY, str(root), None, 1),)
 
 
 @not_root
@@ -1138,3 +1172,85 @@ def test_two_callers_asking_for_every_head_read_each_head_once(roots, monkeypatc
     assert all(cat.kept_head(e).work_dir is not None for e in cat.gather().entries)
     cat.read_heads()
     assert cat.head_reads == 21
+
+
+# --- through a cut list ---------------------------------------------------------------------
+
+@pytest.fixture
+def cut_roots(tmp_path, monkeypatch, own_config):
+    """The live roots, an archive folder and a cut list's path, as `test_cut_read` has
+    them; the catalog asked here names no root, so it reads the configured ones."""
+    return own_roots(tmp_path, monkeypatch, own_config)
+
+
+def notice(task: str) -> str:
+    return (f"<task-notification>\n<task-id>{task}</task-id>\n"
+            "<status>completed</status>\n</task-notification>")
+
+
+def test_with_a_cut_list_a_rows_head_tail_and_prompt_stop_at_the_entrys_byte(cut_roots):
+    t = ClaudeTranscript(cut_roots["claude"], session_id=sid(1))
+    t.user("one", origin="human")                         # START
+    t.assistant("two")                                    # START + 1
+    t.title("a name given after the moment")
+    t.user("three after the moment", origin="human")      # START + 2
+    t.assistant("four after it")                          # START + 3
+    t.write()
+    later = ClaudeTranscript(cut_roots["claude"], session_id=sid(2), start=AT + 10)
+    later.user("begun after the moment", origin="human")
+    later.write()
+    cut_at(cut_roots)
+
+    cat = Catalog()
+    entry = only(cat)
+    assert (entry.session, entry.size, entry.held_in) == (sid(1), t.offset(3), "cut")
+    assert entry.changed_ns <= AT * 1_000_000_000
+    found = cat.details(entry)
+    assert found.prompt == Said(START, "you", "one")
+    assert found.activity == Said(START + 1, "agent", "two")
+    assert (found.name, found.prompts) == (None, 1)
+    assert cat.facts(entry).name is None
+
+
+def test_with_a_cut_list_start_hooks_and_subagent_ends_stop_at_the_entrys_byte(cut_roots):
+    t = ClaudeTranscript(cut_roots["claude"], session_id=sid(1))
+    t.hook_added("the rules", event="SessionStart")                   # START
+    t.hook_added("more rules", event="SessionStart")                  # START + 1
+    t.hook_added("rules after the moment", event="SessionStart")      # START + 2
+    t.user("go", origin="human")                                      # START + 3
+    sub = t.subagent("a0190b00000000a1")
+    sub.clock = START
+    sub.user("look")
+    sub.assistant("seen")
+    sub.sidecar["finished"] = True
+    t.user(notice("a0190b00000000a1"), origin="task-notification")    # START + 4
+    t.write()
+    cut_at(cut_roots)
+
+    cat = Catalog()
+    entry = only(cat)
+    assert [hook["text"] for hook in cat.start_hooks(entry)] == ["the rules", "more rules"]
+    subs = find.subagents(entry.listed)
+    assert [sub.agent_id for sub in subs] == ["a0190b00000000a1"]
+    assert cat.subagent_times(subs)["a0190b00000000a1"]["ended"] is None
+
+
+def test_with_a_cut_list_an_entry_that_no_longer_checks_out_is_not_read_and_is_named(
+        cut_roots):
+    t = ClaudeTranscript(cut_roots["claude"], session_id=sid(1))
+    t.user("one", origin="human")
+    t.assistant("two")
+    path = t.write()
+    cut_at(cut_roots)
+    cat = Catalog()
+    entry = only(cat)
+    path.write_bytes(path.read_bytes().replace(b'"one"', b'"ONE"'))
+
+    assert cat.details(entry) == Details()
+    assert cat.start_hooks(entry) is None
+    gathered = Catalog().gather()
+    assert gathered.entries == ()
+    [unread] = gathered.roots
+    assert unread.parts == 1
+    assert [why for _, why in unread.lost] == [
+        "changed since the snapshot: the file's bytes before its cut differ"]

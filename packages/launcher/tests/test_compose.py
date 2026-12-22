@@ -15,6 +15,7 @@ from moxi.paths import Layout
 
 from moxi_launcher import catalog, compose
 from moxi_launcher import first as first_mod
+from moxi_launcher import presets
 from moxi_launcher import store
 from moxi_launcher.compose import Additions, Context, claude, codex, common
 
@@ -106,7 +107,7 @@ def test_every_claude_row_composed_at_once_in_its_order():
         allowed_tools=["Read"], disallowed_tools=["WebFetch"], mcp_config=["/m.json"],
         settings="/s/role.json", strict_mcp_config=True, add_dir=["/a"],
         native_name="lead", remote_control=True,
-        permission_mode="acceptEdits", extra_flags=["--verbose", "--debug", "api"])
+        permission_mode="acceptEdits", extra_flags=["--verbose", "--debug=api"])
     additions = Additions(argv=("--plugin-dir", "/p/runner", "--plugin-dir", "/p/gate"),
                           env={"MOXI_TURNS_COMMANDS": "exit"})
     got = claude.compose(values, ctx(modules=frozenset({"turns"}), additions=additions,
@@ -118,7 +119,7 @@ def test_every_claude_row_composed_at_once_in_its_order():
         "--plugin-dir", "/p/runner", "--plugin-dir", "/p/gate", "--mcp-config", "/m.json",
         "--settings", str(Path("/s/role.json")), "--strict-mcp-config", "--add-dir", "/a",
         "-n", "lead", "--remote-control",
-        "--permission-mode", "acceptEdits", "--verbose", "--debug", "api"]
+        "--permission-mode", "acceptEdits", "--verbose", "--debug=api"]
     # With turns the brief is the first turn, not the opening prompt.
     assert got.prompt is None and got.first == "Brief from launcher, launched by ann\n\nb"
     assert got.env == {"MOXI_TURNS_COMMANDS": "exit", "MOXI_USAGE_WARN_AT": "2x",
@@ -181,7 +182,7 @@ def test_compaction_off_applies_claudes_env_and_run_settings(target):
 
 def test_compaction_settings_override_the_launches_settings_and_merge_the_skip_key():
     values = claude_values(target="slot", permission_mode="bypassPermissions",
-                           extra_flags=["--settings", '{"autoCompactEnabled":true,"x":1}'])
+                           settings='{"autoCompactEnabled":true,"x":1}')
     got = claude.compose(values, ctx(compaction_enabled=False,
                                      user_settings={"autoCompactEnabled": True, "x": 1}))
     assert got.settings_file is not None
@@ -440,7 +441,8 @@ def test_the_shipped_approval_default_never_reaches_exec_or_the_host():
     for target, links in (("headless", frozenset()), ("terminal", frozenset({"turns"}))):
         got = codex.compose(codex_values(target=target),
                             ctx(session_id=None, modules=links, host=HOST, brief="b"))
-        assert "-a" not in got.argv and got.not_applied == ("approval",)
+        assert "-a" not in got.argv
+        assert got.not_applied == ("approval", "access_mode")
 
 
 def test_the_codex_orders_cover_every_row():
@@ -467,13 +469,13 @@ def test_a_codex_mcp_server_switch_composes_in_every_mode(mode):
 def test_every_codex_row_composed_at_once_in_each_mode():
     values = codex_values(model="gpt-5", sandbox="read-only", approval="never",
                           profile="fast", search=True, add_dir=["/a"], config=["x=1"],
-                          trust_cwd=True, extra_flags=["--image", "/i.png"])
+                          trust_cwd=True, extra_flags=["--image=/i.png"])
     got = codex.compose(values, ctx(session_id=None, brief="b"))
     assert list(got.argv) == [
         "codex", "Brief from launcher, launched by ann\n\nb", *CODEX_HEAD,
         "-m", "gpt-5", "-s", "read-only", "-a", "never", "-p", "fast", "--search",
         "--add-dir", "/a", "-c", "x=1", "-c", 'projects={"/work"={trust_level="trusted"}}',
-        "--image", "/i.png"]
+        "--image=/i.png"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the names hold a quote")
@@ -598,7 +600,7 @@ def test_a_codex_launch_with_an_identity_passes_no_extra_flags_on(tail):
                       ctx(session_id=None, modules=frozenset({"turns", "comms"}),
                           host=HOST, comms_codex=True, brief="b"))
     assert raised.value.exit_code == 3 and raised.value.row == "extra_flags"
-    assert "comms' Codex wrapper (moxi comms codex) takes no other flags" in \
+    assert "comms' codex wrapper (moxi comms codex) takes no other flags" in \
         raised.value.hint
 
 
@@ -745,6 +747,95 @@ def test_a_headless_codex_launch_where_python_has_no_unix_sockets_is_exec(monkey
     assert got.warnings == (codex.HOST_MISSING,)
 
 
+WINDOWS = "it doesn't run on Windows yet"
+
+
+def refusing(monkeypatch, *, extra=True):
+    """turns says its Codex host can't start here, with the codex extra installed or not;
+    the host then counts as absent, as turns' `codex_host_available` answers."""
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: WINDOWS)
+    monkeypatch.setattr(presets, "_codex_extra_installed", lambda: extra)
+    return {**HEADLESS_CODEX, "host": None}
+
+
+def test_a_refused_host_refuses_a_named_codex_launch_with_turns_reason(monkeypatch):
+    fields = refusing(monkeypatch)
+    for target in ("terminal", "slot", "headless"):
+        with pytest.raises(common.NotYet) as caught:
+            codex.compose(codex_values(identity="coder", target=target),
+                          ctx(**fields, brief="b"))
+        assert caught.value.problem == (
+            "a Codex launch with an identity runs under turns' Codex host, which can't "
+            "start here: it doesn't run on Windows yet")
+        assert caught.value.hint == codex.REFUSED_HINT
+        assert "headless without an identity, which runs codex exec" in caught.value.hint
+
+
+def test_a_refused_host_refuses_an_unnamed_window_while_the_extra_is_installed(
+        monkeypatch):
+    fields = refusing(monkeypatch)
+    for target in ("terminal", "slot"):
+        with pytest.raises(common.NotYet) as caught:
+            codex.compose(codex_values(target=target), ctx(**fields))
+        assert caught.value.problem == (
+            "a Codex launch in a window runs under turns' Codex host, which can't start "
+            "here: it doesn't run on Windows yet")
+        assert caught.value.hint == (
+            "run codex yourself in that folder (codex resume for an earlier session), or "
+            "launch headless, which runs codex exec")
+
+
+def test_an_unnamed_window_without_the_extra_still_opens_plain_codex(monkeypatch):
+    fields = refusing(monkeypatch, extra=False)
+    got = codex.compose(codex_values(target="terminal"), ctx(**fields))
+    assert got.mode == "interactive" and got.argv[0] == "codex"
+    assert any("codex extra" in w for w in got.warnings)
+
+
+def test_a_refused_host_leaves_an_unnamed_headless_launch_codex_exec_with_the_reason(
+        monkeypatch):
+    got = codex.compose(codex_values(target="headless"),
+                        ctx(**refusing(monkeypatch), brief="b"))
+    assert got.mode == "exec" and got.argv[:2] == ("codex", "exec")
+    assert got.warnings == (
+        "turns' Codex host can't start here: it doesn't run on Windows yet. Launching "
+        "codex exec without turns, so no steer reaches its turn",)
+
+
+@pytest.mark.parametrize("rows", [{}, {"keep_warm": "on"}, {"recycle_on_expiry": "clear"}])
+def test_a_refused_host_refuses_a_headless_resume_or_fork_with_the_reason(monkeypatch, rows):
+    """A cache row typed beside it doesn't come first: leaving the row out wouldn't help."""
+    fields = refusing(monkeypatch)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
+    with pytest.raises(common.NotYet) as caught:
+        codex.compose(codex_values(target="headless", **rows),
+                      ctx(**{**fields, "session_id": THREAD}, resume=True, brief="b"))
+    assert (caught.value.problem, caught.value.hint) == (
+        "only turns' Codex host resumes a Codex thread, and it can't start here: it "
+        "doesn't run on Windows yet", "use codex resume")
+    with pytest.raises(common.NotYet) as caught:
+        codex.compose(codex_values(target="headless", **rows),
+                      ctx(**fields, fork_of=THREAD, brief="b"))
+    assert (caught.value.problem, caught.value.hint) == (
+        "only turns' Codex host forks a Codex thread, and it can't start here: it "
+        "doesn't run on Windows yet", "use codex fork")
+
+
+def test_without_a_reason_every_codex_branch_is_as_before(monkeypatch):
+    """No reason, as from a turns older than the call: the host where it is, today's
+    words where it isn't. The host's headless branch needs Unix sockets, which Windows
+    lacks, so they are pinned here as other host tests pin them."""
+    monkeypatch.setattr(presets, "_codex_extra_installed", lambda: True)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
+    assert codex.compose(codex_values(target="headless"),
+                         ctx(**HEADLESS_CODEX, brief="b")).mode == "host"
+    got = codex.compose(codex_values(target="headless"),
+                        ctx(**{**HEADLESS_CODEX, "host": None}, brief="b"))
+    assert got.warnings == (codex.HOST_MISSING,)
+    assert codex.compose(codex_values(target="terminal"),
+                         ctx(**{**HEADLESS_CODEX, "host": None})).mode == "interactive"
+
+
 def test_a_headless_codex_launch_under_the_host_needs_a_first_turn():
     with pytest.raises(common.NoBrief):
         codex.compose(codex_values(target="headless"), ctx(**HEADLESS_CODEX))
@@ -755,6 +846,107 @@ def test_the_headless_brief_on_the_argv_counts_toward_its_size_limits():
     with pytest.raises(store.TooLarge, match="argv_json"):
         codex.compose(codex_values(identity="coder", target="headless", handoff="/h.md"),
                       ctx(**HEADLESS_CODEX, handoff_text="x" * store.CAP))
+
+
+# -- Codex: keep-warm and recycle on expiry ---------------------------------------------------
+
+CACHE_ROWS = [("keep_warm", "on"), ("recycle_on_expiry", "clear"),
+              ("recycle_on_expiry", "compact")]
+
+
+@pytest.fixture
+def sockets(monkeypatch):
+    """Unix sockets for turns' Codex host on every system, Windows included."""
+    from moxi_launcher import presets
+
+    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
+
+
+@pytest.mark.parametrize("row, value", CACHE_ROWS)
+def test_a_headless_codex_launch_under_the_host_takes_the_cache_rows(sockets, row, value):
+    got = codex.compose(codex_values(target="headless", **{row: value}),
+                        ctx(**HEADLESS_CODEX, brief="b"))
+    assert got.mode == "host" and got.argv[-1] == "--no-window"
+    assert got.values[row] == value
+    named = codex.compose(codex_values(identity="coder", target="headless", **{row: value}),
+                          ctx(**HEADLESS_CODEX, brief="b"))
+    assert named.mode == "host" and named.argv[:3] == ("moxi", "comms", "codex")
+
+
+@pytest.mark.parametrize("expiry, want", [("clear", ("exit", "clear")),
+                                          ("compact", ("exit", "compact"))])
+def test_a_headless_codex_host_launch_grants_what_recycle_on_expiry_names(
+        sockets, monkeypatch, expiry, want):
+    real, seen = common.stamps, []
+
+    def stamps(*args, **kwargs):
+        seen.append(kwargs.get("granted"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(common, "stamps", stamps)
+    codex.compose(codex_values(target="headless", recycle_on_expiry=expiry),
+                  ctx(**HEADLESS_CODEX, brief="b"))
+    assert seen == [want]
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+@pytest.mark.parametrize("row, value", CACHE_ROWS)
+def test_a_codex_launch_with_a_window_refuses_the_cache_rows_naming_why(
+        sockets, target, row, value):
+    for values in (codex_values(target=target, **{row: value}),
+                   codex_values(identity="coder", target=target, **{row: value})):
+        with pytest.raises(codex.NotCarried) as caught:
+            codex.compose(values, ctx(**HEADLESS_CODEX, brief="b"))
+        assert caught.value.code == "not-carried" and caught.value.row == row
+        assert caught.value.problem == (
+            f"a Codex launch with a window can't take {row}: Codex's window doesn't show "
+            "Moxi a half-typed prompt, so Moxi starts no nudge, clear or compact there")
+        assert caught.value.hint == f"launch it headless, or leave {row} out"
+
+
+@pytest.mark.parametrize("target, links, host", [
+    ("terminal", frozenset(), None), ("headless", frozenset(), None),
+    ("terminal", frozenset({"turns"}), None), ("headless", frozenset({"turns"}), None)])
+@pytest.mark.parametrize("row, value", CACHE_ROWS)
+def test_outside_the_codex_host_the_cache_rows_are_refused_naming_it(
+        sockets, target, links, host, row, value):
+    with pytest.raises(codex.NotCarried) as caught:
+        codex.compose(codex_values(target=target, **{row: value}),
+                      ctx(session_id=None, modules=links, host=host, brief="b"))
+    assert caught.value.row == row
+    assert "turns' Codex host" in caught.value.problem
+    assert caught.value.hint == f"install moxi-turns with its codex extra, or leave {row} out"
+
+
+@pytest.mark.parametrize("target, identity", [("headless", ""), ("headless", "coder"),
+                                              ("terminal", "")])
+@pytest.mark.parametrize("row, value", CACHE_ROWS)
+def test_where_python_has_no_unix_sockets_the_cache_rows_are_refused(
+        monkeypatch, target, identity, row, value):
+    """Windows: turns' Codex host reaches its session over Unix sockets, so no Codex
+    launch there can take either row, whatever its mode or target."""
+    from moxi_launcher import presets
+
+    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
+    with pytest.raises(codex.NotCarried) as caught:
+        codex.compose(codex_values(target=target, identity=identity, **{row: value}),
+                      ctx(**HEADLESS_CODEX, brief="b"))
+    assert caught.value.row == row
+    assert caught.value.problem == (
+        f"a Codex launch can't take {row} on this system: turns' Codex host reaches its "
+        "session over Unix sockets, which Python has none of here")
+    assert caught.value.hint == f"leave {row} out"
+
+
+@pytest.mark.parametrize("have_sockets", [True, False])
+def test_the_cache_rows_off_are_taken_by_every_codex_launch(monkeypatch, have_sockets):
+    from moxi_launcher import presets
+
+    monkeypatch.setattr(presets, "unix_sockets", lambda: have_sockets)
+    off = {"keep_warm": "off", "recycle_on_expiry": "off"}
+    for target in ("terminal", "slot", "headless"):
+        codex.compose(codex_values(target=target, **off), ctx(**HEADLESS_CODEX, brief="b"))
+        codex.compose(codex_values(target=target, **off), ctx(session_id=None, brief="b"))
 
 
 THREAD = "7c6d5e4f-3a2b-4c1d-9e8f-0a1b2c3d4e5f"
@@ -827,7 +1019,8 @@ PROMPT_CASES = [
 
 @pytest.mark.parametrize("harness, values, links, command", PROMPT_CASES)
 def test_the_opening_prompt_comes_before_every_flag(harness, values, links, command):
-    values = {"harness": harness, "cwd": "/work", "extra_flags": ["--x", "y"],
+    values = {"harness": harness, "cwd": "/work",
+              "extra_flags": ["--verbose"] if harness == "claude" else ["--json"],
               "mcp_config": ["/m.json"] if harness == "claude" else [], **values}
     got = compose.compose(values, ctx(modules=links, brief="-p --not-a-flag",
                                       session_id=SID if harness == "claude" else None))
@@ -846,6 +1039,23 @@ def test_the_first_turn_text_is_the_first_turns_own_with_the_posture_second():
         assert common.first_turn("ann", **kwargs) == first.text(by="ann", **kwargs)
     assert common.first_turn("ann", brief="go", posture="operator") == (
         "Brief from launcher, launched by ann\nstart posture: operator\n\ngo")
+
+
+def test_a_direct_first_turn_is_prepared_and_a_delivered_one_is_not(tmp_path):
+    named = tmp_path / "notes.md"
+    named.write_text("private")
+    values = claude_values(cwd=str(tmp_path), target="headless")
+    direct = claude.compose(values, ctx(brief=f"read @{named}"))
+    assert direct.brief == f"read @{named}"
+    assert direct.prompt.endswith(f"read `@{named}`")
+
+    values = claude_values(cwd=str(tmp_path), target="slot")
+    delivered = claude.compose(
+        values,
+        ctx(brief=f"read @{named}", modules=frozenset({"turns"})),
+    )
+    assert delivered.prompt is None
+    assert delivered.first.endswith(f"read @{named}")
 
 
 def test_a_handoff_alone_owes_a_first_turn():
@@ -926,6 +1136,131 @@ def test_a_stable_prefix_moves_launch_facts_into_the_first_turn():
     assert "start posture: go" in got.prompt
 
 
+def _pool(identity: str, **fields):
+    """A headless Claude launch under the comms name `identity`, composed as the queue
+    composes one."""
+    return claude.compose(
+        claude_values(identity=identity, target="headless", posture="go"),
+        ctx(modules=frozenset({"comms"}), comms_headless=True, brief="Check it.",
+            **fields))
+
+
+def _brief_of(got) -> str:
+    return got.argv[got.argv.index("--brief") + 1]
+
+
+def test_a_stable_prefix_keeps_the_pool_name_out_of_the_system_prompt():
+    one = _pool("pool-helper", stable_prefix=True)
+    two = _pool("pool-worker-2", stable_prefix=True)
+    assert one.prompt_file.text == two.prompt_file.text
+    for got, name in ((one, "pool-helper"), (two, "pool-worker-2")):
+        assert name not in got.prompt_file.text
+        assert "identity:" not in got.prompt_file.text
+        assert f"identity:      {name}" in _brief_of(got)
+        assert "forked from:" not in _brief_of(got)
+
+
+def test_without_a_stable_prefix_the_system_prompt_keeps_the_name():
+    got = _pool("pool-helper")
+    assert "identity:      pool-helper" in got.prompt_file.text
+    assert "identity:" not in _brief_of(got)
+
+
+def test_a_scoped_name_shows_with_its_scope_in_the_first_turn():
+    got = claude.compose(
+        claude_values(identity="planner", scope="moxi", target="headless"),
+        ctx(modules=frozenset({"comms"}), comms_headless=True, brief="b",
+            stable_prefix=True))
+    assert "identity:      planner@moxi" in _brief_of(got)
+    assert "moxi" not in got.prompt_file.text.replace("project key", "")
+
+
+def test_a_shown_comms_name_comes_from_identity_shown(monkeypatch):
+    # Brackets are what identity.shown returns here. A second spelling of
+    # name@scope cannot satisfy this, and a missing name stays absent.
+    from moxi_launcher import api, identity
+
+    real = identity.shown
+
+    def marked(name, scope):
+        return f"[{real(name, scope)}]"
+
+    monkeypatch.setattr(identity, "shown", marked)
+    assert not hasattr(common, "shown_identity")
+    assert "shown_identity" not in common.__all__
+
+    block = common.identity_block(cwd="/work", identity="planner", scope="moxi")
+    assert "identity:      [planner@moxi]" in block
+    bare = common.identity_block(cwd="/work", identity="planner")
+    assert "identity:      [planner]" in bare
+    carried = common.identity_block(cwd="/work", identity="planner@moxi", scope="other")
+    assert "identity:      [planner@moxi]" in carried
+    assert "identity:" not in common.identity_block(cwd="/work")
+
+    got = claude.compose(
+        claude_values(identity="planner", scope="moxi", target="headless"),
+        ctx(modules=frozenset({"comms"}), comms_headless=True, brief="b",
+            stable_prefix=True))
+    assert "identity:      [planner@moxi]" in _brief_of(got)
+
+    assert api._parent_name(SimpleNamespace(identity="planner", scope="moxi")) == (
+        "[planner@moxi]")
+    assert api._parent_name(None) is None
+    assert api._parent_name(SimpleNamespace(identity=None, scope="moxi")) is None
+    assert api._parent_name(SimpleNamespace(identity="", scope="moxi")) is None
+
+    row = SimpleNamespace(identity="planner", scope="moxi", values={})
+    replayed = compose._replay(SimpleNamespace(replay=True, fork_of="base-session", row=row))
+    assert replayed["fork_of_name"] == "[planner@moxi]"
+    nameless = SimpleNamespace(identity=None, scope=None, values={})
+    missed = compose._replay(
+        SimpleNamespace(replay=True, fork_of="base-session", row=nameless))
+    assert missed["fork_of_name"] is None
+    blank = compose._replay(SimpleNamespace(
+        replay=True, fork_of="base-session",
+        row=SimpleNamespace(identity="", scope="moxi", values={})))
+    assert blank["fork_of_name"] is None
+
+
+BASE_SID = "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a"
+
+
+def test_a_fork_under_another_name_disowns_the_bases_session_and_name():
+    got = _pool("pool-worker-2", stable_prefix=True, fork_of=BASE_SID,
+                fork_of_name="pool-helper")
+    brief = _brief_of(got)
+    assert "identity:      pool-worker-2\nforked from:   " in brief
+    assert (f"forked from:   session {BASE_SID}, which ran as pool-helper; any THIS LAUNCH "
+            f"block, comms name, roster or recent-sessions list written for {BASE_SID} or "
+            "pool-helper is that session's, not yours") in brief
+    at = got.argv.index("--")
+    assert got.argv[got.argv.index("--name") + 1] == "pool-worker-2"
+    # The base's name is in the argv only inside the first turn's forked-from line.
+    assert [w for w in got.argv if "pool-helper" in w] == [brief]
+    assert brief.count("pool-helper") == 2
+    assert "pool-helper" not in " ".join(got.argv[at + 1:])
+    assert "pool-helper" not in got.prompt_file.text
+    assert not any("pool-helper" in f"{k}={v}" for k, v in got.env.items())
+
+
+@pytest.mark.parametrize("base_name", ["pool-helper", None])
+def test_a_fork_under_the_bases_name_or_of_a_nameless_base_disowns_the_session_only(
+        base_name):
+    got = _pool("pool-helper", stable_prefix=True, fork_of=BASE_SID,
+                fork_of_name=base_name)
+    assert (f"forked from:   session {BASE_SID}; any THIS LAUNCH block or recent-sessions "
+            f"list written for {BASE_SID} is that session's, not yours") in _brief_of(got)
+    assert "which ran as" not in _brief_of(got)
+
+
+def test_a_fork_without_a_stable_prefix_composes_as_before():
+    got = _pool("pool-worker-2", fork_of=BASE_SID, fork_of_name="pool-helper")
+    plain = _pool("pool-worker-2", fork_of=BASE_SID)
+    assert got.argv == plain.argv and got.prompt_file.text == plain.prompt_file.text
+    assert "forked from:" not in _brief_of(got) + got.prompt_file.text
+    assert "identity:      pool-worker-2" in got.prompt_file.text
+
+
 def test_the_codex_listener_loads_no_composer_until_it_holds_a_launch():
     # turns imports the listener at the first start of every session, Claude's too, so
     # its import leaves the composer and the presets for the launch it holds.
@@ -957,7 +1292,8 @@ def test_write_prompt_is_private(tmp_path):
 def test_the_recorded_values_carry_the_mode_and_what_was_not_applied():
     got = codex.compose(codex_values(target="headless", off_posture=True),
                         ctx(session_id=None, brief="b"))
-    assert got.values["mode"] == "exec" and got.values["not_applied"] == ["approval"]
+    assert got.values["mode"] == "exec"
+    assert got.values["not_applied"] == ["approval", "access_mode"]
     assert got.values["off_posture"] is True and got.values["sandbox"] == "workspace-write"
     # Rows the launcher owns are not values a user set.
     assert not {"model_auto_compact_token_limit", "model_context_window", "skip_git_check",

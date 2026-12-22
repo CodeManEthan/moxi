@@ -37,15 +37,21 @@ RETIRED = {
 
 def test_every_key_has_its_default():
     read = settings.read()
-    assert read["harnesses"] == ["claude", "codex", "opencode"]
+    assert read["harnesses"] == ["claude", "codex", "opencode", "pi", "grok",
+                                 "muse", "antigravity"]
     assert read["index.include_subagents"] is False
     assert read["index.tail_chars"] == 1000
     assert read["redact.sets"] == ["credentials", "broad"]
     assert read["export.dirs"] == {}
     assert read["export.sets"] == ["credentials", "broad", "private-names"]
     assert read["import.from"] is None
+    assert read["weigh.glue"] is None
+    assert read["prompt_note.enabled"] is False
+    assert read["prompt_note.identities"] == []
+    assert read["prompt_note.wait_ms"] == 800
     assert read["reminder.enabled"] is True
     assert read["ingest.timer.enabled"] is False
+    assert read["guard.snapshot_read"] is True
     assert read["recall.scope"] == "project-first"
     assert read["recall.max_points"] == 5
     assert read["recall.prefetch_hits"] == 8
@@ -62,14 +68,39 @@ def test_every_key_is_read_at_its_use_and_none_from_the_env():
     live = [key for key in keys if key.retired is None]
     retired = [key for key in keys if key.retired is not None]
     assert {key.name for key in live} == {
-        "harnesses", "index.include_subagents", "index.tail_chars", "redact.sets",
-        "export.dirs", "export.sets", "import.from", "reminder.enabled",
-        "ingest.timer.enabled", "recall.chat.enabled", "recall.chat.running_max",
-        "recall.chat.drop_after_s", "recall.scope", "recall.max_points",
-        "recall.prefetch_hits"}
+        "export.dirs",
+        "export.sets",
+        "guard.snapshot_read",
+        "harnesses",
+        "import.from",
+        "index.include_subagents",
+        "index.tail_chars",
+        "ingest.timer.enabled",
+        "prompt_note.enabled",
+        "prompt_note.identities",
+        "prompt_note.wait_ms",
+        "recall.chat.drop_after_s",
+        "recall.chat.enabled",
+        "recall.chat.running_max",
+        "recall.max_points",
+        "recall.prefetch_hits",
+        "recall.scope",
+        "redact.sets",
+        "reminder.enabled",
+        "snapshot.exclude_notes",
+        "snapshot.flag_share",
+        "snapshot.marker_files",
+        "snapshot.marker_min_words",
+        "snapshot.near_hours",
+        "snapshot.notes_dirs",
+        "snapshot.repo_dirs",
+        "snapshot.review_days",
+        "snapshot.review_shown",
+        "weigh.glue",
+    }
     assert {key.name for key in retired} == set(RETIRED)
     assert all(key.read == "use" and key.env is None for key in live)
-    assert not hasattr(module, "INTERNAL_ENV") and not hasattr(module, "SESSION_ENV")
+    assert set(module.INTERNAL_ENV) == set(module.SESSION_ENV) == {"MOXI_MEMORY_SNAPSHOT"}
 
 
 def test_an_edit_takes_effect_at_the_next_read():
@@ -94,6 +125,17 @@ def test_an_edit_takes_effect_at_the_next_read():
     ("[recall.chat]\nrunning_max = 6\n", "recall.chat.running_max"),
     ("[recall.chat]\ndrop_after_s = 59\n", "recall.chat.drop_after_s"),
     ("[recall.chat]\ndrop_after_s = 86401\n", "recall.chat.drop_after_s"),
+    ("[prompt_note]\nwait_ms = 99\n", "prompt_note.wait_ms"),
+    ("[prompt_note]\nwait_ms = 1501\n", "prompt_note.wait_ms"),
+    ('[snapshot]\nmarker_files = ["prompts.md"]\n', "snapshot.marker_files"),
+    ('[snapshot]\nnotes_dirs = ["notes"]\n', "snapshot.notes_dirs"),
+    ('[snapshot]\nrepo_dirs = ["repo"]\n', "snapshot.repo_dirs"),
+    ("[snapshot]\nmarker_min_words = 0\n", "snapshot.marker_min_words"),
+    ("[snapshot]\nnear_hours = 0\n", "snapshot.near_hours"),
+    ("[snapshot]\nflag_share = 0.0\n", "snapshot.flag_share"),
+    ("[snapshot]\nflag_share = 1.5\n", "snapshot.flag_share"),
+    ("[snapshot]\nreview_days = 0\n", "snapshot.review_days"),
+    ("[snapshot]\nreview_shown = 0\n", "snapshot.review_shown"),
 ])
 def test_the_check_refuses_what_memory_cant_use(text, key):
     with pytest.raises(ConfigError) as caught:
@@ -112,6 +154,11 @@ def test_the_check_takes_a_good_file():
 def test_the_check_takes_the_chat_recalls_counts_at_their_ends(running_max, drop_after_s):
     settings.check_text(f"[recall.chat]\nrunning_max = {running_max}\n"
                         f"drop_after_s = {drop_after_s}\n")
+
+
+@pytest.mark.parametrize("wait_ms", [100, 1500])
+def test_the_check_takes_the_prompt_note_wait_at_its_ends(wait_ms):
+    settings.check_text(f"[prompt_note]\nwait_ms = {wait_ms}\n")
 
 
 def test_the_dirs_are_the_cores_for_memory():

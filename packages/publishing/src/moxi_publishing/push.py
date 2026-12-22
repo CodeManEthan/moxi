@@ -886,19 +886,19 @@ def main_ci(git, commit: str, *, main: str, patterns, github: str | None,
     standing = Standing({STANDING_BRANCH: list(patterns), MAIN: [main]})
     web = web if web is not None else tags.default_web()
     try:
-        runs = web.github(f"/repos/{github}/actions/workflows/{quote(workflow)}/runs"
-                          f"?head_sha={commit}&event=push&per_page=100",
-                          f"{workflow}'s runs at {short}")
-        for run in (runs or {}).get("workflow_runs", []) if isinstance(runs, dict) else []:
+        runs = web.github_pages(f"/repos/{github}/actions/workflows/{quote(workflow)}/runs"
+                                f"?head_sha={commit}&event=push", "workflow_runs",
+                                f"{workflow}'s runs at {short}")
+        for run in runs:
             if not isinstance(run, dict) or run.get("head_sha") != commit or run.get(
                     "event") != "push" or not isinstance(run.get("head_branch"), str) \
                     or not standing.match(_HEADS + run["head_branch"]):
                 continue
             # The jobs list's default filter is `latest`: the jobs of the run's latest
             # attempt, so a re-run reads as its last attempt went.
-            jobs = web.github(f"/repos/{github}/actions/runs/{run.get('id')}/jobs"
-                              f"?per_page=100", f"the jobs of run {run.get('id')}")
-            for one in (jobs or {}).get("jobs", []) if isinstance(jobs, dict) else []:
+            jobs = web.github_pages(f"/repos/{github}/actions/runs/{run.get('id')}/jobs",
+                                    "jobs", f"the jobs of run {run.get('id')}")
+            for one in jobs:
                 name = one.get("name", "") if isinstance(one, dict) else ""
                 if (name == job or name.startswith(job + " (")) and one.get(
                         "conclusion") == "success":

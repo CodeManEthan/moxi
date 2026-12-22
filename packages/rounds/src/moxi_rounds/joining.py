@@ -4,7 +4,11 @@ In a project whose `land` is `"queue"`, `moxi rounds finish ROUND B<n>` does not
 `join` reads the finish gates at the branch's tip `T` as a finish does, with two
 changes: gate 6 (the target) is off, since the lander's candidate holds the target by
 construction, and gate 3 (the check) is met by the scoped local check at `T`, or by
-the full one (`check --full`) passing there (`checking`). Gate 5 (drift) is read
+the full one (`check --full`) passing there (`checking`), or, in a project whose builds
+are checked by CI (`check_by = "ci"`), by the newest check by CI at `T` read green under
+the build workflows the `ci` table names now (`ci.build_why_not`), or in one whose builds
+are checked in a cloud session (`check_by = "cloud"`), by the newest check in the cloud
+at `T` read green (`cloud_check.why_not`); no pre-check gate applies to such a build. Gate 5 (drift) is read
 against the target's head now, `J`, and not again for anything that lands after (the
 lander's member finish reads it against `J` too).
 A build whose finish actions are anything but one merge is refused, since the lander

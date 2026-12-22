@@ -7,6 +7,7 @@ retired compact at the limit: no line, no run, and its job a stub."""
 from __future__ import annotations
 
 import os
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -15,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules, paths, proc
 
-from moxi_launcher import cachetimers, catalog, job, recycle, store
+from moxi_launcher import cachetimers, catalog, job, outside, recycle, store, stuck
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 NEW = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -134,6 +135,29 @@ class FakeCache:
     def read(self, harness, session_id, **options):
         self.reads.append((harness, session_id, options))
         return SimpleNamespace(kind=self.kind, age_s=self.age, ttl_s=3600)
+
+
+class RequestsCache(FakeCache):
+    """Cache's installed API, with the request-history read stuck detection needs."""
+
+    def __init__(self, kind="cold", age=4000.0):
+        super().__init__(kind, age)
+        self.request_reads = []
+
+    def last_requests(self, harness, session_id, **options):
+        self.request_reads.append((harness, session_id, options))
+        return SimpleNamespace(kind="read", newest_at=None)
+
+
+def install_cache(monkeypatch, cache):
+    """Make ``cache`` the installed cache module without changing other modules."""
+    available, load = modules.available, modules.load
+    monkeypatch.setattr(modules, "available",
+                        lambda name: name == "cache" or available(name))
+    monkeypatch.setattr(
+        modules, "load",
+        lambda name, *, interface=None: SimpleNamespace(ok=True, api=cache)
+        if name == "cache" else load(name, interface=interface))
 
 
 #: An age inside the compact window of a one-hour cache.
@@ -347,7 +371,7 @@ def test_shells_all_stopped_leave_no_word(conn):
 
 
 def test_a_codex_session_reads_its_cache_with_the_codex_sessions_dir(conn):
-    launched(conn, request_id="c1", harness="codex", target="terminal", session_id=NEW,
+    launched(conn, request_id="c1", harness="codex", target="headless", session_id=NEW,
              values={"recycle_on_expiry": "clear"}, env={"CODEX_HOME": "/home/x/.cx"})
     store.learn_session(conn, "c1", NEW, "sender")
     cache = FakeCache()
@@ -568,6 +592,97 @@ def test_turns_failures_end_failed_with_their_word(conn, result, word):
 def test_an_answer_that_did_not_come_is_unconfirmed(conn, reason):
     got = ask(conn, session=FakeSession([Result("failed", reason)]))
     assert (got.runs[0].outcome, got.runs[0].word) == ("unconfirmed", reason)
+
+
+def test_an_unconfirmed_clear_checks_stuck_only_after_its_run_ended(conn, monkeypatch):
+    seen = []
+
+    def after(opened, row, session_id, run_id, **options):
+        seen.append((store.get_run(opened, run_id), options["cache"], options["env"]))
+        return stuck.Reading("read")
+
+    install_cache(monkeypatch, RequestsCache())
+    monkeypatch.setattr(recycle.stuck, "after", after)
+    session = FakeSession([Result("failed", "timeout")])
+    verdict = recycle.ask_expiry(SID, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), settings=SETTINGS,
+                                 caller_env={"CODEX_HOME": "/home/you/.other"})
+    assert verdict.outcome == "unconfirmed"
+    assert len(seen) == 1 and not seen[0][0].open
+    assert seen[0][1] is stuck.LOOK
+    assert seen[0][2] == {"CODEX_HOME": "/home/you/.other"}
+
+
+def test_the_default_cache_seam_stops_a_counted_expiry_ask(conn, monkeypatch):
+    for _ in range(2):
+        got = ask(conn, session=FakeSession([Result("failed", "timeout")]))
+        assert got.verdict.outcome == "unconfirmed"
+
+    cache = RequestsCache()
+    install_cache(monkeypatch, cache)
+    session = FakeSession()
+    verdict = recycle.ask_expiry(SID, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), settings=SETTINGS)
+
+    assert (verdict.outcome, verdict.word) == (None, "stuck")
+    assert session.commands == []
+    assert cache.request_reads == [("claude", SID, {})]
+
+
+def test_a_stuck_expiry_ask_sends_no_more_clear_even_at_off(conn, monkeypatch):
+    monkeypatch.setattr(
+        recycle.stuck, "read",
+        lambda *args, **kwargs: stuck.Reading(
+            "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                            stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout"))))
+    got = ask(conn, session=FakeSession())
+    assert (got.verdict.outcome, got.verdict.word) == (None, "stuck")
+    assert got.session.commands == [] and got.runs == []
+
+
+def test_a_stuck_expiry_ask_at_restart_evaluates_the_outside_run(conn, monkeypatch):
+    reading = stuck.Reading(
+        "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                        stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout")))
+    monkeypatch.setattr(recycle.stuck, "read", lambda *args, **kwargs: reading)
+    seen = []
+    monkeypatch.setattr(outside, "restart",
+                        lambda opened, row, session_id, **options:
+                        seen.append((row.request_id, session_id, options["reading"])) or None)
+    session = FakeSession()
+    verdict = recycle.ask_expiry(
+        SID, conn=conn, turns=FakeTurns(session), slots_api=FakeSlots(), cache=FakeCache(),
+        settings={**SETTINGS, "relaunch.stuck": "restart", "relaunch.fallback": ""})
+    assert (verdict.outcome, verdict.word) == (None, "stuck")
+    assert seen == [("r1", SID, reading)] and session.commands == []
+
+
+def test_a_stuck_compact_ask_at_restart_starts_no_outside_run(conn, monkeypatch):
+    monkeypatch.setattr(
+        recycle.stuck, "read",
+        lambda *args, **kwargs: stuck.Reading(
+            "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                            stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout"))))
+    seen = []
+    monkeypatch.setattr(outside, "restart",
+                        lambda *args, **kwargs: seen.append((args, kwargs)) or None)
+    monkeypatch.setattr(
+        f"{__name__}.SETTINGS",
+        {**SETTINGS, "relaunch.stuck": "restart", "relaunch.fallback": ""})
+    got = ask_compact(conn)
+    assert (got.verdict.outcome, got.verdict.word) == (None, "stuck")
+    assert seen == [] and got.session.commands == [] and got.runs == []
+
+
+def test_a_stuck_compact_ask_sends_no_compaction(conn, monkeypatch):
+    monkeypatch.setattr(
+        recycle.stuck, "read",
+        lambda *args, **kwargs: stuck.Reading(
+            "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                            stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout"))))
+    got = ask_compact(conn)
+    assert (got.verdict.outcome, got.verdict.word) == (None, "stuck")
+    assert got.session.commands == [] and got.runs == []
 
 
 def test_a_run_ended_under_the_ask_does_not_act(conn):
@@ -1273,32 +1388,203 @@ def test_a_compact_row_reached_through_usage_s_group_gets_no_line_and_no_run(
     assert store.runs(usage_group.conn, request_id="r1") == [] and spawn.calls == []
 
 
-def test_the_crossing_handler_gives_up_on_a_locked_store_within_its_bound(conn, tmp_path,
-                                                                         monkeypatch):
-    limit(conn, "compact")
+@pytest.fixture
+def stamped(conn, tmp_path, monkeypatch):
+    """Launch r1 as a running seat has it: set to relaunch, stamped in this endpoint's
+    environment, its own process this one's parent, its log where `on_crossing` looks."""
+    limit(conn, "relaunch")
+    ident = proc.identity(os.getppid())
+    conn.execute("UPDATE launches SET pid = ?, pid_started = ? WHERE request_id = 'r1'",
+                 (ident.pid, ident.started))
     monkeypatch.setattr(store, "path", lambda env=None: tmp_path / "launcher.db")
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "r1")
+    return conn
+
+
+def told_events(conn):
+    return [e for e in store.events(conn, "r1") if e.kind == "recycle-told"]
+
+
+def test_a_stamped_crossing_on_a_locked_store_raises_within_its_bound_and_is_told_next(
+        stamped, tmp_path, monkeypatch):
     lock_conn = store.connect(tmp_path / "launcher.db")
     lock_conn.execute("BEGIN IMMEDIATE")
+    real, bounds = store.connect, []
+
+    def connect(*args, **kwargs):
+        bounds.append(kwargs.get("timeout"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, "connect", connect)
     try:
-        began = time.monotonic()
-        assert recycle.on_crossing(crossing()) is None
-        assert time.monotonic() - began < 0.5
+        # The lock is never let go, so only the store's own bound ends the wait. Opening
+        # the store takes a slow runner as long as it takes.
+        with pytest.raises(store.Busy):
+            recycle.on_crossing(crossing())
+        assert bounds == [recycle.CROSSING_BUSY_S]
     finally:
         lock_conn.execute("ROLLBACK")
         lock_conn.close()
+    assert told_events(stamped) == []
+    assert recycle.on_crossing(crossing()) == recycle.RELAUNCH_LINE
+    assert len(told_events(stamped)) == 1
 
 
-def test_a_relaunch_crossing_keeps_its_line_when_the_store_is_locked(conn, tmp_path,
-                                                                    monkeypatch):
-    limit(conn, "relaunch")
-    monkeypatch.setattr(store, "path", lambda env=None: tmp_path / "launcher.db")
-    lock_conn = store.connect(tmp_path / "launcher.db")
-    lock_conn.execute("BEGIN IMMEDIATE")
+@pytest.mark.parametrize("held_at", [1, 2, 3, 4])
+def test_a_lock_taken_at_any_write_of_the_handler_costs_no_line(stamped, tmp_path,
+                                                                monkeypatch, held_at):
+    # Another process takes the write lock just before the handler's nth write, and lets
+    # it go after the ask. Whatever the first ask recorded, the line comes once.
+    lock_conn = store.connect(tmp_path / "launcher.db", timeout=0.0)
+    real, count = store._writing, []
+
+    def writing(conn):
+        count.append(1)
+        if len(count) == held_at:
+            try:
+                lock_conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError:
+                pass                             # the handler holds the lock already
+        return real(conn)
+
+    monkeypatch.setattr(store, "_writing", writing)
+    try:
+        answers = []
+        for _ in range(2):
+            try:
+                answers.append(recycle.on_crossing(crossing()))
+            except store.Busy:
+                answers.append("busy")
+            if lock_conn.in_transaction:
+                lock_conn.execute("ROLLBACK")
+    finally:
+        lock_conn.close()
+    assert len(count) >= held_at
+    assert answers.count(recycle.RELAUNCH_LINE) == 1
+    assert answers in (["busy", recycle.RELAUNCH_LINE], [recycle.RELAUNCH_LINE, None])
+    assert len(told_events(stamped)) == 1
+
+
+@pytest.mark.parametrize("where", ["claim", "learn_session", "add_event"])
+def test_a_fault_before_or_at_the_told_record_leaves_the_next_ask_its_line(
+        stamped, monkeypatch, where):
+    real = getattr(store, where)
+
+    def broken(*args, **kw):
+        if where == "add_event":
+            real(*args, **kw)                    # written, then the write fails
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, where, broken)
+        with pytest.raises(sqlite3.OperationalError):
+            recycle.on_crossing(crossing())
+    assert told_events(stamped) == []
+    assert recycle.on_crossing(crossing()) == recycle.RELAUNCH_LINE
+    assert len(told_events(stamped)) == 1
+
+
+def test_a_fault_after_the_told_record_still_gives_the_line(stamped, monkeypatch, caplog):
+    real = store.connect
+
+    class Closing:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+        def close(self):
+            self._conn.close()
+            raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(store, "connect", lambda *a, **kw: Closing(real(*a, **kw)))
+    assert recycle.on_crossing(crossing()) == recycle.RELAUNCH_LINE
+    assert len(told_events(stamped)) == 1
+    assert "disk I/O error" in caplog.text
+
+
+def test_a_crossing_already_told_says_so_in_the_log(stamped, caplog):
+    assert recycle.on_crossing(crossing()) == recycle.RELAUNCH_LINE
+    with caplog.at_level("INFO", logger="moxi.launcher.recycle"):
+        assert recycle.on_crossing(crossing()) is None
+    assert "r1 was already told" in caplog.text
+
+
+@pytest.fixture
+def newer(stamped, tmp_path, monkeypatch):
+    """The launch log moved on by a newer launcher: two schema versions past this one."""
+    monkeypatch.setattr(recycle, "_newer_said", False, raising=False)
+    known = len(store.STEPS)
+    stamped.execute("ALTER TABLE launches ADD COLUMN from_a_newer_launcher TEXT")
+    stamped.execute(f"PRAGMA user_version = {known + 2}")
+    return SimpleNamespace(conn=stamped, known=known, db=tmp_path / "launcher.db")
+
+
+def dump(conn):
+    return [list(conn.execute(f"SELECT * FROM {name}")) for (name,) in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").fetchall()]
+
+
+def test_a_stamped_crossing_on_a_log_newer_than_the_code_is_told_and_writes_nothing(
+        newer, caplog):
+    before = dump(newer.conn)
+    for at in ("2026-10-31T10:00:00Z", "2026-10-31T11:00:00Z"):
+        assert recycle.on_crossing(crossing(at=at, session_id=NEW)) == recycle.RELAUNCH_LINE
+    assert dump(newer.conn) == before
+    assert newer.conn.execute("PRAGMA user_version").fetchone() == (newer.known + 2,)
+    [said] = [r.getMessage() for r in caplog.records if "schema version" in r.getMessage()]
+    assert str(newer.known + 2) in said and str(newer.known) in said   # both, once
+
+
+def test_a_crossing_on_a_log_this_code_may_not_upgrade_logs_its_words_and_no_newer_line(
+        stamped, monkeypatch, caplog):
+    from moxi import store as core_store
+
+    refused = core_store.StoreUpgradeRefused("launcher.db", 11, 12,
+                                             SimpleNamespace(kind="loose"), None)
+
+    def refusing(*args, **kwargs):
+        raise refused
+    monkeypatch.setattr(recycle, "_newer_said", False, raising=False)
+    monkeypatch.setattr(store, "connect", refusing)
+    with caplog.at_level("INFO", logger="moxi.launcher.recycle"):
+        assert recycle.on_crossing(crossing(session_id=NEW)) is None
+    said = [r.getMessage() for r in caplog.records]
+    assert any(str(refused) in line for line in said)
+    assert not any("this endpoint's launcher knows" in line for line in said)
+    assert told_events(stamped) == []
+
+
+def test_a_newer_log_is_read_while_another_process_writes_it(newer):
+    writer_conn = sqlite3.connect(newer.db, isolation_level=None)
+    writer_conn.execute("BEGIN IMMEDIATE")
     try:
         assert recycle.on_crossing(crossing()) == recycle.RELAUNCH_LINE
     finally:
-        lock_conn.execute("ROLLBACK")
-        lock_conn.close()
+        writer_conn.execute("ROLLBACK")
+        writer_conn.close()
+
+
+def test_a_nested_session_on_a_newer_log_gets_no_line(newer):
+    ident = proc.identity(os.getpid())           # this endpoint is no child of it
+    newer.conn.execute("UPDATE launches SET pid = ?, pid_started = ?",
+                       (ident.pid, ident.started))
+    assert recycle.on_crossing(crossing()) is None
+
+
+def test_an_unstamped_or_unknown_crossing_on_a_newer_log_gets_no_line(newer, monkeypatch):
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "r9")
+    assert recycle.on_crossing(crossing()) is None
+    monkeypatch.delenv("MOXI_LAUNCHER_REQUEST")
+    assert recycle.on_crossing(crossing()) is None
+
+
+def test_a_newer_log_without_a_column_the_handler_reads_is_logged_and_gives_no_line(
+        newer, caplog):
+    newer.conn.execute("ALTER TABLE launches RENAME COLUMN pid_started TO began")
+    assert recycle.on_crossing(crossing()) is None
+    assert "no such column: pid_started" in caplog.text
 
 
 def test_the_crossing_handler_without_a_launch_log_is_none(monkeypatch, tmp_path):
@@ -1648,3 +1934,181 @@ def test_the_job_s_fault_through_its_console_script_writes_and_exits_1():
     done = proc.run([str(found), "keep-warm", SID], timeout_s=60)
     assert done.returncode == 1
     assert done.stdout.decode().startswith(f"session {SID}: nothing done (unreadable): ")
+
+
+# -- OpenCode ---------------------------------------------------------------------------
+
+#: What turns' OpenCode host reports of its session's cache.
+REPORT = {"cache_source": "/data/opencode.db",
+          "agent_model": {"agent": "build", "model": "openai/gpt-5.6"}}
+
+
+class CodedCache(FakeCache):
+    """A cold read with cache's `code`."""
+
+    def __init__(self, code):
+        super().__init__()
+        self.code = code
+
+    def read(self, harness, session_id, **options):
+        clock = super().read(harness, session_id, **options)
+        clock.code = self.code
+        return clock
+
+
+def opencode_launch(conn, monkeypatch, expiry):
+    monkeypatch.setattr(recycle, "host_report", lambda session_id, **kw: dict(REPORT))
+    launched(conn, request_id="o1", harness="opencode", target="headless",
+             session_id=NEW, values={"recycle_on_expiry": expiry})
+    store.learn_session(conn, "o1", NEW, "sender")
+    session = FakeSession([ran()])
+    session.session_id = NEW
+    return session
+
+
+def test_an_opencode_session_reads_its_cache_with_the_host_s_report(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "clear")
+    cache = CodedCache("expired")
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=cache, settings=SETTINGS)
+    assert verdict.outcome == "cleared"
+    assert cache.reads == [("opencode", NEW, REPORT)]
+
+
+def test_an_opencode_clear_never_acts_on_a_cold_read_of_code_changed(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "clear")
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=CodedCache(recycle.CHANGED),
+                                 settings=SETTINGS)
+    assert (verdict.outcome, verdict.word) == (None, recycle.CHANGED)
+    assert session.commands == [] and store.runs(conn, request_id="o1") == []
+
+
+def codex_launch(conn, *, target="headless", expiry="clear"):
+    launched(conn, request_id="c1", harness="codex", target=target, session_id=NEW,
+             values={"recycle_on_expiry": expiry}, env={"CODEX_HOME": "/home/you/.codex"})
+    store.learn_session(conn, "c1", NEW, "sender")
+    session = FakeSession([ran()])
+    session.session_id = NEW
+    return session
+
+
+def codex_ask(conn, session, cache, **kw):
+    return recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                              slots_api=FakeSlots(), cache=cache, settings=SETTINGS,
+                              comms=None, **kw)
+
+
+def test_a_codex_clear_never_acts_on_a_cold_read_of_code_changed(conn):
+    session = codex_launch(conn)
+    verdict = codex_ask(conn, session, CodedCache(recycle.CHANGED))
+    assert (verdict.outcome, verdict.word) == (None, recycle.CHANGED)
+    assert session.commands == [] and store.runs(conn, request_id="c1") == []
+
+
+class DriftCache(FakeCache):
+    """A cold cache that also opens drift stores, each one recorded with its `learn`."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.opened = []
+
+    def open_store(self, *, learn):
+        made = SimpleNamespace(learn=learn)
+        self.opened.append(made)
+        return made
+
+
+class DriftWarmCache(WarmCache):
+    def __init__(self, *ages, **kw):
+        super().__init__(*ages, **kw)
+        self.opened = []
+
+    def open_store(self, *, learn):
+        made = SimpleNamespace(learn=learn)
+        self.opened.append(made)
+        return made
+
+
+def test_a_codex_clear_reads_with_a_read_only_drift_store(conn):
+    session = codex_launch(conn)
+    cache = DriftCache()
+    assert codex_ask(conn, session, cache).outcome == "cleared"
+    assert [made.learn for made in cache.opened] == [False]
+    assert cache.reads[0][2]["store"] is cache.opened[0]
+
+
+def test_a_claude_clear_opens_no_drift_store(conn):
+    cache = DriftCache()
+    assert ask(conn, cache=cache).verdict.outcome == "cleared"
+    assert cache.opened == [] and "store" not in cache.reads[0][2]
+
+
+def test_a_codex_compact_reads_every_time_with_one_read_only_store(conn):
+    session = codex_launch(conn, expiry="compact")
+    cache = DriftWarmCache(IN, ttl=3600.0, response=0.0)
+    verdict = codex_ask(conn, session, cache)
+    assert verdict.outcome == "compacted", verdict
+    assert [made.learn for made in cache.opened] == [False]
+    assert len(cache.reads) == 2
+    assert all(read[2]["store"] is cache.opened[0] for read in cache.reads)
+
+
+def test_a_store_that_will_not_open_reads_without_one(conn):
+    session = codex_launch(conn)
+
+    class Broken(FakeCache):
+        def open_store(self, *, learn):
+            raise OSError("no record")
+
+    cache = Broken()
+    assert codex_ask(conn, session, cache).outcome == "cleared"
+    assert "store" not in cache.reads[0][2]
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+@pytest.mark.parametrize("expiry", ["clear", "compact"])
+def test_a_codex_launch_with_a_window_is_blocked_draft_and_never_commanded(conn, target,
+                                                                         expiry):
+    session = codex_launch(conn, target=target, expiry=expiry)
+    cache = (FakeCache() if expiry == "clear"
+             else WarmCache(IN, ttl=3600.0, response=0.0))
+    verdict = codex_ask(conn, session, cache)
+    assert (verdict.outcome, verdict.word) == ("blocked", "draft")
+    assert session.commands == []
+    [run] = store.runs(conn, request_id="c1")
+    assert (run.kind, run.outcome, run.word) == (expiry, "blocked", "draft")
+
+
+def test_a_codex_window_dry_run_says_blocked_and_writes_no_run(conn):
+    session = codex_launch(conn, target="terminal")
+    verdict = codex_ask(conn, session, FakeCache(), dry_run=True)
+    assert (verdict.outcome, verdict.word) == ("blocked", "draft")
+    assert store.runs(conn, request_id="c1") == []
+
+
+def test_an_opencode_launch_with_a_window_is_not_held_by_the_codex_lock(conn):
+    launched(conn, request_id="o2", harness="opencode", target="terminal", session_id=NEW)
+    row = store.get(conn, "o2")
+    assert recycle.codex_window(row) is None
+
+
+def test_an_opencode_session_compacts_in_its_window(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "compact")
+    session.results = [ran()]
+    cache = WarmCache(IN, ttl=3600.0, response=0.0)
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=cache, settings=SETTINGS,
+                                 comms=None)
+    assert verdict.outcome == "compacted", verdict
+    assert session.commands[0][0] == "compact"
+    assert all(read[:3] == ("opencode", NEW, {**REPORT, "now": read[2]["now"]})
+               for read in cache.reads)
+
+
+def test_an_opencode_compact_on_a_five_minute_cache_has_no_window(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "compact")
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=WarmCache(100.0, ttl=300.0),
+                                 settings=SETTINGS, comms=None)
+    assert (verdict.outcome, verdict.word) == (None, "no-window")

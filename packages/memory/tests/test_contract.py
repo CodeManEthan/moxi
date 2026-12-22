@@ -16,6 +16,20 @@ def test_the_repository_readme_lists_this_package():
     assert "| `packages/memory` | `moxi-memory` |" in readme.read_text()
 
 
+def test_interface_4_holds_prompt_weighing():
+    from moxi_memory import api, module
+
+    assert module.INTERFACES == frozenset({2, 3, 4, 5})
+    assert {"weigh", "note", "Weighing"} <= set(api.__all__)
+
+
+def test_interface_5_holds_a_seat_on_a_memory_snapshot():
+    from moxi_memory import api
+
+    assert {"snapshot_plan", "make_snapshot_run", "SnapshotPlan", "SnapshotRun",
+            "SnapshotRefused", "SNAPSHOT_ENV"} <= set(api.__all__)
+
+
 def test_the_turns_pin_starts_at_the_first_turns_whose_start_order_names_memory():
     import re
     import tomllib

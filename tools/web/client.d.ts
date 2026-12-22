@@ -29,9 +29,14 @@ export interface ComponentInfo {
     place: "page" | "block" | "inline";
     /** Whether the shell's own views may place it. */
     home: boolean;
-    /** Where Home places a `home` block: its one main spot or a row under it. Null for a
+    /** Where Home places a `home` block: its one main spot, a row under it, or a hidden
+     * place for a component that reports facts about things another row draws. Null for a
      * block of the modules view and for a component that is no home block. */
-    home_as: "main" | "row" | null;
+    home_as: "main" | "row" | "facts" | null;
+    /** On a `facts` component, what its facts are about; on a `row` component, the kind of
+     * thing it draws and takes facts about: a session (by launch id) or a harness (by
+     * name). Null on any other component, and on a row that takes no facts. */
+    about: "session" | "harness" | null;
     /** A page's group in the band of pages; null on a component that is no page. */
     group: "daily" | "setup" | null;
     /** From 0 to 999, lower first: a page's place in its group, a main piece's rank or a
@@ -559,6 +564,16 @@ export declare function components(module: string): ComponentInfo[];
  * `confirm` sends, after the user confirms it.
  */
 export declare function api(module: string, path: string, body?: object): Promise<ApiResult>;
+/**
+ * Sends `file` whole as the body of `module`'s upload route at `path` (relative to
+ * `/m/<module>/`, its query included: `"api/files?n=1"`), with the session key and
+ * `Content-Type: application/octet-stream`, which an upload route asks for. `onProgress`
+ * hears the bytes sent so far and the body's size as it goes. Like `api`, it never retries
+ * and never throws for an answer: it resolves with the status and the answer's JSON, and
+ * a network failure is status 0. It throws a TypeError for a path that leaves
+ * `/m/<module>/`.
+ */
+export declare function upload(module: string, path: string, file: Blob, onProgress?: (sent: number, total: number) => void): Promise<ApiResult>;
 /**
  * Runs `module`'s confirmed act at `path` (relative to `/m/<module>/`) with `body`, once
  * the user confirms it. It shows `<moxi-ui-confirm>`, a sheet with the module's title,

@@ -4,16 +4,26 @@ what `moxi rounds queue` and the doctor say."""
 
 from __future__ import annotations
 
+import calendar
+import json
+import os
+import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from pathlib import Path
+from types import SimpleNamespace
 
+import psutil
 import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
 from test_queue_join import ROUND, configure, ready, repo, round_log  # noqa: F401 -- fixtures
 
-from moxi_rounds import doctor, joining, lander, queue_file
+from moxi_rounds import (doctor, joining, lander, queue_file, queue_view, quiet,
+                         rebuilding)
 from moxi_rounds.cli import main
 
 REPO = "proj-a"
@@ -41,6 +51,28 @@ def started(monkeypatch):
 
     monkeypatch.setattr(lander, "start", start)
     return calls
+
+
+# -- the kept events ---------------------------------------------------------------------
+
+def test_a_lander_keeps_the_parsed_events_for_its_whole_run_and_lets_them_go(monkeypatch):
+    join()
+    parsed = []
+    loads = json.loads
+    monkeypatch.setattr(queue_file, "json", SimpleNamespace(
+        loads=lambda raw: parsed.append(1) or loads(raw)))
+    passes = []
+
+    def step(repo):
+        passes.append(len(queue_file.read(repo).events))
+        if len(passes) == 3:
+            end()
+
+    assert lander.run(REPO, say=lambda _line: None, step=step, poll_s=0,
+                      sleep=lambda _s: None) == "settled"
+    assert passes == [1, 1, 1] and len(parsed) == 2
+    parsed.clear()
+    assert len(queue_file.read(REPO).events) == 2 == len(parsed)
 
 
 # -- the queue file ----------------------------------------------------------------------
@@ -113,6 +145,152 @@ def test_the_lander_works_until_nothing_waits():
     assert not lander.held(REPO)
 
 
+def test_each_lander_pass_holds_and_passes_its_own_quiet_ticket():
+    join()
+    tickets: list[Path] = []
+
+    def step(_repo):
+        named = quiet.ticket_name()
+        assert named is not None
+        path = Path(named)
+        ticket = quiet.read_ticket(path)
+        assert ticket is not None and ticket.alive
+        assert ticket.verb == "land" and ticket.repo == REPO
+        tickets.append(path)
+        if len(tickets) == 2:
+            end()
+
+    assert lander.run(REPO, step=step, sleep=lambda _s: None,
+                      say=lambda _line: None) == "settled"
+    assert len(tickets) == 2
+    assert not tickets[-1].exists()
+    assert quiet.ticket_name() is None
+
+
+def test_a_blocked_pass_releases_the_lock_and_starts_a_successor(monkeypatch):
+    join()
+    calls = []
+    pending = quiet.write_pending(["update"])
+
+    def ensure(repo, *, env=None, spawn=None):
+        assert not lander.held(repo, env)
+        calls.append(("ensure", repo))
+        return lander.Started("session", lander.log_file(repo, env))
+
+    def wait_clear(**_kwargs):
+        calls.append(("wait", REPO))
+        quiet.remove(pending.path)
+
+    monkeypatch.setattr(quiet, "wait_clear", wait_clear)
+    monkeypatch.setattr(lander, "ensure", ensure)
+    ran = []
+
+    assert lander.run(REPO, step=ran.append, say=lambda _line: None) == "updated"
+    assert ran == []
+    assert calls == [("wait", REPO), ("ensure", REPO)]
+    assert quiet.live_tickets() == []
+
+
+def test_a_changed_record_stops_the_pass_and_starts_a_successor(monkeypatch):
+    join()
+    stamps = iter([
+        quiet.RecordStamp("done", "first", ("a" * 40,)),
+        quiet.RecordStamp("done", "second", ("b" * 40,)),
+    ])
+    monkeypatch.setattr(quiet, "record_stamp", lambda **_more: next(stamps))
+    calls = []
+    monkeypatch.setattr(quiet, "wait_clear", lambda **_more: calls.append("wait"))
+
+    def ensure(repo, *, env=None, spawn=None):
+        assert not lander.held(repo, env)
+        calls.append("ensure")
+        return lander.Started("session", lander.log_file(repo, env))
+
+    monkeypatch.setattr(lander, "ensure", ensure)
+    ran = []
+
+    assert lander.run(REPO, step=ran.append, say=lambda _line: None) == "updated"
+    assert ran == [] and calls == ["wait", "ensure"]
+    assert quiet.live_tickets() == []
+
+
+def _run_once_with_gone_temp(monkeypatch, tmp_path, action) -> list[str]:
+    """Start a lander after its inherited temporary folder has been removed."""
+    temp_dir = tmp_path / "gone-temp"
+    system_temp_dir = tmp_path / "system-temp"
+    temp_dir.mkdir()
+    system_temp_dir.mkdir()
+    for key in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(key, str(temp_dir))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    assert Path(tempfile.gettempdir()) == temp_dir
+    shutil.rmtree(temp_dir)
+    monkeypatch.setattr(tempfile, "_candidate_tempdir_list",
+                        lambda: [str(system_temp_dir)])
+    join()
+    said = []
+
+    def step(_repo):
+        assert not any(key in os.environ for key in ("TMPDIR", "TEMP", "TMP"))
+        assert Path(tempfile.gettempdir()) == system_temp_dir
+        action()
+        end()
+
+    assert lander.run(REPO, step=step, say=said.append) == "settled"
+    return said
+
+
+def test_a_deleted_inherited_temp_path_does_not_stop_a_generated_rebuild(
+        repo, monkeypatch, tmp_path):
+    repo.commit("generated.txt", "base\n")
+    repo.commit("generate.py", "open('generated.txt', 'w').write('rebuilt\\n')\n")
+    repo.git("checkout", "-qb", "side")
+    repo.commit("generated.txt", "side\n")
+    repo.git("checkout", "-q", "main")
+    repo.commit("generated.txt", "main\n")
+    rebuilt = []
+
+    def action():
+        subprocess.run(["git", "-C", str(repo.root), "merge", "--no-ff", "side"],
+                       capture_output=True, check=False, text=True)
+        rebuilt.append(rebuilding.rebuild(
+            repo.root, {"paths": ["generated.txt"], "timeout_s": 60,
+                        "commands": [shlex.join([sys.executable, "generate.py"])]},
+            "merge side"))
+
+    said = _run_once_with_gone_temp(monkeypatch, tmp_path, action)
+
+    assert rebuilt[0].ok, rebuilt[0]
+    assert sum("using the system temporary folder" in line for line in said) == 1
+
+
+def test_a_deleted_inherited_temp_path_does_not_stop_a_merge_hook(
+        repo, monkeypatch, tmp_path):
+    repo.git("checkout", "-qb", "side")
+    repo.commit("side.txt", "side\n")
+    repo.git("checkout", "-q", "main")
+    repo.commit("main.txt", "main\n")
+    hooks = Path(repo.git("rev-parse", "--git-path", "hooks"))
+    if not hooks.is_absolute():
+        hooks = repo.root / hooks
+    hooks.mkdir(parents=True, exist_ok=True)
+    hook = hooks / "commit-msg"
+    hook.write_text("#!/bin/sh\nset -e\nmade=$(mktemp)\nrm -f \"$made\"\n",
+                    encoding="utf-8")
+    hook.chmod(0o755)
+    merged = []
+
+    def action():
+        merged.append(subprocess.run(
+            ["git", "-C", str(repo.root), "merge", "--no-ff", "-m", "merge", "side"],
+            capture_output=True, check=False, text=True))
+
+    said = _run_once_with_gone_temp(monkeypatch, tmp_path, action)
+
+    assert merged[0].returncode == 0, merged[0].stdout + merged[0].stderr
+    assert sum("using the system temporary folder" in line for line in said) == 1
+
+
 def test_a_member_that_joins_while_the_lander_exits_is_taken(monkeypatch):
     join()
     reads = []
@@ -163,10 +341,17 @@ def test_ensure_starts_a_lander_only_when_a_member_waits_and_none_runs(holder):
 def test_ensure_starts_one_for_a_waiting_member_with_no_lander(repo):
     join()
     spawned = []
-    found = lander.ensure(REPO, spawn=lambda argv, env: spawned.append(argv))
+    env = {**os.environ, quiet.TICKET_ENV: "/state/rounds/quiet/holders/1.json"}
+    found = lander.ensure(
+        REPO,
+        env=env,
+        spawn=lambda argv, env: spawned.append((argv, env)),
+    )
     assert found is not None
-    assert spawned == [lander.argv(REPO)]
-    assert spawned[0][-4:] == ["rounds", "land", "--repo", REPO]
+    assert len(spawned) == 1
+    assert spawned[0][0][-4:] == ["rounds", "land", "--repo", REPO]
+    assert spawned[0][1]["PATH"] == env["PATH"]
+    assert quiet.TICKET_ENV not in spawned[0][1]
 
 
 def test_finish_starts_a_lander_every_time_a_build_joins(ready, started, capsys):
@@ -208,6 +393,67 @@ def test_queue_resume_lifts_a_pause(repo, configure, capsys, started):
     assert queue_file.read(REPO).paused is None
 
 
+def test_the_queue_names_a_carrys_check_in_flight_and_then_the_carry_that_passed():
+    head, merge = "h" * 40, "k" * 40
+    batch = {"event": queue_file.BATCH, "state": queue_file.BUILT, "id": "hhh-1", "n": 1,
+             "main": "b" * 40, "branch": "queue-hhh-1", "candidate": "c" * 40,
+             "members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}
+    read = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "read",
+            "reading": "green", "runs": ["101"]}
+    check = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "carry check",
+             "at": "2026-12-10T05:00:00Z", "onto": head, "commit": merge,
+             "base": "b" * 40, "check_kind": "scoped", "argv": ["check"],
+             "place": "/q/.queue-carry", "tag": "rounds-check-1"}
+    now_s = calendar.timegm((2026, 12, 10, 5, 14, 30, 0, 0, 0))
+
+    said = queue_view.lines(queue_file.fold(REPO, [batch, read, check]),
+                            lander_runs=True, now_s=now_s)
+
+    log = queue_file.queue_dir(REPO) / "carry.log"
+    assert (f"batch hhh-1 on {'b' * 12}: 1 member(s), CI green, carry check at "
+            f"{merge[:12]} onto {head[:12]} running for 14m ({log})") in said
+    carry = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "carry",
+             "carried": True, "onto": head, "commit": merge}
+    said = queue_view.lines(queue_file.fold(REPO, [batch, read, check, carry]),
+                            lander_runs=True, now_s=now_s)
+    assert (f"batch hhh-1 on {'b' * 12}: 1 member(s), CI green, "
+            f"carrying onto {head[:12]}") in said
+    assert not any("carry check at" in line for line in said)
+
+
+def test_the_queue_says_no_carrys_check_runs_once_its_end_or_its_landers_is_known():
+    head, merge = "h" * 40, "k" * 40
+    batch = {"event": queue_file.BATCH, "state": queue_file.BUILT, "id": "hhh-1", "n": 1,
+             "main": "b" * 40, "branch": "queue-hhh-1", "candidate": "c" * 40,
+             "members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}
+    check = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "carry check",
+             "at": "2026-12-10T05:00:00Z", "onto": head, "commit": merge,
+             "base": "b" * 40, "check_kind": "scoped", "argv": ["check"],
+             "place": "/q/.queue-carry", "tag": "rounds-check-1"}
+    ended = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "carry check ended",
+             "onto": head, "commit": merge, "tag": "rounds-check-1",
+             "why": "the lander that started it ended"}
+    now_s = calendar.timegm((2026, 12, 10, 5, 14, 30, 0, 0, 0))
+    log = queue_file.queue_dir(REPO) / "carry.log"
+
+    def line(records, *, lander_runs: bool = True) -> str:
+        said = queue_view.lines(queue_file.fold(REPO, [batch, *records]),
+                                lander_runs=lander_runs, now_s=now_s)
+        (found,) = [one for one in said if one.startswith("batch hhh-1 ")]
+        return found
+
+    assert line([check], lander_runs=False) == (
+        f"batch hhh-1 on {'b' * 12}: 1 member(s), CI not read yet, carry check at "
+        f"{merge[:12]} onto {head[:12]} started 14m ago by a lander that has ended "
+        f"({log})")
+    assert "running" not in line([check, ended])
+    assert "carry" not in line([check, ended])
+    assert line([check, {**ended, "left": [4321]}]).endswith(
+        f", carry held: pid 4321 of the check at {merge[:12]} still runs")
+    assert "running for 14m" in line([check, {**ended, "left": [4321]}, {
+        **check, "tag": "rounds-check-2"}])
+
+
 def test_queue_without_a_repo_shows_every_queue_project(repo, configure, capsys):
     assert main(["queue"]) == 0
     assert "queue of proj-a" in capsys.readouterr().out
@@ -217,8 +463,17 @@ def test_queue_without_a_repo_shows_every_queue_project(repo, configure, capsys)
 
 def test_the_lander_gets_the_tools_credentials_and_moxi_settings_of_its_starter():
     env = {"PATH": "/bin", "HOME": "/home/u", "SSH_AUTH_SOCK": "/run/agent",
-           "GH_TOKEN": "t", "MOXI_ROUNDS_STATE_HOME": "/s", "OTHER": "x"}
-    assert lander.lander_env(env) == {key: env[key] for key in env if key != "OTHER"}
+           "GH_TOKEN": "t", "MOXI_ROUNDS_STATE_HOME": "/s",
+           quiet.TICKET_ENV: "/state/rounds/quiet/holders/1.json", "OTHER": "x"}
+    assert lander.lander_env(env) == {
+        key: env[key] for key in env if key not in ("OTHER", quiet.TICKET_ENV)
+    }
+
+
+def test_the_lander_keeps_its_starters_temp_paths():
+    env = {"TMPDIR": "/t", "TEMP": "/t1", "TMP": "/t2", "OTHER": "x"}
+    assert lander.lander_env(env) == {"TMPDIR": "/t", "TEMP": "/t1", "TMP": "/t2"}
+    assert lander.lander_env({"PATH": "/bin"}) == {"PATH": "/bin"}
 
 
 def test_without_systemd_run_the_lander_starts_detached_with_no_shell(repo, monkeypatch):
@@ -274,6 +529,20 @@ def test_with_systemd_run_the_lander_starts_in_a_transient_user_unit(repo, monke
 
 
 # -- the doctor --------------------------------------------------------------------------
+
+def test_a_lander_gone_during_the_command_line_read_is_not_running(
+        monkeypatch, tmp_path):
+    lock = tmp_path / "lander.lock"
+    monkeypatch.setattr(lander, "lock_file", lambda _repo, _env=None: lock)
+    lock.write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+    def gone(_process):
+        raise SystemError("the process ended during the read")
+
+    monkeypatch.setattr(psutil.Process, "cmdline", gone)
+
+    assert not lander.seen_running(REPO)
+
 
 def test_the_doctor_warns_of_a_waiting_member_with_no_lander(repo, configure):
     join()

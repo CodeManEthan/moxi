@@ -53,6 +53,7 @@ class FakeRunner:
         self.agents = 0
         self.draft = False
         self.agent_list: list | None = []
+        self.reply_text: str | None = None
         self.answer_live = True
         #: The body a `live` line is answered with, in place of `agents` and `draft`.
         self.live_answer: dict | None = None
@@ -97,6 +98,12 @@ class FakeRunner:
                     threading.Thread(target=self.post, args=(leg.PATH_LIVE, {
                         "ask": line["ask"], **body}), daemon=True).start()
                 continue
+            if line.get("op") == leg.LINE_REPLY:
+                if self.answer_live:
+                    threading.Thread(target=self.post, args=(leg.PATH_REPLY, {
+                        "ask": line["ask"], "text": self.reply_text}),
+                        daemon=True).start()
+                continue
             self.lines.put(line)
 
     def pause(self, lines: leg.LineWriter, timeout: float = 5.0) -> None:
@@ -139,15 +146,19 @@ class FakeRunner:
     # The runner's reports, by name.
 
     def session(self, session_id: str, mod_version: str = "0.1.0",
-                transcript_path: str | None = None) -> dict:
-        """The session report; `transcript_path` as a runner loaded again in a running
-        session sends the path it kept."""
+                transcript_path: str | None = None, turn_id: str | None = None) -> dict:
+        """The session report; `transcript_path` and `turn_id` as a runner loaded again in
+        a running session sends what it kept."""
         kept = {} if transcript_path is None else {"transcript_path": transcript_path}
+        if turn_id is not None:
+            kept["turn_id"] = turn_id
         return self.report(leg.R_SESSION, session_id=session_id, mod_version=mod_version,
                            **kept)
 
-    def turn_start(self, turn_id: str) -> dict:
-        return self.report(leg.R_TURN_START, turn_id=turn_id)
+    def turn_start(self, turn_id: str, *, prompted: bool | None = None) -> dict:
+        """The turn.start report; `prompted` as a runner from 0.3.16 sends it."""
+        kept = {} if prompted is None else {"prompted": prompted}
+        return self.report(leg.R_TURN_START, turn_id=turn_id, **kept)
 
     def turn_complete(self, turn_id: str, reason: str = "answer",
                       *, is_aborted: bool = False, answer: str | None = None) -> dict:

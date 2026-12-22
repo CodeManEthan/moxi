@@ -1,17 +1,16 @@
 """memory with sessions' store of pulled cloud copies: the store walked as one more Claude
 Code folder, the session table's `is_cloud` and no project label, `is_cloud` and `cloud`
-on search hits, the `moxi.sessions.cloud` entry point, a rewritten copy read again, an
+on search hits, the walk a pull starts, a rewritten copy read again, an
 emptied store that still answers, and a line a hand copy shares with a stored copy kept
 as one row."""
 
 from __future__ import annotations
 
+import importlib
 import itertools
 import json
 import os
 import sys
-import tomllib
-from importlib import metadata
 from pathlib import Path
 
 import pytest
@@ -237,40 +236,11 @@ def test_a_hand_copy_and_a_stored_copy_give_one_row_per_shared_line(tmp_path, st
     assert not found[HAND_SID].is_cloud and found[HAND_SID].project == "alpha"
 
 
-# -- the entry point --------------------------------------------------------------------
-
-def test_memory_declares_its_cloud_stored_entry_point():
-    pyproject = tomllib.loads(
-        (Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
-    points = pyproject["project"]["entry-points"]["moxi.sessions.cloud"]
-    assert points == {"memory": "moxi_memory.start:on_cloud_stored"}
-    installed = [e for e in metadata.entry_points(group="moxi.sessions.cloud")
-                 if e.name == "memory"]
-    assert [e.value for e in installed] == ["moxi_memory.start:on_cloud_stored"]
-    assert installed[0].load() is start.on_cloud_stored
-
-
-def test_the_entry_point_starts_one_asked_walk_and_returns(monkeypatch):
-    started = []
-    monkeypatch.setattr(start, "spawn", lambda args: started.append(args) or 4242)
-    assert start.on_cloud_stored((STORE_ID, OTHER_STORE_ID)) == 4242
-    assert started == [["--walk", "--asked"]]
-
-
-def test_a_start_that_fails_never_fails_the_pull(monkeypatch):
-    def broken(args):
-        raise OSError("no such script")
-
-    monkeypatch.setattr(start, "spawn", broken)
-    assert start.on_cloud_stored((STORE_ID,)) is None
-
+# -- the walk a pull starts ------------------------------------------------------------
 
 def test_sessions_tells_memory_after_a_pull_stores_lines(monkeypatch):
-    # sessions calls each entry point of its group with the store ids a pull run stored.
-    hearers = [ep for ep in metadata.entry_points(group="moxi.sessions.cloud")
-               if ep.name == "memory"]
-    assert len(hearers) == 1
     started = []
     monkeypatch.setattr(start, "spawn", lambda args: started.append(args) or 1)
-    hearers[0].load()((STORE_ID,))
-    assert started == [["--walk", "--asked"]]
+    cloudpull = importlib.import_module("moxi_sessions.cloudpull")
+    cloudpull.tell_stored([STORE_ID, OTHER_STORE_ID])
+    assert started == [["--walk"]]

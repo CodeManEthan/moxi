@@ -254,12 +254,15 @@ def test_a_short_command_is_started_with_its_exit_status(server, base, tmp_path)
 
 def test_respawn_keeps_the_pane_and_ends_the_hold_naming_it(server, base, tmp_path):
     slots.create()
-    first = go(1, "sh", "-c", "sleep 0.3", env=base, cwd=tmp_path)
+    finish_first = tmp_path / "finish-first"
+    first = go(1, "sh", "-c", 'while [ ! -e "$1" ]; do sleep 0.3; done',
+               "sh", str(finish_first), env=base, cwd=tmp_path)
     slots.hold(1, "relaunch-1", 60)
     with pytest.raises(Refused) as caught:
         again(1, "true", env=base, cwd=tmp_path, hold="relaunch-1")
     assert caught.value.reason == "live-pane"
     assert pane_field(first.pane_id, "pane_dead") == "0"
+    finish_first.touch()
     ended(first)
     with pytest.raises(Refused) as caught:
         again(1, "true", env=base, cwd=tmp_path)

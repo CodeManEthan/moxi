@@ -119,6 +119,7 @@ class Row:
     binding_id: int | None
     digest_id: int | None
     queued_at: str
+    digested_once: bool
 
 
 @dataclass(frozen=True)
@@ -217,8 +218,8 @@ class Books:
     # ------------------------------------------------------------------ reads
     def rows(self, name: str | None = None, *, states=None) -> list[Row]:
         """Rows, by message id: one name's, or every name's; of `states` or any."""
-        sql = ("SELECT name, message_id, state, held, binding_id, digest_id, queued_at "
-               "FROM queue")
+        sql = ("SELECT name, message_id, state, held, binding_id, digest_id, queued_at, "
+               "digested_once FROM queue")
         where, args = [], []
         if name is not None:
             where.append("name = ?")
@@ -231,7 +232,22 @@ class Books:
         sql += " ORDER BY message_id, name"
         with self._lock:
             got = self._conn.execute(sql, args).fetchall()
-        return [Row(r[0], str(r[1]), r[2], bool(r[3]), r[4], r[5], r[6]) for r in got]
+        return [Row(r[0], str(r[1]), r[2], bool(r[3]), r[4], r[5], r[6], bool(r[7]))
+                for r in got]
+
+    def answered_digest_holds(self, name: str, message_id) -> bool:
+        """Whether an answered digest of `name` listed `message_id`.
+
+        This is a historical read for one known reply, not a way to search for replies:
+        callers first find the reply in the record's sent index, so an absent reply never
+        scans the digest history.
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM digests d, json_each(d.ids) i WHERE d.name = ? AND "
+                "d.outcome = ? AND i.value = ? LIMIT 1",
+                (name, ANSWER, str(message_id))).fetchone()
+        return row is not None
 
     def cursor(self, name: str) -> str | None:
         with self._lock:

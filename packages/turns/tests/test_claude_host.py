@@ -292,7 +292,8 @@ class Hosted:
         return bool(_until(done, timeout))
 
 
-def _registry(events: list, *, after_tool: bool = False, stop: bool = False):
+def _registry(events: list, *, after_tool: bool = False, stop: bool = False,
+              io_tools=()):
     left_out = {name for name, on in ((listeners.AFTER_TOOL, after_tool), ("stop", stop))
                 if not on}
 
@@ -306,7 +307,8 @@ def _registry(events: list, *, after_tool: bool = False, stop: bool = False):
 
     rows = [listeners.Listener("rec", frozenset(e for e in listeners.EVENTS
                                                 if e not in left_out),
-                               "rec.module:answer", _fn=answer)]
+                               "rec.module:answer", tools=frozenset(io_tools),
+                               _fn=answer)]
     return listeners.Registry(tuple(rows), order=("rec",))
 
 
@@ -327,7 +329,7 @@ def host(short_runtime, tmp_path, monkeypatch):
     made = []
 
     def start(*rest, after_tool=False, stop=False, hold_s=claude_host.HOLD_S, session_id=SID,
-              env=None, **kwargs):
+              env=None, io_tools=(), **kwargs):
         for name, value in (env or {}).items():
             monkeypatch.setenv(name, value)
         plan = parse(["--cwd", str(work), "--session-id", session_id, "--", *rest])
@@ -337,13 +339,14 @@ def host(short_runtime, tmp_path, monkeypatch):
                                     tick_s=0.1, out=open(os.devnull, "wb"),
                                     on_fatal=fatal.append, **kwargs)
         endpoint = Endpoint(harness, registry=_registry(events, after_tool=after_tool,
-                                                             stop=stop),
+                                                             stop=stop, io_tools=io_tools),
                             session_id=session_id, env=harness.env).open()
         harness.start()
         hosted = Hosted(records, work, harness, endpoint, events, fatal)
         made.append(hosted)
         return hosted
 
+    before = set(threading.enumerate())
     yield start
     for hosted in made:
         end_endpoint(hosted.endpoint)
@@ -355,6 +358,33 @@ def host(short_runtime, tmp_path, monkeypatch):
     for pid in children:
         if not _gone(pid):
             os.kill(pid, signal.SIGKILL)
+    join_run_threads(before)
+
+
+#: The names of the harness threads a host test's clean-up waits for: a run's reader,
+#: which removes the run's stdin FIFO once the run's process has exited, and the carry
+#: thread, which can start the next run and its reader.
+RUN_THREADS = ("turns-claude-run-", "turns-claude-carry")
+
+
+def join_run_threads(before: set[threading.Thread], timeout: float = WAIT_S) -> None:
+    """Wait until every run reader and carry thread not in `before` has ended, failing
+    the test with the name of one still alive after `timeout` seconds. The process's
+    exit or the run's `exited` flag comes before the reader's last removal, so neither
+    is enough: a thread left running acts inside the next test's fence. It looks again
+    after each join, as a carry thread can start a reader as it ends; and it holds the
+    threads themselves, since every host's first reader has the same name."""
+    deadline = time.monotonic() + timeout
+    while True:
+        left = [thread for thread in threading.enumerate()
+                if thread not in before and thread.name.startswith(RUN_THREADS)]
+        if not left:
+            return
+        for thread in left:
+            thread.join(max(0.0, deadline - time.monotonic()))
+            if thread.is_alive():
+                pytest.fail(f"{thread.name} was still running {timeout:.0f}s after the "
+                            f"test ended", pytrace=False)
 
 
 def records_children(records: Path) -> list[int]:
@@ -386,6 +416,159 @@ def test_a_new_session_runs_its_first_turn_with_the_text_on_stdin(host):
     assert message["message"] == {"role": "user", "content": text}
     assert message["priority"] == "later" and message["session_id"] == ""
     assert message["parent_tool_use_id"] is None and uuid.UUID(message["uuid"])
+
+
+@pytest.mark.parametrize("text,written", [
+    ("a plain note", "a plain note"),
+    ("see /home/you/log, a@b.co and @types/node", "see /home/you/log, a@b.co and @types/node"),
+    ("@decorator and a path with no mark: /home/you/x", "@decorator and a path with no mark: /home/you/x"),
+    ("/some words", "Message from page:\n\n/some words"),
+    ("  /some words", "Message from page:\n\n  /some words"),
+    ("\ufeff/some words", "Message from page:\n\n\ufeff/some words"),
+    ("\n\t/some words", "Message from page:\n\n\n\t/some words"),
+    ("/home/you/log is the log", "Message from page:\n\n/home/you/log is the log"),
+])
+def test_the_text_the_host_writes(text, written):
+    harness = ClaudeHostHarness.__new__(ClaudeHostHarness)
+    msg = claude_host._Msg("u1", "d1", "deliver", text, by="page")
+    message = harness._message(msg, "later")
+    assert message["text_not_typed"] is True
+    assert message["message"] == {"role": "user", "content": written}
+
+
+def test_a_sender_name_for_the_first_line_is_cleaned_and_cut():
+    harness = ClaudeHostHarness.__new__(ClaudeHostHarness)
+    by = "a\nb\rc\x01d\x85e\x9bf\u2028g\u2029h" + "x" * 80
+    msg = claude_host._Msg("u1", "d1", "deliver", "/words", by=by)
+    content = harness._message(msg, "later")["message"]["content"]
+    assert content == f"Message from {'abcdefgh' + 'x' * 56}:\n\n/words"
+    plain = claude_host._Msg("u2", "d2", "deliver", "/words")
+    assert harness._message(plain, "later")["message"]["content"] == \
+        "Message:\n\n/words"
+
+
+def _field_harness(tmp_path, monkeypatch, rows, *, version="2.1.999"):
+    harness = ClaudeHostHarness.__new__(ClaudeHostHarness)
+    harness.session_id = SID
+    harness.env = dict(os.environ)
+    harness.trouble = None
+    harness._field_done = False
+    harness._field_version = version
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text("".join(json.dumps(row) + "\n" for row in rows),
+                          encoding="utf-8")
+    written = []
+    monkeypatch.setattr("moxi_turns.claude_endpoint.find_record",
+                        lambda session_id, env=None: [transcript])
+    monkeypatch.setattr(claude_host, "_write_field_record",
+                        lambda v, *, marked, env: written.append((v, marked)))
+    turn = claude_host._Turn("r1t1", "d1")
+    turn.uuids = {"u1"}
+    return harness, turn, written
+
+
+def test_the_transcript_mark_reads_each_case(tmp_path):
+    marked = tmp_path / "marked.jsonl"
+    marked.write_text(json.dumps({"uuid": "u1", "textNotTyped": True}) + "\n")
+    plain = tmp_path / "plain.jsonl"
+    plain.write_text(json.dumps({"uuid": "u1"}) + "\n")
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text(json.dumps({"uuid": "other"}) + "\n")
+    assert claude_host.transcript_mark([marked], {"u1"}) == "marked"
+    assert claude_host.transcript_mark([plain], {"u1"}) == "unmarked"
+    assert claude_host.transcript_mark([empty], {"u1"}) == "none"
+    assert claude_host.transcript_mark([tmp_path], {"u1"}) == "unreadable"
+
+
+def test_a_marked_row_is_recorded_without_a_warning(tmp_path, monkeypatch, caplog):
+    harness, turn, written = _field_harness(
+        tmp_path, monkeypatch, [{"uuid": "u1", "textNotTyped": True}])
+    with caplog.at_level(logging.WARNING, logger="moxi.turns.claude.host"):
+        harness._check_field(turn)
+    assert written == [("2.1.999", True)]
+    assert harness.trouble is None
+    assert not caplog.records
+
+
+def test_an_unmarked_row_warns_once(tmp_path, monkeypatch, caplog):
+    harness, turn, written = _field_harness(tmp_path, monkeypatch, [{"uuid": "u1"}])
+    with caplog.at_level(logging.WARNING, logger="moxi.turns.claude.host"):
+        harness._check_field(turn)
+        harness._check_field(turn)
+    assert written == [("2.1.999", False)]
+    assert harness.trouble is not None and "2.1.999" in harness.trouble
+    assert len(caplog.records) == 1
+
+
+def test_no_row_and_an_unreadable_transcript_say_nothing(tmp_path, monkeypatch):
+    harness, turn, written = _field_harness(
+        tmp_path, monkeypatch, [{"uuid": "other", "textNotTyped": True}])
+    harness._check_field(turn)
+    assert written == [] and harness.trouble is None and not harness._field_done
+    monkeypatch.setattr("moxi_turns.claude_endpoint.find_record",
+                        lambda session_id, env=None: [tmp_path])
+    harness._check_field(turn)
+    assert written == [] and harness.trouble is None and not harness._field_done
+
+
+def test_the_field_record_round_trips(tmp_path):
+    env = {"MOXI_TURNS_STATE_HOME": str(tmp_path)}
+    claude_host._write_field_record("2.1.999", marked=True, env=env)
+    record = claude_host.read_field_record(env)
+    assert record["version"] == "2.1.999" and record["marked"] is True
+    assert claude_host.read_field_record({"MOXI_TURNS_STATE_HOME": str(tmp_path / "no")}) is None
+
+
+@needs_endpoint
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_turns_end_checks_the_transcript_and_publishes_what_it_warns(
+        host, tmp_path, monkeypatch, marked):
+    hosted = host()
+    transcript = tmp_path / "transcript.jsonl"
+
+    def rows_of_what_was_written(session_id, env=None):
+        mark = {"textNotTyped": True} if marked else {}
+        transcript.write_text("".join(
+            json.dumps({"uuid": line["uuid"], **mark}) + "\n"
+            for line in hosted.written() if line.get("uuid")), encoding="utf-8")
+        return [transcript]
+
+    monkeypatch.setattr("moxi_turns.claude_endpoint.find_record",
+                        rows_of_what_was_written)
+    hosted.ended(hosted.deliver("some words", by="page"))
+    # The check follows the turn's end, so its record is waited for.
+    record = _until(lambda: claude_host.read_field_record(hosted.harness.env))
+    assert record and record["marked"] is marked
+
+    def published():
+        return json.loads(hosted.endpoint.hello_path.read_text(encoding="utf-8")).get("trouble")
+
+    if marked:
+        assert "trouble" not in hosted.endpoint.session() and published() is None
+    else:
+        line = _until(published)
+        assert line and "left no mark" in line
+        assert hosted.endpoint.session()["trouble"] == line
+
+
+@needs_endpoint
+def test_a_delivery_and_a_steer_are_each_written_as_plain_text(host):
+    hosted = host()
+    handed = hosted.deliver("/some words [[sleep 1.5]]", by="page")
+    assert isinstance(hosted.endpoint.wait(handed.id, "started", WAIT_S), Started)
+    steer = hosted.endpoint.steer("/more words", by="page")
+    assert isinstance(hosted.endpoint.wait(steer.id, "started", WAIT_S), Started)
+    assert hosted.ended(handed).outcome == "answer"
+    assert hosted.ended(steer).outcome == "answer"
+    written = [m for m in hosted.written() if m["type"] == "user"]
+    assert [m["text_not_typed"] for m in written] == [True, True]
+    assert [m["message"]["content"] for m in written] == [
+        "Message from page:\n\n/some words [[sleep 1.5]]",
+        "Message from page:\n\n/more words"]
+    assert hosted.endpoint.delivery_text(handed.id) == "/some words [[sleep 1.5]]"
+    assert [p.opens for p in hosted.named("prompt")] == [True, False]
+    assert [p.text for p in hosted.named("prompt")] == [
+        "/some words [[sleep 1.5]]", "/more words"]
 
 
 @needs_endpoint
@@ -454,11 +637,42 @@ def test_after_tool_names_the_agent_and_answers_its_text(host):
     settings = json.loads(hosted.harness.settings_path.read_text())
     assert sorted(settings["hooks"]) == ["PostToolUse", "SessionStart", "Stop",
                                          "UserPromptSubmit"]
+    assert "--io-tool" not in settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
     hosted.ended(hosted.deliver("[[tool Bash]] [[subtool Read]]"))
     calls = hosted.named(listeners.AFTER_TOOL)
     assert [(c.tool, c.agent_id, c.point) for c in calls] == [
         ("Bash", None, "after"), ("Read", "agent-1", "after")]
+    # A row naming no tool gets no input or result, though Claude Code's hook had them.
+    assert [(c.tool_input, c.tool_response) for c in calls] == [(None, None)] * 2
     assert calls[0].record_path.endswith(f"{SID}.jsonl")
+    posted = hosted.hooks("PostToolUse")
+    assert json.loads(posted[0]["stdout"])["hookSpecificOutput"]["additionalContext"] == \
+        "after the call"
+
+
+@needs_endpoint
+def test_a_named_tools_input_and_response_reach_the_row_whole(host):
+    hosted = host(after_tool=True, io_tools=("RemoteTrigger",))
+    settings = json.loads(hosted.harness.settings_path.read_text())
+    command = settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+    assert command.endswith('"--io-tool" "RemoteTrigger"')
+    hosted.ended(hosted.deliver("[[tool RemoteTrigger 150000]] [[tool Bash]]"))
+    trigger, bash = hosted.named(listeners.AFTER_TOOL)
+    assert (trigger.tool, trigger.tool_input, trigger.tool_io_dropped) == (
+        "RemoteTrigger", {"name": "RemoteTrigger"}, None)
+    assert trigger.tool_response == {"status": 200, "json": "x" * 150_000, "summary": "ok"}
+    assert (bash.tool, bash.tool_input, bash.tool_response, bash.tool_io_dropped) == (
+        "Bash", None, None, None)
+
+
+@needs_endpoint
+def test_a_named_tools_pair_past_the_cap_comes_flagged_and_is_counted(host):
+    hosted = host(after_tool=True, io_tools=("RemoteTrigger",))
+    hosted.ended(hosted.deliver(f"[[tool RemoteTrigger {codex_hooks.IO_MAX_BYTES}]]"))
+    (trigger,) = hosted.named(listeners.AFTER_TOOL)
+    assert (trigger.tool_input, trigger.tool_response, trigger.tool_io_dropped) == (
+        None, None, True)
+    assert hosted.endpoint.session()["after_tool_dropped"] == {"rec.module:answer": 1}
     posted = hosted.hooks("PostToolUse")
     assert json.loads(posted[0]["stdout"])["hookSpecificOutput"]["additionalContext"] == \
         "after the call"
@@ -653,6 +867,43 @@ def test_shells_are_stopped_at_the_turns_end_and_a_monitor_holds_the_run(host):
     time.sleep(0.5)
     assert hosted.harness._run is not None and hosted.harness._run.is_live
     assert [a.id for a in hosted.harness.agents().entries] == ["m1"]
+
+
+@needs_endpoint
+@pytest.mark.parametrize("stop_notice", ["turn", "join"])
+def test_a_stopped_shells_notice_turns_or_joins_the_later_mail(host, stop_notice):
+    hosted = host(env={"FAKE_STREAM_STOP_NOTICE": stop_notice})
+    hosted.ended(hosted.deliver("[[bg shell b1 0]] [[bg monitor m1 0]]"))
+    stops = _until(lambda: [m for m in hosted.written()
+                            if m.get("type") == "control_request"])
+    assert stops[0]["request"] == {"subtype": "stop_task", "task_id": "b1"}
+    if stop_notice == "turn":
+        # Linux: Claude Code answers the stopped shell with a turn of its own.
+        assert _until(lambda: len(hosted.named("turn")) >= 2)
+    else:
+        # macOS: no turn for the stop, and nothing waits for a stop-answer turn.
+        time.sleep(0.5)
+        assert len(hosted.named("turn")) == 1
+        assert hosted.harness._report_by is None
+    mail = hosted.deliver("later")
+    assert hosted.ended(mail).outcome == "answer"
+    prompts = hosted.hooks("UserPromptSubmit")
+    texts = [p["input"]["prompt"] for p in prompts]
+    if stop_notice == "turn":
+        assert len(hosted.named("turn")) == 3
+        assert texts[1].startswith("<task-notification>")
+    else:
+        # The notice rides into the mail's turn, ahead of the mail, on the same
+        # prompt id; the mail's result ties to the mail alone, so it ends as an
+        # answer and no turn event is raised for the notice.
+        assert len(hosted.named("turn")) == 2
+        assert texts[1].startswith("<task-notification>")
+        assert "b1" in texts[1] and texts[2] == "later"
+        assert prompts[1]["input"]["prompt_id"] == prompts[2]["input"]["prompt_id"]
+    # The monitor, not a stop-answer turn, is what still holds the run.
+    assert hosted.harness._run is not None and hosted.harness._run.is_live
+    assert [a.id for a in hosted.harness.agents().entries] == ["m1"]
+    assert len(hosted.runs()) == 1
 
 
 @needs_endpoint
@@ -1078,11 +1329,13 @@ def test_a_run_that_exits_before_taking_a_delivery_in_hands_it_to_the_next(strea
                                                                           monkeypatch):
     harness, run, ep, written, clock = stream
     msg = _write(harness, run, "mail")
+    msg.by = "page"
     carried = []
     monkeypatch.setattr(harness, "_write_in_a_run", carried.append)
     harness._on_exit(run, 0)
     assert _until(lambda: carried, 5)
     assert carried[0].delivery_id == "mail" and carried[0].uuid == msg.uuid
+    assert carried[0].by == "page"
     assert ep.named("lost") == []
 
 
@@ -1267,11 +1520,12 @@ def test_a_host_ended_by_sigterm_leaves_no_endpoint_fifo_or_lock(proc_host, shor
     session = _session(host)
     assert session is not None, host.out.read_text()
     try:
-        delivery = session.deliver("[[sleep 0.1]]")
+        # A subagent that never reports holds the run, so its FIFO is there to read.
+        delivery = session.deliver("[[bg subagent a1 0]] [[sleep 0.1]]")
         assert isinstance(delivery.wait_ended(WAIT_S), Ended), host.out.read_text()
     finally:
         session.close()
-    assert any(name.endswith(".in") for name in _left(short_runtime))
+    assert any(name.endswith(".in") for name in _left(short_runtime)), host.out.read_text()
     host.send_signal(signal.SIGTERM)
     assert _exit_code(host) == 0
     assert _left(short_runtime) == [], host.out.read_text()

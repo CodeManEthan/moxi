@@ -7,34 +7,124 @@ services knows, and repeat none of those:
 
 - store: `fail` when services' store can't be read or is newer than this code; `warn`
   while it stays locked. A missing store is `ok`: the first add makes it.
-- `services/<name>`, one per user row: the row's verdict, with its reason and fix.
+- `services/<name>`, one per user row: the row's verdict, with its reason and fix. A
+  stored row named as one of services' own units (`services/alerts`) is hidden by that
+  module row, so it gets a `warn` instead, fixed by removing it; the module row itself
+  is the core's doctor's.
 - `project:<key>`, for a project key rows carry: `off` while projects is not installed
   (the rows keep their keys; needing projects, unless it is there but won't load),
   `warn` for a key projects does not have.
+- `timer:<ref>`, one per armed timer no user row or Moxi unit holds: `warn`, with the
+  command that registers it without turning it off.
+- `timer inventory`, only when the armed timers were not all read: `warn`, with why. The
+  timers that were read keep their rows.
+- `alerts`, the alert pass, read from its record and comms' settings (it never rings):
+  `off` while `alerts.enabled` is false; `warn` with no comms, no queue owner (or a comms
+  config that doesn't read, with its own fix), a record that doesn't read, or a ring of
+  the last day answered `off` or `failed`; `ok` otherwise, with the last day's alerts
+  counted by reader.
 
-They finish inside the doctor's limit whatever the row count: the one supervisor read
-gets `STATUS_SECONDS` in a worker thread, past which every row is `warn`, "unknown: the
-supervisor did not answer", and no health check runs; otherwise every running daemon's
-health check starts at once, each under its own limit.
+They finish inside the doctor's limit whatever the row count: each supervisor read gets
+`STATUS_SECONDS` in a worker thread. A status read that overruns leaves every stored row
+`warn`, "unknown: the supervisor did not answer", and runs no health check; a timer
+inventory that overruns gives its one `timer inventory` row. Otherwise every running
+daemon's health check starts at once, each under its own limit.
 """
 
 from __future__ import annotations
 
+import re
+import shlex
+import subprocess
+import sys
+import time
 from collections.abc import Iterator
 
+import moxi.config
+import moxi.units as units
 from moxi.doctor import Row
 
-from . import projects_link, state, store
+from . import alerts, awake, projects_link, state, store
 from .errors import Busy, ServicesError, TooNew
-from .rows import MODULE
-from .verdict import views
+from .rows import MODULE, is_own_ref, own_units
+from .verdict import views, within
 
+#: The row that says the timer inventory was not read in full.
+TIMERS_ROW = "timer inventory"
 #: Seconds the doctor waits for the supervisor read.
 STATUS_SECONDS = 3.0
+#: The alert pass's row.
+ALERTS_ROW = "alerts"
+#: How long a ring answered `off` or `failed` keeps the `alerts` row at `warn`, in
+#: seconds: the day a ring stays owed.
+RING_WARN_S = awake.OWED_S
+#: The fix for a ring answered `off`.
+RING_OFF_FIX = ("open a Claude chat with the Moxi connector so its startup records the "
+                "address, or moxi config set comms connector.ring_chat true")
+#: The fix for a ring answered `failed`.
+RING_FAILED_FIX = ("the next pass rings again; moxi doctor comms shows the connector's "
+                   "ring")
 
 
 def rows() -> Iterator[Row]:
     """Every check's row."""
+    yield from _store_rows()
+    yield from _unregistered_timer_rows()
+    yield alerts_row()
+
+
+def _unregistered_timer_rows() -> Iterator[Row]:
+    """One warning for each armed timer no user row or Moxi unit holds, and one when the
+    armed timers were not all read."""
+    try:
+        found = store.read_rows()
+    except ServicesError:
+        return
+    done, inventory = within(units.armed_timers, STATUS_SECONDS)
+    if not done:
+        yield _unread_timers_row(f"the read timed out after {STATUS_SECONDS:g} s")
+        return
+    if not inventory.ok:
+        yield _unread_timers_row(inventory.problem)
+    windows = inventory.backend == "schtasks"
+    held = {row.unit.casefold() if windows else row.unit
+            for row in found if row.unit is not None}
+    taken = {row.name for row in found} | set(own_units())
+    for ref in inventory.refs:
+        if is_own_ref(ref) or (ref.casefold() if windows else ref) in held:
+            continue
+        name = _register_name(ref, taken)
+        fix = _command(["moxi", "services", "add", name, "--unit", ref, "--timer",
+                        "--enable"])
+        yield Row(MODULE, f"timer:{ref}", "warn",
+                  f"{ref} is armed, but no services row holds it", fix)
+
+
+def _unread_timers_row(problem: str) -> Row:
+    return Row(MODULE, TIMERS_ROW, "warn",
+               "this account's armed timers were not all read, so one that no services row "
+               f"holds may be missing here: {problem}")
+
+
+def _register_name(ref: str, taken: set[str]) -> str:
+    """A valid unused services name derived from supervisor ref `ref`."""
+    base = ref.removesuffix(".timer").casefold()
+    base = re.sub(r"[^a-z0-9]+", "-", base).strip("-") or "timer"
+    name = base
+    place = 2
+    while name in taken:
+        name = f"{base}-{place}"
+        place += 1
+    taken.add(name)
+    return name
+
+
+def _command(argv: list[str]) -> str:
+    """One command line for this system's shell."""
+    return subprocess.list2cmdline(argv) if sys.platform == "win32" else shlex.join(argv)
+
+
+def _store_rows() -> Iterator[Row]:
     try:
         found = store.read_rows()
     except TooNew as exc:
@@ -52,10 +142,18 @@ def rows() -> Iterator[Row]:
               else "no rows yet: the first `moxi services add` makes them")
     if not found:
         return
-    for view in views(found, check_health=True, status_seconds=STATUS_SECONDS,
-                      health_seconds=state.HEALTH_SECONDS):
-        verdict = view.verdict
-        yield Row(MODULE, view.row.id, verdict.state, verdict.reason, verdict.fix)
+    own = own_units()
+    seen = [row for row in found if row.name not in own]
+    if seen:
+        for view in views(seen, check_health=True, status_seconds=STATUS_SECONDS,
+                          health_seconds=state.HEALTH_SECONDS):
+            verdict = view.verdict
+            yield Row(MODULE, view.row.id, verdict.state, verdict.reason, verdict.fix)
+    for row in found:
+        if row.name in own:
+            yield Row(MODULE, row.id, "warn",
+                      f"a stored row named {row.name} is hidden by services' own "
+                      f"{own[row.name]} {row.id}", f"moxi services remove {row.name}")
     yield from _projects(found)
 
 
@@ -86,4 +184,57 @@ def _projects(found) -> Iterator[Row]:
                       f"those rows and add them again without --project")
 
 
-__all__ = ["STATUS_SECONDS", "rows"]
+def alerts_row(*, now: float | None = None, comms=alerts.LOAD) -> Row:
+    """The alert pass's row. `comms` stands in for comms' API (None: comms is absent; by
+    default it is loaded here)."""
+    try:
+        enabled = bool(moxi.config.load(MODULE, state.schema())["alerts.enabled"])
+    except moxi.config.ConfigError as exc:
+        return Row(MODULE, ALERTS_ROW, "warn",
+                   f"services' config can't be read, so the alert switch is unknown: "
+                   f"{exc.problem}", exc.fix)
+    if not enabled:
+        return Row(MODULE, ALERTS_ROW, "off",
+                   "alerts.enabled is off: no pass tells anyone of a failing check",
+                   "moxi config set services alerts.enabled true")
+    comms = alerts.comms_api() if comms is alerts.LOAD else comms
+    if comms is None:
+        return Row(MODULE, ALERTS_ROW, "warn", "alerts are on and comms is absent",
+                   "moxi install comms")
+    owner = alerts.queue_owner(comms)
+    if not owner.name:
+        detail = ("comms has no queue owner" if owner.why == "no queue owner is set"
+                  else owner.why)
+        return Row(MODULE, ALERTS_ROW, "warn", f"alerts are on and {detail}", owner.fix)
+    try:
+        record = alerts.read_record()
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return Row(MODULE, ALERTS_ROW, "warn",
+                   f"{alerts.path()} doesn't read ({exc}); the next pass starts its "
+                   f"counts again", "moxi services alerts runs a pass now")
+    now = time.time() if now is None else float(now)
+    ring = record.ring
+    if (ring is not None and ring.state in ("off", "failed")
+            and now - alerts.epoch(ring.at) <= RING_WARN_S):
+        why = f": {ring.why}" if ring.why else ""
+        if ring.state == "off":
+            return Row(MODULE, ALERTS_ROW, "warn",
+                       f"ringing the operator's chat is off{why}; an alert its owner "
+                       f"didn't read waits in the comms mail", RING_OFF_FIX)
+        return Row(MODULE, ALERTS_ROW, "warn",
+                   f"the last ring of the operator's chat failed{why}", RING_FAILED_FIX)
+    counts: dict[str, int] = {}
+    for reader in record.readers.values():
+        if now - alerts.epoch(reader.first_at) <= awake.OWED_S:
+            counts[reader.reader] = counts.get(reader.reader, 0) + 1
+    if not counts:
+        return Row(MODULE, ALERTS_ROW, "ok", "on; no alert in the last day")
+    total = sum(counts.values())
+    by = ", ".join(f"{counts[name]} {name}" for name in awake.READERS if name in counts)
+    return Row(MODULE, ALERTS_ROW, "ok",
+               f"on; {total} alert{'s' if total != 1 else ''} in the last day, by "
+               f"reader: {by}")
+
+
+__all__ = ["ALERTS_ROW", "RING_FAILED_FIX", "RING_OFF_FIX", "RING_WARN_S",
+           "STATUS_SECONDS", "alerts_row", "rows"]

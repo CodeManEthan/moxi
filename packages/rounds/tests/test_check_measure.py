@@ -65,11 +65,17 @@ class FakeProcess:
                                    pss=spec["pss"] * MIB)
         return SimpleNamespace(rss=spec["rss"] * MIB, uss=spec["pss"] * MIB)
 
+    def is_running(self) -> bool:
+        return True
+
     def name(self) -> str:
         return self._spec()["name"]
 
     def ppid(self) -> int:
         return self._spec().get("parent", 1)
+
+    def status(self) -> str:
+        return psutil.STATUS_RUNNING
 
     def cwd(self) -> str:
         return os.getcwd()
@@ -110,6 +116,13 @@ def test_a_tree_reads_in_its_systems_measure(fenced, fake_tree, tmp_path, platfo
     assert set(parts) == {101, 102, 103}
 
 
+def record_where(lock_path, test) -> dict | None:
+    """The holder record of the place whose lock file is `lock_path`, read once, when it
+    is there and `test` holds of it; else None, for a wait to read as not yet."""
+    found = check_line.read_holder(lock_path)
+    return found if found is not None and test(found) else None
+
+
 def test_a_refused_pss_read_gives_no_figure(fenced, fake_tree, tmp_path, monkeypatch,
                                             capsys):
     first = fake_tree(p104={"pss": 100, "rss": 300, "name": "ssh-agent", "parent": 101,
@@ -131,16 +144,17 @@ def test_a_refused_pss_read_gives_no_figure(fenced, fake_tree, tmp_path, monkeyp
         check_line.update_holder(taken.path, output=str(output))
         check_line.name_first(taken.path, first)
         with check_line.sampling(taken.path) as found:
-            wait_for(lambda: check_line.read_holder(taken.path).get("use_mib") == 300,
+            wait_for(lambda: record_where(taken.path, lambda r: r.get("use_mib") == 300),
                      PROC_WAIT_S, what="a sample with a figure")
             FakeProcess.tree[102]["refuses"] = True
-            wait_for(lambda: "use_mib" in check_line.read_holder(taken.path)
-                     and check_line.read_holder(taken.path)["use_mib"] is None,
+            wait_for(lambda: record_where(taken.path,
+                                          lambda r: "use_mib" in r and r["use_mib"] is None),
                      PROC_WAIT_S, what="a sample with no figure")
             seen = FakeProcess.reads
             wait_for(lambda: FakeProcess.reads >= seen + 9, PROC_WAIT_S,
                      what="more samples with no figure")
-            record = check_line.read_holder(taken.path)
+            record = wait_for(lambda: record_where(taken.path, lambda _r: True),
+                              PROC_WAIT_S, what="the holder record")
             assert record["use_mib"] is None and record["measure"] == "pss"
             assert check_line.Held(1, record).use_mib is None
     assert found.peak_mib == 300 and found.unrecorded is not None

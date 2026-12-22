@@ -11,6 +11,7 @@ import time
 import pytest
 
 from fake_harness import FakeHarness
+from moxi_dev.testing import wait_for
 from moxi_turns import codex_hooks, codex_shell, listeners
 from moxi_turns.client import Session
 from moxi_turns.endpoint import Endpoint
@@ -291,7 +292,11 @@ def test_late_hook_answers_produce_no_context_or_block(monkeypatch, turns_env):
             "session_id": "thread-1", "turn_id": harness.open_turn,
         }, "--wait-s", "0.1") == ""
         assert endpoint.facts().turn_open and harness.settled == []
-        assert harness.ending == [harness.open_turn]   # no block came: unblocked
+        # No block came: unblocked. The ping gives up at its 0.1 s while the server may
+        # still be answering (on a slow machine its 50 ms wait ends later), and the server
+        # marks the turn ending as it answers, so the mark can come after the ping's return.
+        wait_for(lambda: harness.ending, what="the unblocked Stop's ending mark")
+        assert harness.ending == [harness.open_turn]
     finally:
         hold.close()
         server.stop()
@@ -328,3 +333,24 @@ def test_load_hooks_ask_listeners_but_leave_ready_to_the_accepted_load(
         server.stop()
         end_endpoint(endpoint)
         watcher.join(2)
+
+
+@needs_unix_sockets
+def test_a_clear_the_host_ran_raises_no_second_ready_at_its_start(monkeypatch, turns_env):
+    harness = HookHarness()
+    harness.start_source = lambda source: "clear"
+    harness.start_raised = lambda source: source == "clear"
+    settled = []
+    harness.mcp_ready = lambda: settled.append("mcp")
+    endpoint = Endpoint(harness, registry=_registry(),
+                        session_id=harness.session_id).open()
+    server = codex_hooks.HookServer(harness, endpoint.dir / "hooks.sock").start()
+    try:
+        output = _ping(monkeypatch, server.socket_path, "SessionStart",
+                       {"session_id": "thread-1", "source": "startup"})
+        assert json.loads(output)["hookSpecificOutput"]["additionalContext"] == \
+            "context at start"
+        assert endpoint.facts().ready is None and settled == []
+    finally:
+        server.stop()
+        end_endpoint(endpoint)

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
 import { setHarnessNames } from "../src/harness-names.ts";
 import { GONE, rowView } from "../src/list.ts";
 import { boxRoute } from "../../../launcher/web/src/address-model.ts";
@@ -13,12 +15,8 @@ setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" })
 
 // -- fixtures -----------------------------------------------------------------------------------
 
-/** A zone the tests can read: UTC, with a 24-hour clock. */
-const UTC = {
-  clock: (epoch) => new Date(epoch * 1000).toISOString().slice(11, 16),
-  day: (epoch) => new Date(epoch * 1000).toISOString().slice(0, 10),
-  start: (day) => Date.parse(`${day}T00:00:00Z`) / 1000,
-};
+/** The shared formatter in UTC with a 24-hour clock, so the words are the same in any zone. */
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (text) => Date.parse(`${text.replace(" ", "T")}:00Z`) / 1000;
 
 const TODAY = "2026-11-08";
@@ -45,7 +43,7 @@ const answer = (over = {}) => ({
 const read = (value) => ({ loading: false, gone: false, failure: null, refused: null, value });
 const row = (over = {}, on = TODAY) => rowView(listRow(over), on, TODAY, true, UTC);
 const draw = (value, { rowOver = {}, roots = [], on = TODAY } = {}) =>
-  openedView(row(rowOver, on), read(value), { today: TODAY, roots, zone: UTC });
+  openedView(row(rowOver, on), read(value), { today: TODAY, roots, times: UTC });
 
 // -- the whole opened row -----------------------------------------------------------------------
 
@@ -76,19 +74,19 @@ test("a stored cloud copy's opened row links Open in Claude in place of Resume, 
   const link = "https://claude.ai/code/session_0123456789abcdef";
   const cloud = { folder: null, held_in: "cloud", is_cloud: true, link };
   const view = openedView(row(cloud), read(answer({ ...cloud, resume: null })),
-                          { today: TODAY, zone: UTC, resumable: true });
+                          { today: TODAY, times: UTC, resumable: true });
   assert.deepEqual(view.cloud, { text: OPEN_IN_CLAUDE, href: link });
   assert.equal(view.box, null);
   assert.equal(view.resume, null);
   // Before its answer comes the row's own link stands.
-  const waiting = openedView(row(cloud), { ...read(null), loading: true }, { today: TODAY, zone: UTC });
+  const waiting = openedView(row(cloud), { ...read(null), loading: true }, { today: TODAY, times: UTC });
   assert.deepEqual(waiting.cloud, { text: OPEN_IN_CLAUDE, href: link });
   // A live row has none.
-  assert.equal(openedView(row(), read(answer()), { today: TODAY, zone: UTC }).cloud, null);
+  assert.equal(openedView(row(), read(answer()), { today: TODAY, times: UTC }).cloud, null);
 });
 
 test("where launcher can resume it an opened row links Home's box to this session, and the command line stays", () => {
-  const view = openedView(row(), read(answer()), { today: TODAY, zone: UTC, resumable: true });
+  const view = openedView(row(), read(answer()), { today: TODAY, times: UTC, resumable: true });
   assert.equal(view.box.text, RESUME);
   assert.equal(view.box.route, boxRoute("resume", ID));
   assert.equal(view.box.route, boxResumeRoute(ID));
@@ -99,9 +97,9 @@ test("where launcher can resume it an opened row links Home's box to this sessio
   assert.equal(draw(answer()).resume.label, RESUME);
   const slash = "a/b c";
   const encoded = openedView(row({ session: slash }), read(answer({ session: slash })),
-                             { today: TODAY, zone: UTC, resumable: true });
+                             { today: TODAY, times: UTC, resumable: true });
   assert.equal(encoded.box.route, boxRoute("resume", slash));
-  const waiting = openedView(row(), { ...read(null), loading: true }, { today: TODAY, zone: UTC, resumable: true });
+  const waiting = openedView(row(), { ...read(null), loading: true }, { today: TODAY, times: UTC, resumable: true });
   assert.equal(waiting.box.route, boxRoute("resume", ID));
   assert.equal(draw(answer()).box, null);
 });
@@ -145,7 +143,7 @@ test("a session a program started shows no typed message, and still its reply", 
 test("a row with one line when closed shows what its answer carries", () => {
   const one = rowView(listRow({ prompt: null, subagents: 0 }), TODAY, TODAY, true, UTC);
   assert.equal(one.lines, 1);
-  const view = openedView(one, read(answer({ prompt: null, subagents: [], more: 0 })), { today: TODAY, zone: UTC });
+  const view = openedView(one, read(answer({ prompt: null, subagents: [], more: 0 })), { today: TODAY, times: UTC });
   assert.equal(view.prompt, null);
   assert.equal(view.subagents, null);
   assert.equal(view.reply.label, "Reply");
@@ -173,7 +171,7 @@ test("a span says each end's day only where the reader could not tell it", () =>
   assert.equal(span("2026-11-08 07:58", "2026-11-08 08:01"), "07:58 to 08:01");
   assert.equal(span("2026-11-07 22:25", "2026-11-08 00:10"), "yesterday 22:25 to today 00:10");
   assert.equal(span("2026-11-07 22:25", "2026-11-07 23:10"), "yesterday 22:25 to 23:10");
-  assert.equal(span("2025-11-06 21:30", "2025-11-06 22:10", ""), "Nov 6, 2025 21:30 to 22:10");
+  assert.equal(span("2025-11-06 21:30", "2025-11-06 22:10", ""), "2025-11-06 21:30 to 22:10");
   assert.equal(span("2026-11-08 07:58", null), "started 07:58");
   assert.equal(span(null, "2026-11-08 08:01"), "last change 08:01");
   assert.equal(span(null, null), null);
@@ -185,6 +183,13 @@ test("the session line names the harness by its id, the model, and both ends wit
                    { lead: "codex", rest: "last change today 08:55" });
   assert.deepEqual(sessionLine(answer({ changed: null }), TODAY, UTC),
                    { lead: "claude · model-1", rest: "started today 07:40" });
+});
+
+test("the session line is in the shown zone and clock", () => {
+  // 07:40 and 08:55 UTC are 1:10 PM and 2:25 PM in Kolkata.
+  const { rest } = sessionLine(answer(), TODAY, timesFor({ zone: "Asia/Kolkata", clock: "12-hour" }));
+  assert.equal(rest, "today 1:10 PM to 2:25 PM");
+  noRawTimes(rest, "12-hour");
 });
 
 // -- subagents ----------------------------------------------------------------------------------
@@ -231,7 +236,7 @@ test("a codex session's subagents carry the line for parts of codex that were no
 // -- waiting and failing ------------------------------------------------------------------------
 
 test("an opened row waits, fails and is refused in words, with its foot there throughout", () => {
-  const waiting = openedView(row(), { ...read(null), loading: true }, { today: TODAY, zone: UTC });
+  const waiting = openedView(row(), { ...read(null), loading: true }, { today: TODAY, times: UTC });
   assert.deepEqual(waiting.status, { state: "waiting", line: OPENED_WAITING });
   assert.equal(waiting.session, null);
   assert.deepEqual(waiting.transcript, { text: OPEN_PAGE, route: `claude/${ID}` });
@@ -247,14 +252,14 @@ test("an opened row waits, fails and is refused in words, with its foot there th
   assert.equal(openedStatus(read(answer())), null);
 
   // An answer read before a failure stays drawn under the line.
-  const kept = openedView(row(), { ...failed, value: answer() }, { today: TODAY, zone: UTC });
+  const kept = openedView(row(), { ...failed, value: answer() }, { today: TODAY, times: UTC });
   assert.equal(kept.status.state, "failed");
   assert.equal(kept.reply.text, "Found it: the warmer starts first.");
 });
 
 test("a row of a harness the page has no view for has no link to a transcript", () => {
   const view = openedView(row({ harness: "other" }), read(answer({ harness: "other", resume: null })),
-                          { today: TODAY, zone: UTC });
+                          { today: TODAY, times: UTC });
   assert.equal(view.transcript, null);
   assert.deepEqual(view.copyId, { text: COPY_ID, id: ID });
   assert.equal(view.session.lead, "other · model-1");
@@ -281,11 +286,11 @@ test("an opened row is read again only when the list shows its session changed",
 
 test("an opened cowork or uploaded row shows no Resume command or box link", () => {
   const cw = openedView(row({ heldIn: "cowork" }), read(answer({ held_in: "cowork", resume: null })),
-                        { today: TODAY, zone: UTC, resumable: true });
+                        { today: TODAY, times: UTC, resumable: true });
   assert.equal(cw.resume, null);
   assert.equal(cw.box, null);
   const up = openedView(row({ heldIn: "uploaded" }), read(answer({ held_in: "uploaded" })),
-                        { today: TODAY, zone: UTC, resumable: true });
+                        { today: TODAY, times: UTC, resumable: true });
   assert.equal(up.resume, null);
   assert.equal(up.box, null);
 });

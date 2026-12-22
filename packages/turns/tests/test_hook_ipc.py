@@ -33,6 +33,7 @@ class IpcHarness(FakeHarness):
         self.openings = []
         self.placed = []
         self.posted = []
+        self.frames = []
 
     def session_opening(self, source):
         self.openings.append(source)
@@ -56,6 +57,7 @@ class IpcHarness(FakeHarness):
 
     def post_tool(self, frame):
         self.posted.append((frame.get("tool_name"), frame.get("agent_id")))
+        self.frames.append(frame)
         return {"context": "after the call"}
 
 
@@ -130,6 +132,73 @@ def test_a_tool_hook_and_a_foreign_session_over_ipc(monkeypatch, served):
     assert harness.foreign == [("SessionStart", "other")]
 
 
+def _io(frame):
+    return {k: frame[k] for k in codex_hooks.IO_FIELDS if k in frame}
+
+
+@needs_endpoint
+def test_a_named_tools_input_and_response_come_whole_over_ipc(monkeypatch, served):
+    harness, endpoint, server = served
+    response = {"status": 200, "json": "t" * 150_000, "summary": "12 triggers"}
+    call = {"session_id": "sess-1", "tool_use_id": "u1", "tool_input": {"action": "list"},
+            "tool_response": response}
+    _ping(monkeypatch, server.name, "PostToolUse", {**call, "tool_name": "RemoteTrigger"},
+          "--io-tool", "RemoteTrigger", "--io-tool", "Other")
+    _ping(monkeypatch, server.name, "PostToolUse", {**call, "tool_name": "Bash"},
+          "--io-tool", "RemoteTrigger")
+    _ping(monkeypatch, server.name, "PostToolUse", {**call, "tool_name": "RemoteTrigger"})
+    assert [_io(f) for f in harness.frames] == [
+        {"tool_input": {"action": "list"}, "tool_response": response}, {}, {}]
+
+
+@needs_endpoint
+def test_a_pair_past_the_message_cap_is_dropped_and_the_call_still_asked(monkeypatch,
+                                                                       served):
+    harness, endpoint, server = served
+    big = {"status": 200, "json": "t" * codex_hooks.IO_MAX_BYTES, "summary": "many"}
+    output = _ping(monkeypatch, server.name, "PostToolUse",
+                   {"session_id": "sess-1", "tool_name": "RemoteTrigger", "tool_use_id": "u1",
+                    "tool_input": {"action": "list"}, "tool_response": big},
+                   "--io-tool", "RemoteTrigger")
+    assert json.loads(output)["hookSpecificOutput"]["additionalContext"] == "after the call"
+    assert [_io(f) for f in harness.frames] == [{"tool_io_dropped": True}]
+
+
+def test_the_message_cap_is_the_legs_and_ipcs():
+    import inspect
+
+    from moxi import ipc
+
+    from moxi_turns import claude_leg
+
+    ipc_cap = inspect.signature(ipc.connect).parameters["max_line"].default
+    assert codex_hooks.IO_MAX_BYTES == claude_leg.MAX_BODY == ipc_cap
+
+
+def test_fit_io_keeps_what_fits_and_drops_both_past_the_cap():
+    ask = {"event": "PostToolUse", "input": {"tool_name": "T", "tool_input": {"a": 1},
+                                             "tool_response": "r"}}
+    assert codex_hooks.fit_io(ask) is ask
+    plain = {"event": "PostToolUse", "input": {"tool_name": "T"}}
+    assert codex_hooks.fit_io(plain) is plain
+    edge = codex_hooks.IO_MAX_BYTES - codex_hooks.IO_ENVELOPE_BYTES
+    base = len(json.dumps({**ask, "input": {**ask["input"], "tool_response": ""}},
+                          separators=(",", ":")).encode())
+    fits = {**ask, "input": {**ask["input"], "tool_response": "r" * (edge - base)}}
+    assert codex_hooks.fit_io(fits) is fits
+    over = {**ask, "input": {**ask["input"], "tool_response": "r" * (edge - base + 1)}}
+    assert codex_hooks.fit_io(over) == {
+        "event": "PostToolUse", "input": {"tool_name": "T", "tool_io_dropped": True}}
+
+
+def test_a_codex_ping_forwards_no_input_or_response():
+    data = {"tool_name": "RemoteTrigger", "tool_input": {"a": 1}, "tool_response": "r"}
+    assert codex_hooks.hook_fields(data, event="PostToolUse") == {
+        "tool_name": "RemoteTrigger"}
+    assert codex_hooks.hook_fields(data, event="PostToolUse", io_tools={"RemoteTrigger"}) \
+        == {"tool_name": "RemoteTrigger", "tool_input": {"a": 1}, "tool_response": "r"}
+
+
 @needs_endpoint
 def test_a_stop_block_over_ipc_is_acknowledged_once_printed(monkeypatch, served):
     harness, endpoint, server = served
@@ -184,6 +253,9 @@ def test_the_command_form_quotes_every_word_and_names_no_address():
     compact = codex_hooks.HookEvent("SessionStart", "session_start", 600, "compact")
     assert codex_hooks.hook_command("/p", compact, "h", 1.5).endswith(
         '"--wait-s" "1.5" "--source" "compact"')
+    assert codex_hooks.hook_command("/p", codex_hooks.POST_TOOL, "h", 2,
+                                    io_tools=("Other", "RemoteTrigger")).endswith(
+        '"--wait-s" "2" "--io-tool" "Other" "--io-tool" "RemoteTrigger"')
 
 
 @pytest.mark.parametrize("char", sorted(codex_hooks.UNSAFE_CHARS) + ["\n"])

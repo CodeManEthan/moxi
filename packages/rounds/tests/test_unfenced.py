@@ -16,8 +16,8 @@ import pytest
 from moxi import paths as core_paths, terminal
 from moxi.paths import Layout, UnfencedTest as CoreUnfencedTest
 
-from moxi_rounds import (folders, index, opening, paths, places, queue_file, removal,
-                         settings, sweeping, write)
+from moxi_rounds import (folders, index, opening, paths, places, queue_file, quiet,
+                         removal, settings, sweeping, write)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import RoundsError, UnfencedTest
 
@@ -79,6 +79,7 @@ def _writers():
         "round lock": lambda: write.round_lock("proj-a", "a-round"),
         "project lock": lambda: write.project_lock("proj-a"),
         "queue": lambda: queue_file.queue_dir("proj-a"),
+        "quiet": quiet.quiet_dir,
         "scratch": places.scratch_root,
         "sweep trash": removal.trash_dir,
         "sweep start file": sweeping.started_file,
@@ -237,6 +238,8 @@ ALLOWED = {
     ("places.py", "expand_home", "expanduser"): (1, "a `~` path a round's record holds"),
     ("places.py", "contract_home", "expanduser"): (1, "the home folder, to write `~`"),
     ("pagehandlers.py", "_home", "Path.home"): (1, "the home folder the page shows"),
+    ("switch_scan.py", "_schema", "moxi.config Schema"): (
+        1, "the core's reader of a schema's text, which git gave; it reads no file"),
 }
 
 #: The core's resolvers of places outside rounds' layout, refused outside `paths.py`.

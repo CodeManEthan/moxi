@@ -761,7 +761,7 @@ def test_an_off_gate_admits_a_launch_whatever_figure_it_never_reads_is_bad(tmp_p
     add_command(tmp_path, "c1")
     done = tick.tick(room_api=None, teller=None)
     assert not any("memory gate" in line for line in done.lines), done.lines
-    assert job("c1").state in ("launching", "running", "done")
+    assert job("c1").state in ("launching", "running", "done"), (done.lines, done.data)
 
 
 @pytest.mark.parametrize("line", WRONG_TYPES)

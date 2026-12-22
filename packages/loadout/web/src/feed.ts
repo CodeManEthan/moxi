@@ -184,8 +184,8 @@ export interface ViewItem extends Item {
   what: What | null;
 }
 
-/** A note on one item for one harness: `code` one of `trust`, `unconfirmed`, `no-hooks`,
- * `writes-nothing`. */
+/** A note on one item for one harness: `code` one of `trust`, `agents-off` (Codex's agents
+ * switch is off, so it reads no agent file), `unconfirmed`, `no-hooks`, `writes-nothing`. */
 export interface ItemNote {
   kind: string;
   name: string;
@@ -207,6 +207,13 @@ export interface ViewGlobal {
   mode: string;
   chosen: boolean;
   files: ViewGlobalFile[];
+}
+
+/** A skill Codex brings itself, in its own folder under Codex's home. */
+export interface CodexSkill {
+  name: string;
+  path: string;
+  description: string | null;
 }
 
 /** `/api/view`: everything the page's items draw, from one plan. */
@@ -233,7 +240,133 @@ export interface View {
   rows: ViewRow[];
   item_notes: ItemNote[];
   global: ViewGlobal;
+  codex_skills: CodexSkill[];
 }
+
+/** One listed item's facts for the shelf. */
+export interface ItemSummary {
+  scope: string;
+  kind: string;
+  name: string;
+  description: string | null;
+  description_chars: number;
+  changed_at: string | null;
+  uncommitted: boolean;
+}
+
+/** One entry in a harness folder that loadout does not hold. */
+export interface StraySummary {
+  harness: string;
+  kind: string;
+  name: string;
+  path: string;
+  description: string | null;
+  description_chars: number;
+}
+
+/** `/api/items`: the shelf facts read beside `/api/view`. */
+export interface ItemsRead {
+  problem: string | null;
+  items: ItemSummary[];
+  strays: StraySummary[];
+}
+
+export interface ItemFile { path: string; size_bytes: number }
+export interface ItemCommit { at: string; subject: string }
+export interface ItemForm {
+  harness: string;
+  form: string | null;
+  state: string;
+  reason: string;
+  target: string | null;
+  text: string | null;
+  text_truncated: boolean;
+  /** `toml` for a Codex agent's `.toml` form, else `markdown`. */
+  syntax: string;
+  losses: string[];
+}
+export interface ItemPart {
+  harness: string;
+  paths: string[];
+  text: string;
+  text_truncated: boolean;
+}
+
+/** `/api/item`: one item, stray or the global instructions to read. */
+export interface ItemDetail {
+  section: string;
+  kind: string;
+  name: string;
+  description: string | null;
+  description_chars: number;
+  text: string | null;
+  text_truncated: boolean;
+  /** `toml` for a `.toml` source, else `markdown`. */
+  syntax: string;
+  files: ItemFile[];
+  more_files: number;
+  forms: ItemForm[];
+  parts: ItemPart[];
+  commits: ItemCommit[];
+  older_commits: number;
+}
+
+/** `/api/kept`: copies from page jobs that still exist. */
+export interface KeptLines { kept: KeptCopy[] }
+
+/** One skill's loads by one harness, folder and mechanism, as usage's `/api/skill-loads`
+ * counts them over its window. */
+export interface LoadRow {
+  harness: string;
+  name: string | null;
+  /** The folder the harness loaded the skill from, spelled as `spellDir` spells one; null
+   * where the harness's record gave none. */
+  dir: string | null;
+  via: string;
+  /** One count per day of `LoadsRead.days`. */
+  counts: number[];
+  loads: number;
+  /** Epoch seconds of the newest load. */
+  last_at: number | null;
+  /** Indexes into `LoadsRead.sessions`: the main sessions that loaded it. */
+  in: number[];
+}
+
+/** One thing the count did not read, or (`unsure`) could not tell. */
+export interface LoadGap {
+  code: string;
+  harness: string | null;
+  count: number | null;
+  date: string | null;
+  note: string | null;
+  name: string | null;
+  dir: string | null;
+}
+
+/** usage's `/api/skill-loads`: each skill's loads over the last 30 days. */
+export interface LoadsRead {
+  /** The window's days, oldest first, each `YYYY-MM-DD`. */
+  days: string[];
+  rows: LoadRow[];
+  sessions: { harness: string; session: string }[];
+  /** The harnesses whose skill loads usage counts; null from a usage that doesn't say. */
+  harnesses: string[] | null;
+  /** The count read every transcript in the window. */
+  complete: boolean;
+  missing: LoadGap[];
+  last_pass: number | null;
+  /** A pass over the transcripts is running. */
+  running: boolean;
+}
+
+/** One lane of usage's `/api/status`: a place it reads transcripts from. */
+export interface UsageLane {
+  harness: string | null;
+  state: string | null;
+}
+
+/** What the page reads of usage's `/api/status`. */
+export interface LanesRead { lanes: UsageLane[] }
 
 /** Every state an item's row can be in. */
 export const STATES = ["ok", "missing", "stale", "modified", "blocked", "would-commit",
@@ -363,6 +496,98 @@ function isViewGlobal(value: unknown): value is ViewGlobal {
       isGlobalFile(file) && isObj(file) && isStrOrNull(file.form));
 }
 
+function isItemSummary(value: unknown): value is ItemSummary {
+  return isObj(value) && isStr(value.scope) && isStr(value.kind) && isStr(value.name)
+    && isStrOrNull(value.description) && isInt(value.description_chars)
+    && isStrOrNull(value.changed_at) && isBool(value.uncommitted);
+}
+
+function isStraySummary(value: unknown): value is StraySummary {
+  return isObj(value) && isStr(value.harness) && isStr(value.kind) && isStr(value.name)
+    && isStr(value.path) && isStrOrNull(value.description) && isInt(value.description_chars);
+}
+
+/** `/api/items`'s value, or null when it is not one. */
+export function parseItems(data: unknown): ItemsRead | null {
+  if (!isObj(data) || !isStrOrNull(data.problem) || !isListOf(data.items, isItemSummary)
+      || !isListOf(data.strays, isStraySummary)) return null;
+  return { problem: data.problem, items: data.items, strays: data.strays };
+}
+
+function isItemFile(value: unknown): value is ItemFile {
+  return isObj(value) && isStr(value.path) && isInt(value.size_bytes);
+}
+
+function isItemForm(value: unknown): value is ItemForm {
+  return isObj(value) && isStr(value.harness) && isStrOrNull(value.form) && isStr(value.state)
+    && isStr(value.reason) && isStrOrNull(value.target) && isStrOrNull(value.text)
+    && isBool(value.text_truncated) && isStr(value.syntax) && isStrings(value.losses);
+}
+
+function isItemPart(value: unknown): value is ItemPart {
+  return isObj(value) && isStr(value.harness) && isStrings(value.paths) && isStr(value.text)
+    && isBool(value.text_truncated);
+}
+
+function isItemCommit(value: unknown): value is ItemCommit {
+  return isObj(value) && isStr(value.at) && isStr(value.subject);
+}
+
+/** `/api/item`'s value, or null when it is not one. */
+export function parseItem(data: unknown): ItemDetail | null {
+  if (!isObj(data) || !isStr(data.section) || !isStr(data.kind) || !isStr(data.name)
+      || !isStrOrNull(data.description) || !isInt(data.description_chars)
+      || !isStrOrNull(data.text) || !isBool(data.text_truncated) || !isStr(data.syntax)
+      || !isListOf(data.files, isItemFile) || !isInt(data.more_files)
+      || !isListOf(data.forms, isItemForm) || !isListOf(data.parts, isItemPart)
+      || !isListOf(data.commits, isItemCommit) || !isInt(data.older_commits)) return null;
+  return data as unknown as ItemDetail;
+}
+
+/** `/api/kept`'s value, or null when it is not one. */
+export function parseKeptLines(data: unknown): KeptLines | null {
+  if (!isObj(data) || !isListOf(data.kept, isKeptCopy)) return null;
+  return { kept: data.kept };
+}
+
+function isCodexSkill(value: unknown): value is CodexSkill {
+  return isObj(value) && isStr(value.name) && isStr(value.path) && isStrOrNull(value.description);
+}
+
+const isNumOrNull = (value: unknown): value is number | null => value === null || Number.isFinite(value);
+const isInts = (value: unknown): value is number[] => Array.isArray(value) && value.every(isInt);
+
+function isLoadRow(value: unknown): value is LoadRow {
+  return isObj(value) && isStr(value.harness) && isStrOrNull(value.name) && isStrOrNull(value.dir)
+    && isStr(value.via) && isInts(value.counts) && isInt(value.loads) && isNumOrNull(value.last_at)
+    && isInts(value.in);
+}
+
+function isLoadGap(value: unknown): value is LoadGap {
+  return isObj(value) && isStr(value.code) && isStrOrNull(value.harness)
+    && (value.count === null || isInt(value.count)) && isStrOrNull(value.date)
+    && isStrOrNull(value.note) && isStrOrNull(value.name) && isStrOrNull(value.dir);
+}
+
+/** usage's `/api/skill-loads` value, or null when it isn't one. */
+export function parseLoads(data: unknown): LoadsRead | null {
+  if (!isObj(data) || !isStrings(data.days) || !isListOf(data.rows, isLoadRow)
+      || !isListOf(data.sessions, (one: unknown): one is { harness: string; session: string } =>
+        isObj(one) && isStr(one.harness) && isStr(one.session))
+      || !(data.harnesses === undefined || isStrings(data.harnesses))
+      || !isBool(data.complete) || !isListOf(data.missing, isLoadGap)
+      || !isNumOrNull(data.last_pass) || !isBool(data.running)) return null;
+  return { days: data.days, rows: data.rows, sessions: data.sessions, harnesses: data.harnesses ?? null,
+           complete: data.complete, missing: data.missing, last_pass: data.last_pass, running: data.running };
+}
+
+/** The lanes of usage's `/api/status`, or null when it isn't one. */
+export function parseLanes(data: unknown): LanesRead | null {
+  if (!isObj(data) || !isListOf(data.lanes, (lane: unknown): lane is UsageLane =>
+    isObj(lane) && isStrOrNull(lane.harness) && isStrOrNull(lane.state))) return null;
+  return { lanes: data.lanes.map(({ harness, state }) => ({ harness, state })) };
+}
+
 /** `/api/view`'s value, or null when it isn't one. */
 export function parseView(data: unknown): View | null {
   if (!isObj(data) || !isStrOrNull(data.problem) || !isStrings(data.lines)
@@ -372,7 +597,7 @@ export function parseView(data: unknown): View | null {
       || !isBool(data.resolved_all)
       || !isListOf(data.sections, isViewSection) || !isListOf(data.items, isViewItem)
       || !isListOf(data.rows, isViewRow) || !isListOf(data.item_notes, isItemNote)
-      || !isViewGlobal(data.global)) return null;
+      || !isViewGlobal(data.global) || !isListOf(data.codex_skills, isCodexSkill)) return null;
   setHarnessWords(data.harness_names);
   return {
     problem: data.problem, lines: data.lines, notes: data.notes, counts: data.counts,
@@ -380,6 +605,7 @@ export function parseView(data: unknown): View | null {
     harnesses: data.harnesses, present: data.present, shown: data.shown,
     resolved_all: data.resolved_all, sections: data.sections,
     items: data.items, rows: data.rows, item_notes: data.item_notes, global: data.global,
+    codex_skills: data.codex_skills,
   };
 }
 

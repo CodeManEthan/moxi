@@ -13,12 +13,18 @@ import pytest
 
 import moxi_repo
 from moxi import doctor, files, paths, times
-from moxi_repo import _records, api, cli, committer
+from moxi_repo import _records, api, catchup, cli, committer
 from moxi_repo.run import quote_arg
 from tests.conftest import POSIX_ONLY, git, problems
 from tests.test_committer import AUTHOR, deny, make_remote, spec, write
 
 pytestmark = POSIX_ONLY
+
+
+@pytest.fixture(autouse=True)
+def short_index_wait(monkeypatch):
+    """A pass waits for git's index lock this long, not 30 s."""
+    monkeypatch.setattr(catchup, "INDEX_WAIT_S", 0.2)
 
 
 def doctor_records() -> dict[str, dict]:

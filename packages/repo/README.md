@@ -30,6 +30,10 @@ is left out). A source can be revision arguments, exact
 commits, pre-push ref updates, or the index against HEAD and further bases. Literal index
 path filters are supported.
 
+`moxi_repo.api.reads_anonymously(url)` says whether a remote can be read with no
+credentials: it asks the URL's https form with `git ls-remote`, with no credentials and
+no user or system git config, and gives True, False or None when the answer is unknown.
+
 The reader applies no secrets sets, allowances or refusal policy. It reads the objects a
 push sends, with replacement refs, renames, text conversions and external diff drivers
 off; a rename is therefore a deletion and an addition. Merge lines and new paths remain
@@ -462,6 +466,8 @@ spec = moxi_repo.Spec(
     author=("notes-bot", "bot@example.invalid"),
     min_interval_s=300,                  # seconds since this author's last commit
     push="origin",                       # None: no push
+    doc="commits your notes on its own", # one line for the git hooks page, or None
+    timer="notes/snapshot",              # the timer that runs it, <module>/<name>, or None
 )
 result = moxi_repo.commit(spec)          # one pass; never raises
 print(result.line())
@@ -471,16 +477,46 @@ A pass takes the committer's lock in the repo's common git dir (try once by defa
 `wait_s=` to wait). It commits only the paths the spec names, leaves a path someone else
 staged for a later pass, and leaves out a file over `max_bytes`. A prepare step,
 `prepare(ctx) -> Prepared(drop=[(path, reason)], refuse=None)`, may drop paths or refuse
-the pass. The git hooks run on the committer's commits. The default message is
-`<spec name>: N paths`, with no text taken from file names or content; `message` and
-`trailers` callables can give your own. Every path reaches git in its literal form, and
-lists of changed paths go on stdin, never in argv.
+the pass. The default message is `<spec name>: N paths`, with no text taken from file
+names or content; `message` and `trailers` callables can give your own. Every path
+reaches git in its literal form, and lists of changed paths go on stdin, never in argv.
+
+A pass never stages in the work tree's index. It reads `HEAD` once, stages in an index of
+its own built from that commit, and the prepare step's `ctx.git` reads that index, so it
+sees the pass's staging and no one else's. The committer runs the hooks `git commit` runs
+itself, with `git hook run`: pre-commit, prepare-commit-msg and commit-msg on its own
+index, post-commit after the commit lands. A path a hook takes back out of that index is
+left out as "dropped by a git hook" and named in the commit record. The commit lands only
+if the branch still holds the commit the pass started from; when another git committed in
+the meantime, the pass starts again once from the new `HEAD`. Afterwards the work tree's
+index is caught up with the commit under git's own index lock, leaving anything someone
+else staged. When that lock stays held for 30 s, the pass still ends `committed`, its line
+says "the index of N committed paths is owed", and a doctor record opens; every later pass
+of any spec on the repo, in whichever of its work trees it runs, catches up the index of
+the work tree the commit landed from first, and commits nothing until it can. A work
+tree moved since (`git worktree move`, or the whole repo moved) is found where it now
+stands; a debt is dropped unpaid only once its work tree is removed.
 
 `result.status` is one of `committed`, `clean`, `throttled`, `busy` (another pass holds
-the lock), `index-busy` (git's own index lock is held), `refused` (a git hook or the
-prepare step refused) or `error`. The push part runs on every pass that holds the lock:
-it pushes when the branch is ahead, and retries a failed push after `push_backoff_s`
-seconds.
+the lock), `index-busy`, `refused` (a git hook or the prepare step refused) or `error`.
+`index-busy` says its cause in the detail: git's index lock held before landing, or while
+an owed index waits to be caught up (those two count toward the stale-lock record after
+five passes in a row), the branch's ref lock held while a pass settles what is owed, or
+another git committing during the pass twice. The push part runs on every pass that holds
+the lock: it pushes when the branch is ahead, and retries a failed push after
+`push_backoff_s` seconds. A branch too far ahead to push in one go (the push runs out of
+time, or the connection drops, while the remote still answers `git ls-remote`) goes up in
+pieces: fast-forward pushes of older commits on its first-parent line, one piece per pass,
+half as many commits after each piece too big and twice as many after one that went up in
+under a minute. A single commit too big for 120 s gets twice the time on each try, up to
+32 minutes. Resizing a piece shows as the doctor's warn row and opens no record; a remote
+that doesn't answer, a refusal, and a single commit that ran out of 32 minutes open the
+push record. A branch still going up in pieces is pushed even after you switch away from
+it. `result.pushed` names only the branches a pass left level with their remote;
+`result.pushed_part` holds `(branch, sent, left)` for a piece short of the tip, also in
+the result's line and in `moxi repo commit --json`. A push a pre-push hook refused reads
+as the hook's refusal, with its own lines, and one the push's time limit cut short while
+the hook ran says so.
 
 `moxi_repo.save_spec(spec)` saves a spec whose callables are `"pkg.mod:fn"` strings into
 the repo's git config, and `moxi_repo.commit_saved(root, name)` runs it. A saved spec's
@@ -492,12 +528,36 @@ that text the commit's subject, and a callable `message` can't be saved.
   failed push, 3 when a pass was refused, 75 when `--wait-s` ran out on a busy lock, else 0.
 - `moxi repo specs [PATH] [--json]` lists saved specs, and specs that ran without being
   saved, each with its last result. Its JSON also gives a saved spec's last commit (its
-  author's newest) and each branch's last pushed commit.
+  author's newest), each branch's last pushed commit and when the committer pushed it
+  (`pushed_at`), and for each branch whose push is failing, the last failure and `since`,
+  when the failures in a row began. One `since` is kept per failing branch and dropped
+  once a push goes out.
 - `moxi repo specs remove PATH NAME` forgets a spec: its saved section, its state and its
   doctor records.
 
 A failure the committer can't show its caller, such as a refused pass run from a timer, is
 kept as a doctor record, replaced on each pass and cleared once the condition ends.
+
+### Words a spec's module gives the page
+
+A saved spec's `doc` and `timer` are what its module said when it last saved the spec. A
+module whose words can change with its config answers for its spec at every read of the
+git hooks page, in the entry-point group `moxi.repo.specs`, named `<module>.<name>` for
+the spec `<module>/<name>`:
+
+```toml
+[project.entry-points."moxi.repo.specs"]
+"notes.snapshot" = "moxi_notes.spec:words"
+```
+
+The target is called as `words(root, name)` and returns `{"doc": ..., "timer": ...}`
+(each a string or None) or None when that root and name aren't its spec now; the page
+shows what it returns. The entry may come from any installed distribution, so a spec's
+words follow whichever module answers for it. A target that can't be loaded or that
+raises, two declarations of one spec, or an answer of another shape gives the page no
+line and no timer, and the page still loads; repo logs the failure once. A spec no module
+declares shows its saved words while the module its name begins with is installed, and
+none once that module is gone.
 
 repo also exports the small git helper the committer uses:
 `moxi_repo.git(root, *args, timeout_s=30)` runs git with no prompts and git's local and
@@ -597,7 +657,10 @@ group), so a module's pieces in your repos follow the module:
   piece's function doesn't leave a closed piece refusing every commit.
 - **A module uninstalled.** `moxi uninstall <module>` removes that module's pieces from
   every indexed repo, and forgets its committer specs there, saved or not, with their
-  state and doctor records, as `moxi repo specs remove` does.
+  state and doctor records, as `moxi repo specs remove` does. repo notes when the module
+  was uninstalled (one time per module, forgotten when it is installed again), so a piece
+  it couldn't take out, because another process held that repo's lock, says when its
+  module went.
 
 A repo that can't be read (a broken git config, say) is named with the reason and left as
 it is; the other repos go on. A piece whose new declaration is refused is left as it was,
@@ -638,6 +701,19 @@ happens when one breaks. The page reads the same facts as `moxi repo git-hooks l
 --json` and `moxi repo specs --json`. Its times, and "today", follow the core time zone
 and clock settings (`moxi config moxi`), as do the times `moxi repo specs`, the doctor's
 rows and the committer's records show; `--json` keeps epoch seconds.
+
+An auto-commit says whether it still pushes: a push that keeps failing is an item timed
+`since` the first failure in the row, with `last pushed <time>`, and the repo's row ends
+its news with `last pushed <time>` until everything is pushed again. Opened, an
+auto-commit whose module gives it a line says it first (`notes/snapshot · commits and
+pushes your notes on its own`), with a `Services` button to the timer that runs it when
+the module names one and services is installed. A module that answers for its spec gives
+the line and timer at every page read (see [Words a spec's module gives the
+page](#words-a-specs-module-gives-the-page)), so notes switching both snapshot triggers off
+removes them at the next read, without waiting for another snapshot pass. A piece left by
+a module that was
+uninstalled says `<module> was uninstalled at <time> and left its piece`, timed `since`
+then.
 
 The page can do three things itself: add pieces to a repo (or add the repo alone to the
 list), turn a registered piece on, and refresh a repo, each only where it would change
@@ -698,8 +774,8 @@ lists the other modules.
 ## Dependencies
 
 `moxi`, Moxi's core. The projects module is optional and reached only when installed.
-The `ui` extra (`moxi-ui`, the browser UI shell) adds the git hooks page; see
-[The git hooks page](#the-git-hooks-page).
+The `ui` extra (`moxi-ui`, the browser UI shell)
+adds the git hooks page; see [The git hooks page](#the-git-hooks-page).
 
 ## License
 

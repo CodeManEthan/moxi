@@ -2,6 +2,87 @@
 
 ## Unreleased
 
+- A Claude session whose newest requests up to the read's bound are all synthetic reads
+  `unknown`, code `limit-blocked`, since when, not "no request found"; a read that can't
+  finish names the line it couldn't parse.
+- The watcher watches every Claude account the core lists (`moxi.accounts`): it runs
+  `claude agents --json` once per account with that account's environment, reads each
+  account's sessions folder, and finds a session's transcript under its account's projects
+  root first, then across every root sessions reads. Each clock record carries `account`,
+  its account's id. One account whose list can't be read leaves the others' records
+  written and its own kept as they stood; the reading's new `unread` names it with why,
+  the timer holds what it keeps of that account's sessions (`Timer.tick`'s `held`), and
+  `moxi cache doctor` and the watcher's doctor row name it. With no
+  `accounts` rows the watcher reads its own folder, as before. The watcher's
+  `claude_binary` and `install_place` are gone: it finds `claude` through the core
+  (`moxi.harnesses.binary`). `Watcher` takes `accounts` and no longer takes
+  `projects_root` or `session_files_dir`.
+- The watcher names each live Claude session turns lists that has no clock and that no
+  watched account holds, with the Claude folder the session uses, in its reading's new
+  `uncovered`. The watcher's doctor row and `moxi cache doctor` warn about them; they no
+  longer count as sessions without a clock, so the row doesn't fail for them.
+  Interface 2's `api.uncovered()` gives them to other modules, and None while the watcher
+  isn't reading; its `api.uncovered_fix(entries)` and `api.claude_dir_words(claude_dir)` give the
+  fix and folder words cache's own row uses, so another module's row says the same.
+  isn't reading.
+- cache's page names each account whose live list the watcher could not read: the
+  Watcher row says `Not listing <names>`, and the clocks answer's `reading` carries
+  `unread`, those accounts' names. Why is left out, since it may hold a path.
+- Interface 2 adds `api.lifetime_s(harness, provider, model)`: the seconds the lifetime
+  table counts for a model, 0 for a free one and None for one with no row.
+
+## 0.1.8 (2026-12-18)
+
+- The watcher keeps clock records for the OpenCode sessions turns' OpenCode host runs,
+  from turns' live list alone, with the host's pid and its report of the session's
+  database (`cache_source`) and default agent's model (`agent_model`). A tick whose
+  `claude agents` can't be read still writes OpenCode's records, and a record leaves only
+  at a tick that read its own harness's list. An OpenCode clock is read when the database
+  or its `-wal` file changes, when the host's report changes, when the last read was
+  `unknown`, or at least every third tick (`watch.OPENCODE_EVERY`). A session whose host
+  reported nothing reads `unknown` and its record has no clock. Each record carries its
+  session's harness. The timer's `tick` takes `held`, the sessions whose list the watcher
+  couldn't read this tick, and keeps its state for them.
+- `api.TIMED_HARNESSES`, `("claude", "opencode")`: the harnesses the watcher times.
+- An OpenCode clock with a lifetime carries `response_s` 0.0, since its stamp is already
+  at or before the request's start.
+- `api.last_requests` reads OpenCode sessions too, with `cache_source`: the main
+  session's last request, the clock's, and each child session's newest, at any depth,
+  through sessions' child listing.
+- The watcher's health row leaves `no-cache` records and OpenCode records that read
+  `unknown` out of its no-clock rule, and its not-reading fix says that stopping the
+  watcher or uninstalling cache also stops keep-warm and recycle on expiry for OpenCode
+  launches.
+- cache reads Pi sessions: `api.read("pi", session_id, cache_source=...)` and
+  `moxi cache read --harness pi` give a Pi session's clock from its session file, found
+  through sessions under the Pi sessions root the caller names, or every Pi root sessions
+  knows. The clock is the newest request in the file that renewed the session's cache (an
+  assistant message that did not end in error, a cache-warming usage entry, or a fork's
+  copied request), stamped at its start where Pi records one; summaries, other usage
+  entries and errored messages are passed over. Only
+  `anthropic-messages` on the `anthropic` provider has a lifetime: an hour where a request
+  wrote the hour tier, else five minutes (`ttl_source` `tier`, or `default` when no
+  request named one); any other API or provider reads `no-cache`, `no-row`. A
+  `model_change` after the last request to another model or provider, a compaction or a
+  `thinking_level_change` reads `cold`, `changed`. `HARNESSES` gains `pi`, last, and cache's page names Pi sessions. The
+  watcher and the timer don't time Pi sessions.
+- `api.last_requests(harness, session_id, *, projects_root=None, now=None)` reads the
+  times of a Claude session's newest requests: its main conversation's, the request the
+  clock reads, and each subagent's, from sessions' `subagents` and a backward read of
+  each subagent's file. It answers a `Requests`, `read` with the times (`main_at`, and one
+  `SubagentRequest` per subagent; none when the session has no subagents), or `unknown`
+  with a code and a reason when a request can't be ruled out: a transcript or a
+  subagent's file that can't be read, or holds lines that will not parse and no request
+  (`malformed`), or a subagents folder that can't be listed (the new code
+  `subagents-unreadable`). The clock itself still reads the main conversation only.
+- cache declares a `HEALTH` check for its `watch` daemon, the `daemon watch health` row
+  `moxi doctor` shows while the watcher's unit is active. It fails when the watcher reads
+  `not-reading` or `stopped`, in the words of `moxi cache doctor`'s watcher line, and when
+  two or more live records whose session's process started at least 30 minutes ago exist
+  and none of them has a clock; it warns for one such record, and when the watcher has
+  been active over 10 minutes with no reading written. Otherwise it is `ok` with the count
+  of live records and clocks. An active watcher whose clock never fires no longer reads
+  healthy.
 - Every timer ask starts through the core's detached spawn on every system and writes its
   stdout and stderr to a file of its own, `STATE/cache/asks/<at in ms>-<n>-<subscriber>.log`,
   made before it runs. Linux and macOS asks no longer write into the watcher's stderr. When
@@ -17,8 +98,8 @@
   confirms that process, so a process that has ended or a reused pid starts no ask; the
   watcher's log names it once and `moxi cache timers` shows it. A record without the field
   starts no ask until the next tick rewrites it.
-- On Windows a subscription with `requires_env` is refused at load ("a process's
-  environment can't be read on this system"), and so is one whose `run[0]` is a `.cmd` or
+- On Windows a subscription with `requires_env` is refused at load ("Windows shows only
+  a process's current environment, not the one it started with"), and so is one whose `run[0]` is a `.cmd` or
   `.bat` file, judged as Windows opens the name, since cmd.exe would read its words; name
   cmd.exe itself as `run[0]` to run one. `api.asking` gives the unconditional names there
   and no longer answers null. The `timer requires_env` row cache added to `moxi doctor` is
@@ -55,9 +136,15 @@
 
 - `moxi cache timers` said "not asked: the process lacks the process's environment cannot
   be read" for a `requires_env` subscription where a process's environment can't be read
-  (always on Windows). It says "not asked: the process's environment cannot be read";
-  `timer.ENV_UNREAD` names that entry of `missing_env`.
-- The package metadata records why its operating-system support remains Linux-only.
+  (a process that is gone or another user's). It says "not asked: the process's
+  environment cannot be read"; `timer.ENV_UNREAD` names that entry of `missing_env`.
+- moxi-cache supports Windows, macOS and Linux. Its metadata names all three and no longer
+  declares an operating-system classifier exception, and its README's install words name
+  the three systems and their units: a systemd user unit, a launch agent, a Task Scheduler
+  task.
+- On Windows cache's page is served on the core's per-home pipe address, which moxi 0.1.12
+  brought: a browser shell started under an older core must be restarted after the core's
+  upgrade before cache's page answers.
 - With launcher installed, a warm row whose launch carries launcher's `next_keep_alive_at`
   ends line two in it, in place of the cost: `next keep-alive 19:49`, or `next keep-alive
   due` once that time has come. A null or missing time, or a failed read, draws nothing.

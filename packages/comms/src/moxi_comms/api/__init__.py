@@ -1,8 +1,9 @@
-"""comms' interfaces 2 through 5: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 9: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
-plus granted senders and the teller (all below). Interface 5 adds the configured queue
-owner and the teller's owner route, so a module for which comms is optional loads the
-interface it needs to tell an older comms without it.
+plus granted senders and the teller (all below). Interfaces 5 through 7 add the queue
+owner route, alert heads-ups and the operator tell. Interface 8 adds the linked-chat
+read and `operator_words`, and interface 9 adds `replies_to`. A module for which comms
+is optional loads the interface it needs to tell an older comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
@@ -113,6 +114,11 @@ scoped sender: no module declares its word, and it is not a send-only name in `r
 the Claude apps gives it as the connector identity's chat address, and comms rings that
 chat with a verified agent's mail (one `claude -p --cloud` run that starts a turn there).
 
+* `chat_link(identity=None)` reads whether the connector can reach that identity's chat
+  now. By default it reads `[connector] identity`. Its `ChatLink` gives the identity,
+  whether the connector holds it, whether an address is recorded, the address's wake
+  state and one `linked` answer. It contains no session id, rings nothing and writes
+  nothing.
 * `ring_chat(*, by, what, identity=None)` rings that chat with one line of the calling
   module's own fixed words: `[comms] notice from Moxi's <by> module, not typed by the
   user: <what>`. `by` is the module's name; `what` is at most 120 characters on one line,
@@ -120,8 +126,10 @@ chat with a verified agent's mail (one `claude -p --cloud` run that starts a tur
   It shares the address, `[connector] ring_chat`, the gap of one ring a minute and the
   backoff with the link's rings, and changes no message's state. It runs `claude` in
   the caller's process and waits for it (about a second, at most 30 s), so a caller runs
-  it off its hot path. `identity` is the connector identity whose chat to ring, by
-  default `[connector] identity`. It never imports the connector, and raises only for
+  it off its hot path. `identity` is the connector name whose chat to ring, by
+  default `[connector] identity`; each name in `[connector] identities` rings from its
+  own address file, and a name comms' connector doesn't act for answers `off`, saying
+  so, with no file opened. It never imports the connector, and raises only for
   a bad `by` or `what`.
 * `Ringing`, what it answers: `state` (one of `RINGING_STATES`) is `rung`; `too-soon`,
   with `wait_s`, the seconds until the gap or the backoff allows a ring or an open ring
@@ -130,6 +138,16 @@ chat with a verified agent's mail (one `claude -p --cloud` run that starts a tur
   refused or of unknown outcome, its reason redacted, or left out while secrets can't
   redact it; a ring found closed just before `claude` would run, so it never ran; or
   comms' config or the ring state that couldn't be read or written).
+
+**Telling the operator.** `tell_operator(module, name, key, text, ring_line, *, ring)`
+joins the teller and the ring (`moxi_comms.api.operator`): `text` told once per `key`
+under `module`'s send-only `name` to the connector identity, with no heads-up, then, only
+when that copy is new and `ring` is true, one `ring_chat(by=module, what=ring_line)`. A
+`too-soon` of at most `OPERATOR_RING_WAIT_MAX_S` (65 s) is waited out and rung once more;
+`off` and `failed` are returned, not tried again. It returns an `OperatorTell`: the copy's
+state (`copy_state`, a `TOLD_STATES` value, `already-told`, or `none`), the ring's answer
+(`ring_state`, a `RINGING_STATES` value or `not-rung`), the record, the `Ringing` and
+`why`. With no connector identity nothing is sent and the ring reads `off`.
 
 **Telling (interface 4).** The teller sends a module's message under the send-only name
 reserved for that module, from that module's own code outside every session, once per key
@@ -171,6 +189,35 @@ every other refusal and comms' `unknown` end the send.
   `SENDING_S` (how long a try with no outcome reads `sending` before `unknown`).
 * `moxi doctor` shows one `told: <module>` row per module with a record.
 
+**The operator's words (interface 8).** A message may end in a words line
+(`moxi_comms.words`): the operator's exact words, and the question they answered.
+
+* `operator_words(message_id)` reads one message and says whether it carries words that
+  count as the operator's: an `OperatorWords`. `found` is False when the record holds no
+  such message. `author`, `attribution` and `timestamp` are `attributed`'s, and so is
+  `tier`, except that a session's is the tier its name was bound at when the message was
+  sent: `unknown` when the binding history holds no binding of it then, and `standing`
+  only when every binding that covers that second is. `said` (the quotes) and `asked` are
+  set when the words count; otherwise both are None and `why` says why, with the cure.
+  `senders` is whose messages may carry them: the connector's names (`[connector]
+  identity`, then `identities`), then `[words] from`.
+* Words count from a verified message of one of `senders` sent while it was bound as a
+  standing identity, and from the operator's own verified message.
+* What that doesn't prove: the line is text in the message, and comms sees only who sent
+  it. Any process of the operator's user that can read the operator's credential can post
+  an operator message with such a line, and a session launched under a standing name of
+  `senders` while nobody holds it counts as that name. A reader that keeps the words
+  keeps the message id beside them, so their source can be looked up.
+
+**The replies to one message (interface 9).**
+
+* `replies_to(identity, reply_to, author)` reads the replies `author` sent to `identity`
+  whose `re:` is message `reply_to`, oldest first, at most eight, each with its author
+  as the daemon attributes it (`name`, `tier`, `attribution`), its text and its id. It
+  is the daemon's `replies_to` read: it changes no delivery or ask state, finds only the
+  last day's mail, and reads nothing addressed only to other names. A caller that counts
+  a reply as someone's answer checks its `attribution` and keeps its `message_id`.
+
 **The other surfaces.**
 
 * `ClaimServer`, for a binding held by a module's own process.
@@ -194,11 +241,16 @@ every other refusal and comms' `unknown` end the send.
   `Agent`, `Owner` and `RosterRow` carry both lists, read from the claim files.
 * `CODEX_RESUME`: True when the Codex wrapper, `moxi comms codex --name N`, takes
   `--resume THREAD_ID`; a comms without it has no resume.
-* `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex"}`: the
+* `WRAPPERS`: a frozenset of harness names, `{"codex", "opencode"}`: the harnesses
+  whose comms wrapper takes `--name`, scope and director flags, and turns' host flags.
+  A launcher treats a comms without it as offering only the Codex wrapper.
+* `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex",
+  "opencode", "pi"}`: the
   harnesses whose comms wrapper ends the launch with exit 75 (`moxi.exit.TEMPFAIL`) when
   its bind isn't answered in the wrapper's wait, and never starts the harness without
   the name. A comms without it has wrappers that start the harness anyway.
-* `HEADLESS`: a frozenset of harness names, `{"claude", "codex"}`: the harnesses whose
+* `HEADLESS`: a frozenset of harness names, `{"claude", "codex", "opencode", "pi"}`: the
+  harnesses whose
   comms wrapper takes `--headless`, `--exit WHEN` and `--brief`/`--brief-file`, a session
   with no window that holds its name and ends by its exit rule. A comms without it has
   no headless launch; a comms whose set lacks a harness has none for that harness.
@@ -206,8 +258,8 @@ every other refusal and comms' `unknown` end the send.
   `--exit` values, in order); raises `ValueError` with the wrapper's words for a value
   the wrapper would refuse, and for a harness `HEADLESS` doesn't name. Its `cold_gap` says whether the rule warns that mail sent
   once the cache is cold waits for the name's next holder.
-* `BIND_WAIT`: the longest a wrapper the launcher starts (Claude's or Codex's) waits for
-  its bind, in seconds, read from the wrappers' own waits.
+* `BIND_WAIT`: the longest a wrapper the launcher starts waits for its bind, in seconds,
+  read from the wrappers' own waits.
 * `DaemonError`, `DaemonOffline`: what a read raises when the daemon refuses or is down.
 * `moxi_comms.api.tokens`: the token store the box's own consumers read.
 """
@@ -216,6 +268,7 @@ from __future__ import annotations
 
 import math
 import os
+import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -223,7 +276,10 @@ from types import SimpleNamespace
 
 from moxi import modules as _modules
 
+from .. import attribution as _attribution
 from .. import cache as _cache
+from .. import chat_address as _chat_address
+from .. import checks as _checks
 from .. import delivered as _delivered
 from .. import claimfile as _claimfile
 from .. import config as _config
@@ -239,7 +295,9 @@ from .. import scoped as _scoped
 from .. import sending as _sending
 from .. import teller as _teller
 from .. import wire as _wire
+from .. import words as _words
 from ..adapters import codex_wrapper as _codex_wrapper
+from ..adapters import opencode_wrapper as _opencode_wrapper
 from ..adapters import session as _claude_wrapper
 from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
@@ -250,21 +308,39 @@ from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_E
                          SHIM_SOCKET_ENV, TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
 from ..ring import RINGING_STATES, Ringing
+from .operator import RING_WAIT_MAX_S as OPERATOR_RING_WAIT_MAX_S
+from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 6).
-INTERFACE = 6
+#: The newest interface this module is (it offers 2 through 9).
+INTERFACE = 9
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
 
-#: The harnesses whose comms wrapper ends the launch, exit 75, when its bind isn't
-#: answered in its wait: neither starts its harness under a name it doesn't hold.
-ENDS_ON_BIND_TIMEOUT = frozenset({"claude", "codex"})
+#: The harnesses whose wrapper takes `--name`, scope and director flags, and turns'
+#: host flags.
+WRAPPERS = frozenset({
+    "codex",
+    "opencode",
+})
 
-#: The longest the Claude and Codex wrappers wait for their bind, in seconds.
-BIND_WAIT = max(_claude_wrapper.READY_WAIT, _codex_wrapper.READY_WAIT)
+#: The harnesses whose comms wrapper ends the launch, exit 75, when its bind isn't
+#: answered in its wait: none starts its harness under a name it doesn't hold.
+ENDS_ON_BIND_TIMEOUT = frozenset({
+    "claude",
+    "codex",
+    "opencode",
+    "pi",
+})
+
+#: The longest the hosted wrappers wait for their bind, in seconds.
+BIND_WAIT = max(
+    _claude_wrapper.READY_WAIT,
+    _codex_wrapper.READY_WAIT,
+    _opencode_wrapper.READY_WAIT,
+)
 
 #: A read's default wait for the daemon, in seconds.
 READ_DEADLINE = 10.0
@@ -693,6 +769,10 @@ def _daemon(deadline: float):
     return _sending.Context(deadline=deadline).daemon()
 
 
+#: The daemon capability that offers the `replies_to` read (`wire.CAPABILITIES`).
+_REPLIES_CAPABILITY = "connector"
+
+
 def attributed(message_id, *, timeout_s: float = READ_DEADLINE) -> dict | None:
     """One message with its author as the daemon attributes it, or None when the record
     holds no such id: `message_id`, `room`, `author` (`name`, `tier`, `attribution`),
@@ -703,6 +783,141 @@ def attributed(message_id, *, timeout_s: float = READ_DEADLINE) -> dict | None:
         return client.attributed_message(message_id)
     finally:
         client.close()
+
+
+def replies_to(identity: str, reply_to, author: str, *,
+               timeout_s: float = READ_DEADLINE) -> tuple[dict, ...]:
+    """The replies to message `reply_to` that `author` sent to `identity`: those above
+    its id whose `re:` is it, oldest first, at most the daemon's `REPLY_QUERY_LIMIT` (8).
+    Each is a dict of `message_id`, `author` (`name`, `tier`, `attribution`), `posture`,
+    `open_mark`, `reply_to`, `text` (line zero removed) and `timestamp`. `identity` and
+    `author` are qualified names.
+
+    The daemon's `replies_to` read, which changes nothing: it finds only mail of its sent
+    index, the last day's, and reads nothing addressed only to other names. Raises
+    `DaemonOffline`, or `DaemonError` for a malformed ask and for a daemon too old to
+    offer the read."""
+    client = _daemon(timeout_s)
+    try:
+        if _REPLIES_CAPABILITY not in client.capabilities:
+            raise DaemonError("comms' daemon doesn't offer the replies read, so it is "
+                              "older than this comms. Restart it "
+                              f"({_checks.restart()}) and ask again.")
+        got = client.call("replies_to", {"identity": str(identity),
+                                         "reply_to": str(reply_to),
+                                         "author": str(author)})
+    finally:
+        client.close()
+    return tuple(got.get("messages") or ())
+
+
+@dataclass(frozen=True)
+class OperatorWords:
+    """The operator's words one message carries, or why it carries none that count.
+
+    `said` (the quotes, as sent) and `asked` (the question they answered, or None) are
+    set only when the words count; `said` is None otherwise, and `why` says why in a
+    sentence or two, with the cure. `senders` is whose messages may carry them. `tier` is
+    the author's when the message was sent, `unknown` when comms holds no record of the
+    binding it was sent under."""
+
+    found: bool
+    senders: tuple = ()
+    author: str | None = None
+    tier: str | None = None
+    attribution: str | None = None
+    timestamp: str | None = None
+    said: tuple | None = None
+    asked: str | None = None
+    why: str | None = None
+
+
+#: The tiers a session's name is bound at, which `operator_words` reads from the binding
+#: history. Every other author's tier stands as attributed.
+_SESSION_TIERS = frozenset({
+    _attribution.TIER_CHOSEN,
+    _attribution.TIER_EPHEMERAL,
+    _attribution.TIER_STANDING,
+})
+
+
+def operator_words(message_id, *, timeout_s: float = READ_DEADLINE) -> OperatorWords:
+    """The operator's words message `message_id` carries on its words line, when its
+    sender may carry them: one of the connector's names (`[connector] identity` and
+    `identities`) or a name in `[words] from`, verified and bound as a standing identity
+    when it sent the message, or the operator.
+
+    comms can't tell who wrote the line, only who sent the message. A process that reads
+    the operator's credential, which any process of the same user can, can post an
+    operator message with a words line of its own; and a session launched under a
+    standing name while nobody holds it sends as that name. Keep the message id beside
+    the words.
+
+    Raises `DaemonOffline` or `DaemonError` (the binding history that can't be read among
+    them), and `moxi.config.ConfigError` when comms' config can't be read."""
+    cfg = _config.load()
+    senders = tuple(dict.fromkeys((*cfg.connector.names, *cfg.words.senders)))
+    message = attributed(message_id, timeout_s=timeout_s)
+    if message is None:
+        return OperatorWords(found=False, senders=senders, why=(
+            f"comms holds no message {message_id}: check the id. A message older than "
+            "local.retain_days is gone."))
+    author = message["author"]
+    name, tier, attribution = author["name"], author["tier"], author["attribution"]
+    if attribution == _attribution.VERIFIED and tier in _SESSION_TIERS:
+        tier = _tier_at(name, message["timestamp"])
+    words = _words.parse(message["text"])
+    why = _words_refusal(name, tier, attribution, message["text"], words, senders)
+    return OperatorWords(
+        found=True, senders=senders, author=name, tier=tier, attribution=attribution,
+        timestamp=message["timestamp"], said=None if why else words.said,
+        asked=None if why else words.asked, why=why)
+
+
+def _tier_at(qualified: str, at: str) -> str:
+    """The tier `qualified` was bound at when `at` was stamped (`attribution.tier_at`),
+    `unknown` when the history holds no binding then."""
+    from ..store.open import StoreRefused
+
+    try:
+        conn = _directory.connect(_paths.comms_db(), read_only=True)
+        try:
+            tier = _attribution.tier_at(conn, qualified, at)
+        finally:
+            conn.close()
+    except (sqlite3.Error, StoreRefused, OSError) as exc:
+        raise DaemonError("comms' binding history can't be read, so comms can't say what "
+                          f"{qualified} was when it sent the message ({exc})") from exc
+    return _attribution.TIER_UNKNOWN if tier is None else tier
+
+
+def _words_refusal(name: str, tier: str, attribution: str, text: str, words,
+                   senders: tuple) -> str | None:
+    """Why the message's words don't count as the operator's, with the cure; None when
+    they do. Who sent it comes before what it carries, so nobody whose words line
+    wouldn't count is told to write one."""
+    verified = attribution == _attribution.VERIFIED
+    if not (verified and tier == _attribution.TIER_OPERATOR):
+        if name not in senders:
+            return (f"{name} sent it, and only {' or '.join(senders)} may carry the "
+                    "operator's words. Point at a message of theirs.")
+        if not verified:
+            return f"comms can't verify that {name} sent it."
+        if tier == _attribution.TIER_UNKNOWN:
+            return (f"comms has no record of the session that held {name} when it was "
+                    f"sent, so it can't tell whether {name} was a standing identity "
+                    f"then. Have {name} send it again; if that reads the same, restart "
+                    "comms' daemon, relaunch that session and send it once more.")
+        if tier != _attribution.TIER_STANDING:
+            return (f"{name} was not bound as a standing identity when it was sent "
+                    f"(it was {tier}). Provision the name (moxi-comms-provision "
+                    f"--standing {name}), relaunch its session and have it send the "
+                    "message again.")
+    if words is not None:
+        return None
+    if _words.last_line(text).startswith(_words.SIGIL):
+        return f"its last line starts as a {_words.SIGIL} line but isn't a valid one."
+    return f"it doesn't end in a {_words.SIGIL} line."
 
 
 def session(identity: str, *, timeout_s: float = READ_DEADLINE) -> dict:
@@ -907,8 +1122,6 @@ def _reserved(qualified: str) -> tuple[bool, str | None, str | None]:
     """Whether `qualified` is a send-only name (a `reserved` row not freed: active, in
     conflict or unowned, each of which the daemon's bind refuses), its module, and its
     holder. A store that can't be read holds none."""
-    import sqlite3
-
     from ..store.open import Unmoved
 
     try:
@@ -1117,6 +1330,25 @@ class IdentityState:
     registered: bool = False
 
 
+@dataclass(frozen=True)
+class ChatLink:
+    """Whether the connector can reach one identity's chat now.
+
+    `held` says the connector, rather than another adapter, holds the identity.
+    `recorded` says its address is on record. `wake` is the address's wake state.
+    `linked` is true only when ringing is on, the connector holds the identity, an
+    address is recorded and the wake state is `works` with the last ring to it accepted,
+    the test startup's own `works` takes. An address nothing has rung yet isn't linked,
+    nor is one that fell back to an earlier chat. The result contains no session id.
+    """
+
+    identity: str | None
+    held: bool
+    recorded: bool
+    wake: str
+    linked: bool
+
+
 def identity_state(name: str, scope: str | None = None, *,
                    timeout_s: float = READ_DEADLINE) -> IdentityState:
     """Whether `name` (in `scope`, else the global identity) is free for a launch to
@@ -1152,6 +1384,42 @@ def identity_state(name: str, scope: str | None = None, *,
     if answer.get("standing_row"):
         return IdentityState(qualified, "standing")
     return IdentityState(qualified, "free")
+
+
+def chat_link(identity: str | None = None, *,
+              timeout_s: float = READ_DEADLINE) -> ChatLink:
+    """Whether the connector can reach `identity`'s chat now, without ringing or
+    writing anything. By default `identity` is `[connector] identity`.
+
+    A daemon that cannot be reached means the identity is not held. A missing or
+    unreadable address means it is not recorded and its wake state is `missing`, and so
+    does an identity the connector doesn't act for (`ConnectorConfig.names`), which has
+    no address file.
+    """
+    try:
+        connector = _config.load().connector
+    except _config.ConfigError:
+        return ChatLink(identity, held=False, recorded=False, wake=_chat_address.MISSING,
+                        linked=False)
+    identity = connector.identity if identity is None else identity
+    try:
+        state = identity_state(identity, timeout_s=timeout_s)
+    except DaemonError:
+        held = False
+    else:
+        held = (state.state == "held" and state.holder is not None
+                and state.holder.adapter == _kinds.CONNECTOR_KIND)
+    try:
+        doc = _chat_address.read(name=identity, names=connector.names)
+    except _chat_address.NotListed:
+        doc = None
+    recorded = bool(doc and doc.get("identity") == identity and doc.get("session"))
+    wake = _chat_address.wake_state(doc, identity)
+    # A file from before these fields reads as `works`, and startup writes `worked` into
+    # it, so only `accepted`, written by a ring alone, proves one arrived.
+    linked = bool(connector.ring_chat and held and recorded
+                  and wake == _chat_address.WORKS and doc.get("accepted") is True)
+    return ChatLink(identity, held, recorded, wake, linked)
 
 
 def _launch_name(name, scope) -> tuple[str, str]:
@@ -1204,15 +1472,21 @@ __all__ = [
     "SCOPED_REASONS", "grant_sender", "claim", "deliver", "revoke_grant", "Claim", "Delivery",
     "GrantError", "GrantConflict",
     "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
-    "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
+    "ChatLink",
+    "DeliveredMessage",
+    "Ringing",
+    "chat_link",
+    "delivered_messages",
+    "ring_chat",
     "RINGING_STATES",
-    "Recipient", "Refusal", "CODEX_RESUME", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
+    "Recipient", "Refusal", "CODEX_RESUME", "WRAPPERS", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
     "session", "session_of", "caller_identity", "roster", "owner", "Roster", "Agent",
     "Standing", "Waiting", "Owner", "roster_rows", "RosterRow", "CacheFact",
     "identity_state", "IdentityState", "Holder", "IDENTITY_STATES", "record_dir",
     "daemon_socket", "GLOBAL", "qualify", "split_tag", "NAME_RE", "policy_directors",
     "queue_owner",
+    "replies_to",
     "effective", "POLICY_DIRECTORS_ENV",
     "DaemonError", "DaemonOffline", "BACKEND_ENV", "CLAIM_SOCKET_ENV", "COMMAND_ENV",
     "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV", "OPERATOR_ENV",
@@ -1220,4 +1494,6 @@ __all__ = [
     "SHIM_SOCKET_ENV", "TOKEN_ENV", "TOKEN_STORE_ENV", "URL_ENV",
     "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
     "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
+    "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
+    "operator_words", "OperatorWords",
 ]

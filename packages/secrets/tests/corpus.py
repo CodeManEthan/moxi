@@ -105,6 +105,18 @@ def bearer(r) -> str:
     return "Authorization: " + "Bearer " + chars(r, 40, ALNUM + "._-")
 
 
+def bare_bearer(r, n: int = 40) -> str:
+    """The scheme word and a token, with no Authorization key before it."""
+    return "Bearer " + chars(r, n, ALNUM + "._-")
+
+
+def discord_webhook(r, host: str = "discord.com", version: str = "") -> str:
+    """A webhook URL: `host`, the API path with `version` (`v10/`) in it, an id and a
+    68-character token."""
+    return "".join(("https://", host, "/api/", version, "webhooks/",
+                    chars(r, 18, string.digits), "/", chars(r, 68, URLSAFE)))
+
+
 def key_header(kind: str = "RSA", tail: str = "") -> str:
     return "".join(("-----BEGIN ", kind, " PRIV", "ATE KEY", tail, "-----"))
 

@@ -1,6 +1,9 @@
-"""The announcement of Moxi's cache module, which moxi.modules reads."""
+"""The announcement of Moxi's cache module, which moxi.modules reads.
 
-INTERFACES = frozenset({1})
+It offers interfaces 1 and 2 of `moxi_cache.api`; 2 adds `lifetime_s` and `uncovered`.
+"""
+
+INTERFACES = frozenset({1, 2})
 API = "moxi_cache.api"
 CLI = "moxi_cache.cli:main"
 SUMMARY = "Know when a session's prompt cache goes cold, and act before it does."
@@ -18,6 +21,9 @@ SEGMENT = "moxi_cache.segment"
 DAEMONS = {"watch": {"command": "moxi-cache-watch",
                      "doc": "the watcher that keeps clock records of live Claude sessions",
                      "stop": "process"}}
+#: The watcher's health, which `moxi doctor` runs while its unit is active: it fails when
+#: the watcher has stopped, can't list Claude's sessions, or keeps records with no clock.
+HEALTH = {"watch": "moxi_cache.health:check"}
 #: cache's page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_cache.page:PAGE"
 #: What cache offers the browser UI shell: its panel, and a chip any host may place.

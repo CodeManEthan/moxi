@@ -4,19 +4,21 @@ The comms headless adapter writes each answer until the authoritative first turn
 for a wrapped launch.
 Plain headless harnesses report their one turn through their exit status and run log.
 This is the queue's one adapter over both forms: it returns a completed turn, an ordinary
-turn failure, or a rate-limited turn failure.
+turn failure, a rate-limited turn failure, or proof that a Claude session contains only
+synthetic API-error replies and no model request.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import targets
+from . import catalog, targets
 
 RESULT_SUFFIX = targets.TURN_RESULT_FILE
 LOG_TAIL_BYTES = 128 * 1024
@@ -43,6 +45,11 @@ _API_ERROR_LINE = re.compile(
     r")$",
     re.IGNORECASE)
 
+#: Harnesses whose sessions reader marks replies made without a model request. Claude
+#: Code is the only one with that record shape today.
+SYNTHETIC_HARNESSES = ("claude",)
+LOOK = object()
+
 
 @dataclass(frozen=True)
 class Result:
@@ -54,6 +61,14 @@ class Result:
     reported: bool = True
     phase: str = "brief"
     brief_completed: bool = False
+
+
+@dataclass(frozen=True)
+class Synthetic:
+    """The newest synthetic API error and how many such replies the session holds."""
+
+    words: str
+    replies: int
 
 
 def result_path(request_id: str, env: Mapping[str, str] | None = None) -> Path:
@@ -132,11 +147,73 @@ def from_end(request_id: str, *, argv: Sequence[str], status: object, signal: ob
     return Result(completed=False, error=fallback, reported=False)
 
 
+def synthetic_only(harness: str, session_id: str | None, row: Any, *,
+                   sessions: Any = LOOK,
+                   env: Mapping[str, str] | None = None) -> Synthetic | None:
+    """Read a session that contains synthetic API-error replies and no model request.
+
+    None also covers a missing sessions reader, a missing or bounded read, an ordinary
+    assistant reply, and any read failure. The queue must keep its existing outcome
+    whenever this read cannot prove the narrower result.
+    """
+    if harness not in SYNTHETIC_HARNESSES or not session_id or row is None:
+        return None
+    if sessions is LOOK:
+        from . import joiner
+
+        sessions = joiner.sessions_api()
+    if sessions is None:
+        return None
+    try:
+        from . import joiner
+
+        root = joiner.transcripts_root(
+            sessions, row, os.environ if env is None else env, session_id=session_id)
+        found = sessions.find(harness, session_id, root=root)
+        replies = 0
+        newest: tuple[tuple[int, float], str] | None = None
+        for hit in found.hits:
+            if hit.compressed or getattr(hit.source, "agent_id", None) is not None:
+                continue
+            last = sessions.last_request(hit.source)
+            if last.request is not None or last.ended != "start":
+                return None
+            back = sessions.records_back(hit.source, kinds=("message",))
+            try:
+                for message in back:
+                    if getattr(message, "agent_id", None) is not None \
+                            or getattr(message, "role", None) != "assistant":
+                        continue
+                    if getattr(message, "synthetic", None) is not True:
+                        return None
+                    flags = getattr(message, "flags", {})
+                    if not isinstance(flags, Mapping) \
+                            or flags.get("isApiErrorMessage") is not True:
+                        continue
+                    replies += 1
+                    when = getattr(message, "time", None)
+                    rank = ((1, float(when))
+                            if isinstance(when, (int, float)) and not isinstance(when, bool)
+                            else (0, 0.0))
+                    words = one_line(getattr(message, "text", None),
+                                     fallback="synthetic API error")
+                    if newest is None or rank > newest[0]:
+                        newest = (rank, words)
+            finally:
+                close = getattr(back, "close", None)
+                if callable(close):
+                    close()
+        return Synthetic(newest[1], replies) if newest is not None and replies else None
+    except Exception:  # noqa: BLE001 -- an unprovable result keeps today's outcome
+        return None
+
+
 def wrapped_headless(argv: Sequence[str]) -> bool:
-    """Whether `argv` is one of comms' headless harness wrappers."""
+    """Whether `argv` is one of comms' headless harness wrappers: `comms <harness>`
+    for every harness the catalog's files declare, with `--headless`."""
+    pairs = {("comms", harness) for harness in catalog.HARNESSES}
     return "--headless" in argv and any(
-        tuple(argv[index:index + 2]) in (("comms", "claude"), ("comms", "codex"),
-                                        ("comms", "grok"), ("comms", "muse"))
+        tuple(argv[index:index + 2]) in pairs
         for index in range(max(0, len(argv) - 1)))
 
 
@@ -281,5 +358,6 @@ def _error_text(value: Any) -> object | None:
     return None
 
 
-__all__ = ["RESULT_SUFFIX", "Result", "from_end", "is_rate_limited", "one_line",
-           "read", "result_path", "wrapped_headless"]
+__all__ = ["RESULT_SUFFIX", "SYNTHETIC_HARNESSES", "Result", "Synthetic", "from_end",
+           "is_rate_limited", "one_line", "read", "result_path", "synthetic_only",
+           "wrapped_headless"]

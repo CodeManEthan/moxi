@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from moxi import files
+from moxi import files, owned
 
 from moxi_rounds import (asking, builds, checking, commissioning, finish_lock, finishing,
                          log, next_step, opening, places, removal, sweeping, verdicts,
@@ -64,7 +64,7 @@ def configure(write_config):
 def verify(path: Path, head: str) -> None:
     report = path.parent / "build-report.md"
     report.write_text("# report\n\n```toml rounds\n" + "\n".join([
-        'kind = "build"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
+        'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', 'stage = "B1"', f'head = "{head}"']) + "\n```\n",
         encoding="utf-8")
     verdicts.record(ROUND, report, by="critic")
@@ -624,7 +624,7 @@ def test_a_trash_entry_a_stopped_finish_left_is_deleted_by_the_next_armed_sweep(
         raise _Stopped
 
     with monkeypatch.context() as patched:
-        patched.setattr(removal, "delete", stop)
+        patched.setattr(owned, "delete", stop)
         with pytest.raises(_Stopped):
             finishing.finish(ROUND, "B1", by="coder")
     entry = removal.trash_dir() / made["build"]

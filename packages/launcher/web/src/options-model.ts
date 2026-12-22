@@ -18,6 +18,12 @@
 // the other rows the piece sets. Each row is drawn by the shell's one form renderer, from
 // the descriptor `drawnField` gives it.
 //
+// The `account` row is drawn as a picker of the harness's accounts by name when `/api/form`
+// offers more than one. It shows the account the launch gets unless another is picked, and
+// it sets the row only when the user picks another: picking that one again sets nothing,
+// so the preset's pin and the list's default decide as they would on the command line. A
+// sign-in state is shown beside an account only when the page server sends one.
+//
 // A row whose value is not the one the form was filled with is changed: the line under the
 // box names each by its label and the word that opens the panel counts them. A value that
 // can do harm is marked wherever it is drawn, however it got there, and is named first.
@@ -33,7 +39,7 @@
 import type { FieldDescriptor, FormChange, FormValue } from "/m/ui/client.js";
 
 import { GROUPS, isListField, leaveOutChoice, same, shownValue } from "./panel.ts";
-import type { Catalog, ChildFields, FormMode } from "./panel.ts";
+import type { Catalog, ChildFields, FormAccount, FormMode } from "./panel.ts";
 import { BUILT_IN_TOOLS, FIRST_TURN, launchedValue, offPosture } from "./prompt-model.ts";
 
 /** A launch form's field with what the catalog says of its place in the panel. */
@@ -645,8 +651,7 @@ export function withTools(options: Readonly<Record<string, FormValue>>, fields: 
 // A child's form is what `/api/catalog` generates for the parent's harness from the
 // launcher's child specs: the definition's keys (an attachment's lack `from`), the report's
 // keys as `report.<key>` in a Report group, then the catalog rows the child's start mode
-// accepts, each with its own group. Nothing here lists a key by name. A harness only the
-// person may start offers no child form, by its catalog's mark.
+// accepts, each with its own group. Nothing here lists a key by name.
 
 /** The prefix a report key's row is named by in a child's form. */
 export const REPORT_PREFIX = "report.";
@@ -663,16 +668,14 @@ export const NOT_YET = "not yet";
 /** Which child form: a definition's, or an attachment's, which takes no `from`. */
 export type ChildFormKind = "definition" | "attachment";
 
-/** The child fields `harness` offers, or null when its catalog sends none or only the person
- * may start it. */
+/** The child fields `harness` offers, or null when its catalog sends none. */
 export function childFieldsFor(catalog: Catalog | null, harness: string): ChildFields | null {
   const found = catalog?.harnesses.find((item) => item.name === harness);
-  if (found === undefined || found.personOnly) return null;
+  if (found === undefined) return null;
   return found.child ?? null;
 }
 
-/** Whether a parent on `harness` offers child forms: the catalog sends them and the harness
- * is not one only the person may start. */
+/** Whether a parent on `harness` offers child forms. */
 export function childOffered(catalog: Catalog | null, harness: string): boolean {
   return childFieldsFor(catalog, harness) !== null;
 }
@@ -718,4 +721,72 @@ export function childChoices(field: PanelField, fallback: string | null): ChildC
 /** Whether `value` is one of the row's values this launcher can't run yet. */
 export function isNotYet(field: PanelField, value: FormValue): boolean {
   return typeof value === "string" && (field.not_yet ?? []).includes(value);
+}
+
+// --- the account picker ----------------------------------------------------------------------
+
+/** The row the account picker sets. */
+export const ACCOUNT_ROW = "account";
+
+/** One choice of the account picker. */
+export interface AccountChoice {
+  /** What the picker sets the row to; empty for an unlisted folder a preset pins. */
+  id: string;
+  /** The line the picker shows: the name or folder, then the marks and the sign-in state. */
+  label: string;
+  /** The launch gets this account unless another is picked. */
+  chosen: boolean;
+  /** The picker shows it now. */
+  picked: boolean;
+}
+
+/** An account's sign-in state as words: `signed out` for `signed-out`. */
+export function signinWords(state: string): string {
+  return state.replaceAll("-", " ");
+}
+
+/**
+ * The account picker's choices for the row's value now, `value`, over the form's fill,
+ * `fill`: while the row holds the fill the one the launch gets is picked, else the one the
+ * value names, added as `not listed` when the form offers none by that id. `signins` holds
+ * the sign-in state of each account the page server names one for.
+ */
+export function accountChoices(accounts: readonly FormAccount[], value: FormValue, fill: FormValue,
+                               signins: Readonly<Record<string, string>> = {}): AccountChoice[] {
+  const kept = same(value, fill);
+  const out = accounts.map((account) => {
+    const said = [account.name || account.folder || account.id, ...account.marks];
+    const state = account.id === "" ? undefined : signins[account.id];
+    if (state !== undefined) said.push(signinWords(state));
+    return { id: account.id, label: said.join(" · "), chosen: account.chosen,
+             picked: kept ? account.chosen : account.id === value };
+  });
+  if (!kept && typeof value === "string" && !out.some((choice) => choice.picked)) {
+    out.push({ id: value, label: `${value} · not listed`, chosen: false, picked: true });
+  }
+  return out;
+}
+
+/** The values set in the panel once account `id` is picked: the one the launch gets
+ * anyway sets nothing, any other sets the row to its id. */
+export function pickAccount(options: Readonly<Record<string, FormValue>>, field: PanelField,
+                            choices: readonly AccountChoice[], id: string,
+                            fields: readonly PanelField[] = []): Record<string, FormValue> {
+  const chosen = choices.find((choice) => choice.chosen);
+  const next = chosen !== undefined && chosen.id === id ? shownValue(field) : id;
+  return withOption(options, field, next, fields);
+}
+
+/** Each account's sign-in state, by id, from an `/api/accounts` answer; empty for an answer
+ * that names none. */
+export function parseSignins(data: unknown): Record<string, string> {
+  const rows = typeof data === "object" && data !== null && Array.isArray((data as { accounts?: unknown }).accounts)
+    ? (data as { accounts: unknown[] }).accounts : [];
+  const out: Record<string, string> = {};
+  for (const row of rows) {
+    if (typeof row !== "object" || row === null) continue;
+    const { id, signin_state: state } = row as { id?: unknown; signin_state?: unknown };
+    if (typeof id === "string" && typeof state === "string") out[id] = state;
+  }
+  return out;
 }

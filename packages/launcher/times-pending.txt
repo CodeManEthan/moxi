@@ -5,5 +5,5 @@ packages/launcher/src/moxi_launcher/quiet.py: return time.strftime("%Y-%m-%d %H:
 packages/launcher/src/moxi_launcher/targets.py: return f"{holder}{when}"
 packages/launcher/src/moxi_launcher/tick.py: reasons.append(f"backoff {item.name} until {store.stamp(until)}")
 packages/launcher/src/moxi_launcher/tick.py: key = f"stall:{job.seq}:{since}:" + "|".join(cause(reasons))
-packages/launcher/src/moxi_launcher/tick.py: tell = f"was cut off by {harness}'s limit; it continues when room returns{when}."
+packages/launcher/src/moxi_launcher/tick.py: tell = f"was cut off by {plan_harness}'s limit; it continues when room returns{when}."
 packages/launcher/web/src/prompt.ts: @click=${(event: MouseEvent) => this.#openAt(event, outsidePlace)}>${OPEN}</a>`}</span></div>`;

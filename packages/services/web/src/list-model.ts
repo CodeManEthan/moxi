@@ -240,10 +240,14 @@ export interface Group {
 /** The list: the risen rows, in order, and the groups of the rest, each with rows. With
  * projects, one group per project key the user's rows carry (by key), then `No project`;
  * without, `Yours`. Then `Moxi`. A risen row is lifted out of its group. Within a group by
- * name; in `Moxi` by module then name, rows switched off last. With `quiet`, no row rises. */
+ * name; in `Moxi` by module then name, rows switched off last. With `quiet`, no row rises.
+ * `open` is the row as it was when it opened. Until it closes, that value says whether and
+ * where it rises, and whether it sorts as switched off; the returned row is the newest. */
 export function grouped(rows: readonly Row[], projects: boolean, when: When,
-                        quiet = false): { risen: Row[]; groups: Group[] } {
-  const up = quiet ? [] : risen(rows, when);
+                        quiet = false, open: Row | null = null): { risen: Row[]; groups: Group[] } {
+  const placed = (row: Row): Row => (row.id === open?.id ? open : row);
+  const newest = new Map(rows.map((row) => [row.id, row]));
+  const up = quiet ? [] : risen(rows.map(placed), when).map((row) => newest.get(row.id)!);
   const lifted = new Set(up.map((row) => row.id));
   const by = new Map<string, Row[]>();
   const loose: Row[] = [];
@@ -265,7 +269,7 @@ export function grouped(rows: readonly Row[], projects: boolean, when: When,
   if (loose.length) {
     groups.push({ label: projects ? NO_PROJECT : YOURS, project: null, moxi: false, rows: loose.sort(byName) });
   }
-  const off = (row: Row): number => (row.verdict.cause === "switched-off" ? 1 : 0);
+  const off = (row: Row): number => (placed(row).verdict.cause === "switched-off" ? 1 : 0);
   moxi.sort((a, b) => off(a) - off(b) || a.module.localeCompare(b.module) || byName(a, b));
   if (moxi.length) groups.push({ label: MOXI, project: null, moxi: true, rows: moxi });
   return { risen: up, groups };
@@ -339,6 +343,7 @@ export function whereOf(row: Row, options: { projects: boolean; risen: boolean }
     const timing = timingWords(row.timing, when);
     if (timing !== null) parts.push(timing);
   }
+  if (row.kind === "triggered") parts.push("triggered");
   if (row.launches_session) parts.push(SPENDS);
   return parts.length ? parts.join(JOIN) : null;
 }
@@ -393,8 +398,8 @@ export function rowView(row: Row, options: { projects: boolean; risen: boolean }
 /** The list the page draws for `rows`, read at `at`. With `quiet`, no row rises: the page
  * says in the first group's place why (every row `unknown` for one reason). */
 export function listShape(rows: readonly Row[], at: string | null, projects: boolean, when: When,
-                          { quiet = false }: { quiet?: boolean } = {}): ListShape {
-  const { risen: up, groups } = grouped(rows, projects, when, quiet);
+                          { quiet = false, open = null }: { quiet?: boolean; open?: Row | null } = {}): ListShape {
+  const { risen: up, groups } = grouped(rows, projects, when, quiet, open);
   const read = timeWords(at, when);
   const found = counts(rows, when);
   const his = rows.some((row) => row.form !== "module");

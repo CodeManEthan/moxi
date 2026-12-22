@@ -18,9 +18,9 @@ held lock delays it but doesn't lose it.
   request's child, or a walk.
 - `start_waiting()`: a child that runs the request waiting in the state store.
 - `fire(event)`: a turns `turn` or `gone` event, passed to `start_turn` or `start_gone`.
-- `on_cloud_stored(store_ids)`: sessions stored new lines of pulled cloud sessions (its
-  `moxi.sessions.cloud` entry point group). Starts one catch-up walk, as `moxi memory
-  ingest` does, which reads every copy that changed.
+- `stored(harness, sessions)`: sessions wrote sessions into a store of its own (an
+  upload, or a pulled cloud copy); its `moxi.sessions.stored` entry point. Starts one
+  catch-up walk.
 
 Each returns the child's process id, or None when it started nothing. Standard library
 at import; the core is imported at the first start.
@@ -122,6 +122,12 @@ def start_waiting() -> int:
     return spawn(["--waiting"])
 
 
+def stored(harness: str, sessions) -> int:
+    """sessions wrote `sessions` (ids) of `harness` into a store of its own: start one
+    catch-up walk, which lists that store as it lists every root."""
+    return start_walk()
+
+
 def fire(event) -> None:
     """A turns `turn` or `gone` event: start the matching child. Anything else starts
     nothing."""
@@ -135,17 +141,5 @@ def fire(event) -> None:
     return None
 
 
-def on_cloud_stored(store_ids) -> int | None:
-    """sessions stored new lines of the pulled cloud sessions `store_ids`: start one
-    catch-up walk someone asked for, so a held writer lock delays it but doesn't lose it,
-    and return at once. The walk reads every source that changed, so the ids aren't
-    needed. A start that fails starts nothing and raises nothing, since the pull that
-    calls this must not fail."""
-    try:
-        return start_walk(asked=True)
-    except Exception:  # noqa: BLE001 - a pull never fails for memory's start
-        return None
-
-
-__all__ = ["SCRIPT", "DEBOUNCE", "spawn", "start_turn", "start_gone", "start_walk",
-           "start_all", "start_rebuild", "start_waiting", "fire", "on_cloud_stored"]
+__all__ = ["SCRIPT", "DEBOUNCE", "spawn", "start_turn", "start_gone", "start_walk", "stored",
+           "start_all", "start_rebuild", "start_waiting", "fire"]

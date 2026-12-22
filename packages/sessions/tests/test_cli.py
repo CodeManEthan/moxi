@@ -12,10 +12,11 @@ import pytest
 from moxi_dev.testing import toml_string
 from conftest import THREAD, assistant_line, write_config, write_rollout, write_transcript
 
-from moxi import cli as umbrella, modules
+from moxi import cli as umbrella, modules, times
 from moxi_sessions import catalog, cli, view
 from moxi_sessions.shape import SHAPE
-from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
+from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, PiSession, fork, research_pair
+from test_find import conversation
 
 SID = "aaaaaaaa-1111-4111-8111-111111111111"
 
@@ -184,7 +185,7 @@ def test_root_names_codex_home_and_xdg_data_home(env, capsys, monkeypatch, tmp_p
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     data = json.loads(run(capsys, "root", "--json")[1])
     assert set(data) == {"shape", "claude", "codex", "opencode", "muse", "grok",
-                         "antigravity"}
+                         "antigravity", "pi"}
     codex_root = str(tmp_path / "codex" / "sessions")
     oc_root = str(tmp_path / "data" / "opencode" / "opencode.db")
     grok_root = str(env / ".grok" / "sessions")
@@ -223,6 +224,128 @@ def test_root_names_the_config_file(env, capsys, own_config, tmp_path):
     assert data["opencode"]["root"] == str(tmp_path / "oc.db")
     assert data["opencode"]["source"] == "config"
     assert data["codex"]["source"] == "default"
+
+
+# --- Pi ---------------------------------------------------------------------------------------
+
+@pytest.fixture
+def pi_env(env, monkeypatch):
+    """The test's home as Pi finds it too, with neither of Pi's variables set."""
+    monkeypatch.setenv("USERPROFILE", str(env))
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR", raising=False)
+    return env
+
+
+def pi_root_case(case: str, home, tmp_path, monkeypatch, own_config):
+    """Set Pi's root up one way; the root and where `root` says it came from."""
+    if case == "session-dir":
+        monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(tmp_path / "named"))
+        return tmp_path / "named", "environment", "PI_CODING_AGENT_SESSION_DIR"
+    if case == "setting":
+        agent_dir = tmp_path / "agent"
+        agent_dir.mkdir()
+        (agent_dir / "settings.json").write_text(
+            json.dumps({"sessionDir": str(tmp_path / "set")}), encoding="utf-8")
+        monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
+        return (tmp_path / "set", "default",
+                f"sessionDir in {agent_dir / 'settings.json'}")
+    if case == "agent-dir":
+        monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "agent"))
+        return tmp_path / "agent" / "sessions", "environment", "PI_CODING_AGENT_DIR/sessions"
+    if case == "config":
+        file = write_config(own_config, f'[pi]\nroot = {toml_string(tmp_path / "stated")}\n')
+        monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(tmp_path / "named"))
+        return tmp_path / "stated", "config", f"pi.root in {file}"
+    home_word = "%USERPROFILE%" if sys.platform == "win32" else "~"
+    return (home / ".pi" / "agent" / "sessions", "default",
+            f"{home_word}/.pi/agent/sessions (PI_CODING_AGENT_DIR is unset)")
+
+
+@pytest.mark.parametrize("case", ["session-dir", "setting", "agent-dir", "default",
+                                  "config"])
+def test_root_names_pis_root_and_where_it_came_from(case, pi_env, capsys, monkeypatch,
+                                                    own_config, tmp_path):
+    pi_root, source, detail = pi_root_case(case, pi_env, tmp_path, monkeypatch, own_config)
+    code, out, _ = run(capsys, "root", "--json")
+    assert code == 0
+    assert json.loads(out)["pi"] == {
+        "root": str(pi_root), "source": source, "detail": detail, "archives": [],
+        "roots": [{"root": str(pi_root), "held_in": "live", "from": detail}]}
+    code, out, _ = run(capsys, "root")
+    assert code == 0
+    assert out.splitlines()[-2:] == [f"pi: {pi_root} (live)", f"  from: {detail}"]
+
+
+def test_a_pi_session_dir_the_core_reader_can_t_place_lists_nothing_and_root_says_so(
+        pi_env, capsys, monkeypatch):
+    # Node refuses a URL with a host off Windows, so Pi opens no such folder; sessions
+    # lists nothing there rather than stop, and `root` says why.
+    if sys.platform == "win32":
+        pytest.skip("on Windows the URL names a share")
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", "file://elsewhere/srv/pi")
+    code, out, _ = run(capsys, "list", "--harness", "pi")
+    assert code == 0
+    code, out, _ = run(capsys, "root")
+    assert code == 0
+    detail = out.splitlines()[-1]
+    assert detail.startswith("  from: PI_CODING_AGENT_SESSION_DIR; Pi's folder can't be placed")
+
+
+def test_find_a_pi_session_in_either_layout(pi_env, capsys, monkeypatch, tmp_path):
+    named = tmp_path / "named"
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(named))
+    foldered = PiSession(named, session_id="foldered1").write()
+    flat = PiSession(named, session_id="flat1")
+    flat.path = named / flat.path.name
+    flat.write()
+    assert run(capsys, "find", "foldered1", "--harness", "pi") == (0, f"{foldered}\n", "")
+    assert run(capsys, "find", "flat1", "--harness", "pi") == (0, f"{flat.path}\n", "")
+
+
+def test_find_a_pi_session_with_none(pi_env, capsys):
+    code, out, _ = run(capsys, "find", "nothing1", "--harness", "pi")
+    assert code == 1
+    assert out.splitlines() == [
+        "no session file for nothing1; probed:",
+        f"  {pi_env / '.pi' / 'agent' / 'sessions'}: miss"]
+
+
+def test_read_a_pi_fork_shows_where_it_began(pi_env, capsys):
+    _, child = research_pair(pi_env / ".pi" / "agent" / "sessions")
+    code, out, _ = run(capsys, "read", "fork1", "--harness", "pi", "--all", "--json")
+    assert code == 0
+    data = json.loads(out)
+    assert data["harness"] == "pi" and data["path"] == str(child.path)
+    assert data["header"]["parent"] == "parent1"
+    rows = data["records"]
+    forks = [n for n, row in enumerate(rows) if row.get("marker") == "fork"]
+    assert len(forks) == 1
+    # The marker stands before the first entry the fork wrote itself.
+    first_own = rows[forks[0] + 1]
+    assert first_own["at"] == rows[forks[0]]["at"] and first_own["kind"] != "marker"
+    assert all(row["at"]["line"] < first_own["at"]["line"] for row in rows[:forks[0]])
+    assert rows[forks[0]]["parent"] == "parent1"
+    assert "parent_session" not in rows[forks[0]]
+    code, out, _ = run(capsys, "read", "fork1", "--harness", "pi", "--all")
+    assert code == 0 and "-- Forked from parent1 --" in out
+
+
+def test_read_a_pi_fork_whose_parent_file_isnt_pis_says_only_forked(pi_env, capsys):
+    root = pi_env / ".pi" / "agent" / "sessions"
+    parent = PiSession(root, session_id="parent2", start=1796867600.0)
+    parent.user("First.")
+    parent.write()
+    child = fork(parent, session_id="fork2", at=1796867700.0)
+    child.header["parentSession"] = str(root / "notes.txt")
+    child.user("Second.")
+    child.write()
+    code, out, _ = run(capsys, "read", "fork2", "--harness", "pi", "--all", "--json")
+    assert code == 0
+    (marker,) = [row for row in json.loads(out)["records"] if row.get("marker") == "fork"]
+    assert marker["parent"] is None
+    code, out, _ = run(capsys, "read", "fork2", "--harness", "pi", "--all")
+    assert code == 0 and "-- Forked --" in out
 
 
 def test_a_bad_config_file_is_reported_and_exits_2(env, capsys, own_config):
@@ -313,8 +436,8 @@ def test_list_prints_one_line_a_session_newest_first(listed, capsys):
         ["claude", "/work/proj-a", sid(2)],
         ["codex", "/work/proj-b", THREAD],
         ["claude", "fix the tests", sid(1)]]
-    assert lines[2][0] == view.stamp(t.clock - 2 * t.step)
-    assert lines[2][1] == view.stamp(now - 3 * HOUR)
+    assert lines[2][0] == times.moment(t.clock - 2 * t.step, show_seconds=True)
+    assert lines[2][1] == times.moment(now - 3 * HOUR, show_seconds=True)
     assert "Done." not in out and "Do the thing." not in out
 
 
@@ -340,7 +463,7 @@ def test_list_narrows_by_harness_since_work_dir_and_limit(listed, capsys):
     assert ids("--harness", "codex") == [THREAD]
     assert ids("--harness", "claude", "--folder", "/work/proj-a") == [sid(2), sid(4)]
     assert ids("--since", str(now - 2.5 * HOUR)) == [THREAD, sid(1), sid(2)]
-    assert ids("--since", view.stamp(now - 1.5 * HOUR)) == [THREAD, sid(1)]
+    assert ids("--since", times.moment(now - 1.5 * HOUR, show_seconds=True)) == [THREAD, sid(1)]
     code, out, err = run(capsys, "list", "--limit", "2")
     assert code == 0 and len(out.splitlines()) == 2
     assert "the newest 2 of 5 sessions" in err
@@ -389,7 +512,7 @@ def test_list_prints_a_dash_for_what_was_not_read(listed, capsys):
 
     code, out, _ = run(capsys, "list", "--text")
 
-    assert (code, out) == (0, f"-  {view.stamp(at)}  claude  -  {sid(1)}\n")
+    assert (code, out) == (0, f"-  {times.moment(at, show_seconds=True)}  claude  -  {sid(1)}\n")
 
 
 def test_list_redacts_names_and_text_with_secrets(listed, capsys):
@@ -420,6 +543,21 @@ def test_list_without_secrets_says_so_once_when_it_prints_text(listed, capsys,
     code, out, err = run(capsys, "list")
     assert (code, err) == (0, "") and TOKEN not in out
     assert json.loads(run(capsys, "list", "--json")[1])["redacted"] is False
+
+
+def test_list_gives_an_antigravity_conversation_one_line_with_its_subagents(
+        listed, own_config, tmp_path, capsys):
+    root = tmp_path / "antigravity"
+    conversation(root, "parent", "child-a", "child-b")
+    conversation(root, "child-a")
+    conversation(root, "child-b")
+    write_config(own_config, f"[antigravity]\nsessions = {toml_string(root)}\n")
+
+    code, out, _err = run(capsys, "list", "--harness", "antigravity", "--json")
+
+    assert code == 0
+    assert [(row["session"], row["subagents"]) for row in json.loads(out)["rows"]] == [
+        ("parent", 2)]
 
 
 def test_list_names_a_configured_root_it_could_not_list_and_lists_the_others(

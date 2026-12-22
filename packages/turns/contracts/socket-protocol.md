@@ -13,9 +13,10 @@ as version 1 left them (see "Versions").
 
 Each session turns can reach has one endpoint: one turns process, keyed by its launch.
 
-- The endpoint's name is `<harness>-<nonce>`, where `harness` is `claude`, `codex` or
-  `opencode` and the nonce is minted when the endpoint starts. So the key is the launch,
-  not the session id: a `/clear` keeps the endpoint, and its files follow the new id.
+- The endpoint's name is `<harness>-<nonce>`, where `harness` is `claude`, `codex`,
+  `opencode`, `copilot`, `muse`, `antigravity` or `grok`, and the nonce is minted when the
+  endpoint starts. So the key is the launch, not the session id: a `/clear` keeps the
+  endpoint, and its files follow the new id.
 - Its caller address is `moxi.ipc.address("turns", "<harness>-<nonce>")`. On Linux and
   macOS that is the Unix socket `moxi.paths.socket_path` gives, `RUNTIME/turns/<name>.sock`
   (or a short hashed path under `/tmp/moxi-<uid>/` when that path is too long), with
@@ -90,26 +91,36 @@ A connection's first request is `rpc.hello`, which `moxi.ipc` answers for the en
 
 The session's capabilities:
 
-| capability | Claude Code | Codex | OpenCode | what it offers |
-|---|---|---|---|---|
-| `deliver` | yes | yes | yes | `deliver` |
-| `only-if-idle` | yes | yes | yes | `deliver` with `only_if_idle` |
-| `steer` | yes | yes | no | `steer` |
-| `stop-handler` | yes | yes | no | `stops.handle` |
-| `clear` | yes | no | no | `command` `clear` |
-| `exit` | yes | no | no | `command` `exit` |
-| `compact` | yes | yes | yes | `command` `compact` |
-| `agents` | yes | yes | yes | `agents` |
-| `shells` | no | yes | no | `shells` |
-| `stop-shells` | yes | yes | no | `command` `clear` or `compact` with `stop_shells: true` |
-| `guards` | yes | yes | no | the guard list runs at the session's tool calls |
-| `after-tool` | yes | yes | no | an `after-tool` listener row's text reaches the model after the tool |
-| `usage` | yes | yes | no | Claude Code reports its usage to `usage` listener rows; the Codex host hands each rate-limits reading to `codex_limits` rows and answers `usage.codex_limits` |
-| `mcp-token` | no | yes | no | `mcp.reload` |
-| `environ` | yes | yes | yes | `environ` |
-| `fork` | yes | no | no | `fork` |
-| `keep` | yes | yes | yes | `keep` on `deliver`, `fork` and `fork.continue`, and `ack` |
-| `stale-agents` | yes | no | no | `agents`, `facts.agents` and the busy checks read a stale `waiting` subagent `idle` |
+| capability | Claude Code | Codex | OpenCode | ACP Claude | ACP Codex | ACP OpenCode | Copilot | Muse | Antigravity | Grok | what it offers |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `after-tool` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | an `after-tool` listener row's text reaches the model after the tool |
+| `agents` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `agents` |
+| `cancel` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `cancel` |
+| `chat` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `chat` and the `chat.items` notification |
+| `clear` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `command` `clear` |
+| `compact` | yes | yes | yes | profile | profile | profile | profile | profile | profile | profile | `command` `compact` |
+| `deliver` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` |
+| `environ` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `environ` |
+| `exit` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `exit` |
+| `fork` | yes | no | no | no | no | no | no | no | no | no | `fork` |
+| `guards` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | the guard list runs at the session's tool calls |
+| `interaction-guards` | no | no | no | profile | profile | profile | profile | profile | profile | profile | policy guards at ACP interaction points |
+| `interactions` | no | no | no | profile | profile | profile | profile | profile | profile | profile | the `interaction.*` methods and notifications |
+| `keep` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `keep` on `deliver`, `fork` and `fork.continue`, and `ack` |
+| `mcp-token` | no | yes | no | no | no | no | no | no | no | no | `mcp.reload` |
+| `only-if-idle` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` with `only_if_idle` |
+| `options` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `options` and `options.set` |
+| `reply-text` | yes | yes | no | no | no | no | no | no | no | no | listener events can carry the main loop's visible assistant text |
+| `shells` | no | yes | no | no | no | no | no | no | no | no | `shells` |
+| `stale-agents` | yes | no | no | no | no | no | no | no | no | no | `agents`, `facts.agents` and the busy checks read a stale `waiting` subagent `idle` |
+| `steer` | yes | yes | no | yes | yes | no | no | no | yes | yes | `steer` |
+| `stop-handler` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `stops.handle` |
+| `stop-shells` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | `command` `clear` or `compact` with `stop_shells: true` |
+| `turn-end` | no | no | no | profile | profile | profile | profile | profile | profile | profile | `turn.end`, where the agent can begin a turn by itself and has no idle signal |
+| `usage` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | Claude Code reports its usage to `usage` listener rows; the Codex host hands each rate-limits reading to `codex_limits` rows and answers `usage.codex_limits`; usage readings the profile reports |
+
+`profile` means the ACP profile offers the capability only when its pinned agent and
+launch path provide it. The hello is authoritative for that live session.
 
 `session`, `facts`, `watch` and `wait` are always there and carry no capability. A method or
 option the session lacks is answered with the `capability` error, never a refusal. OpenCode
@@ -158,15 +169,15 @@ turn, an agent, a shell) is a plain object with no `kind`.
 
 | kind | fields |
 |---|---|
-| `facts` | `session_id`, `turn_number`, `turn_open`, `turn`, `agents`, `draft`, `at`, `stale`, `ready`, `ended_at`, `box`, `live_error` |
+| `facts` | `session_id`, `turn_number`, `turn_open`, `turn`, `agents`, `draft`, `at`, `stale`, `ready`, `ended_at`, `box`, `live_error`, `interactions` |
 | `agents` | `entries`, `complete`, `at`, `judged` |
 | `started` | `delivery`, `ref`, `turn_id`, `agent_id` |
 | `refused` | `delivery`, `ref`, `reason` (a delivery's); `reason` alone (a command's) |
 | `lost` | `delivery`, `ref`, `reason` |
-| `ended` | `delivery`, `ref`, `turn_id`, `outcome`, `answer`, `error` |
-| `ran` | `new_session_id`, `shells` |
+| `ended` | `delivery`, `ref`, `turn_id`, `outcome`, `answer`, `error`, `synthetic`, `error_kind`, `resets_at` |
+| `ran` | `new_session_id`, `shells`, `warning` |
 | `failed` | `reason` |
-| `passed` | none: an `exit` the harness's gate let through (see `command`) |
+| `passed` | `warning` (an exit the harness's gate let through; see `command`) |
 | `stop` | `turn_id`, `session_id`, `stop_hook_active`, `task_types`, `crons` (each null when the harness did not give it) |
 
 Every value of a delivery (`started`, `refused`, `lost`, `ended`) names the `delivery` id
@@ -183,7 +194,9 @@ is null but for a `fork`'s. turns never acts on a
   `{turn_id, opening, command, started_at}`, or null. `opening` is the opening delivery's
   `{id, ref}`, or null when no delivery opened the turn: the person's own turn when
   `command` is also null, a turns command's turn (a Codex `compact`) when it is not.
-  `started_at` is the wall-clock time (Unix seconds, a float like `at`) the turn began.
+  `started_at` is the wall-clock time (Unix seconds, a float like `at`) the turn began; for
+  a turn the endpoint took over from an earlier load of the harness's plugin (Claude Code,
+  a plugin reload mid-turn) it is the time of the takeover.
   `turn` is set in the same step that sends `turn.started` and cleared in the step that
   sends `turn.ended`. So a watch sees an open turn in its first facts or in a
   `turn.started`, never both and never neither. A turn the endpoint holds for its tie to a
@@ -197,7 +210,9 @@ is null but for a `fork`'s. turns never acts on a
   (unknown, which counts as busy: a `deliver` with `refuse_agents` and a command refuse
   `busy-agents`).
 - `draft` is true when the person has typed into the prompt box, and true when the box
-  could not be read; false where the harness cannot tell.
+  could not be read; false where the harness cannot tell. On a Codex session with a window
+  it is false with `box` null, which there means the box was not read: Codex has no call
+  that reads what is typed in its window.
 - `at` is the wall-clock time of the read, in Unix seconds.
 - `stale` is true when the turn ledger moved while the live facts were read, so the reading
   is not one moment.
@@ -217,6 +232,8 @@ is null but for a `fork`'s. turns never acts on a
   answer within the bound, `failed` when its read failed (the line to the harness closed,
   or it answered with an error or with something that could not be read); null when it
   answered.
+- `interactions` is the count of open interactions; null where the session offers no
+  `interactions` capability.
 - An endpoint of an older turns sends none of `ended_at`, `box` and `live_error`, and
   `moxi_turns` reads each as null. They are added result fields a caller of this version
   can ignore, so the version stays 2 (see "Versions"). From such an endpoint a null
@@ -272,7 +289,8 @@ are the session's child sessions, `running` when busy or retrying, else `idle`, 
 know reads `unknown`, with `final` null.
 
 **Ran.** `new_session_id` is the new session's id after `clear`, and null after `compact`
-and `exit`. `shells` is null unless the command was given `stop_shells`, and then
+and `exit`. `warning` is the warning an `exit` carried (for a session whose harness does
+not report some work, that it may stop), and null otherwise. `shells` is null unless the command was given `stop_shells`, and then
 `{stopped, left, complete}`:
 
 - `stopped` lists the ids of the shells stopped.
@@ -318,7 +336,8 @@ A shell left over does not make the command a failure: the command ran.
 
 - `busy-turn`: a turn is open, or a delivery is in flight or held (`only_if_idle`).
 - `stale-turn`: the turn number moved from `if_turn_number`.
-- `draft`: there is a draft in the prompt box (`refuse_draft`); an unreadable box counts.
+- `draft`: there is a draft in the prompt box (`refuse_draft`); an unreadable box counts,
+  and so does every Codex window, whose box can't be read.
 - `busy-agents`: a subagent is live (`refuse_agents`); an unreadable list counts.
 - `idle`: a steer with no turn running to take it.
 - `loading`: a Codex host has no accepted load.
@@ -328,7 +347,7 @@ A shell left over does not make the command a failure: the command ran.
 
 A command's refusal `reason` is one of `busy-turn`, `stale-turn`, `draft`, `busy-agents`,
 `not-allowed` (no consent), `in-flight` (one is already running), `rate` (one was accepted
-in the last 60 s), `loading` (`compact` on a Codex host with no accepted load) and
+in the last 60 s), `loading` (`clear` or `compact` on a Codex host with no accepted load) and
 `unsupported` (the harness has no way at run time; with `stop_shells`, the harness turned
 the stop down before the command ran).
 
@@ -399,7 +418,9 @@ adds `unanswered` for a command it wrote and got no answer to, and `not-exited` 
   bound reads `lost`.
 - **OpenCode host** (experimental). A delivery's turn is the one whose reply names the
   host's posted message as its parent. A turn that goes idle with no such reply is the
-  person's, and the delivery reads `lost` with a reason starting `untied`.
+  person's, and the delivery reads `lost` with a reason starting `untied`. At each
+  main-loop idle the host asks the stop handler before it ends the turn; a non-empty
+  answer is posted into the idle session as one prompt of the same turn.
 
 ## Methods
 
@@ -412,7 +433,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `agents` | `{}` | `<agents>` |
 | `shells` | `{}` | `{entries, complete, at}` |
 | `deliver` | `{text, ref?, only_if_idle?, if_turn_number?, refuse_draft?, refuse_agents?, keep?, invocation?}` | `{delivery, ref, result?}` |
-| `steer` | `{text, ref?}` | `{delivery, ref, result?}` |
+| `steer` | `{text, ref?, restart_limit?}` | `{delivery, ref, result?, limit_restarted?}` |
 | `fork` | `{text, by, ref?, keep?, round_timeout_ms?, name?, fresh?, report?}` | `{delivery, ref, result?}` |
 | `fork.continue` | `{delivery, text, ref?, keep?, round_timeout_ms?}` | `{delivery, ref, result?}` |
 | `wait` | `delivery` or `ref`, `until`, `timeout_ms` | `{result}` or `{pending: true}`, with `delivery` when asked by `ref` |
@@ -428,27 +449,42 @@ Params are an object; a missing optional param takes its default. In short:
 | `report.ended` | `{invocation, end, reason?, by?}` | `{taken, state, end}` |
 | `launched` | `{invocation, launch?, session_id?}` | `{taken, state, end}` |
 | `invocation` | `{invocation}` | `{state, end}` |
-| `invocation.register` | `{invocation, child, hold?, wait_s?, launch_s?, lifetime?, delivery?, late_report?}` | `{state, end}` |
+| `invocation.register` | `{invocation, child, hold?, wait_s?, launch_s?, lifetime?, delivery?, late_report?, keep_open?, lost_notice?}` | `{state, end}`, or `{state, invocation}` when owed |
+| `invocation.renew_life` | `{invocation, check_only?}` | `{taken, state, end}` |
 | `report` | `{text}` | `{held, reason, invocation}` |
+| `interactions` | `{}` | `{interactions}` |
+| `interaction.answer` | `{interaction, option?, action?, content?}` | `{taken}` |
+| `chat` | `{since?}` | `{items, cursor}` |
+| `options` | `{}` | `{options}` |
+| `options.set` | `{config_id, value}` | `{taken}` |
+| `cancel` | `{}` | `{result}` |
+| `turn.end` | `{turn_id}` | `{taken}` |
 
 `text` is a non-empty string. `ref` is a string of at most 256 bytes as UTF-8, or absent
 or null.
 
-**No answer waits on the harness.** `session`, `shells`, `deliver`, `steer`, `fork`, `fork.continue`,
-`environ`, `report.accepted`, `report.ended`, `launched`, `invocation`, `report` and a `wait`
-with `timeout_ms` 0 answer from the endpoint's own record, at once, and `ack` from its
-record and turns' state folder. `facts` and `agents` answer
-within the harness's live bound (above) whatever the harness is doing. Only `wait` with a
-bound, `command`, `usage.codex_limits` (one app-server request, unless `cached`),
-`mcp.reload` (the host's settle, bounded by its deadline) and the long-lived `watch` and
-`stops.handle` wait, each for its own reason.
+**No loop handler waits on the harness.** `session`, `shells`, `deliver`, `steer`, `fork`,
+`fork.continue`, `environ`, `report.accepted`, `report.ended`, `launched`, `invocation`,
+`invocation.renew_life`,
+`report`, `options`, `interactions`, `interaction.answer`, `turn.end` and a `wait` with
+`timeout_ms` 0 answer from the endpoint's own record, at once, and `ack` from its record
+and turns' state folder. `facts` and `agents` answer within the harness's live bound
+(above) whatever the harness is doing. The first `chat` read may wait for a bounded
+`session/load`, and `options.set` waits for the agent's bounded setting call; their RPC
+handlers run on answering threads, as do `cancel`, `wait` with a bound, `command`,
+`usage.codex_limits` (one app-server request, unless `cached`) and `mcp.reload` (the host's
+settle, bounded by its deadline). The long-lived `watch` and `stops.handle` wait for their
+own events without blocking the loop.
 
 ### `session`
 
 Result: `{harness, pid, endpoint_pid, session_id, earlier, cwd, nonce, started,
-endpoint_version, mod_version, trouble?}`.
+endpoint_version, mod_version, cache_source?, agent_model?, transport?, trouble?,
+after_tool_dropped?, code}`.
 
-- `harness` is `claude`, `codex` or `opencode`.
+- `harness` is one of the names under "Finding an endpoint". A caller with no note for a
+  name treats it as a harness it knows nothing about and reads what the session offers
+  from the hello's capabilities.
 - `pid` is the harness process, the root of the session's process tree.
 - `endpoint_pid` is the process that serves the endpoint, fixed for its life. A caller that
   names the session's tree uses `pid`; a caller that names the endpoint itself uses
@@ -462,8 +498,25 @@ endpoint_version, mod_version, trouble?}`.
   wall-clock time it started.
 - `endpoint_version` is turns' package version; `mod_version` the version of the endpoint's
   harness-side code where there is one, else null.
+- `cache_source` is where the harness keeps its sessions, as its host read it: OpenCode's
+  session database, or the `sessions` folder of the Codex home the host's app-server runs
+  with. `agent_model` is
+  `{agent, model}`, the agent a prompt that names none runs on and its model, as the host
+  read them. Each is absent when the harness did not report it.
+- `transport` is `acp` on an ACP host and absent on another endpoint.
 - `trouble` is absent when the endpoint is healthy, and otherwise gives the host's current
   load warning or failure.
+- `after_tool_dropped` is absent until an after-tool row that names a tool got a call of
+  it without the call's input and result, because they would not fit a message; then it
+  maps each such row's id to how many calls came so.
+- `code` is `{state, packages, since, why, asked}`. `state` is `current`, `old` or
+  `unknown`; `packages` lists the short names of changed packages when old; `since` is
+  the update's Unix time when known, and null unless old; `why` explains an unknown
+  reading and is null otherwise. The answer never waits for installed files to be
+  compared: while they are, `state` is `unknown`, and a later `session` gives what was
+  found. `hello.json` keeps the reading of when it was written. `asked` is a list of Unix
+  times; this version always sends it empty. A core from before held-code readings
+  reports `unknown` with its reason.
 
 `moxi_turns` calls `session` right after `rpc.hello` on every connection it opens.
 
@@ -530,8 +583,8 @@ answer refuses the delivery; that refusal settles it `refused`.
 
 ### `steer`
 
-Params: `text`, `ref`, `by`, `senders` (`by` and `senders` as `deliver`'s). Needs
-`steer`.
+Params: `text`, `ref`, `by`, `senders` (`by` and `senders` as `deliver`'s) and
+`restart_limit`, a boolean, false when absent. Needs `steer`.
 
 The text into the running turn. The endpoint records the delivery and answers as
 `deliver` does: `{delivery, ref, result?}`, with `result` present only when a check the
@@ -550,6 +603,18 @@ A caller that wants a steer where the session can take one, and a turn of its ow
 cannot, calls `steer` and, on a `refused` `idle` or `loading` it received (in the answer's
 `result` or from `wait`), calls `deliver` with the same text. It falls back only on a
 refusal it received; on an unknown outcome it waits for the steer's value.
+
+`restart_limit: true` says the text is a prompt the person typed. In a child session that
+owes its parent a report and has a seconds run limit, the limit's seconds count again from
+this steer, from the moment the endpoint admits it, and the endpoint adds one line to the
+text saying so and how many seconds that gives (left out once the turn's calls are
+spent). The answer then carries `limit_restarted`, true when the seconds started again. It
+is false, and the text goes in as any steer's, in any other session, where the harness's
+guards cannot read the restart, and until the endpoint knows that the parent's endpoint
+takes `invocation.renew_life`. A steer the harness then does not take (refused, lost or
+expired) no longer counts: the seconds count from the latest restart still standing in that
+turn, else from the turn's start. The turn's call count never starts again. An endpoint older
+than this option ignores it and answers no `limit_restarted`.
 
 ### `fork`
 
@@ -686,7 +751,12 @@ after it was handed, which frees the slot for the next one (the 60 s rate still 
 `timeout_ms` bounds only how long this call waits: past it the answer is `failed`
 `timeout`, and the command may still run.
 
-- **`clear`** reads `ran` with the new session's id.
+- **`clear`** reads `ran` with the new session's id. On Codex the host opens a new thread
+  on the same app-server, and the session moves to it, with one `session.ready` of source
+  `clear`, once Codex has taken the thread's first item. A clear that fails before that
+  settles `failed` and leaves the session on its old thread. The new thread's first turn
+  carries the listeners' start context. In a Codex window `clear` is refused `draft`; a
+  `compact` there runs, since it reads no draft.
 - **`compact`** reads `ran` with `new_session_id` null. Compaction is confirmed by the
   session, not by the call's return: the endpoint settles a handed `compact` `ran` at the
   next `session.ready` with source `compact`, and `failed` when the harness answers an
@@ -741,18 +811,23 @@ caller hangs up to stop watching.
 `stops.handle {}` makes this connection the session's one stop handler. Result `{}`, or the
 `stop-handler-taken` error when another connection handles stops. Needs `stop-handler`.
 
-At each Stop the endpoint first checks a reporting child's report, then asks every
-registered `stop` listener. A listener gets a `SessionEvent` whose `turn_id` is the
-Stop's turn and may answer with text to hold the Stop for that reason. Only then, while
-the connection lives, the Stop sends the notification
-`stop.asked {ask, facts: <stop>}` on it. The handler answers with the request
+At each Stop the endpoint first takes a reporting child's report's verdict (its check ran
+when the report was handed in), then asks every registered `stop` listener. A listener gets
+a `SessionEvent` whose `turn_id` is the Stop's turn and may answer with text to hold the
+Stop for that reason. Only then, while the connection lives, the Stop sends the
+notification `stop.asked {ask, facts: <stop>}` on it. The handler answers with the request
 `stops.answer {ask, reason}`, where `reason` is a string or null: a string holds the turn
 open with that text, null lets it end. Result `{taken: bool}`. `taken` is false for a late
 answer, past `stop_handler.wait_ms` (turns config, default 2000), which let the turn end,
-or for an unknown `ask`. The report check, listeners and handler share that one bound.
-On a second Stop whose `stop_hook_active` is true, listeners are told but their answers
-are ignored, so a listener holds a Stop once; the report check and the handler act on
-it as on any Stop. Closing the connection gives the handler up.
+or for an unknown `ask`. The report check, listeners and handler share that one bound, the
+check waiting there for a verdict still being checked, but for one case: a reporting child
+that awaits the main agent's reply (its duty's `await_by`), on a harness that can steer,
+first waits in the check for its verdict and that reply, up to `report.await_wait_ms`
+(default 60000), ended sooner by the run limit and held under the harness's own Stop hook
+limit; the listeners and handler then count `stop_handler.wait_ms` from that wait's end. On
+a second Stop whose `stop_hook_active` is true, listeners are told but their answers are
+ignored, so a listener holds a Stop once; the report check and the handler act on it as on
+any Stop. Closing the connection gives the handler up.
 
 ### `environ`
 
@@ -805,7 +880,7 @@ joins it; one that comes later waits for it and then for one more settle, which 
 until then joins. So a call answers within 10 s, or within 20 s when it waited; a caller's
 request timeout is above 20 s (the library's `Session.mcp_reload` uses 22 s).
 
-### `report.accepted`, `report.ended`, `launched`, `invocation` and `invocation.register`
+### `report.accepted`, `report.ended`, `launched`, `invocation`, `invocation.register` and `invocation.renew_life`
 
 The calls between endpoints that keep a child's invocation. A session that fires a child
 (a launcher's child preset at a prompt) holds an **invocation** for each firing: an id
@@ -820,11 +895,20 @@ null.
 
 An invocation is `open` from its firing, `in-flight` from the answer to its
 `report.accepted` until its report is placed or its flight fails, then ended with one end:
-`passed`, `nothing-found`, `failed`, `undeliverable`, `declined`, `launch-failed`,
-`child-gone`, `capped`, `superseded` or `no-word`. The first end that reaches an `open`
-invocation is its end. One in flight ends only `passed` or `undeliverable`. Every other
-end, an end for an invocation already ended, and one for an unknown id is logged and
-changes nothing.
+`passed`, `nothing-found`, `failed`, `undeliverable`, `unchecked`, `declined`,
+`launch-failed`, `child-gone`, `capped`, `superseded` or `no-word`. The first end that
+reaches an `open` invocation is its end. One in flight ends only `passed` or
+`undeliverable`. Every other end, an end for an invocation already ended, and one for an
+unknown id is logged and changes nothing. A child sends `unchecked` when it handed in a
+report that no Stop settled: its turn or its session ended first, with the report's
+check refusing it or not finished, or its check had not finished when its Stop could
+refuse no longer. Its `reason` names what its check found and why it was not settled;
+the report's text is in the invocation's held copy in turns' state folder
+(`STATE/turns/held/`), which the parent's endpoint removes when the invocation ends,
+and at its own end for every invocation it still holds. The child creates the copy at
+its first hand-in and afterwards only writes over it while it is there, under the
+folder's lock (`held/.lock`) that the parent's removal takes too, so a copy the parent
+removed is never written again.
 
 - `report.accepted {invocation}`: the child's report passed its check. An `open`
   invocation goes in flight and answers `in-flight`, and the child may post its report;
@@ -841,31 +925,154 @@ changes nothing.
 - `invocation {invocation}`: reads the invocation's `state` and `end` and writes nothing,
   so the process firing a newer child can wait for an earlier one's flight to end.
 - `invocation.register {invocation, child, hold?, wait_s?, launch_s?, lifetime?,
-  delivery?, late_report?}`: registers an invocation for a firing made outside a
-  prompt, as a prompt row's `Fired` answer does, with its delivery and late report.
+  delivery?, late_report?, keep_open?, lost_notice?}`: registers an invocation for a
+  firing made outside a prompt, as a prompt row's `Fired` answer does, with its delivery,
+  late report and lost notice. With `keep_open` true, for a child that lives until its
+  report, while an invocation of the same child is `open` or `in-flight` the endpoint
+  registers nothing and ends nothing, and answers `{state: "owed", invocation}` with that
+  invocation's id (the newest such). `keep_open` is false when absent; a `with-parent`
+  registration ignores it. `lost_notice`, a string, empty when absent, is the line the
+  session is told in place of turns' own when the invocation ends with no report placed
+  (below); a value that is not a string is invalid params.
+- `invocation.renew_life {invocation, check_only?}`: the child's time limit started again
+  (`steer` with `restart_limit`), so the life bound of its `open`, launched invocation
+  counts its whole length again from now, as `launched` first set it. The child's endpoint
+  sends it when it admits the steer, since the harness may take one only after a long tool
+  call, and again once the harness took it; each is sent again for a few seconds while no
+  answer comes. A steer then not taken leaves the bound where the first one put it.
+  `taken` is false, and nothing changes, for an invocation in flight, ended or unknown, and
+  for one not launched yet or with no life bound. With `check_only` true nothing changes
+  whatever the state: the child's endpoint asks it so at its start, and an endpoint older
+  than this call answers method not found, so the child's limit never starts again there.
 
 The endpoint decides three ends itself. `undeliverable` comes when an invocation stays in
 flight past turns' `report.flight_s` (config, default 10 s). `no-word` comes when an
 `open` invocation gets no `launched`, no `report.accepted` and no end within the launch
 bound its firing named. `superseded` comes when a newer firing of the same child that
-lives until its report is registered while the earlier one is `open`. Each end is logged
-for the session and told to its listeners as an `invocation` event. When the endpoint
-ends, every invocation still open or in flight is logged `parent-gone`. An invocation
-that ends `failed` with no hold of a prompt open on it is told to the session: the line
-`[child NAME failed to report: REASON]` is steered into the running turn, or handed in as
-a turn of its own when none runs.
+lives until its report is registered, without `keep_open`, while the earlier one is
+`open`. Each end is logged for the session and told to its listeners as an `invocation`
+event. When the endpoint ends, every invocation still open or in flight is logged
+`parent-gone`.
+
+An end that leaves no report placed, `failed`, `undeliverable`, `child-gone`, `capped`,
+`no-word` or `launch-failed`, is told to the session in one line, unless a prompt's hold
+is open on the invocation (the hold's own line then names the end; a hold let go with no
+line tells the end in this one line instead). The line is the
+registration's `lost_notice` followed by ` (END: REASON)` when one is set; otherwise
+`[child NAME failed to report: REASON]` for `failed` and `[child NAME's report did not
+arrive (END): REASON]` for the rest, `: REASON` left out when the end has no reason. It
+is steered into the running turn, or handed in as a turn of its own when none runs.
+`passed`, `unchecked` (the report itself is placed, or logged as its registration chose),
+`nothing-found`, `declined` and `superseded` are told in no line.
+
+Every end of an invocation is written once to turns' reports store
+(`STATE/turns/reports.jsonl`, read by `moxi turns reports`), each row naming who sent the
+end (`by`), which need not be the row's writer (the parent writes a child-sent `unchecked`
+with `by` the child), and, when a check finished, how long it took (`check_ms`). The
+parent's endpoint
+writes the row of every end it takes, except a `passed` taken at a hand-in and an end a
+child sent that was taken as sent (`failed`, `nothing-found`, `undeliverable`): the child
+writes those, and its own `late` and `parent-gone`, and writes a row for an end it sent
+only when `report.ended` answered it taken with that end. A store holds at most one
+`passed` row for an invocation: a second is logged and not written.
+
+An end that may place the invocation's held copy is decided by the parent in one step,
+whoever sends it (`report.ended`, the watch, the life bound, a prompt hold's cap or the
+flight bound): `child-gone`, `unchecked` or `capped` reaching an `open` invocation, and
+`undeliverable` reaching one in flight. The endpoint reads the held copy, then, under the
+same lock a report's placement takes, takes the end and places the copy, so a report and
+its copy are never both placed and `report.ended` answers the end taken:
+
+- `child-gone`, `unchecked` or `capped`, with a held copy: the invocation ends
+  `unchecked` and the copy is placed as its report, headed by the line
+  `[turns: unchecked: NAME's report was placed without its check settled: REASON]`.
+  REASON is the `reason` of a child's `unchecked`; otherwise what the copy's check found
+  (`its check passed`, `its check refused it: ...`, `its check had not finished`) and why
+  no Stop settled it (`its session ended`, `its life bound passed`, `its hold's cap
+  passed`). A copy whose check found nothing, for a duty that does not deliver a
+  nothing-found answer, places nothing and ends `nothing-found`.
+- the same ends with no held copy: taken as they came, except a child's `unchecked`,
+  which ends `failed`, reason `its report was not settled and its held copy is missing`.
+- `undeliverable` in flight, with a held copy: the invocation ends `passed`, reason
+  `placed from the held copy: ` and why the post failed, and the copy its Stop accepted
+  is placed: as it is when its check passed it; headed by the copy's `cut_line` when the
+  Stop accepted it as it is at the time limit (`[turns: cut at the time limit and
+  accepted as it is; ...]`); otherwise headed by the unchecked line, REASON what its
+  check found and `it was not delivered: ` with why. With none, `undeliverable` as
+  before.
+
+The copy goes where the registration sends a report handed in with no hold waiting for
+it, under `Report from NAME:`: into a prompt's hold open on the invocation; for a
+`with-prompt` registration, with its `late_report`, kept for the next prompt
+(`next-prompt`), kept hidden for a tool result or its wake (`wake`), or logged only
+(`log`), the end's reason then ending `logged only (late_report log)`, and nothing
+reaches the session; and for every other registration (`while-running`, `with-prompt`
+with `at-once`, or none kept for the id) handed in by the endpoint as a delivery of its
+own, `by` `turns`, steered into the running turn or a turn of its own when none runs. A
+step that fails before the end is taken still ends the invocation, `failed`, with the
+error as its reason; once the end is taken, it is told whatever fails after it.
 
 ### `report`
 
 `report {text}` hands a child session's report to its own endpoint, which keeps it as the
-candidate of the invocation it owes a report for, replacing an earlier one, for the check
-at the session's next Stop. It answers `{held: true, reason, invocation}`, with `reason`
+candidate of the invocation it owes a report for, replacing an earlier one. Its check
+starts at once, on the endpoint's one check thread, and the session's next Stop takes the
+verdict; a Stop that comes while the check runs waits for it within its own bound, then
+refuses with `"your report is still being checked; stop again"`. For a child reporting to
+its parent the endpoint first writes the text as the invocation's held copy, so the report
+outlives the child's process. It answers `{held: true, reason, invocation}`, with `reason`
 `"report held: the check runs when you stop. Stop now."`, or, in a Claude Code fork,
-`"report held: the check runs when you stop. End with one word."`. It answers
-`{held: false, reason: "no-report-owed", invocation}` when the session owes no report now
-(no `MOXI_TURNS_REPORT` stamp, or its report was already accepted or ended). Nothing is
-sent anywhere by this call. `text` is non-empty and at most 200000 characters. The
-`moxi turns report` command calls it.
+`"report held: the check runs when you stop. End with one word."`. The first report after a
+`steer` with `restart_limit` is answered `"report held: the check runs when you stop. The
+person's next prompt reached you while you worked. If you have not searched for it, do that
+now and send a new report; else stop now."` (`end with one word.` in a Claude Code fork),
+unless the harness did not take that steer or the run limit refuses the turn's tools; a Stop
+that quotes such a steer says the same. For a child run headless on a Claude host the
+endpoint knows only the limit's seconds, so one with its calls spent is still asked. The call
+answers `{held:
+false, reason: "no-report-owed", invocation}` when the session owes no report now (no
+`MOXI_TURNS_REPORT` stamp, or its report was already accepted or ended). Nothing is sent
+anywhere by this call. `text` is non-empty and at most 200000 characters. The `moxi turns
+report` command calls it.
+
+### `interactions` and `interaction.answer`
+
+`interactions {}` answers `{interactions}`, the open interactions. `interaction.answer
+{interaction, option?, action?, content?}` answers one: `{taken}`, false when it already
+closed. It carries no author: the endpoint records `socket` for this path and `policy`
+for its own answers. A permission takes one of its own `option` ids; a question takes
+`accept` with `content`, `decline` or `cancel`.
+
+### `chat`
+
+`chat {since?}` answers `{items, cursor}`: the chat items that changed after cursor
+`since` (0 when absent), each at its latest state with the `cursor` of that change, and
+the newest cursor. The chat lives in the host's memory and starts empty with each host.
+On the first read of a session the host resumed with `session/load`, it asks the agent to
+replay once, so the chat shows what came before; a replay that fails is asked again on
+the next read. An item is `{id, kind, at, cursor, ...}`, `kind` being `message` (with
+`role` `user` or `agent`, and for a delivery its `delivery` and `state`: `queued`,
+`delivered`, `steered`, `held` or `failed`, with `reason`), `thought`, `plan`, `tool`
+(its `status`, `input`, `content` and `locations`), `interaction` (the whole interaction
+record) or `moxi` (what Moxi did: `event` `stop-held`, `cancel` or `release`). Agent text
+streams into one item while its chunks come one after another. `chat.items {items,
+cursor}` tells a watcher which items changed.
+
+### `options` and `options.set`
+
+`options {}` answers `{options}`: the agent's pickers as it gave them, ACP config options
+(`{id, name, category, currentValue, options}`). An agent that offers only the older
+modes shows them as one option `mode` with `legacy: true`. `options.set {config_id,
+value}` sets one through the agent and answers `{taken}`, false when the agent no longer
+offers it.
+
+### `cancel` and `turn.end`
+
+`cancel {}` sends ACP's `session/cancel` at once, outside the delivery queue and the
+command slot, then answers open interactions `cancelled`. It answers `{result}`: `sent`,
+or `refused` when no turn is open. The turn ends when the agent's prompt ends.
+`turn.end {turn_id}` releases a turn the agent began by itself where the agent gives no
+signal when it is idle, and answers `{taken}`, false when that turn is not open.
 
 ## Notifications
 
@@ -876,8 +1083,11 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
 | `session.ready` | `source`, `session_id` |
 | `turn.started` | `turn_id`, `session_id`, `turn_number`, `deliveries`, `command` |
 | `turn.steered` | `turn_id`, `session_id`, `delivery: {id, ref}` |
-| `turn.ended` | `turn_id`, `session_id`, `turn_number`, `outcome`, `deliveries`, `command`, `error` |
+| `turn.ended` | `turn_id`, `session_id`, `turn_number`, `outcome`, `deliveries`, `command`, `error`, `stop_reason`, `synthetic`, `error_kind`, `resets_at` |
 | `session.gone` | `reason`; the connection closes after it |
+| `interaction.opened` | `interaction` |
+| `interaction.closed` | `interaction` |
+| `chat.items` | `items`, `cursor` |
 
 - `session.ready` comes at a start, resume, clear or compaction.
 - `turn.started` and `turn.ended` come for every main-loop turn, the person's and the
@@ -887,11 +1097,21 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
   empty for a turn no delivery opened. On `turn.ended` it holds every delivery the turn
   took: the opening one first, then each steered one in the order taken. So a caller needs
   no table of its own: a turn's notifications name each delivery and its `ref`.
+- A `turn.ended` can name a turn the endpoint holds no record of: one whose start went to
+  an earlier load of the harness's plugin, or one the endpoint already ended. Its
+  `deliveries` is then empty, and it still marks a turn boundary.
 - `turn.steered` comes when the harness confirms it took a steered delivery into the
   running turn.
 - `command` is `compact` for a turn the harness ran to compact on a turns command (Codex),
   else null.
 - `error` is the harness's one-line turn error when it supplied one, else null.
+- `stop_reason` is the ACP stop reason on an ACP turn and null on another transport. It is
+  an optional notification field, so an older caller ignores it.
+- `synthetic` is true when the turn ended `error` on a reply the harness made up with no
+  real model request (a usage limit or an API error before a model turn); false otherwise.
+  `error_kind` is that error's kind and `resets_at` its stated reset (Unix seconds), each
+  null when none was stated. The same three fields ride an `ended` value. An older endpoint
+  sends none of them, and a caller reads them as false and null.
 - A connection that ends without `session.gone` means the endpoint went away.
 
 On a `stops.handle` connection the one notification is `stop.asked`.
@@ -950,11 +1170,18 @@ needs that connection.
 ## Reserved names
 
 These are reserved for later additions, each one a hello can carry without a version bump.
-An endpoint of this version offers none of them:
+An endpoint offers one only when its hello names the matching capability:
 
-- the client capability `guards`;
+- the capabilities `interactions`, `chat`, `options`, `cancel`, `turn-end` and
+  `interaction-guards`;
+- the method spaces `interaction.*`, `chat`, `chat.*`, `options`, `options.*`, `cancel`
+  and `turn.end`;
+- the notifications `interaction.*` and `chat.*`;
 - the method spaces `guard.*`, `tool.*`, `usage.*` and `mcp.*` beyond the methods this
   document names, and the notifications `tool.*`.
+
+The client capability `guards` is no longer reserved: `guards` is an offered capability
+in the table above, so its name left this list when the ACP columns landed.
 
 ## Versions
 

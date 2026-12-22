@@ -16,6 +16,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import psutil
 import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
@@ -62,6 +63,86 @@ def test_tree_mib_sums_a_run_and_its_descendants(fenced):
              or not proc.alive(proc.identity(grandchild)), PROC_WAIT_S,
              what="the grandchild to end")
     assert check_line.tree_mib(first) is None
+
+
+class Member:
+    """A stubbed process of a run's tree: reads `mib` MiB in either measure, or raises
+    `fails` at its read; `ended` makes it read as ended right after its read, `"gone"`
+    (`is_running()` False) or `"zombie"`."""
+
+    def __init__(self, pid: int, *, mib: int = 64, fails: type | None = None,
+                 ended: str | None = None):
+        self.pid, self.mib, self.fails, self.ended = pid, mib, fails, ended
+
+    def _bytes(self) -> int:
+        if self.fails is not None:
+            raise self.fails(self.pid)
+        return self.mib << 20
+
+    def memory_info(self):
+        return SimpleNamespace(rss=self._bytes())
+
+    def memory_full_info(self):
+        found = self._bytes()
+        return SimpleNamespace(rss=found, pss=found)
+
+    def is_running(self) -> bool:
+        return self.ended != "gone"
+
+    def status(self) -> str:
+        return psutil.STATUS_ZOMBIE if self.ended == "zombie" else psutil.STATUS_RUNNING
+
+    def ppid(self) -> int:
+        return 201
+
+    def cwd(self) -> str:
+        return os.getcwd()
+
+    def name(self) -> str:
+        return "member"
+
+
+@pytest.mark.parametrize("measure", [check_line.PSS, check_line.RSS])
+def test_a_tree_none_of_whose_members_yields_a_reading_reads_none(fenced, monkeypatch,
+                                                                    measure):
+    unread = [Member(201, fails=psutil.NoSuchProcess),
+              Member(202, ended="gone"), Member(203, ended="zombie")]
+    if measure == check_line.RSS:
+        unread.append(Member(204, fails=psutil.AccessDenied))
+    members = list(unread)
+    monkeypatch.setattr(check_line, "_members", lambda first: members)
+    monkeypatch.setattr(check_line, "system_measure", lambda: measure)
+    monkeypatch.setattr(psutil, "WINDOWS", False)  # a zombie is read where psutil has one
+    first = proc.ProcId(201, 1.0)
+
+    assert check_line.tree_mib(first) is None
+    assert check_line.tree_parts(first, ["a"], "pkg/{name}") is None
+
+    members.append(Member(205))
+    assert check_line.tree_mib(first) == check_line.Reading(64, measure)
+    assert check_line.tree_parts(first, ["a"], "pkg/{name}") == (
+        check_line.Reading(64, measure), {205: ""})
+
+
+@pytest.mark.parametrize("measure", [check_line.PSS, check_line.RSS])
+def test_a_windows_read_asks_no_status(fenced, monkeypatch, measure):
+    asked = []
+
+    class Unasked(Member):
+        def status(self) -> str:
+            asked.append(self.pid)
+            return super().status()
+
+    members = [Unasked(201), Unasked(202, ended="gone")]
+    monkeypatch.setattr(check_line, "_members", lambda first: members)
+    monkeypatch.setattr(check_line, "system_measure", lambda: measure)
+    monkeypatch.setattr(psutil, "WINDOWS", True)
+    first = proc.ProcId(201, 1.0)
+
+    assert check_line.tree_mib(first) == check_line.Reading(64, measure)
+    assert check_line.tree_parts(first, ["a"], "pkg/{name}") == (
+        check_line.Reading(64, measure), {201: ""})
+    assert asked == []
 
 
 def test_tree_mib_of_a_pid_now_naming_another_process_is_none(fenced):
@@ -218,6 +299,29 @@ def test_hold_writes_expect_mib_when_known(fenced):
         assert check_line.holder(path)["expect_mib"] == 800
     with check_line.slot(path, {**fields(), "step": "ci.local"}, wait=False):
         assert "expect_mib" not in check_line.holder(path)
+
+
+@pytest.mark.parametrize("measure", ["pss", "rss"])
+@pytest.mark.parametrize("record, need_mib, expect", [
+    ({"expect_mib": 3000, "memory_mib": 5000}, 9000, "expect"),
+    ({"memory_mib": 5000}, 9000, 5000),
+    ({}, 9000, 9000),
+    ({}, 0, None),
+])
+def test_a_held_run_is_expected_to_reach_its_expect_mib_else_its_declared_figure(
+        monkeypatch, measure, record, need_mib, expect):
+    """`expect_mib` is read in this system's measure alone; a declared `memory_mib` is no
+    measurement and is read in any; `need_mib` stands last, when above 0."""
+    monkeypatch.setattr(check_line, "system_measure", lambda: "pss")
+    held = check_line.Held(1, {write.ROUND: "r1", "stage": "B1", "measure": measure,
+                               **record}, orphan=False)
+    if expect == "expect":
+        expect = 3000 if measure == "pss" else 5000
+    assert check_line.held_expect_mib(held, need_mib) == expect
+    assert check_line.growth_mib(held, need_mib) == (expect or 0)
+    used = check_line.Held(1, {**held.record, "use_mib": 1000})
+    assert check_line.growth_mib(used, need_mib) == max(
+        0, (expect or 0) - (1000 if measure == "pss" else 0))
 
 
 def test_the_peaks_keep_and_read_peak_runs_and_peak_min_runs_set_in_the_file(

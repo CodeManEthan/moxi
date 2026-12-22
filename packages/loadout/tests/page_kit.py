@@ -68,7 +68,7 @@ allow = [{ shell = ["git", "status"] }, { shell = ["git", "diff"] }]
 NOW = INSTALLED.replace('"write-changelog"]', '"write-changelog", "release-checklist"]', 1)
 GLOBAL_TEXT = "Be brief.\n"
 #: The modules beside loadout that the small install doesn't hold.
-SMALL_LEAVES_OUT = ("projects", "repo")
+SMALL_LEAVES_OUT = ("projects", "repo", "usage")
 
 
 def shell_options(tmp_path_factory) -> dict:
@@ -107,8 +107,8 @@ def only_options(tmp_path_factory, holds) -> dict:
 
 
 def small_options(tmp_path_factory) -> dict:
-    """`shell_options` for the small install, the core, ui and loadout: neither projects
-    nor repo, as on a machine without them."""
+    """`shell_options` for the small install, the core, ui and loadout: no projects,
+    repo or usage, as on a machine without them."""
     return without_options(tmp_path_factory, SMALL_LEAVES_OUT)
 
 
@@ -217,7 +217,7 @@ def open_page(page, route: str = ""):
     """loadout's page at `/m/loadout/<route>`, once its view is drawn."""
     page.goto(f"/m/loadout/{route}")
     panel = page.locator("#moxi-panel > moxi-loadout-page")
-    expect(panel.locator('[data-part="groups"]')).to_be_visible()
+    expect(panel.locator(".shelf-list")).to_be_visible()
     return panel
 
 

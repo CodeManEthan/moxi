@@ -334,6 +334,20 @@ def test_a_round_that_builds_waits_for_its_open_build(opened):
     assert {"stage B1, not finished", "build of B1, open"} <= set(waits(round_dir))
 
 
+def test_an_unfinished_stage_does_not_skip_a_later_close_line(opened, monkeypatch):
+    round_dir = opened("fix")
+    built(round_dir, finished=False)
+
+    def placeholder(_state, _closed, _ratify):
+        return iter(["a placeholder"])
+
+    monkeypatch.setattr(closing, "CONDITIONS", (*closing.CONDITIONS, placeholder))
+
+    lines = waits(round_dir)
+    assert "stage B1, not finished" in lines
+    assert lines[-1] == "a placeholder"
+
+
 def test_a_round_that_builds_with_nothing_planned_waits_for_a_finished_stage(opened):
     round_dir = opened("fix")
     assert "a finished stage: the plan holds none" in waits(round_dir)

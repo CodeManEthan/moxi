@@ -768,13 +768,13 @@ def test_a_pull_that_wrote_tells_the_hearers_its_store_id(fake, enabled, monkeyp
         name = "made-up"
 
         def load(self):
-            return told.append
+            return lambda harness, sessions: told.append((harness, sessions))
 
     monkeypatch.setattr(modules, "extensions",
-                        lambda group: [Hearer()] if group == cloudpull.STORED_GROUP else [])
+                        lambda group: [Hearer()] if group == "moxi.sessions.stored" else [])
     cloudpull.cloud_pull(KEY)
     cloudpull.cloud_pull(KEY)
-    assert told == [(cloud.store_id(KEY),)]
+    assert told == [("claude", (cloud.store_id(KEY),))]
 
 
 def test_a_hand_pull_records_an_unlisted_session_with_the_form_given(fake, enabled):

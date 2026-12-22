@@ -461,7 +461,7 @@ def minting(make_host, fake):
                                        fail_start=f"p{i}" in fail)
                      for i, g in enumerate(gates)}
         host = asyncio.run(make_host(providers=providers))
-        oauth = OAuth(grants.Store(), host.calllog, redirect_uris=CALLBACKS)
+        oauth = OAuth(grants.Store(), host.calllog, callbacks={"claude": CALLBACKS})
         host.signin, host.redirect_uris = oauth, CALLBACKS
         return Running(host, ORIGIN, methods={"mint_code": mint_method(oauth, host.registry)})
 
@@ -661,7 +661,7 @@ def _full_sign_in(minting) -> float:
         assert status == 200 and "tools" in json.loads(body)["result"]["capabilities"]
         status, _, body = http(d.port, "POST", "/mcp", headers=mcp,
                                body=json.dumps(rpc("tools/list", rid=2)).encode())
-        assert [t["name"] for t in json.loads(body)["result"]["tools"]] == ["t0"]
+        assert [t["name"] for t in json.loads(body)["result"]["tools"]] == ["facilitate", "t0"]
         grant = next(iter(d.host.signin.store.view()["grants"].values()))
         assert grant["label"] == "loopback"
     return took

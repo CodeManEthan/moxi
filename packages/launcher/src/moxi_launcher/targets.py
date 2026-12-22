@@ -1,4 +1,5 @@
-"""Where a launch starts its session: this terminal, headless, or a slot.
+"""Where a launch starts its session: this terminal, headless, a slot, or turns' ACP
+host.
 
 A target is looked up by the name the launch's `target` row holds (`get`), and is asked
 three things, in this order:
@@ -36,6 +37,15 @@ prompt on its argv: the host runs with no window, and the deliverer, started wit
 host's pid, sends the first turn through turns and ends the host once that turn ends. A
 deliverer that can't start ends the wrapper or host (SIGTERM), and with it the session,
 and the row `failed`.
+
+**turns' ACP host** (`acp`; with turns and its ACP host installed). Any harness turns
+has an ACP profile for runs under `moxi-turns-acp-host`, started detached under its
+waiter as headless is, its output in the run log. The launch always waits for ready, up
+to `ready.wait_s`, finding the session by the host's process; the ready session names the
+id the agent gave, which the row learns with source `acp` (the row is written with
+none). A first turn that is owed is then sent through turns, and the session goes on
+after it. A host not ready in time, or with turns not loadable, is ended (SIGTERM) and the
+row ends `failed`.
 
 **A slot** (`slot`; with slots installed and supported). A launch that names
 a slot (a number or a name) goes only there, and `check` refuses it when slots says it is
@@ -222,13 +232,15 @@ class BatchPrompt(catalog.Refused):
     code = "batch-prompt"
 
     def __init__(self, harness: str, command: str):
-        files_at = [name for name, mode in catalog.load(harness).modes.items()
+        cat = catalog.load(harness)
+        files_at = [name for name, mode in cat.modes.items()
                     if mode.prompt == "file"]
         targets = sorted({t for name in files_at
-                          for t in catalog.load(harness).modes[name].targets})
+                          for t in cat.modes[name].targets})
         hint = (f"launch with --target {' or --target '.join(targets)}, which passes the "
                 "first turn in a file" if targets
-                else "launch it without a brief or a handoff")
+                else f"install a non-batch {cat.command or harness} command to pass the "
+                     "first turn safely")
         super().__init__("target", f"on this system {harness} is the batch file "
                                    f"{command}, which can't take free text on its command "
                                    "line safely", hint)
@@ -236,10 +248,13 @@ class BatchPrompt(catalog.Refused):
 
 def command_of(composition: Composition, env: Mapping[str, str]) -> str:
     """The command `composition` runs as the child's PATH finds it (`find`). Raises
-    `BatchPrompt` for a plain harness whose first turn rides the command line when what
-    is found is a batch file; a Claude or Codex launch is never refused for it."""
+    `BatchPrompt` when what is found is a batch file and the first turn rides the
+    command line of a harness whose traits don't let it (`catalog.traits`,
+    `batch_prompt`), a plain harness's among them; a Claude or Codex launch is never
+    refused for it."""
     command = find(composition.argv[0], env)
-    if (composition.prompt is not None and catalog.plain(composition.harness)
+    if (composition.prompt is not None
+            and not catalog.traits(composition.harness).batch_prompt
             and command.lower().endswith(BATCH_ENDINGS)):
         raise BatchPrompt(composition.harness, command)
     return command
@@ -521,6 +536,70 @@ class Headless(Target):
                             f"to {output}")
 
 
+class Acp(Target):
+    """turns' shared ACP host, for a launch of any harness turns has an ACP profile for:
+    started detached under its waiter, its output in the run log, then waited on until
+    turns says the session is ready (`ready.wait_s`), found by the host's process. The
+    ready session names the id the agent gave, which the row learns with source `acp`.
+    When a first turn is owed it is sent then through turns (`first.send`), as a slot
+    launch's is; the session goes on after it. A host that is not ready in time, or with
+    turns not loadable here, gets SIGTERM, which ends its session, and the row ends
+    `failed`."""
+
+    name = "acp"
+
+    def prepare(self, composition: Composition, env: Mapping[str, str]) -> str:
+        return command_of(composition, env)
+
+    def start(self, launch: Launch) -> Started:
+        conn, rid = launch.conn, launch.request_id
+        output = run_log(rid, launch.deliverer_env)
+        argv = [launch.command, *launch.argv[1:]] if WINDOWS else list(launch.argv)
+        try:
+            pid = _under_waiter(launch, argv, output)
+        except OSError as exc:
+            return fail(conn, rid, SPAWN_FAILED,
+                        f"{launch.argv[0]}'s waiter could not be started: {exc}")
+        except TimeoutError as exc:
+            return fail(conn, rid, SPAWN_FAILED, f"{launch.argv[0]} was not started: {exc}")
+        if pid is None:
+            row = store.get(conn, rid)
+            reason = (row.reason if row is not None else None) or SPAWN_FAILED
+            whys = [event.detail.get("why") for event in store.events(conn, rid)
+                    if event.kind == "start-failed"]
+            why = whys[-1] if whys and whys[-1] else f"{launch.argv[0]} could not be started"
+            return Started("failed", failed_exit(reason), reason=reason,
+                           line=f"launch {rid} failed: {why}")
+        here = f"launch {rid} started on turns' ACP host, pid {pid}; its output goes to {output}"
+        turns = first.turns_api(quiet=True)
+        if turns is None:
+            _end_process(pid)
+            return replace(fail(conn, rid, first.NO_TURNS,
+                                "turns can't be loaded, so nothing can reach the ACP "
+                                f"session (SIGTERM to pid {pid})"), pid=pid)
+        current = _settings()
+        if launch.first_owed:
+            outcome = first.send(conn, rid, pid=pid, turns=turns,
+                                 ready_wait_s=_number(current, "ready.wait_s"),
+                                 first_wait_s=_number(current, "first.wait_s"))
+            if outcome.outcome == "no-ready":
+                _end_process(pid)
+            now = store.get(conn, rid)
+            return Started(now.state if now else "started", outcome.exit_code,
+                           now.reason if now else outcome.reason, pid,
+                           line=f"{here}; {outcome.line()}", outcome=outcome)
+        row = store.get(conn, rid)
+        session = None if row is None else first.wait_ready(
+            conn, row, turns=turns, pid=pid, timeout=_number(current, "ready.wait_s"))
+        if session is None or isinstance(session, str):
+            _end_process(pid)
+            why = session or "the launch is gone"
+            return replace(fail(conn, rid, first.NO_READY,
+                                f"the ACP session was not ready ({why}), so its host was "
+                                f"ended (SIGTERM to pid {pid})"), pid=pid)
+        return Started("started", exits.OK, pid=pid, line=here)
+
+
 def _session_cap(launch: Launch) -> tuple[Any, Started | None]:
     """The job scope a terminal launch starts in (`jobcap.plan`, at `memory.session_*`,
     with no waiter), kept on its row; or the `failed` start its refusal ends the row
@@ -783,9 +862,10 @@ class Slot(Target):
 
 #: The targets by the `target` row's values.
 TARGETS: dict[str, Target] = {
-    "terminal": Terminal(),
+    "acp": Acp(),
     "headless": Headless(),
     "slot": Slot(),
+    "terminal": Terminal(),
 }
 
 
@@ -1249,11 +1329,13 @@ def _pane_pid(api: Any, slot: Any) -> int | None:
 def _ready(turns: Any, launch: Launch, row: store.LaunchRow | None,
            pid: int | None):
     """How the screens loop asks turns whether the session is ready, or None without
-    turns: by the minted session id for Claude, by the exact pane pid for Codex's host.
-    None for a plain harness (`catalog.plain`), which no turns host reads."""
-    if turns is None or catalog.plain(launch.composition.harness):
+    turns, as the harness's traits say (`catalog.traits`, `turns`): by the minted session
+    id (Claude's), by the exact pane pid in mode `host` (Codex's host). None for `none`,
+    a plain harness's among them."""
+    found_by = None if turns is None else catalog.traits(launch.composition.harness).turns
+    if found_by in (None, "none"):
         return None
-    if launch.composition.harness == "codex":
+    if found_by == "host":
         if launch.composition.mode != "host" or not pid:
             return None
         where = {"harness_pid": pid}

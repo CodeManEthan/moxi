@@ -87,7 +87,8 @@ BACKSTOP_S = 60.0
 #: seconds, before it is killed.
 END_WAIT_S = 15.0
 #: How long an unreachable session gets to report the status it reaches after its input
-#: closes, even where its caller was polling and asked for no prior wait.
+#: closes, even where its caller was polling and asked for no prior wait; and, once ssh
+#: has exited, how long its stderr gets to be read to its end.
 _EXIT_WAIT_S = 1.0
 #: How many of the last lines ssh wrote to stderr a refusal gives.
 STDERR_LINES = 20
@@ -348,7 +349,10 @@ class _Session:
             if isinstance(one, tuple) and one[0] == frames.OUT:
                 found += one[1]
 
-    def stderr_words(self) -> str:
+    def stderr_words(self, wait_s: float = 0.0) -> str:
+        """The last lines ssh wrote to stderr, as one line. Waits up to `wait_s` for the
+        thread reading it to reach its end; with 0, gives what is read so far."""
+        self.threads[1].join(timeout=wait_s)
         return " | ".join(line for line in self.err if line.strip())
 
 
@@ -455,7 +459,9 @@ def _unreachable(session: _Session, lane_name: str, lane: Mapping, why: str, *,
         code = session.popen.wait(timeout=max(wait_s, _EXIT_WAIT_S))
     except subprocess.TimeoutExpired:
         code = None
-    err = session.stderr_words()
+        err = session.stderr_words()
+    else:
+        err = session.stderr_words(wait_s=_EXIT_WAIT_S)
     host, moxi = str(lane["host"]), lane["moxi"]
     fix = serving.fix_line(host)
     if code == SSH_FAILED:
@@ -642,7 +648,12 @@ class _Exchange:
                 raise self.lost(f"a {kind} frame came during the run")
 
     def ended_words(self) -> str:
-        err = self.session.stderr_words()
+        try:
+            self.session.popen.wait(timeout=_EXIT_WAIT_S)
+        except subprocess.TimeoutExpired:
+            err = self.session.stderr_words()
+        else:
+            err = self.session.stderr_words(wait_s=_EXIT_WAIT_S)
         return "the session ended with no result" + (f": {err}" if err else "")
 
 

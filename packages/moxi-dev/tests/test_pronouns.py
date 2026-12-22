@@ -324,7 +324,7 @@ def test_the_static_steps_run_the_pronoun_step_and_print_its_lines(repo, monkeyp
     write(repo, "packages/a/README.md", "Ask him.\n")
     result = check.Result()
     steps = check._Steps(repo, [], (), {}, lambda *a: 0, lambda *a: [], result)
-    for name in ("tags", "references", "names", "ruff", "renames", "release"):
+    for name in ("tags", "references", "names", "ruff", "renames", "release", "reads"):
         monkeypatch.setattr(check._Steps, name, lambda self: True)
     assert steps.static() is False and result.pronouns == "fail"
     assert "| release not run | pronouns fail |" in result.line()

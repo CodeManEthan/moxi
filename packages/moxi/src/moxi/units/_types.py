@@ -68,6 +68,7 @@ class UnitChange:
     entry: Mapping = field(default=_EMPTY, repr=False, compare=False)
     enabled_before: bool | None = field(default=None, repr=False)
     digest: str | None = field(default=None, repr=False)
+    program: tuple[str, ...] = field(default=(), repr=False, compare=False)
 
     @property
     def unit(self) -> str:
@@ -96,6 +97,69 @@ class Applied:
 
 
 @dataclass(frozen=True)
+class Written:
+    """The last unit text Moxi wrote for ``module/name``.
+
+    ``digest`` identifies the declaration that produced ``text``. ``program`` is the
+    program and arguments that declaration starts, without Moxi's run gate. ``at`` is
+    the stored UTC write time. ``person`` is true only when a person answered yes to the
+    install question for this exact digest.
+
+    ``files`` holds each written file and its complete text for the core's restore path.
+    Callers normally use the other fields.
+    """
+
+    module: str
+    name: str
+    kind: str
+    text: str
+    digest: str
+    program: tuple[str, ...]
+    at: str
+    person: bool = False
+    files: tuple[tuple[Path, str], ...] = field(default=(), repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class Program:
+    """The program and arguments a supervisor unit would start now."""
+
+    ref: str
+    backend: str | None
+    argv: tuple[str, ...] = ()
+    problem: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.problem is None
+
+
+@dataclass(frozen=True)
+class PutBack:
+    """Files copied and restored by ``moxi.units.put_back``.
+
+    ``copies`` are the backup paths made before any change. ``restored`` are the unit
+    files changed. ``left`` are files Moxi could not change or read and that may still
+    set the program, such as a systemd drop-in outside this account's unit folder or one
+    it can't read, and files a failed restore did not reach. ``problem`` names a failed
+    read, copy, restore or supervisor step; a copy failure leaves every unit file
+    unchanged. ``ok`` holds only when the recorded program is back with nothing left.
+    """
+
+    module: str
+    name: str
+    backend: str | None
+    copies: tuple[Path, ...] = ()
+    restored: tuple[Path, ...] = ()
+    left: tuple[Path, ...] = ()
+    problem: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.problem is None and not self.left
+
+
+@dataclass(frozen=True)
 class Acted:
     """What one act (`start`, `stop`, `restart`, `enable`, `disable`, `wrap`, `unwrap`)
     did on one unit. `module` is None for a foreign unit."""
@@ -105,6 +169,63 @@ class Acted:
     act: str
     ok: bool
     lines: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Definition:
+    """A unit's definition as its supervisor holds it, read by `moxi.units.definition`.
+
+    `fields` are `(source, name, value)` triples in the order the read gives them. On
+    systemd, `source` is a unit id (the timer, then each service it triggers), `name` a
+    property and `value` one of its values as `systemctl show` prints it, with what
+    changes at each run left out (a command's last run, a timer's next elapse). On launchd
+    `source` is the label, `name` a plist key and `value` its value as canonical JSON. On
+    Task Scheduler `source` is the task path, `name` is `xml` and `value` the task's XML.
+    `problem` says why there is no definition (no supervisor, a unit the supervisor does
+    not hold, a read that failed), and `fields` is then empty."""
+
+    ref: str
+    backend: str | None
+    fields: tuple[tuple[str, str, str], ...] = ()
+    problem: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.problem is None
+
+    @property
+    def digest(self) -> str | None:
+        """The sha256 of the backend, the ref and the fields as canonical JSON; None when
+        there is a problem. Two reads digest the same exactly when they read the same."""
+        if self.problem is not None:
+            return None
+        import hashlib
+        import json
+
+        text = json.dumps([self.backend, self.ref, [list(f) for f in self.fields]],
+                          ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def lines(self) -> list[str]:
+        """One `source: name=value` line per field, for a person."""
+        return [f"{source}: {name}={value}" for source, name, value in self.fields]
+
+
+@dataclass(frozen=True)
+class ArmedTimers:
+    """The user's timers that the supervisor currently holds armed.
+
+    `refs` are supervisor names, sorted. `problem` says why the inventory could not be
+    read in full; `refs` then holds only what was read, which may be nothing.
+    """
+
+    backend: str | None
+    refs: tuple[str, ...] = ()
+    problem: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.problem is None
 
 
 @dataclass(frozen=True)
@@ -168,10 +289,15 @@ class UnitState:
     while the backend will run it at its next time, `inactive` when it won't, `failed` only
     when the schedule itself failed (a systemd `.timer` in `failed`), never because of a run.
     `unknown` means the supervisor read that covers the unit failed, on any backend, with
-    the failure in `detail`. `since` is a wall-clock time. `log` is the hint for reading
+    the failure in `detail`; a foreign daemon of Task Scheduler may still have `enabled` and
+    `held` then, from its task XML. `since` is a wall-clock time. `log` is the hint for reading
     the unit's output (`journalctl --user -u <unit>`, a log file's path), or None.
     `enabled` is whether it starts at login or on schedule, None when the backend cannot
-    say. `wrapped` is set only for a foreign timer that a module wrapped.
+    say. `held` is set only for a foreign daemon: whether a hold `moxi.units.hold` placed
+    keeps its next start from using a changed definition, or None when it cannot be read.
+    A daemon a person disabled is not held, and neither is one a person enabled since,
+    nor one whose hold was never placed.
+    `wrapped` is set only for a foreign timer that a module wrapped.
 
     A daemon with a `socket` has a second state, kind `socket`, under its name, right
     after its own, on every backend. On systemd it reads the daemon's socket units:
@@ -243,6 +369,7 @@ class UnitState:
     wrapped: Wrapped | None = None
     epoch: str | None = None
     triggers: str | None = None
+    held: bool | None = None
 
 
 @dataclass(frozen=True)

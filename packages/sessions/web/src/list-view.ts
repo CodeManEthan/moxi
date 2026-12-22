@@ -63,21 +63,27 @@
 // launcher's cache fact wins. The list is drawn again when a warm record's time comes, so
 // the row turns cold then. A read that fails draws nothing of it. cache's routes are not
 // the gateway's, so the phone reads none of it.
+//
+// At the desk the filter line ends in `Upload` (alone on a line of its own where no filter
+// line is drawn), which opens the Upload panel (`upload.ts`) under it; the list reads again
+// when an upload is done. The upload routes are not the gateway's, so the phone draws none.
 
 import { css, html, LitElement, nothing } from "lit";
 import { ifDefined } from "lit/directives/if-defined.js";
 import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, components, gateway, installed, navigate, place, readLater, subscribe } from "/m/ui/client.js";
+import { api, components, gateway, installed, navigate, place, readLater, subscribe, times } from "/m/ui/client.js";
 
 import { addressLine, LIST_PATH, memoryOf, readAddress, withMemory } from "./address.ts";
 import { Feed } from "./feed.ts";
+import "./upload.ts";
+import { UPLOAD } from "./upload-model.ts";
 import { parseFolders, parseSession } from "./list-feed.ts";
 import type { FoldersAnswer, SessionAnswer } from "./list-feed.ts";
 import {
   CLEAR, filterLine, FIND_LABEL, FIND_PLACEHOLDER, FIND_WAIT_MS, folderMenu, foldersPath, harnessMenu, listPath,
-  listView, LOCAL, NARROW_FOLDERS, NARROW_PROJECTS, NO_FILTERS, projectMenu, projectsPath, RANGE_FROM, RANGE_TO,
+  listView, NARROW_FOLDERS, NARROW_PROJECTS, NO_FILTERS, projectMenu, projectsPath, RANGE_FROM, RANGE_TO,
   REFRESH_MS, sessionPath, shownRow, statusLine, toggleOpen, whenMenu, whenOf,
 } from "./list.ts";
 import type {
@@ -238,6 +244,10 @@ export class SessionsList extends LitElement {
   /** The find field's text as typed; it becomes the filters' `find` after the wait. */
   #typed = "";
   #menu: FilterKey | null = null;
+  /** Whether the Upload panel is open, and the panel: one element, which keeps its run when
+   * the list is drawn in another state and the panel moves. */
+  #uploading = false;
+  #panel: HTMLElement | null = null;
   #folders: Feed<FoldersAnswer> | null = null;
   #narrow = "";
   /** The read of each opened row's session, by the row's key, and the last refresh of it. */
@@ -328,7 +338,7 @@ export class SessionsList extends LitElement {
     this.#remembered = memory.opened;
     this.#scroll = new SavedScroll(memory.y);
     this.#landing = false;
-    this.#reader = new ListReader({ read: (path) => api("sessions", path), onChange: (change) => this.#onChange(change) });
+    this.#reader = new ListReader({ read: (path) => api("sessions", path), onChange: (change) => this.#onChange(change), times });
     document.addEventListener("visibilitychange", this.#shownAgain);
     document.addEventListener("click", this.#pressed);
     for (const type of ACTS) document.addEventListener(type, this.#onAct, { capture: true, passive: true });
@@ -800,7 +810,7 @@ export class SessionsList extends LitElement {
     const state = this.#reader?.state ?? null;
     if (state === null) return nothing;
     const view = openedView(row, this.#sessions.get(row.key) ?? null,
-                            { today: state.today, roots: state.roots, cacheLink: this.#readsCache(),
+                            { today: state.today, times, roots: state.roots, cacheLink: this.#readsCache(),
                               resumable: this.#resumable.get(row.key) === true });
     const said = (line: SaidView | null, name: string) => (line === null ? nothing
       : html`<div class="r" data-line=${name}><span class="k">${line.label}</span><span class="f">${
@@ -910,20 +920,24 @@ export class SessionsList extends LitElement {
     // turns' page is linked in every state of the list: beside the count, or alone where no
     // filter line is drawn.
     const turnsTitle = this.#turnsTitle();
-    const alone = turnsTitle !== null ? html`<div class="filt" data-line="turns"><span class="fs"></span><span class="n">${
-      this.#turnsLink(turnsTitle)}</span></div>` : nothing;
+    const uploads = !gateway();
+    const panel = uploads && this.#uploading ? this.#uploadPanel() : nothing;
+    const alone = turnsTitle !== null || uploads ? html`<div class="filt" data-line="turns"><span class="fs"></span><span
+      class="n">${turnsTitle !== null ? this.#turnsLink(turnsTitle) : nothing}${turnsTitle !== null && uploads
+      ? html`<span class="sep">·</span>` : nothing}${uploads ? this.#uploadButton() : nothing}</span></div>${panel}`
+      : nothing;
     if (status?.state === "gone") return html`${address}${alone}${this.#status(status)}`;
     if (state === null) return html`${address}${alone}${status !== null ? this.#status(status) : nothing}`;
     const desk = !gateway();
     const clocks = this.#readsCache() ? this.#clocks : null;
     const now = clocks !== null ? serverNow(clocks, Date.now() / 1000) : null;
     this.#waitForCold(now);
-    const view = listView(state, { launcher: installed("launcher"), running: this.#running,
+    const view = listView(state, { times, launcher: installed("launcher"), running: this.#running,
                                    readsTurns: this.#readsTurns(), turnsRead: this.#turnsRead,
                                    cache: clocks !== null && now !== null ? { clocks, now } : null });
-    const filters = filterLine(state, this.#filters(), { projects: this.#projects() });
+    const filters = filterLine(state, this.#filters(), { times, projects: this.#projects() });
     return html`${address}
-      ${filters !== null ? html`${this.#find()}${this.#filt(filters, view.count, turnsTitle)}` : alone}
+      ${filters !== null ? html`${this.#find()}${this.#filt(filters, view.count, turnsTitle, uploads)}${panel}` : alone}
       ${status !== null ? this.#status(status) : nothing}
       ${reader?.moreStatus != null ? this.#status(reader.moreStatus) : nothing}
       ${view.empty !== null ? this.#empty(view.empty)
@@ -949,7 +963,7 @@ export class SessionsList extends LitElement {
     </div>`;
   }
 
-  #filt(line: FilterLine, count: string | null, turnsLink: string | null) {
+  #filt(line: FilterLine, count: string | null, turnsLink: string | null, uploads: boolean) {
     return html`<div class="filt" data-part="filters" @keydown=${(event: KeyboardEvent) => {
         if (event.key === "Escape" && this.#menu !== null) this.#openMenu(null);
       }}>
@@ -966,10 +980,32 @@ export class SessionsList extends LitElement {
           @click=${() => this.#pick({ folder: null, project: null, harness: null, when: { kind: "any" } })}>${
             line.clear}</button></span>` : nothing}
       </span>
-      ${count !== null || turnsLink !== null ? html`<span class="n">${turnsLink !== null ? this.#turnsLink(turnsLink)
-        : nothing}${turnsLink !== null && count !== null ? html`<span class="sep">·</span>` : nothing}${count !== null
-        ? html`<span data-line="count">${count}</span>` : nothing}</span>` : nothing}
+      ${count !== null || turnsLink !== null || uploads ? html`<span class="n">${turnsLink !== null
+        ? this.#turnsLink(turnsLink) : nothing}${turnsLink !== null && count !== null ? html`<span class="sep">·</span>`
+        : nothing}${count !== null ? html`<span data-line="count">${count}</span>` : nothing}${uploads
+        && (turnsLink !== null || count !== null) ? html`<span class="sep">·</span>` : nothing}${uploads
+        ? this.#uploadButton() : nothing}</span>` : nothing}
     </div>`;
+  }
+
+  /** `Upload`, which opens the Upload panel under the filter line, or closes it. */
+  #uploadButton() {
+    return html`<button type="button" class="x" data-action="upload" aria-expanded=${this.#uploading ? "true" : "false"}
+      @click=${() => this.#upload(!this.#uploading)}>${UPLOAD}</button>`;
+  }
+
+  #uploadPanel(): HTMLElement {
+    if (this.#panel === null) {
+      this.#panel = document.createElement("moxi-sessions-upload");
+      this.#panel.addEventListener("close", () => this.#upload(false));
+      this.#panel.addEventListener("uploaded", () => this.#readList());
+    }
+    return this.#panel;
+  }
+
+  #upload(open: boolean): void {
+    this.#uploading = open;
+    this.requestUpdate();
   }
 
   /** The link to turns' page, worded with its title; a plain click shows it in place. */
@@ -1019,7 +1055,7 @@ export class SessionsList extends LitElement {
     }
     if (key === "project") return this.#projectMenu(state.today);
     const feed = this.#folders;
-    const menu = folderMenu(feed?.value ?? null, this.#filters(), this.#narrow, state.today, LOCAL, state.home);
+    const menu = folderMenu(feed?.value ?? null, this.#filters(), this.#narrow, state.today, times, state.home);
     const status = statusLine(feed ?? NOT_READ, "the folders");
     return html`<div class="menu" role="menu" data-menu="folder">
       <input type="text" class="narrow" aria-label=${NARROW_FOLDERS} placeholder=${NARROW_FOLDERS} autocomplete="off"
@@ -1035,7 +1071,7 @@ export class SessionsList extends LitElement {
   /** The Project menu: the projects from `/api/folders`, narrowed by what is typed. */
   #projectMenu(today: string) {
     const feed = this.#folders;
-    const menu = projectMenu(feed?.value ?? null, this.#filters(), this.#narrow, today, LOCAL);
+    const menu = projectMenu(feed?.value ?? null, this.#filters(), this.#narrow, today, times);
     const status = statusLine(feed ?? NOT_READ, "the projects");
     return html`<div class="menu" role="menu" data-menu="project">
       <input type="text" class="narrow" aria-label=${NARROW_PROJECTS} placeholder=${NARROW_PROJECTS} autocomplete="off"
@@ -1108,7 +1144,7 @@ export class SessionsList extends LitElement {
         data-session=${row.session}></span>`) : nothing}
       ${row.act !== null && desk ? html`<button type="button" slot="acts" class="do" data-action="open"
         aria-expanded=${row.open ? "true" : "false"} @click=${toggle}>${row.act}</button>` : nothing}
-      ${row.open ? this.opened(row) : nothing}
+      ${row.open /* noqa: MX7 -- opened draws the opened row */ ? this.opened(row) : nothing}
     </moxi-ui-row>`;
   }
 }

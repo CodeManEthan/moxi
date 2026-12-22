@@ -16,7 +16,7 @@ complete); `collected`, the node ids of every timed test the newest complete run
 collected, with `collected_run`, that run's start time; and `tests`, per node id and
 within it per slack factor (`factor_key`), the newest result by the merge rule: package,
 outcome, clock, gauge, other work over its window, line, reading, budget, unit, failure
-text and the start time of the run it came from.
+text, skip or xfail reason and the start time of the run it came from.
 
 A complete run is one given no `--package` and no `--finding` whose every session
 collected without error; only it writes `collected`.

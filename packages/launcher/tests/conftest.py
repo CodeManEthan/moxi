@@ -11,7 +11,8 @@ from datetime import datetime, timedelta
 import pytest
 from moxi import config
 
-from moxi_launcher import names, settings, startup, store
+import launcher_starts as starts
+from moxi_launcher import names, presets, settings, startup, store
 from moxi_launcher.compose import common
 
 #: Why a test marked `slot_target` is skipped on native Windows.
@@ -61,6 +62,20 @@ def pytest_collection_modifyitems(items):
 
 
 @pytest.fixture
+def ui_contexts(ui_contexts):
+    """ui's `ui_contexts`, with each context's reads of `/api/targets` answered with
+    `cloud_offered` false (`launcher_page_kit.without_cloud`), and each context and its
+    pages unrouted with errors ignored before ui closes them. Whether cloud is offered
+    depends on whether it installs and loads on the machine, so without this a browser
+    test would see a Cloud row in the button's menu on one machine and not another. A test
+    of the Cloud row answers the read on its page (`test_browser_home_cloud.py`)."""
+    import launcher_page_kit as kit
+
+    with kit.without_cloud_contexts(ui_contexts) as open_context:
+        yield open_context
+
+
+@pytest.fixture
 def ticking_store_clock(monkeypatch):
     """`store.now` that never gives one time twice. On Windows the wall clock moves in
     steps of about 15 ms, so writes a test makes at once can share a time, and a read of
@@ -83,12 +98,30 @@ NAMED_AT = datetime(2026, 11, 8, 12, 45)
 
 
 @pytest.fixture(autouse=True)
+def keep_worker_cwd(monkeypatch):
+    """Put every test's cwd back at its teardown, whatever stood in for the exec.
+
+    A terminal start chdirs into the launch's folder and a stand-in returns
+    without changing back; saving the cwd on the test's `monkeypatch` first
+    means its undo restores it, for every stand-in, current and later.
+    """
+    starts.keep_cwd(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
 def no_reaper(monkeypatch):
     """Each queue tick ends the Moxi scopes whose waiter is gone (`moxi.proc.reap`): a
     test's tick never ends this machine's own. A test of the reaper puts its own in."""
     from moxi import proc
 
     monkeypatch.setattr(proc, "reap", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def no_codex_host_refusal(monkeypatch):
+    """turns gives no reason its Codex host can't start, whatever system the test runs on:
+    a test of the refusal puts its own reason in."""
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: None)
 
 
 @pytest.fixture(autouse=True)
@@ -135,6 +168,33 @@ def waiter_in_process(monkeypatch):
                             output=output, env=launch.env)
 
     monkeypatch.setattr(targets, "_under_waiter", under)
+
+
+@pytest.fixture(autouse=True)
+def no_waiter_outlives_its_test(fence, monkeypatch):
+    """End, with its tree, every real waiter (`moxi launcher wait`) a test started that
+    still runs when the test ends. A waiter's paths are in the test's short directory,
+    whose one-character name the fence gives again to a later test once it is removed,
+    so a waiter left running settles under that later test's queue lock, and the later
+    test's tick reads `busy`."""
+    from moxi import proc
+
+    from moxi_launcher import targets
+
+    started: list[proc.ProcId] = []
+    real = targets._spawn
+
+    def spawn(argv, *args, **kwargs):
+        pid = real(argv, *args, **kwargs)
+        if isinstance(pid, int) and list(argv[1:3]) == ["launcher", "wait"] \
+                and (found := proc.identity(pid)) is not None:
+            started.append(found)
+        return pid
+
+    monkeypatch.setattr(targets, "_spawn", spawn)
+    yield
+    for waiter_id in started:
+        proc.end_tree(waiter_id)
 
 
 @pytest.fixture(autouse=True)

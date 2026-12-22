@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+## 0.1.0 (2026-12-18)
+
+- `ci siblings` installs an extra whose sibling is ready in the tagged tree at a
+  `project.version` the index lacks, where it used to leave it out: it builds that
+  sibling, and each member the sibling requires that meets the same test, from the
+  checkout into a temporary folder (never the artifact folder) and installs each by its
+  wheel at both resolutions. A sibling the index admits still comes from the index, a
+  sibling that is not ready still leaves its extra out, and a required sibling with no
+  published version still refuses. The siblings built are printed, added to the step
+  summary in GitHub Actions, and listed by `ci notes` under
+  `### Siblings tested from the tagged tree`; check 5's notes name them too. A
+  requirement in an extra on the package itself is met by its own wheel.
+- `[tool.moxi-publishing]` takes `excusable-systems`, the systems (`linux`, `macos`,
+  `windows`) on which a tag may excuse a `full-jobs` job that did not pass. It defaults
+  to none, which leaves the gate as it was; `check-job` is never excusable. Check 3
+  refuses a value that is not a list of those names.
+- Check 3 passes a `full-jobs` job that did not pass when the tag's message ends with an
+  `Excused: JOB (REASON)` line naming it and its runner labels in GitHub's jobs list name
+  exactly one system, one `excusable-systems` names. It never excuses `check-job`, a job
+  still running, a job missing from the run, or a job whose labels name no system or
+  more than one.
+- `moxi publishing tag` takes `--excuse JOB=REASON`, repeatable, and writes an
+  `Excused: JOB (REASON)` line for each after the CHANGELOG section of the tag's message.
+  It makes no tag when its gate run would not take every excuse given, including one for
+  a job that passed.
+- Each excused job and its reason show in the gate's notes, in the step summary when
+  `ci gate` runs in GitHub Actions, and under `### Excused jobs` after the CHANGELOG
+  section that `ci notes` prints for the GitHub Release. `ci notes` takes `--github` and
+  lists only the excuses the gate takes, so a job that went green on a rerun after
+  tagging is not listed; the release workflow's build job reads the run's jobs for it.
 - `bump` sets each released package's floors on the other packages it requires to the
   versions the run leaves in the tree, keeping ceilings; an extra's floor rises only when
   that package is in the run or released. It refuses a run that leaves out a package its
@@ -107,6 +137,8 @@ The first version.
   missing or empty `full-jobs` refuses, naming it; a job still running refuses with "wait
   for it"; each such job's conclusion goes in the gate's notes. `moxi publishing tag`,
   the push piece and `ci gate` all read it.
+- The main-push and release-tag gates read GitHub's workflow runs and jobs in pages of
+  at most 50, and refuse when any page cannot be read.
 - `moxi publishing ci siblings` runs the suite with `MOXI_TEST_TIMED=hold`, over any value
   the job had, so a release's test run holds every timed test as the land check does;
   they run only in `moxi-dev timed`.

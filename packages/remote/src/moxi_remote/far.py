@@ -24,6 +24,9 @@ POWERSHELL_BOOTSTRAP = (
 # The run session's far script ends its stderr with `EXIT_MARK <nonce> <code>`, so the
 # command's exit code reaches the near side whatever the far login shell does with it.
 EXIT_MARK = "moxi-remote-exit"
+# Prepare's far script writes this line to stderr while its tar receives or extracts; the
+# near side counts it as progress and leaves it out of what prepare said.
+PROGRESS_MARK = "moxi-remote-progress"
 SILENCE_S = 60
 _ARGS = {
     "prepare": ("work_dir", "job", "from_name", "age_hours", "tar_bytes", "silence_s"),
@@ -206,5 +209,5 @@ def packet(script_bytes: bytes, tail: bytes = b"") -> bytes:
     return str(len(script_bytes)).encode("ascii") + b"\n" + script_bytes + tail
 
 
-__all__ = ["EXIT_MARK", "POSIX_BOOTSTRAP", "POWERSHELL_BOOTSTRAP", "SILENCE_S", "command",
-           "packet", "script", "tree_names"]
+__all__ = ["EXIT_MARK", "POSIX_BOOTSTRAP", "POWERSHELL_BOOTSTRAP", "PROGRESS_MARK", "SILENCE_S",
+           "command", "packet", "script", "tree_names"]

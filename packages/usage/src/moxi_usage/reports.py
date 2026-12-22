@@ -26,8 +26,9 @@ tz)` that returns a `Report`:
 * `skills`: the skill loads of the last 30 days (`moxi_usage.skills`): one row per
   harness, skill name, folder and mechanism with its daily counts, loads, newest load and
   main sessions; `total` holds the window's `days`, the `sessions` the rows index into,
-  `complete`, `missing` and `last_pass`. It takes only `tz`, and `skills_answer` gives
-  its answer in one object. It counts no tokens either.
+  the `harnesses` whose loads it counts, `complete`, `missing` and `last_pass`. It
+  takes only `tz`, and `skills_answer` gives its answer in one object. It counts no tokens
+  either.
 
 Beside the reports, `session_context` and `session_contexts` read how full a session's
 context was at its newest request, one session at a time, `session_resume` what a cold
@@ -814,19 +815,20 @@ def _window(reported: Any, facts: Any) -> Any:
     return UNKNOWN
 
 
-#: The newest claimed request of a session's main file. It goes by the session's files
-#: and their requests' primary key; the `+` keeps SQLite off the won-and-time index.
+#: The newest claimed request of a session's main file. It goes by the session's files,
+#: named so that no SQLite version's planner walks a harness's files instead, and their
+#: requests' primary key; the `+` keeps SQLite off the won-and-time index.
 _NEWEST_SQL = (
     f"SELECT r.input, {MODEL_SQL}, r.provider, r.ts, r.context_window, r.speed,"
     " r.service_tier"
-    " FROM files f JOIN requests r ON r.file_id = f.id"
+    " FROM files f INDEXED BY files_session JOIN requests r ON r.file_id = f.id"
     " WHERE f.session_id = ? AND f.harness = ? AND f.kind = 'main'"
     " AND f.parent_session IS NULL AND +r.won = 1"
     " ORDER BY r.ts IS NULL, r.ts DESC, f.id DESC, r.seq DESC LIMIT 1")
 #: The cache writes of a session's main file, and their 1-hour part, by the same files.
 _WRITES_SQL = (
     "SELECT SUM(r.cache_write), SUM(r.cache_write_1h)"
-    " FROM files f JOIN requests r ON r.file_id = f.id"
+    " FROM files f INDEXED BY files_session JOIN requests r ON r.file_id = f.id"
     " WHERE f.session_id = ? AND f.harness = ? AND f.kind = 'main'"
     " AND f.parent_session IS NULL AND +r.won = 1")
 #: The words for a resume's write: `1h` is the 1-hour write, `5m` the 5-minute one.
@@ -1837,7 +1839,7 @@ def skills_report(conn: sqlite3.Connection, *, since: Any = None, until: Any = N
     return Report(kind="skills", rows=rows, since=lo, until=hi, tz=zone.name, total={
         "days": [day.isoformat() for day in days], "sessions": sessions_in,
         "loads": sum(row["loads"] for row in rows), "complete": skills.complete(missing),
-        "missing": missing, "last_pass": last_pass})
+        "missing": missing, "last_pass": last_pass, "harnesses": list(skills.LIVE)})
 
 
 def _skills_args(since: Any, until: Any, harness: str | None, project: Keys,
@@ -1864,16 +1866,17 @@ def _skills_empty(tz: Any, note: str) -> Report:
     return Report(kind="skills", rows=[], since=lo, until=hi, tz=zone.name, total={
         "days": [day.isoformat() for day in days], "sessions": [], "loads": 0,
         "complete": False, "missing": [skills.entry("index", note=note)],
-        "last_pass": None})
+        "last_pass": None, "harnesses": list(skills.LIVE)})
 
 
 def skills_answer(found: Report) -> dict[str, Any]:
-    """A `skills` report as one object: `{tz, days, rows, sessions, complete, missing,
-    last_pass}`."""
+    """A `skills` report as one object: `{tz, days, rows, sessions, harnesses, complete,
+    missing, last_pass}`."""
     total = found.total
     return {"tz": found.tz, "days": list(total.get("days") or ()),
             "rows": [dict(row) for row in found.rows],
             "sessions": list(total.get("sessions") or ()),
+            "harnesses": list(total.get("harnesses") or ()),
             "complete": bool(total.get("complete")),
             "missing": list(total.get("missing") or ()),
             "last_pass": total.get("last_pass")}

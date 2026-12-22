@@ -3,8 +3,8 @@ the groups a list is cut into, the next rows of a group, the folders, and one se
 opened; and the names of sessions asked for by key. Plain functions that return plain
 data (dicts, lists, numbers, strings, None).
 
-`list_sessions`, `more_sessions`, `newest_sessions`, `list_work_dirs`, `open_session` and
-`name_sessions` take the catalog to read through; the page's handlers and `moxi sessions
+`list_sessions`, `more_sessions`, `newest_sessions`, `list_work_dirs`, `open_session`,
+`name_sessions` and `named_sessions` take the catalog to read through; the page's handlers and `moxi sessions
 list` call the first five. `sessions_list`, `sessions_more`, `sessions_newest`,
 `session_dirs`, `session_opened` and `session_facts` are the same reads for another
 module (`moxi_sessions.api`): they take no catalog and read through the calling
@@ -49,8 +49,8 @@ started, or whose head was not read, is listed with the ones started in a termin
 missing fact hides no session. A session is in exactly one group of an answer. The two
 kinds of rows are called `main` and `program`.
 
-Days are calendar days in the process's local time zone, so a day the clocks change on,
-of 23 or 25 hours, is one day. A session with no change time (an OpenCode row without
+Days are calendar days in the time settings' zone (`moxi.times`), so a day the clocks
+change on, of 23 or 25 hours, is one day. A session with no change time (an OpenCode row without
 one) has no day: it sorts last, is counted in `earlier`, and is listed under the key
 `undated` when the earlier days are asked for.
 
@@ -98,6 +98,10 @@ already holds, what names each one: its name, its folder and its start, by the c
 row's are read by, so a session is named the same wherever it is shown. It is not a
 list: it answers the pairs asked, in the order asked, and reads of each the head and one
 turn, the last (`Catalog.facts`).
+
+**The newest names.** `named_sessions` answers, with no key asked, the names typed for
+the Claude Code sessions that changed most recently, by claim, read by the same code: what
+Home shows over a running session's own name.
 """
 
 from __future__ import annotations
@@ -109,6 +113,8 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
+
+from moxi import times
 
 from . import catalog as catalog_module
 from .catalog import Catalog, Details, Entry, Gathered, Said
@@ -150,6 +156,9 @@ SUBAGENTS_MAX = 8
 
 #: The most pairs one call for names takes.
 FACTS_MAX = 200
+
+#: How many of the newest Claude Code sessions one call for the newest names reads.
+NAMED_MAX = 100
 
 #: The fewest characters a `find` has.
 FIND_MIN = 2
@@ -341,16 +350,15 @@ def _after(entries: Iterable[Entry], before: Any) -> list[Entry]:
     return [e for e in entries if e.order > place]
 
 
-def local_day(seconds: float) -> str:
-    """The calendar date of a time in the process's local time zone, as `YYYY-MM-DD`."""
-    at = time.localtime(seconds)
-    return f"{at.tm_year:04d}-{at.tm_mon:02d}-{at.tm_mday:02d}"
+def shown_day(seconds: float) -> str:
+    """The calendar date of a time in the time settings' zone, as `YYYY-MM-DD`."""
+    return times.day(seconds)
 
 
 def _day(entry: Entry) -> str:
     if entry.changed_ns is None:
         return UNDATED
-    return local_day(entry.changed_ns // 1_000_000_000)
+    return shown_day(entry.changed_ns // 1_000_000_000)
 
 
 def _is_day(group: Any) -> bool:
@@ -473,7 +481,7 @@ def _counted(cat: Catalog, f: _Filters, now: float
     entries = _of(pool, f.harness)
     counts = Counter(e.harness for e in pool)
     return {
-        "now": now, "today": local_day(now), "all": len(gathered.entries),
+        "now": now, "today": shown_day(now), "all": len(gathered.entries),
         "total": len(entries), "unreadable": gathered.unreadable,
         "roots": [{"harness": r.harness, "root": r.root, "reason": r.reason,
                    "parts": r.parts} for r in gathered.roots],
@@ -491,7 +499,7 @@ def list_sessions(cat: Catalog | None = None, *, recent_s: float,
     `cat` is the catalog to read through (the process's own when None); `now` is the time
     the answer is cut at, in epoch seconds (the clock's when None). The answer:
 
-    * `now`; `today`, the local date of `now` as `YYYY-MM-DD`.
+    * `now`; `today`, the date of `now` in the time settings' zone, as `YYYY-MM-DD`.
     * `all`, the sessions before the filters, and `total`, the ones after them; both
       count sessions of both kinds.
     * `unreadable`, the compressed Codex rollouts left out, None when Codex's root was
@@ -1006,7 +1014,7 @@ def open_session(cat: Catalog | None = None, *, harness: str, session: str,
     else:
         row["subagents"] = None
         row["more"] = None
-    row["resume"] = (resume(entry.harness, entry.session, row["folder"])
+    row["resume"] = (resume(entry.harness, entry.session, details.work_dir, entry.path)
                      if entry.held_in == LIVE else None)
     return row
 
@@ -1071,6 +1079,30 @@ def name_sessions(cat: Catalog | None, keys: Iterable[Sequence[Any]]) -> dict[st
     return {"sessions": sessions,
             "roots": [{"harness": r.harness, "root": r.root, "reason": r.reason}
                       for r in gathered.roots]}
+
+
+def named_sessions(cat: Catalog | None = None, *, limit: int = NAMED_MAX
+                   ) -> list[dict[str, str]]:
+    """The names typed for the newest sessions: `{claim, name}` for each of the `limit`
+    Claude Code main sessions in their live root that changed most recently and has a
+    name, newest change first. `claim` is the session's claim (`claim`) and `name` the
+    name a list's row carries, read by the same code (`Catalog.facts`), so a session is
+    named the same wherever it is shown.
+
+    Only Claude Code sessions are read, since a Codex or an OpenCode record holds no name
+    sessions reads; a session held elsewhere (an archive, an upload, Cowork) is not a
+    running one and is left out. Of each session it reads the head and one turn, the last,
+    and keeps the name while the file's size and mtime stand. It never raises for a session
+    that cannot be read: that session has no name."""
+    cat = _catalog(cat)
+    newest = [entry for entry in cat.gather().entries
+              if entry.harness == CLAUDE and entry.held_in == LIVE][:max(limit, 0)]
+    named = []
+    for entry in newest:
+        name = cat.facts(entry).name
+        if name:
+            named.append({"claim": claim(entry), "name": name})
+    return named
 
 
 # --- the reads other modules call -------------------------------------------------------------
@@ -1158,10 +1190,10 @@ def session_facts(keys: Iterable[Sequence[Any]]) -> dict[str, Any]:
 
 __all__ = ["RECENT_ROWS", "DAY_ROWS", "FOUND_ROWS", "MORE_ROWS", "EARLIER_SESSIONS",
            "NEWEST_ROWS", "DAYS", "WORK_DIRS_MAX", "WEEK_S", "LOOSE_DIRS_MAX",
-           "SUBAGENTS_MAX", "FACTS_MAX", "FIND_MIN", "claim", "fold_projects",
+           "SUBAGENTS_MAX", "FACTS_MAX", "NAMED_MAX", "FIND_MIN", "claim", "fold_projects",
            "RECENT", "FOUND", "EARLIER", "UNDATED", "MAIN", "PROGRAM", "position",
-           "parse_position", "local_day", "list_sessions", "newest_sessions",
+           "parse_position", "shown_day", "list_sessions", "newest_sessions",
            "more_sessions", "list_work_dirs", "list_projects", "projects_of",
-           "open_session", "name_sessions",
+           "open_session", "name_sessions", "named_sessions",
            "sessions_list", "sessions_more", "sessions_newest", "session_dirs",
            "session_opened", "session_facts"]

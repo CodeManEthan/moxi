@@ -1,10 +1,9 @@
 """sessions' config, read through `moxi.config` at each use.
 
-Three keys name a root read when the caller hands none in: `claude.projects` (Claude
-Code's projects root), `codex.sessions` (Codex's sessions root) and `opencode.database`
-(OpenCode's database). Unset, each is the harness's own default in the reading process's
-environment. `claude.account_dirs` names every Claude Code account folder on the machine;
-the reading process's own account comes first and duplicates are dropped.
+Root settings such as `claude.projects`, `codex.sessions` and `opencode.database` name the
+first root read when the caller hands none in. Unset, each is the harness's own default in
+the reading process's environment. The retired `claude.account_dirs` key is left out with
+the fix to move its folders to the core `accounts` list.
 `guard.transcript_read` is the transcript-read guard's switch
 (`moxi_sessions.readguard`), off by default, and `guard.transcript_read_escapes` names the
 `moxi` verbs that guard lets through (`["sessions"]` by default). `list.recent_s` is how
@@ -14,6 +13,9 @@ on, and `cowork.desktop_dirs` replaces the per-system Desktop data folders when 
 `cloud.enabled` (false by default) turns on pulling cloud Claude Code sessions'
 transcripts; `cloud.settle_days`, `cloud.pull_wait_s` and `cloud.keep_days` bound the pulls
 and the store. `check_text` refuses a negative `cloud.keep_days` when the file is written.
+`uploads.max_file_mib` (2048) is the largest file an upload takes, a zip counted packed,
+and `uploads.max_read_mib` (8192) the most one upload reads (`moxi_sessions.uploads`).
+`cut_list` names a cut list (`moxi_sessions.cutlist`), empty by default.
 """
 
 from __future__ import annotations
@@ -45,11 +47,6 @@ def current() -> Settings:
 def configured_projects() -> Path | None:
     """`claude.projects` when the file or its default sets it, else None."""
     return current()["claude.projects"]
-
-
-def claude_account_dirs() -> tuple[str, ...]:
-    """`claude.account_dirs` as configured, before environment-relative tilde expansion."""
-    return tuple(current()["claude.account_dirs"])
 
 
 def configured(key: str) -> Path | None:
@@ -88,3 +85,8 @@ def cloud_limits() -> tuple[int, int, int]:
     `keep_days` reads as 0)."""
     now = current()
     return now["cloud.pull_wait_s"], now["cloud.settle_days"], max(0, now[KEEP_DAYS])
+
+
+def cut_list() -> Path | None:
+    """`cut_list`: the cut list sessions' config names, or None when it names none."""
+    return current()["cut_list"]

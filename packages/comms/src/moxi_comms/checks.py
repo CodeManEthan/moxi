@@ -9,6 +9,7 @@ MCP libraries.
 from __future__ import annotations
 
 import os
+import sys
 import time
 from collections.abc import Callable, Mapping
 
@@ -38,16 +39,39 @@ Ask = Callable[[], Mapping | None]
 
 
 def doctor_rows(env=None) -> list:
-    """The move of comms 0.2's files and what it left, the reserved names (which also
-    revokes a granted sender whose claim has ended), comms' tools, each session whose
-    adapter is gone, then one `told: <module>` row per module the teller has a record for
+    """The queue owner, the Claude account a ring runs as when one is named, the move of
+    comms 0.2's files and what it left, the reserved names (which also revokes a granted
+    sender whose claim has ended), comms' tools, each session whose adapter is gone, then
+    one `told: <module>` row per module the teller has a record for
     (`teller.doctor_rows`)."""
     from . import reserved, teller
     from .store import upgrade_0_2
 
-    return (queue_owner_rows(env) + upgrade_0_2.doctor_rows(env) + reserved.doctor_rows(env)
-            + mcp_rows(env=env) + adapter_rows(env=env)
+    return (queue_owner_rows(env) + ring_account_rows(env) + upgrade_0_2.doctor_rows(env)
+            + reserved.doctor_rows(env) + mcp_rows(env=env) + adapter_rows(env=env)
             + teller.doctor_rows(env, restart=restart))
+
+
+def ring_account_rows(env=None) -> list:
+    """`[connector] account`: no row when it is empty (the ring runs as the default Claude
+    account), `ok` when the core lists it as a Claude account, and `fail` when it names
+    none, since no ring runs then (`ring.ring_env`)."""
+    from moxi.doctor import Row
+
+    from . import config, ring
+
+    try:
+        account = config.load(env).connector.account
+    except config.ConfigError:
+        return []                          # the queue owner's row names the config's fault
+    if not account:
+        return []
+    _child, why = ring.ring_env(account, env)
+    if why is not None:
+        return [Row(MODULE, "ring account", "fail", f"{why}, so no ring runs",
+                    "moxi config set comms connector.account ID with a Claude account's "
+                    "id from moxi config moxi, or empty for the default")]
+    return [Row(MODULE, "ring account", "ok", f"{account}, a listed Claude account")]
 
 
 def queue_owner_rows(env=None) -> list:
@@ -193,6 +217,12 @@ def endpoint_row(answer: Mapping, configured=None):
         url = answer.get("url")
         if answer.get("held"):
             return Row(MODULE, name, "ok", f"served at {url}; the supervisor holds the port")
+        if sys.platform == "win32":
+            return Row(MODULE, name, "ok",
+                       f"served at {url}; on Windows no supervisor holds the port while "
+                       "the daemon is down, so another local user could take it then: on "
+                       "a machine others log on to, set [mcp] enabled = false or keep the "
+                       "daemon running")
         return Row(MODULE, name, "warn",
                    f"served at {url} on a port the daemon bound itself, not one the "
                    "supervisor holds: another local user could take the port while the "
@@ -329,4 +359,5 @@ def _port_of(url) -> int | None:
 
 __all__ = ["ASK_WAIT", "MODULE", "RELAUNCH", "REVOKED_WINDOW", "STOPPED_FIX", "SUPERVISED",
            "adapter_rows", "doctor_rows", "endpoint_row", "health", "mcp_rows", "port_row",
-           "port_taken_fix", "queue_owner_rows", "revoked_rows", "tokens_row"]
+           "port_taken_fix", "queue_owner_rows", "revoked_rows", "ring_account_rows",
+           "tokens_row"]

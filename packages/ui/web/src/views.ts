@@ -149,7 +149,8 @@ export interface ModuleView {
   mounted: boolean;
   export_error: string | null;
   components: Array<{ name: string; title: string; doc: string; place: string; home: boolean; contract: number;
-                      home_as?: "main" | "row" | null; order?: number | null }>;
+                      home_as?: "main" | "row" | "facts" | null; about?: "session" | "harness" | null;
+                      order?: number | null }>;
   refused: Array<{ name: string; reason: string }>;
 }
 
@@ -201,19 +202,24 @@ export interface HomeSeat {
   name: string;
   title: string;
   order: number;
+  /** What a facts component reports about, or the kind of thing a row takes facts about;
+   * null for none. */
+  about: "session" | "harness" | null;
 }
 
 /** The order a seat reads as when it names none. */
 const SEAT_ORDER = 500;
 
-function seats(modules: readonly ModuleView[], seat: "main" | "row"): HomeSeat[] {
+function seats(modules: readonly ModuleView[], seat: "main" | "row" | "facts"): HomeSeat[] {
   const out: HomeSeat[] = [];
   for (const mod of modules) {
     if (mod.state !== "present") continue;
     for (const comp of mod.components) {
       if (!comp.home || comp.place !== "block" || comp.home_as !== seat) continue;
+      const about = comp.about === "session" || comp.about === "harness" ? comp.about : null;
+      if (seat === "facts" && about === null) continue;
       out.push({ module: mod.name, name: comp.name, title: comp.title,
-                 order: typeof comp.order === "number" ? comp.order : SEAT_ORDER });
+                 order: typeof comp.order === "number" ? comp.order : SEAT_ORDER, about: seat === "main" ? null : about });
     }
   }
   const text = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -224,6 +230,13 @@ function seats(modules: readonly ModuleView[], seat: "main" | "row"): HomeSeat[]
  * module, then name. */
 export function homeRows(modules: readonly ModuleView[]): HomeSeat[] {
   return seats(modules, "row");
+}
+
+/** Home's facts components, of present modules, each with what it reports about: by
+ * `order`, then module, then name, so the first of two that report one field of one key
+ * is the one whose fact counts. */
+export function homeFacts(modules: readonly ModuleView[]): HomeSeat[] {
+  return seats(modules, "facts");
 }
 
 /** The piece for Home's one main spot: the main piece with the lowest `order` among

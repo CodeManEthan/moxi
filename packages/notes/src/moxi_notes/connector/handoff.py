@@ -551,6 +551,8 @@ class Handoffs:
         except Refused as exc:
             if exc.code == "no-root":
                 return self.refused("no-root")
+            if isinstance(exc, chathandoffs.Misplaced):
+                fields.update(place_refused=exc.code, place_compared=list(exc.compared))
             return self.refused("write-failed", TEXTS["write-failed"].format(
                 why="the chat-handoffs folder is outside the notes folder or kept out of "
                     "the chat"))
@@ -569,8 +571,10 @@ class Handoffs:
                       by=by or FILED_BY_DEFAULT, digest=digest) + text_body
         counts = {key: len(red[key]) for key, _ in LISTS}
         fields["items"] = sum(counts.values())
-        if not self.lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
-            return self.refused("too-late")
+        # a timed acquire can return a little before its timeout on Windows
+        while not self.lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            if time.monotonic() >= deadline:
+                return self.refused("too-late")
         try:
             return self._file(where, name_stem, text, digest, deadline, counts, spans,
                               fields)

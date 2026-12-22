@@ -5,7 +5,16 @@
 import { mock } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-export const ROOT_ARGV = ['/opt/env/bin/moxi-turns-endpoint']
+export const ROOT_COMMAND = ['/opt/env/bin/moxi-turns-endpoint']
+/** The plugin's root as this system writes a path: one on a drive letter takes backslashes. */
+function pluginRoot(): string {
+  const path = decodeURIComponent(new URL('..', import.meta.url).pathname).replace(/\/$/, '')
+  return /^\/[A-Za-z]:/.test(path) ? path.slice(1).replaceAll('/', '\\') : path
+}
+/** The runner's own file, which it names to the endpoint it spawns: its root, then
+ *  `/hooks/register.ts`, as the runner joins it. */
+export const PLUGIN_FILE = `${pluginRoot()}/hooks/register.ts`
+export const ROOT_ARGV = [...ROOT_COMMAND, '--plugin-file', PLUGIN_FILE]
 export const SOCK = '/run/user/1000/moxi/turns/claude-n1/mod.sock'
 
 type Answer = Record<string, unknown> | 'hang' | 'fail' | ((body: Record<string, unknown>) => Promise<Record<string, unknown>>)
@@ -69,6 +78,8 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
     stopCalls: [] as { taskId: string; origin: string }[],
     /** The other tools' calls the test holds open: resolve one to end it. */
     holds: {} as Record<string, () => void>,
+    /** A call's `result` by its key (its `command`, else its tool); a default `{}`. */
+    results: {} as Record<string, unknown>,
     /** Every `tool.call` that reached the engine, by tool, with its origin. */
     toolCalls: [] as { tool: string; origin: string }[],
     /** How `command.run` answers, when set: the gate's withdrawal line, or a throw. */
@@ -109,7 +120,7 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
     /** How `session.send` answers: a result, or a throw when `throw`; a default delivered. */
     sendAnswer: { isDelivered: true } as Record<string, unknown> | 'throw',
   }
-  const endpointJson = options.endpointJson === undefined ? JSON.stringify({ argv: ROOT_ARGV }) : options.endpointJson
+  const endpointJson = options.endpointJson === undefined ? JSON.stringify({ argv: ROOT_COMMAND }) : options.endpointJson
 
   on('session.start', async ($, e) => ({ cwd: e.cwd }))
   on('session.surfaces', async () => ({ value: w.surfaces as never }))
@@ -227,7 +238,7 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
     // A call refused beneath the runner, or one whose tool reported an error.
     if (key.startsWith('deny:')) return { deny: 'refused beneath' } as never
     if (key.startsWith('error:')) return { isError: true, result: 'boom', text: 'boom' } as never
-    return { result: {}, text: 'ok' } as never
+    return { result: key in w.results ? w.results[key] : {}, text: 'ok' } as never
   })
   on('http.fetch', async ($, e) => {
     const path = new URL(e.url).pathname

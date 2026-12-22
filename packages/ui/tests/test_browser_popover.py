@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pytest
 from playwright.sync_api import expect
+from moxi_ui.testing.browser import tab
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
@@ -70,6 +71,14 @@ _JS_SWITCH = """([values, value, disabled]) => {
   const before = document.createElement("button");
   before.textContent = "Before";
   document.getElementById("moxi-panel").replaceChildren(before, sw);
+}"""
+
+
+#: What has the focus, as a failure names it: `#` and its id, else its tag.
+_FOCUSED = """() => {
+  const node = document.activeElement;
+  if (node === null) return "nothing";
+  return node.id ? `#${node.id}` : node.tagName.toLowerCase();
 }"""
 
 
@@ -150,6 +159,18 @@ def test_a_popover_follows_its_anchor_and_hides_with_none(ui_page):
     _placed(ui_page, "top", -9999)
 
 
+def _press_far_then_escape(page) -> list[str]:
+    """Put the focus on `#far` by the keys a keyboard user presses, press `#far` and then
+    Escape; return what has the focus after the press and after Escape."""
+    page.locator("#anchor").focus()
+    tab(page)
+    expect(page.locator("#far")).to_be_focused()
+    page.locator("#far").click()
+    pressed = page.evaluate(_FOCUSED)
+    page.keyboard.press("Escape")
+    return [pressed, page.evaluate(_FOCUSED)]
+
+
 def test_escape_and_a_press_outside_ask_to_close_and_the_page_decides(ui_page):
     # The anchor sits below the band of pages, which lies under the top line at this width
     # and would take a press on it.
@@ -159,15 +180,21 @@ def test_escape_and_a_press_outside_ask_to_close_and_the_page_decides(ui_page):
     pop.get_by_role("button", name="Inside").click()
     ui_page.locator("#anchor").click()
     assert ui_page.evaluate("() => window.closes") == []
-    ui_page.locator("#far").click()
-    ui_page.keyboard.press("Escape")
+    shown = _press_far_then_escape(ui_page)
     assert ui_page.evaluate("() => window.closes") == ["outside", "escape"]
-    # It stays until the page removes it, and moves no focus.
+    # It stays until the page removes it.
     expect(pop).to_be_visible()
-    expect(ui_page.locator("#far")).to_be_focused()
     ui_page.evaluate("() => document.getElementById('pop').remove()")
     ui_page.keyboard.press("Escape")
     assert ui_page.evaluate("() => window.closes") == ["outside", "escape"]
+    # It moves no focus: the same press and Escape with no popover shown leave the focus
+    # where they left it with one. A press focuses a button in some engines and not in
+    # others (WebKit on macOS), so the engine's own press is read, not assumed.
+    gone = _press_far_then_escape(ui_page)
+    assert ui_page.evaluate("() => window.closes") == ["outside", "escape"]
+    assert shown == gone, (
+        f"the popover moved the focus: after the press on #far and after Escape it was on "
+        f"{shown}, where the same press and Escape with no popover leave it on {gone}")
 
 
 def test_a_switch_is_a_radio_group_with_its_choice_outlined_in_the_accent(ui_page):
@@ -196,7 +223,7 @@ def test_a_switch_is_a_radio_group_with_its_choice_outlined_in_the_accent(ui_pag
 def test_a_switch_is_one_tab_stop_and_its_keys_step_the_choice(ui_page):
     ui_page.evaluate(_JS_SWITCH, [["Recent", "Day", "Window"], "day", False])
     ui_page.get_by_role("button", name="Before").focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     day = ui_page.get_by_role("radio", name="Day")
     expect(day).to_be_focused()
     ui_page.keyboard.press("ArrowRight")
@@ -209,7 +236,7 @@ def test_a_switch_is_one_tab_stop_and_its_keys_step_the_choice(ui_page):
     expect(day).to_be_checked()
     assert ui_page.evaluate("() => window.changes") == ["window", "recent", "window", "day"]
     # One tab stop: Shift+Tab leaves the group.
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     expect(ui_page.get_by_role("button", name="Before")).to_be_focused()
 
 
@@ -217,7 +244,7 @@ def test_a_switch_with_no_choice_stops_on_its_first_and_space_picks(ui_page):
     ui_page.evaluate(_JS_SWITCH, [["Kind", "Model", "Project"], None, False])
     expect(ui_page.get_by_role("radio", checked=True)).to_have_count(0)
     ui_page.get_by_role("button", name="Before").focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(ui_page.get_by_role("radio", name="Kind")).to_be_focused()
     ui_page.keyboard.press("Space")
     expect(ui_page.get_by_role("radio", name="Kind")).to_be_checked()

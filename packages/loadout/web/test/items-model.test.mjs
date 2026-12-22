@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { parseView } from "../src/feed.ts";
-import { FOLD_PAST, harnessCounts, countsLine, itemsView, kindCell, modeWord } from "../src/items-model.ts";
+import { FOLD_PAST, harnessCounts, itemsView, kindCell, modeWord } from "../src/items-model.ts";
 import { ATLAS, fullView, HARNESSES, item, row, rowsFor, withRow } from "./fixtures.mjs";
 
 const words = (cells) => cells.map((cell) => cell.word);
@@ -147,13 +147,12 @@ test("counts per harness, both forms, the global file as one", () => {
   const counts = harnessCounts(itemsView(fine));
   assert.deepEqual(counts.map((c) => [c.harness, c.placed, c.listed]),
                    [["claude", 10, 10], ["codex", 9, 9], ["opencode", 8, 8]]);
-  assert.equal(countsLine(counts, true), "Claude Code 10 · Codex 9 · OpenCode 8");
   let view = withRow(fine, { name: "release-checklist", scope: "user", harness: "claude" }, { state: "missing" });
   view = withRow(view, { name: "release-checklist", scope: "user", harness: "codex" }, { state: "missing" });
   view = withRow(view, { name: "release-checklist", scope: "user", harness: "opencode" }, { state: "missing" });
   view = withRow(view, { name: "code-reviewer", harness: "codex" }, { state: "modified" });
-  assert.equal(countsLine(harnessCounts(itemsView(view)), false),
-               "Claude Code 9 of 10 placed · Codex 7 of 9 · OpenCode 7 of 8");
+  assert.deepEqual(harnessCounts(itemsView(view)).map((c) => [c.harness, c.placed, c.listed]),
+                   [["claude", 9, 10], ["codex", 7, 9], ["opencode", 7, 8]]);
 });
 
 test("a harness nothing is listed for is left out of the counts", () => {

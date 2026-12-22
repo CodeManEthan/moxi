@@ -1,6 +1,7 @@
 """usage's row on Home in a browser, through real shells that start usage's real page
-server: a limit filling before its reset leads the row heavy and needs the user, a limit
-that is not says its percents and needs nothing, a click opens usage's page, a shell
+server: a limit filling before its reset leads the row heavy, needs the user and is sent
+as an item, a limit that is not says its percents and needs nothing, each window is sent
+as a meter while Home draws only the line, a click opens usage's page, a shell
 without usage and comms draws neither row and names neither, and on a phone, through the
 gateway, the row shows from `/api/summary`, the one usage route the gateway reaches.
 
@@ -22,6 +23,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
                                  reason="usage's page is checked in a browser on Linux; the "
                                         "Windows and macOS runs are owed")]
 
+ZONE = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed").ZONE
+
 USAGE, COMMS, HEALTH = "usage.row", "comms.mail", "ui.health"
 SENTENCE = "Nothing needs you."
 TIME = r"\d{1,2}:\d\d(?: [AP]M)?"
@@ -36,9 +39,11 @@ import sys, time
 from pathlib import Path
 from moxi_sessions import api as sessions
 T = sessions.testing
+zone = sys.argv[2] if len(sys.argv) > 2 else None
 t = T.ClaudeTranscript(Path(sessions.root("claude")), session_id=sys.argv[1],
                        project="-work-proj-a", cwd="/work/proj-a",
-                       start=T.today_at(60, oldest_s=60, now=time.time()))
+                       start=T.today_at(60, oldest_s=60, now=time.time(),
+                                        **({"zone": zone} if zone is not None else {})))
 for m in range(3):
     t.user("Fix the failing test.")
     t.assistant("Done.", usage=T.usage(input_tokens=200, output=1000),
@@ -80,12 +85,15 @@ finally:
 """
 
 #: Keeps the last `needs` each row component reported to Home, by its element's name, in
-#: `window.homeNeeds` (null for a report of nothing). Home stops the event at the row's
-#: host, so it is heard on its way down, at the window.
+#: `window.homeNeeds` (null for a report of nothing), and the whole report in
+#: `window.homeReports`. Home stops the event at the row's host, so it is heard on its way
+#: down, at the window.
 NEEDS = """window.homeNeeds = {};
+window.homeReports = {};
 window.addEventListener("moxi-home-row", (event) => {
   const from = event.composedPath()[0];
   window.homeNeeds[from.localName] = event.detail === null ? null : (event.detail.needs ?? 0);
+  window.homeReports[from.localName] = event.detail;
 }, true);"""
 
 
@@ -95,11 +103,14 @@ def run(shell, *argv: str) -> None:
         raise AssertionError(f"{argv} failed ({done.returncode}):\n{done.stdout}{done.stderr}")
 
 
-def seed(shell, plan: str, *, cost: bool) -> None:
+def seed(shell, plan: str, *, cost: bool, zone: str | None = None) -> None:
     """Store `plan`'s readings under the shell's home and, with `cost`, today's session and
     its index."""
     if cost:
-        run(shell, sys.executable, "-c", SEED, SESSION)
+        seed_args = [sys.executable, "-c", SEED, SESSION]
+        if zone is not None:
+            seed_args.append(zone)
+        run(shell, *seed_args)
         run(shell, sys.executable, "-m", "moxi", "usage", "index")
     run(shell, sys.executable, "-c", plan)
 
@@ -109,7 +120,7 @@ def filling(ui_shells):
     """A shell whose 5-hour window fills before it resets, with today's cost. The
     launcher is left out, so Home's spot holds the sentence and shows when it goes."""
     shell = ui_shells(leave_out=["launcher"])
-    seed(shell, FILLING, cost=True)
+    seed(shell, FILLING, cost=True, zone=ZONE)
     return shell
 
 
@@ -171,6 +182,19 @@ def test_a_limit_filling_before_its_reset_leads_the_row_and_needs_the_user(filli
     _expect_shown(page, [USAGE, HEALTH])
     assert page.evaluate("window.homeNeeds")["moxi-usage-row"] == 40
     ui_times.check(line)
+    # The filling window is the report's one item; each window is a meter, the 5-hour one
+    # ticked at the time gone (two of its five hours) and the weekly one, read once at 0%,
+    # with no start and so no tick. Home still draws the line alone.
+    report = page.evaluate("window.homeReports")["moxi-usage-row"]
+    (item,) = report["items"]
+    assert (item["key"], item["title"], item["harness"]) == ("claude/5h", "Claude 5-hour", "claude")
+    assert re.fullmatch(rf"limit fills {WHEN}", item["words"])
+    assert re.fullmatch(rf"resets {WHEN}", item["detail"])
+    assert report["figures"] == [
+        {"label": "Claude 5-hour", "value": 48, "unit": "%", "max": 100, "tick": 40,
+         "harness": "claude"},
+        {"label": "Claude weekly", "value": 0, "unit": "%", "max": 100, "harness": "claude"}]
+    expect(_home(page).get_by_text("Claude weekly")).to_have_count(0)
 
 
 def test_a_limit_that_is_not_filling_says_its_percents_and_needs_nothing(steady, ui_contexts,
@@ -184,6 +208,10 @@ def test_a_limit_that_is_not_filling_says_its_percents_and_needs_nothing(steady,
     _expect_shown(page, [USAGE, HEALTH])
     assert page.evaluate("window.homeNeeds")["moxi-usage-row"] == 0
     ui_times.check(line)
+    report = page.evaluate("window.homeReports")["moxi-usage-row"]
+    assert "items" not in report
+    assert [(f["label"], f["value"], f.get("tick")) for f in report["figures"]] == [
+        ("Claude 5-hour", 30, 40), ("Claude weekly", 60, 28)]
 
 
 def test_a_click_on_the_usage_row_opens_usages_page(filling, ui_contexts):
@@ -249,6 +277,9 @@ def test_the_gateway_reaches_the_summary_and_no_other_usage_route(gw):
     assert data["limits"]["harness"] == "claude"
     assert [window["window"] for window in data["limits"]["windows"]] == ["5h", "7d"]
     assert data["limits"]["windows"][0]["full_at"] is not None
+    # Every plan reaches the phone too, with when each window started.
+    assert data["plans"] == [data["limits"]]
+    assert data["plans"][0]["windows"][0]["opened"] is not None
     desk = shell.session()
     for path in ("/m/usage/api/limits", "/m/usage/api/cost", "/m/usage/api/status",
                  "/m/usage/api/daily", "/m/usage/api/window?harness=claude&limit_id=five_hour&minutes=300"):

@@ -4,7 +4,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { world } from './world'
 import type { World } from './world'
-import { afterRows, originOf, parseFloors, usageOf } from '../hooks/register'
+import { afterRows, originOf, parseFloors, toolNames, usageOf, withToolIo } from '../hooks/register'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type E = any
@@ -55,6 +55,16 @@ describe('the after-tool ask', () => {
     expect(afterAsks(w)).toEqual([{ call: { tool: 'Bash', tool_use_id: 'u1', agentId: null, is_error: false }, rows: ['usage.rows:after'] }])
     expect(r.context).toEqual(['you are at 81% of the window'])
     expect(r.text).toBe('ok')
+  })
+
+  test('a finding rides the tool result as context and never becomes a prompt', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    w.answers['/ask/after-tool'] = { context: 'Finding from sub:\nthe hidden fact' }
+    const r = await $.tool.call({ tool: 'Read', tool_use_id: 'u1', file_path: '/x' })
+    expect(r.context).toEqual(['Finding from sub:\nthe hidden fact'])
+    expect(contextAsks(w)).toEqual([])
+    expect(w.submits).toEqual([])
   })
 
   test('the ask is made only once the tool has run', async ($: E, on) => {
@@ -160,6 +170,65 @@ describe('the after-tool ask', () => {
   })
 })
 
+describe('a named tool\'s input and result', () => {
+  /** A RemoteTrigger result over 100 KB, shaped as the tool returns it. */
+  const big = { status: 200, json: { runs: Array.from({ length: 2000 }, (_, i) => ({ id: `run-${i}`, state: 'queued', note: 'x'.repeat(40) })) }, summary: 'listed 2000 runs' }
+
+  test('a hello naming RemoteTrigger sends its call\'s input and its result whole', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, { after_tool_io: ['RemoteTrigger'] })
+    w.results.RemoteTrigger = big
+    expect(JSON.stringify(big).length).toBeGreaterThan(100_000)
+    await $.tool.call({ tool: 'RemoteTrigger', tool_use_id: 'u1', action: 'list' })
+    expect(afterAsks(w)).toEqual([{ call: { tool: 'RemoteTrigger', tool_use_id: 'u1', agentId: null, is_error: false, tool_input: { action: 'list' }, tool_response: big }, rows: ['usage.rows:after'] }])
+  })
+
+  test('a call of a tool the hello does not name carries nothing new', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, { after_tool_io: ['RemoteTrigger'] })
+    w.results.ls = { stdout: 'a' }
+    await $.tool.call({ tool: 'Bash', tool_use_id: 'u1', command: 'ls' })
+    expect(afterAsks(w)).toEqual([{ call: { tool: 'Bash', tool_use_id: 'u1', agentId: null, is_error: false }, rows: ['usage.rows:after'] }])
+  })
+
+  test('a hello naming no tool, or naming them wrongly, adds nothing to any call', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    w.results.RemoteTrigger = big
+    await $.tool.call({ tool: 'RemoteTrigger', tool_use_id: 'u1', action: 'list' })
+    await w.hello({ after_tool_wait_ms: 300, floors: { 'usage.rows:after': 0 }, after_tool_io: 'RemoteTrigger' })
+    await $.tool.call({ tool: 'RemoteTrigger', tool_use_id: 'u2', action: 'list' })
+    expect(afterAsks(w).map(b => Object.keys(b.call as Json).sort())).toEqual([
+      ['agentId', 'is_error', 'tool', 'tool_use_id'],
+      ['agentId', 'is_error', 'tool', 'tool_use_id'],
+    ])
+  })
+
+  test('a result past 4 MiB is left out, and the call is still asked about with the flag', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, { after_tool_io: ['RemoteTrigger'] })
+    w.results.RemoteTrigger = { status: 200, json: { blob: 'y'.repeat(4 * 1024 * 1024) }, summary: 'large' }
+    w.answers['/ask/after-tool'] = { context: 'seen' }
+    const r = await $.tool.call({ tool: 'RemoteTrigger', tool_use_id: 'u1', action: 'get' })
+    expect(afterAsks(w)).toEqual([{ call: { tool: 'RemoteTrigger', tool_use_id: 'u1', agentId: null, is_error: false, tool_io_dropped: true }, rows: ['usage.rows:after'] }])
+    expect(r.context).toEqual(['seen'])
+  })
+
+  test('withToolIo measures the body in UTF-8 bytes; toolNames keeps the strings of a list', () => {
+    const call = { tool: 'T' }
+    const fits = withToolIo(call, ['r'], {}, 'é', 1000)
+    expect(fits).toEqual({ call: { tool: 'T', tool_input: {}, tool_response: 'é' }, rows: ['r'] })
+    const size = new TextEncoder().encode(JSON.stringify(fits)).length
+    expect(withToolIo(call, ['r'], {}, 'é', size)).toEqual(fits)
+    expect(withToolIo(call, ['r'], {}, 'é', size - 1)).toEqual({ call: { tool: 'T', tool_io_dropped: true }, rows: ['r'] })
+    const loop: Json = {}
+    loop.self = loop
+    expect(withToolIo(call, ['r'], {}, loop, 1000)).toEqual({ call: { tool: 'T', tool_io_dropped: true }, rows: ['r'] })
+    expect([...toolNames(['A', 3, 'B'])]).toEqual(['A', 'B'])
+    expect([...toolNames('A')]).toEqual([])
+  })
+})
+
 describe('the floors', () => {
   const floored = { 'usage.rows:after': 50_000, 'other.rows:after': 0 }
 
@@ -187,6 +256,21 @@ describe('the floors', () => {
     await measure($, 1200, ['context'])
     await $.tool.call({ tool: 'Bash', tool_use_id: 'u1', command: 'ls' })
     expect(afterAsks(w)).toEqual([])
+  })
+
+  test('a waiting finding rides the tool result when every listener floor skips', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, { floors: { 'usage.rows:after': 50_000, 'turns.wake': 0 } })
+    await measure($, 1200, ['context'])
+    w.answers['/ask/after-tool'] = { context: 'Finding from sub:\nthe hidden fact' }
+    const r = await $.tool.call({ tool: 'Read', tool_use_id: 'u1', file_path: '/x' })
+    expect(afterAsks(w)).toEqual([{
+      call: { tool: 'Read', tool_use_id: 'u1', agentId: null, is_error: false },
+      rows: ['turns.wake'],
+    }])
+    expect(r.context).toEqual(['Finding from sub:\nthe hidden fact'])
+    expect(contextAsks(w)).toEqual([])
+    expect(w.submits).toEqual([])
   })
 
   test('an agent\'s call is never gated', async ($: E, on) => {
@@ -351,6 +435,27 @@ describe('what the context asks carry', () => {
     expect(originOf('raw, rewritten')).toBeNull() // nothing in flight any more
   })
 
+  test('a turn.start says whether the prompt it took asked the endpoint: not after a blocked one', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    // A typed prompt whose turn starts inside its submit: the prompt it took was asked.
+    w.classicInSubmit = async text => {
+      await $.classic.UserPromptSubmit({ prompt: text })
+      await $.turn.start({ text, turnId: 't1' })
+    }
+    await $.prompt.submit({ text: 'first', origin: { kind: 'composer' } })
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+    // A typed prompt asked, then dropped by another plugin's hook: no turn starts.
+    w.classicInSubmit = async text => { await $.classic.UserPromptSubmit({ prompt: text }) }
+    w.settle = async () => ({ drop: 'another plugin' })
+    await $.prompt.submit({ text: 'blocked', origin: { kind: 'composer' } })
+    // A background task's notice then opens a turn with no prompt asked for it.
+    await $.turn.start({ text: '<task-notification>done</task-notification>', turnId: 't2' })
+    const starts = w.reports().filter(r => r.kind === 'turn.start')
+    expect(starts.map(r => [r.turn_id, r.prompted])).toEqual([['t1', true], ['t2', false]])
+    expect(contextAsks(w).map(a => [a.text, a.origin])).toEqual([['first', 'composer'], ['blocked', 'composer']])
+  })
+
   test('a UserPromptSubmit with no prompt in flight carries origin null', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
@@ -365,5 +470,19 @@ describe('what the context asks carry', () => {
     await w.line({ op: 'submit', delivery: 'd1', kind: 'deliver', text: 'from comms', nonce: 'n1' })
     expect(contextAsks(w)).toHaveLength(1)
     expect(contextAsks(w)[0]!.origin).toBeNull()
+  })
+
+  test('a wake exposes only its short line and keeps the finding in added context', async ($: E, on) => {
+    const w = world(on)
+    w.classicInSubmit = text => $.classic.UserPromptSubmit({ prompt: text })
+    w.answers['/ask/context'] = { context: 'Finding from sub:\nthe hidden fact' }
+    await attached($, w)
+    await w.line({ op: 'submit', delivery: 'wake-1', kind: 'deliver', text: 'Message from sub', nonce: 'n1' })
+    expect(w.submits).toEqual(['moxi-turns-window: n1\nMessage from sub'])
+    expect(contextAsks(w)).toEqual([{
+      event: 'prompt', source: null, session_id: expect.any(String),
+      text: 'moxi-turns-window: n1\nMessage from sub', origin: null, opens: true,
+    }])
+    expect(JSON.stringify(contextAsks(w))).not.toContain('the hidden fact')
   })
 })

@@ -20,7 +20,7 @@ def everything(module: str) -> bool:
 
 def test_the_modes_and_their_words_are_read_from_the_shipped_files():
     assert dict(catalog.MODES) == {"claude": ("interactive", "print"),
-                                   "codex": ("interactive", "exec", "host"),
+                                   "codex": ("interactive", "exec", "host", "acp"),
                                    **{h: catalog.MODES[h] for h in catalog.HARNESSES
                                       if h not in ("claude", "codex")}}
     assert catalog.COMMANDS["claude", "interactive"] == "claude"
@@ -41,8 +41,8 @@ def test_every_shipped_catalog_loads_with_a_words_line_per_mode(harness):
 def test_claude_and_codex_keep_their_own_composer_and_every_default(harness):
     cat = catalog.load(harness)
     assert not catalog.plain(harness)
-    assert (cat.composer, cat.command, cat.launched_by, cat.links, cat.passthrough,
-            cat.env_remove, cat.reads) == (None, None, "anyone", None, True, (), ())
+    assert (cat.composer, cat.command, cat.links, cat.passthrough, cat.reach,
+            cat.env_remove) == (None, None, None, True, None, ())
     assert catalog.linked(harness) is None and catalog.passes_on(harness)
 
 
@@ -66,18 +66,158 @@ def test_claude_and_codex_modes_name_no_prompt_flag_target_or_args(harness):
 # -- a plain harness's table ------------------------------------------------------------
 
 def test_a_plain_catalog_parses_with_its_fields():
-    cat = kit.parse(meta='passthrough = false\nenv_remove = ["TOY_KEY"]\n'
-                         'launched_by = "person"\nreads = ["~/.toy/skills", ".toy/rules"]')
+    cat = kit.parse(meta='passthrough = false\nenv_remove = ["TOY_KEY"]')
     assert cat.composer == catalog.PLAIN and cat.command == "toy"
     assert cat.links == ("slots", "projects")
-    assert (cat.passthrough, cat.env_remove, cat.launched_by) == (False, ("TOY_KEY",),
-                                                                  "person")
-    assert cat.reads == ("~/.toy/skills", ".toy/rules")
+    assert (cat.passthrough, cat.env_remove) == (False, ("TOY_KEY",))
     single = cat.modes["single"]
     assert (single.words, single.args, single.targets, single.prompt,
             single.prompt_flag) == ("toy --prompt-file", ("--quiet",), ("headless",),
                                     "file", "--prompt-file")
     assert cat.modes["interactive"].prompt == "argv"
+
+
+REACH_ROW = """
+[add_dir]
+type = "list"
+default = []
+items = "path"
+repeatable = true
+doc = "Another workspace folder."
+fork = "copy"
+flag = "--add-dir"
+modes = ["interactive"]
+"""
+
+
+def test_a_plain_catalog_takes_a_path_list_row_as_reach():
+    cat = kit.parse(meta='reach = "add_dir"', rows=REACH_ROW)
+    assert cat.reach == "add_dir"
+
+
+@pytest.mark.parametrize(("reach", "rows", "said"), [
+    ("missing", REACH_ROW, "names no harness row"),
+    ("model", REACH_ROW, "is not a list of paths"),
+    ("names", """
+[names]
+type = "list"
+default = []
+doc = "Some names."
+fork = "copy"
+flag = "--name"
+modes = ["interactive"]
+""", "is not a list of paths"),
+])
+def test_reach_must_name_a_path_list_row(reach, rows, said):
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(meta=f'reach = "{reach}"', rows=rows)
+
+
+def test_reach_is_only_for_a_plain_harness():
+    rows = kit.parse().rows
+    with pytest.raises(CatalogError, match="reach is only for a plain harness"):
+        catalog._meta({"harness": "toy", "reach": "model"}, "toy", "toy.toml",
+                      ("interactive",), rows)
+
+
+TRUST_ROW = """
+[settings]
+type = "string"
+default = ""
+posture = true
+doc = "Session settings."
+fork = "copy"
+flag = "--settings"
+modes = ["interactive"]
+"""
+
+
+def test_a_plain_catalog_takes_exact_workspace_trust_metadata():
+    cat = kit.parse(
+        meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+             'saved = "~/.toy/settings.json"',
+        rows=TRUST_ROW)
+    assert cat.trust == catalog.Trust("--settings", "trustedWorkspaces",
+                                      "~/.toy/settings.json")
+
+
+def test_a_plain_catalog_takes_only_linked_worktree_reads_and_quiet_values():
+    cat = kit.parse(
+        meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+             'saved = "~/.toy/settings.json"\n'
+             '[catalog.trust.git]\nkey = "permissions"\n'
+             'allow = ["read_file({dotgit})", "read_file({common})"]\n'
+             '[catalog.trust.quiet]\nshowFeedbackSurvey = false',
+        rows=TRUST_ROW)
+    assert cat.trust is not None
+    assert cat.trust.git == catalog.TrustGit(
+        "permissions", ("read_file({dotgit})", "read_file({common})"))
+    assert dict(cat.trust.quiet) == {"showFeedbackSurvey": False}
+
+
+@pytest.mark.parametrize(("extra", "said"), [
+    ('deny = ["read_file({common})"]', "unknown field.*deny"),
+    ('allow = ["write_file({common})"]', "not one read_file"),
+    ('allow = ["read_file({dotgit}) read_file({common})"]', "not one read_file"),
+    ('allow = ["read_file({dotgit})tail"]', "not one read_file"),
+    ('allow = ["read_file({other})"]', "not one read_file"),
+    ('allow = ["read_file({dotgit})\\n"]', "not one read_file"),
+])
+def test_linked_worktree_catalog_rules_cannot_name_another_act_or_target(extra, said):
+    allow = "" if extra.startswith("allow") else 'allow = ["read_file({dotgit})"]\n'
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(
+            meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+                 'saved = "~/.toy/settings.json"\n'
+                 f'[catalog.trust.git]\nkey = "permissions"\n{allow}{extra}',
+            rows=TRUST_ROW)
+
+
+@pytest.mark.parametrize(("quiet", "said"), [
+    ("", "lacks field.*showFeedbackSurvey"),
+    ("other = false", "unknown field.*other"),
+    ('showFeedbackSurvey = "no"', "not a bool"),
+])
+def test_quiet_catalog_values_are_exact(quiet, said):
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(
+            meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+                 'saved = "~/.toy/settings.json"\n'
+                 f"[catalog.trust.quiet]\n{quiet}",
+            rows=TRUST_ROW)
+
+
+@pytest.mark.parametrize(("trust", "said"), [
+    ('flag = "--settings"\nkey = "trustedWorkspaces"', "lacks field.*saved"),
+    ('flag = "--settings"\nkey = "trustedWorkspaces"\n'
+     'saved = "~/.toy/settings.json"\nother = "x"', "unknown field.*other"),
+    ('flag = "--settings"\nkey = "trustedWorkspaces"\n'
+     'saved = ".toy/settings.json"', "saved.*absolute path.*starting with ~"),
+    ('flag = "--other"\nkey = "trustedWorkspaces"\n'
+     'saved = "~/.toy/settings.json"', "not expected by its help tables"),
+])
+def test_bad_workspace_trust_metadata_is_refused(trust, said):
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(meta=f"[catalog.trust]\n{trust}", rows=TRUST_ROW)
+
+
+def test_workspace_trust_requires_its_flag_row_in_the_slot_mode():
+    trust_row = TRUST_ROW.replace('modes = ["interactive"]', 'modes = ["single"]')
+    with pytest.raises(CatalogError, match="flag.*has no row in slot mode.*interactive"):
+        kit.parse(
+            meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+                 'saved = "~/.toy/settings.json"',
+            rows=trust_row)
+
+
+def test_a_plain_mode_may_take_its_first_turn_after_a_flag():
+    text = kit.text().replace(
+        'targets = ["terminal", "slot"]\nprompt = "argv"',
+        'targets = ["terminal", "slot"]\nprompt = "flag"\n'
+        'prompt_flag = "--prompt-interactive"')
+    mode = catalog.parse_text(text, harness="toy", source="toy.toml").modes[
+        "interactive"]
+    assert (mode.prompt, mode.prompt_flag) == ("flag", "--prompt-interactive")
 
 
 def test_a_plain_mode_may_fix_a_row_for_one_target():
@@ -109,10 +249,13 @@ def test_a_bad_target_value_is_refused(replacement, said):
 
 
 @pytest.mark.parametrize(("meta", "said"), [
-    ('launched_by = "agents"', "launched_by is 'agents'"),
+    ('launched_by = "agents"', "unknown field"),
     ('passthrough = "yes"', "passthrough is 'yes', not a bool"),
     ('env_remove = ["NOT-A-NAME"]', "env_remove is not a list of environment names"),
-    ('reads = ["/etc/toy"]', "reads is not a list of folders"),
+    ('background_stop_line = ""', "background_stop_line is not a regular expression"),
+    ('background_stop_line = 3', "background_stop_line is not a regular expression"),
+    ("background_stop_line = '('", "background_stop_line is not a regular expression"),
+    ('reads = ["~/.toy/skills"]', "unknown field"),
     ('colour = "red"', "unknown field"),
 ])
 def test_a_malformed_catalog_field_is_refused(meta, said):
@@ -143,9 +286,12 @@ def plain_text(mode_tables: str, command: str = 'command = "toy"') -> str:
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nprompt = "stdin"\n',
      "prompt is 'stdin'"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["headless"]\nprompt = "file"\n',
-     "prompt_flag exactly when its prompt is file"),
+     "prompt_flag exactly when its prompt is file or flag"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nprompt = "flag"\n',
+     "prompt_flag exactly when its prompt is file or flag"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nprompt = "argv"\n'
-     'prompt_flag = "--prompt-file"\n', "prompt_flag exactly when its prompt is file"),
+     'prompt_flag = "--prompt-file"\n',
+     "prompt_flag exactly when its prompt is file or flag"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal", "slot"]\n'
      '[catalog.modes.two]\nwords = "toy x"\ntargets = ["slot"]\n', "names target slot"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nhow = "x"\n',
@@ -185,11 +331,22 @@ def test_a_plain_modes_compaction_control_is_read_from_its_table():
     assert cat.modes["two"].compaction_off is None
 
 
-def test_a_harness_with_its_own_composer_takes_no_compaction_control():
-    with pytest.raises(CatalogError, match="takes only words"):
+def test_a_harness_with_its_own_composer_reads_its_modes_compaction_control():
+    cat = catalog.parse_text(codex_text('[catalog.modes.interactive]\nwords = "codex"\n'
+                                        'compaction_off = { env = { TOY_COMPACT = "off" } }\n'),
+                             harness="codex")
+    assert cat.modes["interactive"].compaction_off == catalog.CompactionControl(
+        env={"TOY_COMPACT": "off"})
+    assert cat.modes["exec"].compaction_off is None
+    with pytest.raises(CatalogError, match="sets neither args nor env"):
         catalog.parse_text(codex_text('[catalog.modes.interactive]\nwords = "codex"\n'
-                                      'compaction_off = { args = ["-x"] }\n'),
-                           harness="codex")
+                                      'compaction_off = { args = [] }\n'), harness="codex")
+
+
+def test_pis_modes_stamp_turns_compaction_variable():
+    control = catalog.CompactionControl(env={"MOXI_TURNS_PI_COMPACTION": "off"})
+    assert {name: mode.compaction_off for name, mode in catalog.load("pi").modes.items()} == {
+        "interactive": control, "print": control}
 
 
 def test_a_plain_harness_needs_its_command_and_its_modes():
@@ -211,11 +368,11 @@ def codex_text(extra_meta: str) -> str:
               '[catalog.help.exec]\ncommand = ["codex", "exec", "--help"]\nmodes = ["exec"]\n')
 
 
-def test_a_harness_with_its_own_composer_takes_no_command_and_only_words():
+def test_a_harness_with_its_own_composer_takes_no_command_and_no_plain_mode_field():
     with pytest.raises(CatalogError, match="only a plain harness takes"):
         catalog.parse_text(codex_text('command = "codex"\n[catalog.modes.interactive]\n'
                                       'words = "codex"\n'), harness="codex")
-    with pytest.raises(CatalogError, match="takes only words"):
+    with pytest.raises(CatalogError, match="takes only compaction_off, words"):
         catalog.parse_text(codex_text('[catalog.modes.interactive]\nwords = "codex"\n'
                                       'targets = ["terminal"]\n'), harness="codex")
 
@@ -235,7 +392,8 @@ def test_a_launcher_row_needing_a_module_outside_links_is_not_offered(monkeypatc
     kit.install(monkeypatch)
     rows = catalog.offered("toy", everything)
     for name in ("director", "notes_dir", "warn_at", "keep_warm", "recycle_at_limit",
-                 "headless_exit", "lead_fleet", "subconscious", "stop_at"):
+                 "headless_exit", "lead_fleet", "subconscious", "stop_at",
+                 "stop_at_commit", "hand_in_root"):
         assert name not in rows, name
     assert "slot" in rows and "project" in rows and "model" in rows
     assert "director" in catalog.offered("claude", everything)
