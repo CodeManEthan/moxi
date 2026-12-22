@@ -7,7 +7,9 @@ optional in-process pre-filter on the tool's input (`match`), and either a `judg
 code that decides, or a `deny` text that refuses every covered, matched call with no code.
 The judge is `fn(call: ToolCall) -> None | Allow | Deny`: None or `Allow()` lets the call
 run, `Allow(line)` lets it run and adds one line to what the model reads after the tool,
-and `Deny(reason)` refuses it with `reason`.
+and `Deny(reason)` refuses it with `reason`. A judge that can't check a call raises: None
+means it looked and lets the call run, and in a Claude Code cloud session that can be the
+only yes a call needs.
 
 A guard runs at one of two steps (`step`). The call step, the default, is before a tool
 call runs. The ask step is the moment the harness puts a call to the person for approval

@@ -15,7 +15,7 @@ read-only.
 #: interface 8 adds `restart_limit` on `Session.steer`, `Delivery.limit_restarted` and
 #: `Session.renew_life`; interface 9 adds the shell-path reader, `shell_paths` and
 #: `glob_links`; interface 10 adds `cloud_guards`, what the guards that are on need in a
-#: Claude Code cloud session.
+#: Claude Code cloud session, and `cloud_hook`, whether they decide in this one.
 INTERFACES = frozenset({
     2,
     3,
@@ -148,6 +148,9 @@ DOCTOR = "moxi_turns.doctor:check"
 #: A hook may cost the agent at most twice the floor, `python -I -c pass`.
 BUDGETS = {"hook_ms": 2.0}
 STORES = {
+    "claude-settings": {"root": "state", "path": "claude-settings", "kind": "dir",
+                        "private": True, "retention": "keep", "rebuildable": False,
+                        "lazy": True},
     "cloud-seal": {"root": "state", "path": "cloud-seal.json", "kind": "file",
                    "private": True, "retention": "keep", "rebuildable": False,
                    "lazy": True},

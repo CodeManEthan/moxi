@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi turns cloud-hook enable --expect -` lets the guards decide in a Claude Code cloud
+  session: it places the guards' hook in Claude Code's user settings, and seals the
+  expectations on its stdin when the guards, settings and files there match them. `moxi
+  turns cloud-hook disable`, and turns' uninstall, take both out.
+  `moxi_turns.cloud_hook()` says whether the guards decide in this session, and why not.
+- The README says what a guard's judge owes: one that can't check a call raises, and None
+  means it looked and lets the call run.
 - `moxi_turns.cloud_guards()` (interface 10) reads which guards are on for Claude Code and
   gives a cloud setup script what they need in the session: the modules, each setting the
   guards name, the user's own guard files, and the expectations, a digest of each. It
@@ -13,8 +20,8 @@
   session, before it runs (`--point pre`) or when Claude Code would ask the person
   (`--point ask`). It refuses as the guards do. It allows a call only in a cloud session
   whose guards are sealed as they were set up, when every guard that covers the call
-  judged it and let it through; nothing makes a seal yet, so nothing is allowed. At the
-  ask step it refuses or gives no answer. What Codex and OpenCode get is unchanged.
+  judged it and let it through. At the ask step it refuses or gives no answer. What Codex
+  and OpenCode get is unchanged.
 - `moxi_turns.guards.SETTING_KEYS` names, beside `GUARDS`, the settings each shipped guard
   depends on. Another module's file of guards may hold the same name; a turns that
   doesn't know it never reads it.

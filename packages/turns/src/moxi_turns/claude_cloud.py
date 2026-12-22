@@ -26,7 +26,16 @@ the user's machine and in the session.
 loaded there matched them. `sealed` compares them again at each call, and the check allows
 a call only while everything matches. What can't be read, or could be changed by a
 variable of the session, doesn't match. A guard that is on beyond the expected ones can
-only refuse more, so it doesn't matter."""
+only refuse more, so it doesn't matter.
+
+**The hook.** `enable` writes two groups into Claude Code's user `settings.json`, one for
+each point the check is asked at, and then the seal, only where everything matches. The
+command names Python and the check by absolute path, runs Python with `-I`, and carries
+the environment above as `--env` words, so nothing of the session changes what it reads.
+A hook with no seal can only refuse. `disable` takes both out. The hook's `timeout`
+(`HOOK_TIMEOUT_S`) leaves the check's wall room for Python to start and for its record:
+Claude Code throws away what a hook that ran past its timeout printed, a refusal
+included."""
 
 from __future__ import annotations
 
@@ -34,6 +43,8 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import sys
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -496,24 +507,328 @@ def sealed(runner: GuardRunner, *, env: Mapping[str, str]) -> Sealed:
     return Sealed(ok=not out, why="; ".join(out))
 
 
+# -- the hook ----------------------------------------------------------------------------
+
+#: Seconds Claude Code gives the hook: the check's wall (8), its record and its close (1
+#: each), and 5 for Python to start.
+HOOK_TIMEOUT_S = 15
+#: The hook event of Claude Code's settings at each point the check is asked at.
+HOOK_POINTS = {"PreToolUse": "pre", "PermissionRequest": "ask"}
+#: The store in `STORES` that keeps Claude Code's settings file from before each write, and
+#: how many copies of it.
+BACKUPS_STORE = "claude-settings"
+BACKUPS_KEPT = 5
+#: Whether this system's hooks can run the command, which is a POSIX one.
+_WINDOWS = sys.platform == "win32"
+
+
+class CloudHookError(Exception):
+    """Why the hook or the seal couldn't be placed or taken out: one line."""
+
+
+@dataclass(frozen=True)
+class CloudHook:
+    """Whether the guards decide in this session. `is_placed`: the hook is in Claude Code's
+    user settings. `is_deciding`: the check allows what every guard lets through. `guards`:
+    how many guards the check loads. `why`: why it doesn't decide, empty when it does."""
+
+    is_placed: bool
+    is_deciding: bool
+    guards: int = 0
+    why: str = ""
+
+
+def placed_env(env: Mapping[str, str]) -> dict[str, str]:
+    """The variables of `env` the hook's command carries: the home folder, the search path
+    and those of `FOLDER_ENV` that are set."""
+    from moxi import paths
+
+    out = {k: env[k] for k in (*FOLDER_ENV, "PATH") if env.get(k)}
+    out.setdefault("HOME", str(paths.home(env)))
+    return out
+
+
+def hook_command(point: str, placed: Mapping[str, str]) -> str:
+    """The hook's command line at `point`. Raises `FileNotFoundError` when this
+    environment holds no check."""
+    from moxi import paths
+
+    from .codex_hooks import PING_SCRIPT
+
+    argv = [str(paths.python()), "-I", str(paths.script(PING_SCRIPT)), "--guards-only",
+            "--harness", "claude", "--point", point]
+    for name in sorted(placed):
+        argv += ["--env", f"{name}={placed[name]}"]
+    return shlex.join(argv)
+
+
+def settings_file(env: Mapping[str, str] | None = None) -> Path:
+    """Claude Code's user `settings.json`, as `env` places it."""
+    from moxi import paths
+
+    return paths.claude_home(env) / "settings.json"
+
+
+def _words(hook: object) -> list[str] | None:
+    """The words of a hook entry's command when it is this module's, else None."""
+    command = hook.get("command") if isinstance(hook, dict) else None
+    if not isinstance(command, str):
+        return None
+    from .codex_hooks import PING_SCRIPT
+
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    ours = (len(words) > 5 and words[1] == "-I" and Path(words[2]).name == PING_SCRIPT
+            and words[3:6] == ["--guards-only", "--harness", "claude"])
+    return words if ours else None
+
+
+def _env_of(words: list[str]) -> dict[str, str]:
+    return dict(value.partition("=")[::2] for word, value in zip(words, words[1:])
+                if word == "--env")
+
+
+def _hooks_in(data: Mapping[str, Any], event: str) -> list[list[str]]:
+    """The words of each of this module's hooks at `event` in Claude's settings."""
+    hooks = data.get("hooks")
+    groups = hooks.get(event) if isinstance(hooks, dict) else None
+    found = []
+    for group in groups if isinstance(groups, list) else []:
+        held = group.get("hooks") if isinstance(group, dict) else None
+        found += [w for w in map(_words, held if isinstance(held, list) else []) if w]
+    return found
+
+
+def _take_out(data: dict) -> None:
+    """Take this module's hooks out of Claude's settings, and what that leaves empty."""
+    for event in HOOK_POINTS:
+        if not _hooks_in(data, event):
+            continue
+        kept = []
+        for group in data["hooks"][event]:
+            held = group.get("hooks") if isinstance(group, dict) else None
+            left = [h for h in held if _words(h) is None] if isinstance(held, list) else held
+            if left == held:
+                kept.append(group)
+            elif left:
+                kept.append({**group, "hooks": left})
+        if kept:
+            data["hooks"][event] = kept
+        else:
+            del data["hooks"][event]
+        if not data["hooks"]:
+            del data["hooks"]
+
+
+def _put_in(data: dict, placed: Mapping[str, str], path: Path) -> None:
+    """Add this module's group at each event of Claude's settings."""
+    hooks = data.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise CloudHookError(f"hooks in {path} is not a table")
+    for event, point in HOOK_POINTS.items():
+        groups = hooks.setdefault(event, [])
+        if not isinstance(groups, list):
+            raise CloudHookError(f"hooks.{event} in {path} is not a list")
+        groups.append({"matcher": "*", "hooks": [{
+            "type": "command", "command": hook_command(point, placed),
+            "timeout": HOOK_TIMEOUT_S}]})
+
+
+def _write_settings(doc, placed: Mapping[str, str]) -> None:
+    from moxi import harnessfile
+    from moxi.paths import Layout
+
+    from .config import MODULE
+
+    if not doc.changed:
+        return
+    try:
+        why = harnessfile.write(doc, Layout(MODULE).state_dir(placed) / BACKUPS_STORE,
+                                BACKUPS_KEPT)
+    except OSError as exc:
+        why = f"{doc.path} can't be written ({exc.strerror or exc})"
+    if why is not None:
+        raise CloudHookError(why)
+
+
+def _settings_doc(env: Mapping[str, str]):
+    from moxi import harnessfile
+
+    try:
+        return harnessfile.Doc(settings_file(env), "json")
+    except harnessfile.Refused as exc:
+        raise CloudHookError(str(exc)) from None
+
+
+def _remove_seal(env: Mapping[str, str]) -> bool:
+    """Remove the seal in `env`'s folders; whether there was one."""
+    path = seal_path(env)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise CloudHookError(f"the seal {path} can't be removed ({exc.strerror or exc})"
+                             ) from None
+    return True
+
+
+def enable(expectations: str, *, env: Mapping[str, str] | None = None) -> list[str]:
+    """Place the hook in the user settings of `env` (`os.environ` without one), and seal
+    `expectations` when the guards, settings and files here match them. Returns what
+    differs, one line each; then there is no seal, and the hook can only refuse. Raises
+    `CloudHookError`, with no seal left, when the expectations don't read or name no guard
+    that judges a call before it runs, or a file can't be written."""
+    from moxi.files import atomic_write
+
+    from .guards.run import GuardRunner
+
+    if _WINDOWS:
+        raise CloudHookError("the hook's command is a POSIX one, so it can't be placed on "
+                             "Windows")
+    placed = placed_env(os.environ if env is None else env)
+    _remove_seal(placed)
+    try:
+        expected = Expectations.parse(expectations)
+    except (ValueError, RecursionError) as exc:
+        raise CloudHookError(f"the expectations don't read: {exc}") from None
+    runner = GuardRunner("claude", env=placed, watched=False, in_endpoint=False)
+    try:
+        runner.reload()
+        steps = {o.id: o.guard.step for o in runner.loaded.on} if runner.loaded else {}
+        if all(steps.get(i) == "ask" for i in expected.ids):
+            raise CloudHookError("the expectations name no guard that judges a call before "
+                                 "it runs")
+        doc = _settings_doc(placed)
+        _take_out(doc.data)
+        try:
+            _put_in(doc.data, placed, doc.path)
+        except FileNotFoundError as exc:
+            raise CloudHookError(str(exc)) from None
+        _write_settings(doc, placed)
+        out = differences(runner, expected, env=placed)
+        if out:
+            return out
+        path = seal_path(placed)
+        try:
+            atomic_write(path, expectations, mode=0o600)
+        except OSError as exc:
+            _remove_seal(placed)
+            raise CloudHookError(f"the seal {path} can't be written ({exc.strerror or exc})"
+                                 ) from None
+        got = sealed(runner, env=placed)
+        if not got.ok:
+            _remove_seal(placed)
+        return [] if got.ok else [got.why]
+    finally:
+        runner.close()
+
+
+def disable(*, env: Mapping[str, str] | None = None) -> list[str]:
+    """Take the seal and the hook out of `env`'s folders (`os.environ` without one).
+    Returns one line for each thing taken out. A settings file that doesn't read as JSON
+    and holds no word of the check's is left alone. Raises `CloudHookError`."""
+    from .codex_hooks import PING_SCRIPT
+
+    if _WINDOWS:
+        return []          # `enable` places nothing there
+    try:
+        placed = placed_env(os.environ if env is None else env)
+    except LookupError:
+        return []          # no home folder, so nothing was placed in one
+    out = ["removed the cloud seal"] if _remove_seal(placed) else []
+    try:
+        doc = _settings_doc(placed)
+    except CloudHookError:
+        path = settings_file(placed)
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            raw = PING_SCRIPT.encode()
+        if PING_SCRIPT.encode() not in raw:
+            return out
+        raise
+    # A hook placed with other folders keeps its seal there.
+    for words in (w for event in HOOK_POINTS for w in _hooks_in(doc.data, event)):
+        if _remove_seal(_env_of(words)):
+            out.append("removed the cloud seal")
+    _take_out(doc.data)
+    if doc.changed:
+        _write_settings(doc, placed)
+        out.append(f"removed the cloud hook from {doc.path}")
+    return out
+
+
+def cloud_hook(*, env: Mapping[str, str] | None = None) -> CloudHook:
+    """Whether the hook is placed for the session whose environment is `env`
+    (`os.environ` without one), and whether its guards decide there. Changes nothing."""
+    from . import config as turns_config
+    from .guards import MAX_WAIT_KEY, ON_KEY
+    from .guards.run import GuardRunner
+
+    given = os.environ if env is None else env
+    try:
+        data = _settings_doc(given).data
+    except (CloudHookError, LookupError) as exc:
+        return CloudHook(is_placed=False, is_deciding=False, why=str(exc))
+    found = {event: _hooks_in(data, event) for event in HOOK_POINTS}
+    if not all(found.values()):
+        return CloudHook(is_placed=False, is_deciding=False, why="the hook isn't placed")
+    words = found["PreToolUse"][0]
+    placed = _env_of(words)
+
+    def settings() -> tuple[list[str], int]:
+        read = turns_config.load(placed)
+        return list(read[ON_KEY]), int(read[MAX_WAIT_KEY])
+
+    runner = GuardRunner("claude", env=judge_env(given, placed), settings=settings,
+                         watched=False, in_endpoint=False)
+    try:
+        runner.reload()
+        why = "; ".join(table_problems(runner))
+        if not is_remote(given):
+            why = "this isn't a Claude Code cloud session"
+        elif not all(os.path.isfile(w) for w in (words[0], words[2])):
+            why = "the program the hook names is gone"
+        elif not why:
+            why = sealed(runner, env=placed).why
+        return CloudHook(is_placed=True, is_deciding=not why, why=why,
+                         guards=len(runner.entries) + len(runner.left_out))
+    finally:
+        runner.close()
+
+
 __all__ = [
+    "BACKUPS_STORE",
     "CannotCarry",
     "CarriedFile",
     "CarriedSetting",
     "CloudGuards",
     "CloudGuardsError",
+    "CloudHook",
+    "CloudHookError",
     "ExpectedFile",
     "Expectations",
     "FOLDER_ENV",
+    "HOOK_POINTS",
+    "HOOK_TIMEOUT_S",
     "REMOTE_ENV",
     "Sealed",
     "cloud_guards",
+    "cloud_hook",
     "differences",
+    "disable",
+    "enable",
     "file_text",
+    "hook_command",
     "is_remote",
     "judge_env",
     "names_folder",
+    "placed_env",
     "seal_path",
     "sealed",
+    "settings_file",
     "table_problems",
 ]

@@ -186,6 +186,9 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # set`, each CarriedFile(source, path, text) under turns'
                               # config folder, and the text `moxi turns cloud-hook enable
                               # --expect -` reads. Raises CloudGuardsError(reasons)
+    h = turns.cloud_hook(*, env=None)   # CloudHook(is_placed, is_deciding, guards, why):
+                              # whether the hook `moxi turns cloud-hook enable` places is
+                              # there, and whether the guards decide in this session
     s.invocation(invocation)  # {state, end} of a child firing this session holds
     turns.command_word_index(command, *, dialect="sh")   # the index of the word naming
                               # what a command runs, past assignments (PowerShell's too),
@@ -275,7 +278,7 @@ _WHERE = {
     "codex_command_lookup": "codex_shell",
     "claude_host_refusal": "claude_host",
     **dict.fromkeys(("cloud_guards", "CloudGuards", "CloudGuardsError", "CarriedFile",
-                     "CarriedSetting"), "claude_cloud"),
+                     "CarriedSetting", "cloud_hook", "CloudHook"), "claude_cloud"),
     **dict.fromkeys(("codex_rate_limits", "CodexLimits"), "codex_appserver"),
     "FORK_OF_ENV": "fork_context",
     **dict.fromkeys(("start_plan", "StartPlan", "StartEntry", "SMALLEST_START_CHARS"),
@@ -314,7 +317,9 @@ __all__ = [
     "CarriedSetting",
     "CloudGuards",
     "CloudGuardsError",
+    "CloudHook",
     "cloud_guards",
+    "cloud_hook",
     "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex",
     "codex_extra_installed",
     "codex_host_available", "claude_host_refusal",
