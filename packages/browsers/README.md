@@ -2,9 +2,49 @@
 
 Browser profiles your agents may use: register them, open them, and have your rules checked
 
-This version registers the module with Moxi, declares its settings and checks them, and
-defines the records the module keeps. It has no command yet, and nothing acts on the
+This version registers the module with Moxi, declares its settings and checks them,
+defines the records the module keeps, works out the account's folders and finds the agent
+session above the process that asks. It has no command yet, and nothing acts on the
 settings.
+
+## Folders
+
+browsers keeps its config, state and data in the account's default folders, worked out
+from the account itself: on Linux and macOS from its home in the system's user database,
+on Windows from the AppData folders the shell gives it. No variable, working folder or
+flag moves them.
+
+| | Linux and macOS | Windows |
+|---|---|---|
+| config file | `~/.config/moxi/browsers/config.toml` | `<Roaming>\moxi\config\browsers\config.toml` |
+| state | `~/.local/state/moxi/browsers` | `<Local>\moxi\state\browsers` |
+| data | `~/.local/share/moxi/browsers` | `<Local>\moxi\data\browsers` |
+
+`<Roaming>` and `<Local>` are the account's Roaming and Local AppData folders.
+
+So every process of one account meets one registry and one state. browsers works the
+three folders out a second time from the environment of the process that asks, and
+refuses to act while one of them is somewhere else. The refusal is one line: which folder,
+where the environment places it, where it must be, and the names of the folder variables
+that are set (`MOXI_HOME`, the `MOXI_BROWSERS_` folder variables, `HOME` and the
+`XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_DATA_HOME` variables on Linux and macOS, the
+AppData overrides on Windows). A variable that is set and still places a folder where the
+account's default is, or that moves none of the three, changes nothing. Folders compare as
+the system does: a link to the same folder is the same folder, and on Windows and macOS so
+is one in other letter case.
+
+That has a cost: if you moved Moxi's or the XDG folders on purpose, you can't use browsers
+in this version. Taking the variable away moves no data: what browsers' config, state and
+data folders held under the moved place stays there, and browsers reads the default
+folders above.
+
+## Callers
+
+browsers asks turns, its optional link, for the agent session above the process that asks:
+the nearest session whose endpoint answers, walking up from the process. Without turns,
+with a turns too old to ask, when the lookup fails, or when no session answers (a process
+detached from its session's processes among them), the caller is unplaced, and it counts
+as an agent with no session. No session found is not proof that a person asked.
 
 ## Settings
 
