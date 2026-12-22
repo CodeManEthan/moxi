@@ -82,6 +82,7 @@ def test_its_doctor_target_answers_with_rows(found, monkeypatch):
                                                        ("asking.codex", "ok"),
                                                        ("asking.grok", "ok"),
                                                        ("asking.muse", muse_asking),
+                                                       ("asking.opencode", "ok"),
                                                        ("queue", "off"),
                                                        ("queue.path", "off"),
                                                        ("relaunch.fallback", "ok"),
