@@ -361,3 +361,62 @@ def test_the_list_shows_each_mark_once_with_the_stages_it_holds(built, capsys):
     log.append(log.round_log(built), "finish.done", {"stage": "B2", "tip": "0" * 40},
                by="coder")
     assert "B2 (project" not in shown(capsys, "list")
+
+
+def test_show_says_each_hold_whose_mark_it_is_and_its_pointer(built, capsys):
+    assert "on hold" not in shown(capsys, "show", ROUND)
+    assert json.loads(shown(capsys, "show", ROUND, "--json"))["on_hold"] == []
+    commission("B2")
+    mark("proj-a", "--hold", record=PROJECT_PTR)
+    mark(ROUND, "B1", "--hold")
+    capsys.readouterr()
+
+    said = shown(capsys, "show", ROUND).splitlines()
+
+    assert (f"on hold: B1 (stage's mark, record {PTR}); "
+            f"B2 (project's mark, record {PROJECT_PTR})") in said
+    # The round's own mark stays in its history as well.
+    assert any(f"hold.marked  B1: held, record {PTR}" in line for line in said)
+    found = json.loads(shown(capsys, "show", ROUND, "--json"))["on_hold"]
+    assert [(one["stage"], one["whose"], one["record"]) for one in found] == [
+        ("B1", "stage", PTR), ("B2", "project", PROJECT_PTR)]
+    # Its words are the list's.
+    assert found == json.loads(shown(capsys, "list", "--json"))["rounds"][0]["on_hold"]
+
+    # A stage released by name is out while its project is held.
+    mark(ROUND, "B1", "--release", record=NEXT)
+    capsys.readouterr()
+    assert (f"on hold: B2 (project's mark, record {PROJECT_PTR})"
+            in shown(capsys, "show", ROUND).splitlines())
+    # A stage whose build finished waits for nothing.
+    log.append(log.round_log(built), "finish.done", {"stage": "B2", "tip": "0" * 40},
+               by="coder")
+    assert "on hold" not in shown(capsys, "show", ROUND)
+
+
+def test_show_with_the_projects_log_unreadable_says_only_the_stages_own_mark(
+        rounds, capsys):
+    mark("proj-a", "--hold", record=PROJECT_PTR)
+    mark(ROUND, "B1", "--hold")
+    with log.project_log(rounds).open("ab") as fh:
+        fh.write(b"not an event\n")
+    capsys.readouterr()
+
+    said = shown(capsys, "show", ROUND)
+
+    assert f"on hold: B1 (stage's mark, record {PTR})\n" in said
+    assert "the project's log cannot be read" in said
+    assert [one["stage"] for one in json.loads(
+        shown(capsys, "show", ROUND, "--json"))["on_hold"]] == ["B1"]
+
+
+def test_show_says_no_hold_of_a_round_that_ended(rounds, capsys):
+    mark("proj-a", "--hold", record=PROJECT_PTR)
+    mark(ROUND, "B1", "--hold")
+    log.append(log.round_log(rounds / "a-round"), "round.dropped",
+               {"by": "operator", "record": "comms:30", "numbers": {"folds": 0}},
+               by="planner")
+    capsys.readouterr()
+
+    assert "on hold:" not in shown(capsys, "show", ROUND)
+    assert json.loads(shown(capsys, "show", ROUND, "--json"))["on_hold"] == []
