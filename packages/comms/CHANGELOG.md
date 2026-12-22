@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A session with a comms name loads comms' wire module in its turns process at its
+  `start`, so a later change to that file makes the session read as running old code. A
+  session with no comms name loads none of it.
 - The connector's `send` tool and a session's comms `send` and `reply` tools take the
   operator's words as `words` (1 to 8 quotes, each exactly as heard) and `asked` (the
   question as it was put), which go on the message's `::words` line after its text and

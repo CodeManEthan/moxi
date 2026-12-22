@@ -23,7 +23,8 @@ import launcher_starts as starts
 import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
-from moxi_launcher import accounts, api, catalog, first, names, slots, store, targets
+from moxi_launcher import (accounts, api, catalog, first, names, selfrecycle, slots, store,
+                           targets)
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.compose import Context, claude, codex, common
 
@@ -1200,7 +1201,8 @@ def test_a_launch_at_the_shipped_off_is_not_told_after_its_relaunch(
 def test_a_relaunch_launch_is_told_after_its_relaunch(work, harness, no_exec, recyclable):
     old = slot_row(work, recycle_at_limit="relaunch", sources={"recycle_at_limit": "preset"})
     replayed, _ = replayed_row(old)
-    assert common.option_stamps(replayed.values) == {"MOXI_USAGE_CROSSING_AT": "2x"}
+    assert common.option_stamps(replayed.values) == {
+        "MOXI_USAGE_CROSSING_AT": "2x", "MOXI_TURNS_OLD_CODE_LINE": selfrecycle.OLD_CODE_LINE}
 
 
 def test_a_relaunch_the_install_can_no_longer_run_is_replayed_off(work, harness, no_exec,
@@ -1219,12 +1221,14 @@ def test_a_relaunch_the_install_can_no_longer_run_is_replayed_off(work, harness,
 def test_a_seat_row_with_no_mark_of_its_own_replays_with_none(work, harness, no_exec,
                                                               recyclable):
     # A seat holds no warn_at unless set, and its replay keeps the row as recorded: no
-    # mark, so no warning and no relaunch line, but its self relaunch stays armed.
+    # mark, so no warning and no relaunch line, but its self relaunch stays armed, so it
+    # is asked to restart after an update.
     old = slot_row(work, warn_at="", recycle_at_limit="relaunch",
                    sources={"warn_at": "shipped", "recycle_at_limit": "preset"})
     replayed, new = replayed_row(old)
     assert new.values["warn_at"] == "" and "usage" not in replayed.links
-    assert common.option_stamps(replayed.values) == {}
+    assert common.option_stamps(replayed.values) == {
+        "MOXI_TURNS_OLD_CODE_LINE": selfrecycle.OLD_CODE_LINE}
     assert can(new)
 
 
