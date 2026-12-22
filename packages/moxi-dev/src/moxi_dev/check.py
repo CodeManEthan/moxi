@@ -52,7 +52,9 @@ package name stops it there, before any step runs. Then, in order:
    step also compares each member's `pyproject.toml` at the fork point (step 3) with the
    work tree: a change that alters a member's version or raises its floor on another
    member fails, unless it is that member's release, which dates the version in its
-   CHANGELOG. Each problem's line names the member, the field and the fix.
+   CHANGELOG; and it merges each member's CHANGELOG into the base's tip as the landing
+   will, so that a line the change adds which would stand under a version the tip has
+   released fails. Each problem's line names the member, the field and the fix.
    Then the pronoun step (`moxi_dev.pronouns`): the text each package shows or ships
    (its Python string literals and docstrings, its web sources' strings and comments,
    its README, docs and bundled skills) names the operator neutrally. Each refused word
@@ -723,6 +725,15 @@ def fork_point(root: Path, base: str = "main") -> str:
     except CheckError as exc:
         raise CheckError(f"no merge base of {base} and HEAD; pass --base REV or --full "
                          f"({exc})") from exc
+
+
+def target_commit(root: Path, base: str = "main") -> str | None:
+    """The commit at `base`'s tip, which a change lands on; None when `base` names no
+    commit here."""
+    try:
+        return _git(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}").strip()
+    except CheckError:
+        return None
 
 
 def changed_paths(root: Path, base: str = "main") -> list[str]:
@@ -1639,11 +1650,15 @@ class _Steps:
 
     def release(self) -> bool:
         """The release step; where the check reads changed paths, it also compares each
-        member's version and floors with the fork point's."""
+        member's version and floors with the fork point's, and finds each CHANGELOG line
+        that would land under a version the base's tip has released."""
         from . import release  # here, not at the top: see the tag step
 
-        fork = None if self.changed is None else fork_point(self.root, self.base)
-        problems, exceptions = release.audit(self.root, fork=fork)
+        fork = target = None
+        if self.changed is not None:
+            fork = fork_point(self.root, self.base)
+            target = target_commit(self.root, self.base)
+        problems, exceptions = release.audit(self.root, fork=fork, target=target)
         for exception in exceptions:
             print(f"moxi-dev check: {exception.member}: operating-system classifier "
                   f"exception: {exception.reason}; pointer: {exception.pointer}", flush=True)

@@ -308,28 +308,10 @@ def settings(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
         "format": FORMAT,
         "lock": lock,
         "memory": memory,
-        "python": _suite_python(root),
+        "python": check.PYTHON,
         "tiers": check.suite_tiers(()),
         "workers": workers,
     }
-
-
-def _suite_python(root: Path) -> dict[str, Any]:
-    """The interpreter of the environment the suites run in, read from its pyvenv.cfg
-    (nothing is run); a version of None where the check hasn't made that environment."""
-    found = {"implementation": None, "request": check.PYTHON, "version": None}
-    try:
-        text = (root / check.ENV_DIR / "pyvenv.cfg").read_text(encoding="utf-8")
-    except OSError:
-        return found
-    for line in text.splitlines():
-        key, _, value = line.partition("=")
-        key, value = key.strip(), value.strip()
-        if key == "implementation":
-            found["implementation"] = value.lower()
-        elif key in ("version_info", "version") and found["version"] is None:
-            found["version"] = value
-    return found
 
 
 def _status(one: Plan) -> dict[str, Any]:

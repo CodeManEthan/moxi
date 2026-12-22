@@ -237,20 +237,20 @@ def test_settings_memory_follows_the_cap_figures(repo, monkeypatch):
     assert other["memory"] == {"high_mib": 4000, "max_mib": 6000}
 
 
-def test_settings_reads_the_suites_interpreter_and_the_tiers_the_check_sets(repo,
-                                                                            monkeypatch):
+def test_settings_hold_the_python_the_project_asks_for_and_the_tiers_the_check_sets(
+        repo, monkeypatch):
     commit_file(repo, "uv.lock", "lock\n")
     monkeypatch.setattr(precheck.cap, "memory_setting",
                         lambda env, workers: (None, "test"))
-    assert precheck.settings(repo, {})["python"] == {
-        "implementation": None, "request": check.PYTHON, "version": None}
+    before = precheck.settings(repo, {})
+    assert before["python"] == check.PYTHON
+    # The check's environment, once lint has made it, changes nothing.
     env_dir = repo / check.ENV_DIR
     env_dir.mkdir(parents=True)
     (env_dir / "pyvenv.cfg").write_text(
         "home = /x/bin\nimplementation = CPython\nuv = 0.13.7\nversion_info = 3.12.13\n"
         "include-system-site-packages = false\n")
-    assert precheck.settings(repo, {})["python"] == {
-        "implementation": "cpython", "request": check.PYTHON, "version": "3.12.13"}
+    assert precheck.settings(repo, {}) == before
     # The caller's tiers never reach a suite, so they don't change the settings.
     assert precheck.settings(repo, {testing.TIERS_ENV: "all"})["tiers"] == ""
     steps = check._Steps(repo, check.load_workspace(repo), ["-n", "1"], {}, Runs(),

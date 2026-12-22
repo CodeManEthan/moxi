@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- `moxi-dev check`'s release step refuses a line a change adds to a `CHANGELOG.md` that
+  would stand under a version the base has released once the change is merged into the
+  base's tip: it merges each CHANGELOG as git will (the file's `union` driver, the work
+  tree's uncommitted lines included), and the problem names the line, the version and
+  the fix, to move the line under the base's `## Unreleased`. A release commit, a
+  package new on the base, a merge with a conflict and a check with no base to merge with
+  (`--full`, `--static`) pass as before.
+- `--basetemp` refuses the folder of a pytest run still in progress, a numbered
+  `pytest-<N>` whose `.lock` names a process that runs, and any path inside it, since
+  pytest empties the folder it is given. A test run that a test of that same run starts
+  inside the run's own folder is let through.
+- The renames step lets each reading of the tree go before it builds the next, so a
+  tree with a rename left to apply holds one reading at a time instead of two or three.
+- `moxi-dev timed show` names the error and the location of the same exception, the
+  last of a chain (`raise ... from ...`, or an error raised while handling another),
+  where it used to pair the first exception's error with the last one's line.
+- `moxi-dev precheck settings` holds the Python the project asks for, `3.12`, where it
+  held the version the check's environment had: unknown until lint made that
+  environment, and the patch version after, so each part that passed before lint was
+  owed again. The settings change once with this update: each branch's pre-check owes
+  its parts once more.
 - `moxi_dev.keep_sorted.check` skips the test that calls it, by raising
   `unittest.SkipTest`, where the package is in no git repository: neither its directory
   nor any above it holds a `.git`. It used to fail there with git's exit 128. Where there
