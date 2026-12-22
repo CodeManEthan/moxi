@@ -1,0 +1,17 @@
+{
+  "tip": "bc51da0ffd8f4b1508f8fcf0674c1684cf75f020",
+  "base": "74fc50bc30f5ed001bf260155f300b64bdfe49c6",
+  "command": "uv run --locked moxi-dev check --base 74fc50bc30f5ed001bf260155f300b64bdfe49c6",
+  "exit": 0,
+  "packages": {
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "rounds": 5
+  },
+  "duration_s": 1489,
+  "notes": "rounds: 9318 passed, 5 skipped in 1033s; all static steps passed. git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248."
+}
