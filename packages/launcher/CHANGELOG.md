@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A sign-in read (`signins`, a launch on another machine) of Claude Code goes by the JSON
+  answer of `claude auth status`, its `loggedIn` field, as usage reads it, whatever the exit
+  code: a "not signed in" goes on to the keychain item and an environment sign-in as a
+  failing exit did. An answer it can't read falls back to the exit code, and a reading no
+  longer quotes the answer's last line when that answer is JSON.
 - The launcher now sweeps owned scratch folders under `<launcher cache dir>/scratch` via
   `moxi.owned`: marker validation, read-only store and owner-end checks, keep and quiet
   windows, process-use checks, a trash log with retry (`scratch-sweep.jsonl`), an

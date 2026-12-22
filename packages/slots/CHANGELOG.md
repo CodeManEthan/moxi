@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On Windows a read of the registry (`slots.json`) refused while another process replaces
+  it is tried again for up to a second, as the core's own reads are; a refusal that
+  outlasts that still fails as "cannot be read".
 - `moxi slots create` returns only once each new slot's own shell runs, so a slot just made
   is never refused as "not idle" while it is still starting.
 ## 0.1.2 (2026-12-18)
