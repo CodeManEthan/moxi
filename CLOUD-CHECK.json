@@ -1,0 +1,17 @@
+{
+  "tip": "73f63bc9cf9ba493c9c634f101841306c790a948",
+  "base": "6fe806a47cd2b0534a601677159fac82ecdbd4d9",
+  "command": "uv run --locked moxi-dev check --base 6fe806a47cd2b0534a601677159fac82ecdbd4d9",
+  "exit": 0,
+  "packages": {
+    "usage": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "usage": 3
+  },
+  "duration_s": 443,
+  "notes": "usage suite: 2804 passed, 3 skipped; all static steps passed. git 2.43.0 (git-core PPA blocked by proxy); Playwright chromium 1248 symlinked to preinstalled 1243."
+}
