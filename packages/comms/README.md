@@ -917,7 +917,9 @@ why.
 
 - An app name is bound, as a standing global name of adapter kind `connector`, while a
   live sign-in names it, from its first sign-in or call; it is unbound when the last such
-  sign-in is revoked or lapses, and its mail waits for it. Its address file stays.
+  sign-in is revoked or lapses, and its mail waits for it. Its address file stays. While
+  the connector module is installed no other session can take an app name, signed in or
+  not.
 - Two sign-ins that name one name share its mailbox, as two Claude devices share
   `claude-app`: whichever checks first takes the mail.
 - `moxi comms status` adds a line for each app name bound, with its unread count

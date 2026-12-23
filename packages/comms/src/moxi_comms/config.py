@@ -287,8 +287,9 @@ class ConnectorConfig:
     @property
     def name_set(self) -> tuple:
         """Every name comms acts for, in order: `names`, then each app name that isn't
-        one of them. The one set the provider, `ring_chat` and the send's chat names
-        read; the first is the name whose address file is `chat-address.json`."""
+        one of them. The one set the provider, `ring_chat`, the send's chat names
+        and the names held for the connector (`name_holders`) read; the first is the name
+        whose address file is `chat-address.json`."""
         return (*self.names, *(name for name in self.app_names if name not in self.names))
 
 

@@ -9,7 +9,8 @@
   whatever identifier it passes; its address is `chat-addresses/<name>.json`. comms acts
   only for its configured names and the four app names: a sign-in naming another is
   refused `identity-refused`, and its mint is refused. An app name is bound while a live
-  sign-in names it. A sign-in that names no identity, as every Claude sign-in and every
+  sign-in names it, and while the connector module is installed no other kind of binding
+  can take one. A sign-in that names no identity, as every Claude sign-in and every
   one made before does, acts as it did, and `chat-address.json` is kept as it is.
   `moxi connector status` has rows for each bound app name, each app name left out and
   each refused sign-in identity; `moxi comms status` a line for each bound app name

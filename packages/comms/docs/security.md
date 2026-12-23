@@ -236,9 +236,9 @@ from the internet through the connector, behind its sign-in.
   agent that deliberately starts a process outside its own session's tree (`setsid`,
   `systemd-run --user`), or any other process of your user outside every session, still
   passes it: the same boundary as your own lane and the reserved names above.
-- While the connector module is installed, only the connector binds its names: a session
-  that asks for one is refused, and mail for it waits in comms until the connector binds
-  it. The connector's status still names whoever holds a name.
+- While the connector module is installed, only the connector binds its names, the four
+  app names among them before their apps sign in: a session that asks for one is refused,
+  and mail for it waits in comms until the connector binds it. The connector's status still names whoever holds a name.
 - With the launcher installed, a seat preset's name is bound by the session the launcher
   started under that name. A session it started as another name, or with no comms name,
   is refused. A session started outside the launcher binds the name while no session
