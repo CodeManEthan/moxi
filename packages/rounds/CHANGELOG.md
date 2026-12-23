@@ -25,6 +25,21 @@
   line hasn't moved for six hours, exits 75.
 - A run's record in such a project names each place passed over with its reason
   (`passed_over`), and the record of a full check says so (`full`) in every project.
+- A merge queue batch's local check (`ci.local`) runs in the background, in a thread of
+  the lander and a worktree of its own (`.queue-local`), so a check that waits for its
+  place in the machine's check line, or runs, no longer holds the lander's pass: the
+  other batches are read, built, pushed and landed meanwhile, and only that batch waits
+  for its result, which the next pass records. A batch with no result, or one red
+  result, owes its check and lands nothing; a red one is started again at once. Each
+  start is recorded (`local check`), and each end that gives no result too (`local check
+  ended`, with `why`). The lander keeps one of its runs in the check line at a time: a
+  newer batch's check gives way to an older batch's local check, check at the base,
+  carry's check or focused retest, and starts again later. An install update ends a
+  waiting check and lets its ticket go before the lander's lock; the next lander ends a
+  check an ended lander left. `moxi rounds queue` names a check that waits or runs. A
+  critical hold ends a running batch whose check has not passed yet, and its check.
+- The lander reruns alone, at most twice, a job still red after a red run's one rerun
+  that ended cancelled in its attempt before, before it lists failures or halves.
 - A green check lasts as long as what it checked. The newest whole check at a build's tip
   now decides, on this machine, on a lane or in the cloud and by either `check_by`, for the
   check step, finish, join, the read API's `check_due` and what `show` and the board

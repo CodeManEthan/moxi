@@ -2562,9 +2562,12 @@ Either way it runs the interpreter of its starter in the repo's root, with its s
 `PATH`, `HOME`, `SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`, the XDG
 roots, `TMPDIR`, `TEMP`, `TMP` and every `MOXI_` variable except
 `MOXI_ROUNDS_QUIET_TICKET`, and appends its output to `lander.log` beside the lock. Each
-pass has its own quiet ticket, and a carry's background check holds a separate one until
-a pass has read its end. If a pass finds an update or a changed install record, the lander
-releases its lock, waits for the update to clear, starts its successor through the same
+pass has its own quiet ticket, and a carry's background check and a batch's local check
+each hold a separate one until a pass has read their end. If a pass finds an update or a
+changed install record, the lander first reads a local check that has ended, or ends one
+still waiting or running and records that end, and lets its ticket go while it still
+holds its lock, so the update waits for no place in the check line and the successor
+starts the check anew; then it releases its lock, waits for the update to clear, starts its successor through the same
 `ensure` path used by `next` and `queue`, and exits. A lander an update holds back while
 such a check is unread first waits for the check and records its result, landing nothing,
 so the update runs once that is written and the successor lands the carried merge with no
@@ -2588,9 +2591,10 @@ moved or whose build ended leaves. In a repo with `generated_files`, a merge tha
 conflicts on generated files alone is rebuilt into the candidate instead, and the
 member's `queue.batch` names the paths the rebuild staged as `rebuilt` (see Generated
 files). It pushes the candidate to its own ref (the `ci.ref`
-template filled with that branch), runs `ci.local` at it, holding a place of the
-machine's check lock like a check's run, its ticket ahead of every check's in line, and
-reads its CI each minute,
+template filled with that branch), starts its local check (`ci.local` at it) in the
+background, in a thread of the lander, in a worktree of its own (`.queue-local` beside
+the lander's), holding a place of the machine's check lock like a check's run, its
+ticket ahead of every check's in line, and reads its CI each minute,
 by the `ci.workflows` marked `reads_candidates`, or by all of them where none is.
 While the critical hold is on, nothing but the alone build is taken (see Urgency levels
 and kinds).
@@ -2619,7 +2623,19 @@ command says a server error (an HTTP status of
 waits a minute, then two, then four, and reads again, for up to the project's
 `ci_server_error_minutes` (15 by default); the next server error after that pauses the
 queue, saying the CI host kept answering with one. A read that goes, at any word but red,
-ends a run of failed reads. A repo with no `ci` setting pauses its queue. When the run is
+ends a run of failed reads. A repo with no `ci` setting pauses its queue. While a local
+check waits for its place or runs, the lander goes on with everything else: it reads
+that batch's CI and asks for a red run's one rerun, and builds, pushes, reads and lands
+the other batches; only that batch waits, and the next pass records its result (`local`,
+or `local wait` for a stalled line). A batch with no result, or one red result, owes its
+check and lands nothing; a check lost with its lander, to an install update or to a
+stalled line starts again. The lander has one run at a time in the machine's check line:
+a newer batch's check gives way to an older batch's local check, check at the base,
+carry's check or focused retest, its end recorded (`local check ended`), and starts again
+from the beginning at a later pass, while an older batch's check makes a newer batch's
+check or retest wait for a later pass. The next lander ends a check an ended lander left
+and records that end; one whose process can't be ended is said once and keeps every run
+of the lander out of the line until it has ended. When the run is
 green and `ci.local` passed, the lander takes the repo's finish lock and reads again:
 the target still at the candidate's base, the checkout that has it clean, and each
 member still in the batch at its tip with every finish gate but the check, drift and
@@ -2647,7 +2663,7 @@ runs a pass is short: it reads CI, tells, reads the target with no push and take
 batch's path as far as it needs no local run, build, push or ranking, a rerun, a failure
 log and a ref's removal bounded by `ci.status_timeout_s` in place of 300 s (a failure
 log that runs out of it is read again at the next pass, not counted). It builds, merges,
-pushes, runs `ci.local`, retests, ranks and lands nothing, and takes no place of the
+pushes, starts no local check, retests, ranks and lands nothing, and takes no place of the
 check lock; the first pass after the check's end takes every step put off, in the usual
 order, up to the next carry's start if one starts, and the rest at the first pass that
 starts none. While carries follow one another (one for each batch already running, and
@@ -2762,8 +2778,11 @@ workflows = [
 ```
 
 **A red candidate.** A red run's failed jobs are rerun once (`gh run rerun --failed`),
-and a failed `ci.local` is run again; green then lands. A job that ended cancelled has
-given no verdict, so while every red gating job ended cancelled in its attempt before,
+and a failed local check is started again at once, beside the pass; green then lands.
+While its check is owed, a red batch asks for its rerun and waits: the reruns of
+cancelled jobs, its failures, retest and ranking follow once the check has ended, since
+they judge both together. A job that ended cancelled has given no verdict, so while no
+local check is red and every red gating job ended cancelled in its attempt before,
 each is rerun alone (`gh run rerun --job`), one at a time and at most twice per job, and
 the run read again; a job that failed in one attempt and fails or is cancelled in the
 next has had its tries. One gating job that is red after the rerun and wasn't cancelled in
@@ -2782,8 +2801,8 @@ is new. A new test file is new without a run. If a run cannot produce every resu
 the test passes at both commits, the lander records why and takes the full-run path in
 the same pass. With no `retest` table this step is off.
 
-The candidate's local check may already have used the lander's worktree. Before every
-focused run, the lander puts its own worktree at that run's commit and removes every
+The candidate's local check runs in a worktree of its own, but an earlier build or
+retest may already have used the lander's worktree. Before every focused run, the lander puts its own worktree at that run's commit and removes every
 untracked file and folder, nested repositories included. Ignored files stay, because
 they hold environments and caches. The retest command therefore needs to make an
 ignored environment match the checked-out commit exactly; with uv, include `uv run
@@ -2951,7 +2970,9 @@ carry's check runs says `carry check at` the merge `onto` the head, `running for
 long, and the check's `carry.log`, or `started` how long `ago by a lander that has
 ended` when no lander runs; a batch whose carry a process of an ended check holds says
 `carry held` and its pid; a batch carried and not yet landed says `carrying onto` the
-head), the stack's count against
+head; a batch whose local check waits or runs says `local check waiting or running for`
+how long and the check's `local.log`, or `started` how long `ago by a lander that has
+ended` when no lander runs), the stack's count against
 `batches_at_once` when members wait at the cap, a `beside:` line when members wait
 because two hunts run (naming their first batches) or because a tree with no halving
 holds the place beside a hunt (for a beside tree whose newest running batch is no source
@@ -5130,7 +5151,8 @@ push-to-green time of the repo's newest five batches that read green with no rer
 less the time since its newest push or its rerun. It lands if it reads green; read
 otherwise, or still running when its time is up, it is ended. A green batch with no CI
 left lands (behind a lower batch, when that one lands). Every other batch is ended at
-once, with the why `held for a critical build`: its members wait at their own join lines
+once, one whose local check has not passed yet among them (the check is stopped with
+it), with the why `held for a critical build`: its members wait at their own join lines
 with their groups and roles kept, nothing is ejected and nothing left, and each
 member's lead and builder are told it keeps its place. A held batch's jobs are neither
 rerun nor moved; an ended one's unfinished runs are cancelled as any ended batch's are,
