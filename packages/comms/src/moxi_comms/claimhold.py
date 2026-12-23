@@ -40,7 +40,8 @@ from moxi import ipc
 from . import claimfile, wire
 from .constants import CLAIM_SOCKET_ENV, GLOBAL_ENV, NAME_ENV, SCOPE_ENV
 from .claimfile import BOUND, HOLDS, OFFLINE, STANDBY, WAITING
-from .client import DaemonClient, DaemonError, DaemonOffline, DaemonTimeout, own_work_dir
+from .client import (DaemonClient, DaemonError, DaemonOffline, DaemonTimeout, LauncherRequest,
+                     own_work_dir)
 from .membership import DEFAULT_PROC, SELF, TREE, ProcView, Root, root_of, sessions_of
 
 log = logging.getLogger("comms.claim")
@@ -691,6 +692,8 @@ class ClaimServer:
         self.arm = arm
         #: This process's working folder, which an armed server's `register` names.
         self.work_dir = own_work_dir()
+        #: The launch this process belongs to, which an armed server's `register` names.
+        self.launcher_request = LauncherRequest()
         self.daemon_socket = daemon_socket
         self.kind = kind
         self._client: DaemonClient | None = None
@@ -866,7 +869,8 @@ class ClaimServer:
     def _register(self, client, c) -> dict:
         return client.bind(name=c["name"], scope=c["scope"],
                            global_=c.get("global", False), project=c["scope"],
-                           adapter=self.kind, work_dir=self.work_dir)
+                           adapter=self.kind, work_dir=self.work_dir,
+                           launch=self.launcher_request.value())
 
     def _on_close(self) -> None:
         if not self._stop.is_set():

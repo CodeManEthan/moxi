@@ -3,10 +3,11 @@
 A ruling keeps the operator's words and the ask they answered in one of two ways. A
 pick, an answer by an option's key or a decision's `accept` or `reject`, keeps them in
 its record: the ask is the question's or the decision's sentence, and the answer is the
-option it chose. Any ruling may also keep `said`, the operator's words as whoever heard
-them wrote them down. `of(ruling, state)` gives the first as data, and `lines` gives
-both as the lines printed under a ruling's sentence. rounds writes no `said` itself: a
-pick's ask and answer are read from its record, never stored as words.
+option it chose. Any ruling may also keep `said`, the operator's words: copied from the
+comms message a ruling points at, or as whoever heard them wrote them down for any other
+pointer (`ruling`). `of(ruling, state)` gives the first as data, and `lines` gives both
+as the lines printed under a ruling's sentence. A pick's ask and answer are read from its
+record, never stored as words.
 
 An answer the operator gives outside rounds (a reply in comms, words on the page) is in
 the operator's words, which an agent words and records with `rule`. Until then the
@@ -110,14 +111,48 @@ ANSWERED = "question.answered"
 REPLIED = "question.replied"
 #: What a ruling command tells the agent about the operator's words.
 COPIED = "SAID is the operator's words, copied unchanged"
+#: What the text around a command whose pointer is a comms message says instead: `rule`
+#: copies the words from that message, so the command takes no SAID.
+FROM_MESSAGE = "rule copies the operator's words from the message"
+#: The pointer of a command that names the message it is in, before that message has an
+#: id.
+THIS_MESSAGE = "comms:<this message>"
+#: The pointer of a command that leaves it to whoever runs it.
+PTR = "PTR"
+#: Where a command at `PTR` takes the operator's words: only when `PTR` is no message.
+SAID_UNLESS_MESSAGE = " [--said SAID unless PTR is comms:<digits>]"
+
+
+def from_message(record: str) -> bool:
+    """Whether a command recorded at `record` takes the operator's words from a comms
+    message: `record` has the shape `pointers.COMMS`, or is `THIS_MESSAGE`."""
+    return record == THIS_MESSAGE or pointers.shape(record) == pointers.COMMS
+
+
+def said_flag(record: str) -> str:
+    """What a ruling command at `record` gives after `--text TEXT` for the operator's
+    words: nothing when they come from a comms message (`from_message`), the note of
+    `SAID_UNLESS_MESSAGE` at `PTR`, and ` --said SAID` at any other pointer."""
+    if from_message(record):
+        return ""
+    return SAID_UNLESS_MESSAGE if record == PTR else " --said SAID"
+
+
+def about_said(record: str) -> str:
+    """What the text around a ruling command at `record` says of the operator's words,
+    as the end of a clause: `; ` and `FROM_MESSAGE` when they come from a comms message,
+    else `. ` and `COPIED`."""
+    return f"; {FROM_MESSAGE}" if from_message(record) else f". {COPIED}"
 
 
 def wording(holder: str, item: str, record: str) -> str:
     """The command that records an agent's wording of the operator's words at `record`.
 
-    TEXT is the agent's wording. SAID is the operator's words, copied unchanged, and is
-    never filled in, so the command reads the same in any shell."""
-    return (f"moxi rounds rule {holder} {item} --text TEXT --said SAID --record "
+    TEXT is the agent's wording. With a comms message as `record`, `rule` copies the
+    operator's words from it and the command holds no `--said`; with any other pointer,
+    SAID is the operator's words, copied unchanged. Neither is ever filled in, so the
+    command reads the same in any shell."""
+    return (f"moxi rounds rule {holder} {item} --text TEXT{said_flag(record)} --record "
             f"{record}")
 
 
@@ -152,10 +187,12 @@ def unmarkable(question: states.Question | None, held: states.State, item: str,
                      f"{item} of {holder} is {questions.called(reads)}, and only an open "
                      "question is marked replied to", show)
     if question.answered is not None:
-        return Unmet(f"{item} of {holder} is marked answered already "
-                     f"({question.answered.record}); it is worded and recorded with "
-                     f"rule, {COPIED}, or the mark taken back with mark --reopen",
-                     wording(holder, item, question.answered.record))
+        record = question.answered.record
+        how = ("rule, which copies the operator's words from the message"
+               if from_message(record) else f"rule, {COPIED}")
+        return Unmet(f"{item} of {holder} is marked answered already ({record}); it is "
+                     f"worded and recorded with {how}, or the mark taken back with mark "
+                     "--reopen", wording(holder, item, record))
     return None
 
 
@@ -280,7 +317,7 @@ def answer_text(holder: str, question: states.Question, record: str,
         lines += ["In the operator's words:", quoted(words)]
     else:
         lines.append(f"The answer is the operator's message {record}.")
-    lines += [f"Word it and record it, TEXT being your wording. {COPIED}:",
+    lines += [f"Word it and record it, TEXT being your wording{about_said(record)}:",
               f"  {wording(holder, question.id, record)}",
               "If it doesn't answer the question, take the mark back:",
               f"  moxi rounds mark {holder} {question.id} --reopen"]
@@ -295,7 +332,7 @@ def replied_text(record: str, listed: Sequence[tuple[str, states.Question]]) -> 
              "so nothing says which the reply answers:"]
     lines += [f"- {holder} {question.id}: {question.text}" for holder, question in listed]
     lines += ["Pair each answer the reply gives with its question, TEXT being your "
-              f"wording. {COPIED}:"]
+              f"wording{about_said(record)}:"]
     lines += [f"  {wording(holder, question.id, record)}"
               for holder, question in listed]
     lines.append("Leave a question the reply doesn't answer as it is.")
@@ -393,7 +430,9 @@ def tell_asker(ruled, *, by: str, comms: Any) -> str | None:
                                                              question, ruled.text, by))
     return told[question.id]
 
-__all__ = ["of", "of_item", "lines", "ANSWERED", "REPLIED", "NOBODY_TOLD", "TO_WORD",
-           "chain", "unmarkable", "tell_each", "Marked", "write_marks", "answer_text",
+__all__ = ["of", "of_item", "lines", "ANSWERED", "REPLIED", "COPIED", "FROM_MESSAGE",
+           "THIS_MESSAGE", "PTR", "SAID_UNLESS_MESSAGE", "from_message", "said_flag",
+           "about_said", "wording", "NOBODY_TOLD", "TO_WORD", "chain", "unmarkable",
+           "tell_each", "Marked", "write_marks", "answer_text",
            "replied_text", "Answer", "mark_answered", "read", "listed_as", "ruled_text",
            "tell_asker"]

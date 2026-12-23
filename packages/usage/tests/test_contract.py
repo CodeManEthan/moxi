@@ -74,7 +74,17 @@ def test_interface_16_exports_the_usage_cli_stamp_and_its_levels():
     assert {"CLI_ALL", "CLI_ENV", "CLI_OFF", "CLI_OWN"} <= set(found.api.__all__)
     assert "MOXI_USAGE_CLI" in module.INTERNAL_ENV
     assert "MOXI_USAGE_CLI" in module.SESSION_ENV
-    assert not modules.load("usage", interface=17).ok
+
+
+def test_interface_17_exports_the_observed_account():
+    from moxi import modules
+    from moxi_usage import client, module
+
+    assert 17 in module.INTERFACES
+    found = modules.load("usage", interface=17)
+    assert found.ok, found.state
+    assert found.api.observed_account is client.observed_account
+    assert "observed_account" in found.api.__all__
 
 
 def test_interface_18_exports_the_models_a_session_was_told_of():
@@ -87,4 +97,16 @@ def test_interface_18_exports_the_models_a_session_was_told_of():
     assert found.api.session_estimates is estimates.session_estimates
     assert found.api.SessionEstimate is estimates.SessionEstimate
     assert {"SessionEstimate", "session_estimates"} <= set(found.api.__all__)
-    assert not modules.load("usage", interface=17).ok
+
+
+def test_interface_20_exports_the_test_of_a_warning_mark():
+    from moxi import modules
+    from moxi_usage import module, thresholds
+
+    assert 20 in module.INTERFACES
+    found = modules.load("usage", interface=20)
+    assert found.ok, found.state
+    assert found.api.is_mark is thresholds.is_mark
+    assert "is_mark" in set(found.api.__all__)
+    assert found.api.is_mark("30%") and not found.api.is_mark("95%")
+    assert found.api.MARKS == ("1x", "1.5x", "2x")

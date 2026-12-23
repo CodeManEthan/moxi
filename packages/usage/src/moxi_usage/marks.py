@@ -9,11 +9,13 @@ there; on disk it keeps only each session's fired purposes. This module reads th
   notices of its agents in `agents`. The marks in force are read from the live session's
   own environment through turns when turns is installed and the session is live, else
   from what the session's file recorded at its last firing, else both are off (nothing
-  to read them from: no config default stands in). `marks_from` says which. Each
+  to read them from: no config default stands in). `marks_from` says which. A mark in
+  force is a named mark or a percent mark `<n>%` (`moxi_usage.thresholds.is_mark`). Each
   threshold is the live one `session_restart_point` gives for the main session, bounded
   as the listener bounds it with the newest request's provider, so it matches what the
   listener fires on; for a model the table can't price it is the estimate, and its words
-  are the purpose's `estimated`.
+  are the purpose's `estimated`. A percent mark is n% of the window `context` gives, and
+  its `estimated` holds only its own words, for a borrowed or an assumed window.
 * `session_restart_point(session_id, *, agent_id=None, harness=None)`: the session's
   restart point, or one of its agents', worked out by the live calculation
   (`moxi_usage.thresholds.point`) over the reader's calls read whole from its file: every
@@ -375,14 +377,16 @@ def _record(session_id: str, harness: str | None,
 def _in_force(session_id: str, doc: dict | None,
               live: dict | None) -> tuple[str, str, str]:
     """(notice mark, crossing mark, where they came from), each mark `off` for none."""
+    from .thresholds import is_mark
+
     if live is not None:
         notice, crossing = listener.selected(live)
         return notice or OFF, crossing or OFF, FROM_SESSION
     marks = doc.get("marks") if isinstance(doc, dict) else None
     if isinstance(marks, dict):
         notice, crossing = marks.get(listener.NOTICE), marks.get(listener.CROSSING)
-        return (notice if notice in listener.MARKS else OFF,
-                crossing if crossing in listener.MARKS else OFF, FROM_RECORD)
+        return (notice if is_mark(notice) else OFF,
+                crossing if is_mark(crossing) else OFF, FROM_RECORD)
     return OFF, OFF, FROM_NOTHING
 
 
@@ -429,7 +433,7 @@ def mark(session_id: str, *, harness: str | None = None,
             limit = found.tokens if found.tokens is not None else UNKNOWN
             why = found.reason
             if limit is not UNKNOWN:
-                said = listener.estimate_words(live_point.point)
+                said = listener.estimate_words(live_point.point, wanted)
         rec = main.get(name)
         fired_at = (rec.get("fired_at") if isinstance(rec, dict) and rec.get("mark") == wanted
                     else None)

@@ -35,7 +35,7 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 # typed.
 moxi-turns-endpoint = "moxi_turns.claude_endpoint:main"
 moxi-turns-opencode-host = "moxi_turns.opencode_host:main"
-moxi-turns-ping = "moxi_turns.codex_hooks:main"
+moxi-turns-ping = "moxi_turns.ping:main"
 moxi-turns-codex-host = "moxi_turns.codex_host:main"
 moxi-turns-claude-host = "moxi_turns.claude_host:main"
 moxi-turns-acp-host = "moxi_turns.acp.host:main"
@@ -49,11 +49,6 @@ turns = "moxi_turns.module"
 # turns' shipped guards, and question mode's prompt reminder.
 [project.entry-points."moxi.turns.guards"]
 turns = "moxi_turns.guards"
-
-# Brings the Codex config in line with the removal guard once the install questions are
-# answered.
-[project.entry-points."moxi.installs"]
-turns = "moxi_turns.harness_setup"
 
 [project.entry-points."moxi.turns.listeners"]
 turns = "moxi_turns.guards"

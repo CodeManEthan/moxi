@@ -47,6 +47,7 @@ moxi doctor memory
 | `moxi memory snapshot add NAME --at TIME [--prompt-file FILE] [--markers FILE]... [--sweep-transcripts] [--exclude-session ID]... [--keep-session ID]... [--cut-session ID]... [--exclude-notes GLOB]... [--keep-notes PATH]... [--notes-dir DIR]... [--repo-dir DIR]... [--like NAME] [--replace]` | cut a memory snapshot: a frozen, read-only copy of what recall reads, as it stood just before TIME (below) |
 | `moxi memory snapshot check NAME --session ID... [--prompt-file FILE]` | after a run of a seat on the snapshot, flag what reached its agents from outside the snapshot (below) |
 | `moxi memory snapshot list` | list the memory snapshots, each with its runs and the transcript files that no longer check out (below) |
+| `moxi memory snapshot probe` | inside a sandboxed seat, show that its OS sandbox hides the live places and lets the run's own copy be read and written (below) |
 | `moxi memory snapshot show NAME` | show what one memory snapshot holds and left out (below) |
 | `moxi memory snapshot remove NAME [--force]` | remove a memory snapshot's folder with its runs (below) |
 
@@ -620,7 +621,46 @@ built while a command ran, or by a program no agent called as a tool, unless wha
 back carries a marker, the prompt's words or a session id; and a change to a seat's
 variable that gets past the guard, on the same terms.
 
-Snapshots run on Linux, macOS and Windows.
+#### The optional OS sandbox
+
+A seat may also run its shell commands in an operating-system sandbox, a second fence
+behind the guard and the after-run check. It is off by default, runs on Linux and macOS
+only, and in this version only for Claude Code seats, through Claude Code's own command
+sandbox, which the launcher sets up. On Windows the guard and the after-run check stand
+alone, and memory refuses a sandboxed run there. Memory's part is what the sandbox must
+reach and the probe that shows it holds:
+
+- `sandbox_rules(run_dir)` (library, below) reads the run's protected paths and gives
+  what a sandboxed command may reach: every live notes folder, module folder, repo,
+  worktree, git folder and history file hidden, with the run's canary; the snapshot's
+  `cache/`, `config/`, `cut-list.jsonl` and `notes/` opened back read-only; the run's
+  `state/`, `data/`, `runtime/` and its clone opened back read and write; transcript
+  folders left readable, since the seat's `moxi sessions read` reads them up to the cut
+  (the sandbox adds nothing there: the transcript-read guard and the cut list keep them);
+  and the Claude Code settings folders in the run's clone kept from writes.
+- A sandboxed run folder holds a canary, a file of a random token that no command inside
+  the sandbox can read.
+- `moxi memory snapshot probe`, run inside the seat by the launch's probe turn, tries the
+  canary and a write and read in the run's `state/`, appends its line to the run's
+  `state/sandbox-signs.jsonl`, and exits 0 only when the canary was refused and the run
+  written and read. Every other memory command started in a sandboxed seat
+  (`MOXI_MEMORY_SNAPSHOT_SANDBOXED` set) writes such a line first and refuses, exit 3,
+  when it can read the canary, since it then runs outside the sandbox.
+- In a sandboxed seat the guard also refuses a Write or Edit of a Claude Code
+  `settings.json` or `settings.local.json` in a `.claude` folder of the run's clone or in
+  Claude Code's own folder: Claude Code may read those again mid-session, and its file
+  tools run outside the sandbox.
+- `snapshot check` flags a sandboxed run whose sessions made shell calls while its signs
+  file holds no `seat` line with the canary refused, any line with the canary read, and a
+  shell call that set `dangerouslyDisableSandbox` and ran, also when it printed nothing.
+  It lists the shell calls beside the seat lines, the Claude Code version the transcripts
+  record beside the one the launch read, each hidden place that didn't exist at launch and
+  does now, and each settings file that differs from what the launch's probe found.
+
+The sandbox fences a test agent's reach; it is no defence against the agent, which can
+write its own signs file.
+
+Snapshots run on Linux, macOS and Windows; the OS sandbox on Linux and macOS.
 
 ## What each session gets
 
@@ -1291,7 +1331,9 @@ module that calls `export` loads memory with `interface=3`, so a memory without 
 as absent. Interface 4 is interface 3 and `weigh`, `note` and `Weighing`; a module that
 weighs a prompt loads memory with `interface=4`. Interface 5 is interface 4 and a seat on
 a snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
-`SnapshotRefused` and `SNAPSHOT_ENV`.
+`SnapshotRefused` and `SNAPSHOT_ENV`, with the seat's OS sandbox: `sandbox_rules`,
+`probe_sandbox`, `record_sandbox_launch`, `SandboxRules`, `SandboxProbe` and
+`SNAPSHOT_SANDBOXED_ENV`.
 
 - `search(query, *, project=None, since=None, harness=None, results=False,
   subagents=False, scratch=False, forks=False, limit=10) -> Result`. `since` is epoch
@@ -1326,7 +1368,8 @@ a snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
   nothing: `env` (the variables the seat runs with), `run_dir`, `work_dir`, `seat_dir`
   (the seat's working folder: the place in the run's clone that `work_dir` has in the
   live repo, or `work_dir` itself when it lies in the caller's run clone), `notes` (each
-  live notes folder mapped to its frozen copy), `snapshot_dir` and `at`. Raises
+  live notes folder mapped to its frozen copy), `snapshot_dir`, `cut_list` (sessions' cut
+  list in the snapshot) and `at`. Raises
   `SnapshotRefused` (what and fix) for a snapshot that isn't there or can't be run, for a
   `work_dir` in no git repository (a limit of this version), and for one in a work tree
   the snapshot holds no clone of, naming `--repo-dir`.
@@ -1335,7 +1378,24 @@ a snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
   clones the snapshot's copy of the repo `work_dir` lies in into `work/` (none when the
   seat works in the caller's clone), and holds the run's lock until `release()` or the end of a `with` block.
   `notes_dir` is the launch's own notes folder when it names one. A failure leaves no run
-  folder.
+  folder. With `sandboxed=True` the run is one whose shell commands run in the OS sandbox:
+  it also gets its canary, the Claude Code settings folders in its clone and its sandbox
+  record; on Windows it raises `SnapshotRefused`.
+- `sandbox_rules(run_dir) -> SandboxRules`: what a sandboxed command of the run may
+  reach, each path as written and real: `hidden`, `read_only` (opened back inside a hidden
+  folder), `read_write`, `transcripts` (read-only, not hidden), `settings_dirs` (kept
+  from writes), `missing` (hidden entries that don't exist) and `canary`. Raises
+  `SnapshotRefused` for a run that isn't sandboxed.
+- `probe_sandbox(run_dir, *, kind, env=None, cwd=None) -> SandboxProbe`: inside the
+  seat, try the canary and a write and read in the run's `state/` and append the line,
+  kind `launch` or `seat`, to `state/sandbox-signs.jsonl`. `SandboxProbe.ok` is true when
+  the canary was refused and the run written and read; `failed()` names each part that
+  wasn't. A `launch` line also holds the SHA-256 of each Claude Code settings file the
+  seat reads.
+- `record_sandbox_launch(run_dir, *, harness, version)`: note the harness version the
+  launch read, which `snapshot check` sets beside the transcripts'.
+- `SNAPSHOT_SANDBOXED_ENV` (`MOXI_MEMORY_SNAPSHOT_SANDBOXED`): set to `1` by a launch in
+  a sandboxed seat.
 
 A search only reads: it never takes the lock an ingest writes under, and a rebuild that
 switches the index under it leaves the old one for it to read to the end.

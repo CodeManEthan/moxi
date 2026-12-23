@@ -175,10 +175,25 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # of that harness
     turns.report_flight_s(env=None)   # the flight bound (report.flight_s), in seconds
     turns.CODEX_HOOK_LIMIT_S  # the most Codex lets a turns hook run, in seconds
+    turns.grok_points(env=None)   # {"pre", "after", "reason"}: whether turns' Grok hook
+                              # judges calls for env's environment, read from the files
+                              # placed there (pre true when the hook, its script and the
+                              # ping it runs are there; reason then lists the ids of the
+                              # guards on whose tools its matcher lacks); starts no process
     turns.opencode_points(env=None)   # {"pre", "after", "reason"}: whether turns acts
                               # at OpenCode's calls for env's environment, read from the
                               # plugin placed there (both true only for this turns' own
                               # copy naming this environment's ping)
+    c = turns.cloud_guards(*, env=None, made=None)   # CloudGuards(guards, modules, settings,
+                              # files, expectations): what the guards that are on for
+                              # Claude Code need in a cloud session, for the setup script:
+                              # each CarriedSetting(module, key, text) for `moxi config
+                              # set`, each CarriedFile(source, path, text) under turns'
+                              # config folder, and the text `moxi turns cloud-hook enable
+                              # --expect -` reads. Raises CloudGuardsError(reasons)
+    h = turns.cloud_hook(*, env=None)   # CloudHook(is_placed, is_deciding, guards, why):
+                              # whether the hook `moxi turns cloud-hook enable` places is
+                              # there, and whether the guards decide in this session
     s.invocation(invocation)  # {state, end} of a child firing this session holds
     turns.command_word_index(command, *, dialect="sh")   # the index of the word naming
                               # what a command runs, past assignments (PowerShell's too),
@@ -270,11 +285,14 @@ _WHERE = {
                      "codex_host_refusal"), "codex_host"),
     "codex_command_lookup": "codex_shell",
     "claude_host_refusal": "claude_host",
+    **dict.fromkeys(("cloud_guards", "CloudGuards", "CloudGuardsError", "CarriedFile",
+                     "CarriedSetting", "cloud_hook", "CloudHook"), "claude_cloud"),
     **dict.fromkeys(("codex_rate_limits", "CodexLimits"), "codex_appserver"),
     "FORK_OF_ENV": "fork_context",
     "OLD_CODE_LINE_ENV": "old_code",
     **dict.fromkeys(("start_plan", "StartPlan", "StartEntry", "SMALLEST_START_CHARS"),
                     "listeners"),
+    "grok_points": "grok_user",
     "opencode": "opencode",     # a host's namespace (`turns.opencode.launch`): the module
     "opencode_host_available": "opencode_host",
     "opencode_command_lookup": "opencode_shell",
@@ -306,11 +324,19 @@ __all__ = [
     "acp_command",
     "acp_profile",
     "adapter_capabilities",
+    "CarriedFile",
+    "CarriedSetting",
+    "CloudGuards",
+    "CloudGuardsError",
+    "CloudHook",
+    "cloud_guards",
+    "cloud_hook",
     "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex",
     "codex_extra_installed",
     "codex_host_available", "claude_host_refusal",
     "codex_host_refusal",
     "codex_command_lookup",
+    "grok_points",
     "OLD_CODE_LINE_ENV",
     "opencode",
     "opencode_host_available",

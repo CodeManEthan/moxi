@@ -49,8 +49,9 @@ class DaemonTimeout(Exception):
 
 class FakeComms:
     """comms' API at interface 8, as services reads it: `attributed`, `chat_link` and
-    `caller_identity`. `link` is `chat_link`'s answer, or an exception it raises; a
-    `link_delay_s` makes it overrun."""
+    `caller_identity`, and interface 11's `keeps_person_mark`. `link` is `chat_link`'s
+    answer, or an exception it raises; a `link_delay_s` makes it overrun. `mark` is
+    `keeps_person_mark`'s answer, or an exception it raises."""
 
     def __init__(self):
         self.messages: dict[str, dict] = {}
@@ -60,6 +61,7 @@ class FakeComms:
         self.raises: BaseException | None = None
         self.identity: str | None = None
         self.read: list[str] = []
+        self.mark: bool | BaseException = False
 
     def attributed(self, message_id, *, timeout_s=10.0):
         self.read.append(str(message_id))
@@ -76,6 +78,11 @@ class FakeComms:
 
     def caller_identity(self, env=None):
         return self.identity
+
+    def keeps_person_mark(self, *, timeout_s=10.0):
+        if isinstance(self.mark, BaseException):
+            raise self.mark
+        return self.mark
 
     def message(self, ident, text, *, name=CONNECTOR, tier="standing",
                 attribution="verified", timestamp=None, **extra):
@@ -259,9 +266,12 @@ def refusal_text(row_id: str, name: str, block: list[str], *, chat_code: str | N
         how.append(f'through {identity}: it sends you a message that says "approve '
                    f'{chat_code}", and you run moxi services enable {name} --approved '
                    "comms:<id>")
+    chat = [] if chat_code is not None else [
+        "Moxi can't reach your chat from here. If this changes, you will see it in moxi "
+        "doctor."]
     return "\n".join([
         f"{row_id} is not approved to turn on from here. The operator approves it once.",
-        "Put this to them exactly as it stands, block and all:", "", *block, "",
+        "Put this to them exactly as it stands, block and all:", "", *block, *chat, "",
         "They can approve in any of these ways:", *how, "",
         "Then run this command again."])
 
@@ -689,6 +699,12 @@ def test_a_change_ends_the_approval(on_approved, capsys):
     assert row.is_on()  # nothing is turned off by itself
     code, _out, err = run(capsys, "enable", row.name)
     assert code == 3 and "is not approved to turn on from here" in err
+    if row.form == "module":
+        # A daemon a Moxi module ships is left alone: its approval stands, it reads
+        # changed, and a turn-on of the new version asks again.
+        assert standing(row.id) is not None
+        assert state_of(capsys, row.name)["state"] == approvals.CHANGED
+        return
     assert standing(row.id) is None
     assert ledger().last_ended(row.id).end_reason == approvals.ENDED_CHANGED
 
@@ -1106,7 +1122,10 @@ def test_registering_a_running_unit_changes_nothing_and_runs_without_approval(
     assert fake.acts() == [] and (unit.enabled, unit.active) == before
     assert store.get("one").enabled is True
     assert state_of(capsys, "one")["state"] == approvals.UNAPPROVED
-    assert ledger().approvals == () and ledger().requests == ()
+    # No approval; the one request is services' own, for the code its message gives.
+    assert ledger().approvals == ()
+    assert [r.asker for r in ledger().requests] == [store.ASKER_SERVICES]
+    assert len(store.read_messages()) == 1
     # Once off, turning it on again needs an approval.
     assert run(capsys, "disable", "one")[0] == 0
     assert run(capsys, "enable", "one")[0] == 3
@@ -1234,8 +1253,46 @@ def test_the_chat_is_named_when_comms_reads_it_as_linked(fake, capsys, chat, age
                      "--approved comms:<id>"]
 
 
+OWN_MESSAGE = ('in a comms message of their own that says "approve {code}", and you run '
+               "moxi services enable nightly --approved comms:<id>")
+
+
+def test_a_message_of_their_own_is_named_when_comms_keeps_the_person_mark(
+        fake, capsys, chat, agent_run):
+    a_timer(fake)
+    chat.mark = True
+    found = _ways(capsys)
+    assert found[-1] == OWN_MESSAGE.format(code=waiting().code)
+    assert len(found) == 3
+
+
+@pytest.mark.parametrize("setup", ["an older daemon", "a read that raises",
+                                   "a read that overruns", "no interface 11"])
+def test_a_message_of_their_own_is_not_named_without_the_mark(fake, capsys, chat,
+                                                              monkeypatch, comms,
+                                                              agent_run, setup):
+    a_timer(fake)
+    if setup == "a read that raises":
+        chat.mark = DaemonOffline("comms daemon is not running")
+    elif setup == "a read that overruns":
+        monkeypatch.setattr(approvals, "COMMS_SECONDS", 0.05)
+
+        def slow(*, timeout_s=10.0):
+            time.sleep(1.0)
+            return True
+        chat.keeps_person_mark = slow
+    elif setup == "no interface 11":
+        chat.mark = True
+        monkeypatch.setattr(approvals, "comms_api", lambda interface=None: (
+            None if interface == approvals.MARK_INTERFACE else chat))
+    found = _ways(capsys)
+    assert not any("of their own" in line for line in found)
+    assert len(found) == 2
+
+
 def test_no_text_names_a_way_that_is_not_built(fake, capsys, chat, agent_run):
     a_timer(fake)
+    chat.mark = True
     code, _out, err = run(capsys, "enable", "nightly")
     text = err.casefold()
     for word in ("page", "settings", "browser", "will be told", "notif", "type ", "lane"):

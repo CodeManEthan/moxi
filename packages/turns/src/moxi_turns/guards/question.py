@@ -119,7 +119,15 @@ def origins(env: Mapping[str, str] | None) -> frozenset[str]:
 
 
 def judge(call: ToolCall) -> Deny | None:
-    """Question mode's judge for one `AskUserQuestion` call."""
+    """Question mode's judge for one call of the harness's question tool, which a refusal
+    names: `AskUserQuestion`, or Antigravity's `ask_question`."""
+    verdict = _verdict(call)
+    if verdict is None:
+        return None
+    return Deny(verdict.reason.replace("AskUserQuestion", call.tool or "AskUserQuestion"))
+
+
+def _verdict(call: ToolCall) -> Deny | None:
     if call.agent_id:
         return Deny(R_SUBAGENT)
     counted = origins(call.env)
@@ -127,7 +135,8 @@ def judge(call: ToolCall) -> Deny | None:
     if asked:
         # Read only now, when a grant is in sight: a failed read never touches a call that
         # would be refused anyway.
-        args = launch_args()
+        # Only Claude Code takes a first prompt as an argument of the endpoint's parent.
+        args = launch_args() if call.harness == "claude" else []
         if any(not is_launch_prompt(p.text, args) for p in asked):
             return None
         return Deny(R_LAUNCH)

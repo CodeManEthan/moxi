@@ -392,8 +392,11 @@ def test_a_start_key_is_saved_with_its_mark(ui_shells, ui_contexts, ui_times, fi
     assert _file(shell)["workers"] == 3
 
 
-def test_the_entry_only_the_timer_names_is_off_and_turning_it_on_saves_it(ui_shells, ui_contexts, ui_times, fixture_site):
+def test_the_entry_only_the_timer_names_is_off_and_turning_it_on_saves_it(
+        ui_shells, ui_contexts, ui_times, fixture_site, monkeypatch):
     shell = ui_shells(site=[fixture_site])
+    # Turning a timer on needs a page signed in at the person's own terminal.
+    monkeypatch.setattr(shell, "ticket", lambda: fixture_kit.person_ticket(shell))
     view = _settings(ui_times.context(shell).pages[0])
     switch = view.locator("[role=switch][data-control='rows.backup']")
     entry = view.locator(".entry[data-entry='rows.backup']")

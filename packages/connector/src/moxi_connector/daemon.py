@@ -2,7 +2,10 @@
 
 The core writes it as a unit behind the `enabled` switch, with a socket unit that holds
 `127.0.0.1:<port>` while the process restarts. Started by hand with the switch off, it
-refuses and exits 3.
+refuses and exits 3. It reads its config through one live reader
+(`moxi_connector.settings.reader`): a file that doesn't read at the start refuses the start,
+and the facilitate reminder's words are read through it at each reply, the last good ones
+kept while the file is in error.
 
 What one run does, in order:
 
@@ -12,7 +15,8 @@ What one run does, in order:
 2. serves its control socket (`control.Control`), so `status` answers from here on, and
    `mint_code` mints a sign-in code behind the providers' mint gates (`codes`);
 3. loads every provider of `moxi.connector.providers` and runs each start (`Registry`),
-   serving none of the tools `tools.withheld` lists;
+   serving none of the tools `tools.withheld` lists, and brings a facilitate file that
+   keeps no labels over (`facilitate.Facilitate.bring_over`);
 4. reads the origin and builds the app from it (`origin.read`, `app.build_app`), then
    serves it (`server.Endpoint`);
 5. every `origin.POLL` seconds reads the origin again and swaps the app when the swap
@@ -40,7 +44,7 @@ from importlib import metadata
 from moxi import aio, doctor
 from moxi import exit as codes
 
-from . import calllog, grants, instructions, listen
+from . import calllog, facilitate, grants, instructions, listen
 from .callbacks import Callbacks
 from .codes import mint_key_method, mint_method
 from .control import Control, Method
@@ -91,6 +95,8 @@ class Daemon:
     async def start(self) -> None:
         await self.control.start()
         await self.host.registry.start(self.env)
+        # Before anything is served, so a sign-in that was on keeps its label's switch.
+        await _blocking(self.host.registry.facilitate.bring_over)
         signin = self.host.signin
         if hasattr(signin, "identities"):
             loop = asyncio.get_running_loop()
@@ -234,13 +240,20 @@ def _stop_method(stopping: asyncio.Event) -> Method:
     return request
 
 
+def _report_config(exc: Exception) -> None:
+    log.error("the config file doesn't read, so the last good settings stay: %s", exc)
+
+
 def main(argv: list[str] | None = None) -> int:
     """The daemon's entry point."""
     import moxi.log
 
     moxi.log.setup(MODULE, "info")
+    # The one live reader of the config: the start's load, then the facilitate reminder's
+    # words at each reply, the last good ones kept while the file is in error.
+    settings_reader = connector_settings.reader(report=_report_config)
     try:
-        values = connector_settings.load()
+        values = settings_reader.start()
     except Exception as exc:  # noqa: BLE001 - a config the door can't read stops it
         print(f"moxi-connector-server: {exc}", file=sys.stderr)
         return codes.ERROR
@@ -264,7 +277,9 @@ def main(argv: list[str] | None = None) -> int:
     signin = OAuth(grants.Store(days=int(values["refresh_days"])), calls,
                    callbacks=callbacks)
     host = Host(Registry.from_group(withheld=values["tools.withheld"]), signin=signin,
-                calllog=calls, redirect_uris=callbacks.entries, version=_version())
+                calllog=calls, redirect_uris=callbacks.entries, version=_version(),
+                reminder=facilitate.Reminder(
+                    lambda: settings_reader.use(facilitate.REMINDER_KEY)))
     daemon = Daemon(taken.sock, host, read_origin=_read_origin,
                     switch=connector_settings.enabled,
                     methods={"mint_code": mint_method(signin, host.registry),

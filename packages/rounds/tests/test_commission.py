@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 
+import design_kit
 import pytest
 from moxi import files
 from moxi_dev.testing import toml_string
@@ -817,7 +818,8 @@ def folded_with(tmp_path, *size):
     block = "\n".join(['[[stage]]', 'id = "B1"', 'repo = "proj-a"', 'branch = "work"',
                        'done_when = "tests"', "after = []", *size])
     (tmp_path / "notes" / "rounds" / "a-round" / "design.md").write_text(
-        f"# A design\n\n```toml rounds\n{block}\n```\n", encoding="utf-8")
+        design_kit.with_rows(f"# A design\n\n```toml rounds\n{block}\n```\n"),
+        encoding="utf-8")
     freezing.freeze(ROUND, by="planner")
 
 
@@ -919,7 +921,7 @@ def test_a_question_on_every_stage_holds_the_stage_declaring_would_make(repo, op
 
     assert unmet.reason == ("Q1 holds every stage, so it holds B1 the moment commission "
                             "declares it: Which name?")
-    for way in (f"moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR",
+    for way in (f"moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR",
                 "withdraw:Q1", "park:Q1 --until WHAT", "narrow:Q1=LIST|none"):
         assert way in unmet.fix
     assert path.read_bytes() == before

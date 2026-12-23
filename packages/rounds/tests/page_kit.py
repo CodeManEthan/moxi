@@ -34,12 +34,16 @@ import textwrap
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import design_kit
 from moxi_dev.testing import assert_no_raw_times
 
-from moxi_rounds import asking, freezing, log, opening, paths, pointers, ruling, verdicts
+from moxi_rounds import (
+    asking, freezing, heard, log, opening, paths, pointers, ruling, verdicts,
+)
 
 BUSY = "kestrel/billing-export"
 FRESH = "kestrel/ledger"
@@ -72,13 +76,14 @@ def append(round_dir: Path, event_type: str, **fields: Any) -> None:
 
 
 def design(round_dir: Path, name: str, entries: str) -> None:
-    (round_dir / "design.md").write_text(design_kit.with_round_line(
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
         f"# A design\n\nQ1 is asked here: which name does the export keep?\n\n"
-        f"```toml rounds\n{entries}\n```\n"), encoding="utf-8")
+        f"```toml rounds\n{entries}\n```\n")), encoding="utf-8")
     freezing.freeze(name, by="lead")
     report = round_dir / "report-1.md"
     report.write_text('# Report\n\n```toml rounds\nverdict = "publishable"\npass = "full"\n'
-                      'by = "checker"\nmodel = "m"\nkind = "design"\ndesign = 1\n```\n',
+                      'by = "checker"\nmodel = "m"\nkind = "design"\ndesign = 1\n'
+                      'exists = "searched"\n```\n',
                       encoding="utf-8")
     verdicts.record(name, report, by="checker")
 
@@ -129,6 +134,20 @@ def write_config(text: str) -> Path:
     return config_file
 
 
+def rule_from_message(target: str, said: str, **settings):
+    """Record a ruling whose words `said` rounds copies from its comms message (`PTR`),
+    with comms answered here: a module's shell is seeded before a test's own stand-in for
+    comms is there."""
+    words = SimpleNamespace(
+        found=True, senders=("relay-app",), author="relay-app", tier="standing",
+        attribution="verified", timestamp="2026-01-02T03:04:05Z", said=(said,), asked=None,
+        why=None)
+    comms = SimpleNamespace(operator_words=lambda message_id: words,
+                            DaemonOffline=ConnectionError, DaemonError=RuntimeError)
+    with mock.patch.object(heard, "comms_api", lambda: (comms, "")):
+        return ruling.rule(target, record=PTR, **settings)
+
+
 def seed(notes_root: Path) -> Path:
     """Write the rounds above under `notes_root`, the project's config and its rounds'
     config included; returns the rounds folder."""
@@ -145,8 +164,8 @@ def seed(notes_root: Path) -> Path:
                options=("old=the old name", "new=the new name"))
     asking.ask(BUSY, "Why? " * 900, by="scout", origin=PTR)
     asking.ask("kestrel", "Which repo keeps the ledgers?", by="scout", origin=PTR)
-    ruling.rule(BUSY, text="Exports keep a header row.", said="the operator's words", record=PTR, by="lead",
-                at="2026-01-02T00:00:00Z")
+    rule_from_message(BUSY, "the operator's words", text="Exports keep a header row.",
+                      by="lead", at="2026-01-02T00:00:00Z")
     for one in ("B1", "B2"):
         append(busy, "build.commissioned", stage=one, repo="kestrel",
                branch=f"branch-{one.lower()}", base=BASE, target="main",
@@ -184,9 +203,9 @@ def seed_small(notes_root: Path) -> str:
     opening.open_round(SMALL, description="a nest on the small flow", by="planner",
                        flow="small")
     nest = notes_root / "rounds" / "nest"
-    (nest / "design.md").write_text(design_kit.with_round_line(
+    (nest / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
         "# A design\n\n```toml rounds\n"
-        + stage("B1", "osprey") + "```\n"),
+        + stage("B1", "osprey") + "```\n")),
         encoding="utf-8")
     freezing.freeze(SMALL, by="lead")
     append(nest, "build.commissioned", stage="B1", repo="osprey", branch="branch-b1",
@@ -201,8 +220,8 @@ def seed_older_ended_round(rounds_dir: Path) -> str:
     """Make an ended round with a ruling older than the ten-build recent strip."""
     name = "kestrel/older"
     opening.open_round(name, description="an older ended round", by="planner")
-    ruling.rule(name, text="Older rulings stay correctable.",
-                said="the operator's older words", record=PTR, by="lead")
+    rule_from_message(name, "the operator's older words",
+                      text="Older rulings stay correctable.", by="lead")
     append(rounds_dir / "older", "round.closed")
     old_log = log.round_log(rounds_dir / "older")
     os.utime(old_log, (946684800, 946684800))

@@ -17,7 +17,7 @@
     moxi rounds brief ROUND STAGE --role build|fix|merge|check [--slices FILE]
                       [--report FILE] [--base-read PATH]... [--note TEXT] [--out FILE]
                       [--as NAME]
-    moxi rounds claim [ROUND STAGE] [--role ROLE] [--as NAME]
+    moxi rounds claim [ROUND STAGE] [--role ROLE] [--no-session] [--as NAME]
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
                       [--urgent | --lane NAME] [--first] [--as NAME]
     moxi rounds check [ROUND STAGE] --if-due [--early] [--first] [--timeout-s N]
@@ -269,15 +269,17 @@ refused while no place can be taken now. Everything the run started is ended bef
 place frees. In a project that names lanes (`[projects.<key>.lanes.<name>]`), a run of
 its check that can't take a place here at once goes to the first of those lanes that is
 free now, over ssh, under that machine's own check lock, and else waits here;
-`--urgent` keeps it here and `--lane NAME` sends it to that lane. A check by CI and a
+`--urgent` keeps it here and `--lane NAME` sends it to that lane. A project that sets
+`check_places` names those lanes and this machine in its own order instead, and a check
+goes to the first of them that fits the build and can start it. A check by CI and a
 step of your own run here. The run is recorded with its commit, the place it held, that
 commit's merge-base with the target, the argv as it ran, its exit code and its
 duration; when the tip moved or the worktree changed while it ran, nothing is
 recorded. Run with no round in a build's worktree, it checks that build. A check
 counts for a gate only at the tip being finished, with the command the repo declares
 then.
-`check --if-due` runs nothing when the check already ran at the tip; else it runs every
-part the build's pre-check still owes, then the check. Where the project waits for a
+`check --if-due` runs nothing when a run of the check stands at the tip, green or red;
+else it runs every part the build's pre-check still owes, then the check. Where the project waits for a
 verdict it runs only the parts allowed before one until the build's verification counts,
 and `--early` runs those alone, never the check. `--first` puts the run's tickets ahead
 of every check waiting in the line.
@@ -613,8 +615,9 @@ def _left(opened) -> list[str]:
 
 def _declare_rule(verbs) -> None:
     said = ("Record a ruling of the operator's: one plain sentence, with a pointer to "
-            "where the operator said it and, in --said, the operator's own words and "
-            "the ask they answered; a sentence given with --text is refused without "
+            "where the operator said it and the operator's own words with the ask "
+            "they answered: copied from the message for a comms pointer, given in "
+            "--said for any other; a sentence given with --text is refused without "
             "them. On a round it is the round's own; with --standing, or on "
             "a project, it goes in the project's register and outlasts the round. With "
             "an ITEM it rules a question: answers it, parks it, narrows what it holds "
@@ -673,10 +676,12 @@ def _declare_rule(verbs) -> None:
     parser.add_argument("--text", metavar="TEXT",
                         help="the ruling, in a sentence or a few that read on their own")
     parser.add_argument("--said", metavar="SAID", help=(
-        "the operator's words, and the ask they answered where no question on record holds "
-        "it, copied unchanged as whoever heard them wrote them, as "
-        "'Asked: \"...\" Said: \"...\"'; up to 2,000 characters, a quote and not a "
-        "transcript; any ruling takes it, and one given with --text is refused without it"))
+        "for a --record that is not a comms message: the operator's words, and the ask "
+        "they answered where no question on record holds it, copied unchanged as whoever "
+        "heard them wrote them, as 'Asked: \"...\" Said: \"...\"'; up to 2,000 "
+        "characters, a quote and not a transcript. A comms pointer's words come from the "
+        "message, copied by rounds, and --said beside one is refused. A ruling given with "
+        "--text is refused without the operator's words"))
     parser.add_argument("--chose", metavar="K",
                         help="with Q<n>, the key of the option the operator chose, one the "
                              "question offers now; with no --text the option's line "
@@ -738,6 +743,8 @@ def _rule(args, out) -> int:
         print(f"{args.prog} {args.verb}: note: {ruled.name} was {ruled.ended} and "
               f"stays as it ended; {ruled.id} is recorded, and what follows from it "
               "is new work, in a new round", file=sys.stderr)
+    if ruled.note is not None:
+        print(f"{args.prog} {args.verb}: note: {ruled.note}", file=sys.stderr)
     _warn_of(ruled.failed, args.prog, args.verb)
     return codes.OK
 
@@ -1977,7 +1984,9 @@ def _declare_fold(verbs) -> None:
             "searches, [[search]], are run and stored with their hits. Where the "
             "project's trace setting is on, the version's trace rows are checked, "
             "and in a round whose opening holds it to the search each hit is owed a row "
-            "or a place in passed; what the check found is recorded with it.")
+            "or a place in passed; what the check found is recorded with it. Each "
+            "build stage still to finish needs an [[exists]] row where the project's "
+            "exists_check is on, and each path a row names is a file at exists_at.")
     parser = verbs.add_parser("fold", help=said, description=said)
     parser.add_argument("round", metavar="ROUND",
                         help="the round's name, <project>/<slug>")
@@ -2311,7 +2320,9 @@ def _declare_claim(verbs) -> None:
             "in a role its flow gives: the session turns serves above this command, the "
             "launcher request id when stamped, and the act's id printed last; with no "
             "session found it still records the claim. A step claim also makes the "
-            "step's scratch folder and prints its line before the act line.")
+            "step's scratch folder and prints its line before the act line. With "
+            "--no-session it records, for a builder working elsewhere, that the "
+            "building began, with no session and nothing that looks for one.")
     parser = verbs.add_parser("claim", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
                         help="the round, <project>/<slug>; left out in a build's "
@@ -2327,6 +2338,13 @@ def _declare_claim(verbs) -> None:
                         help="the role you work in, one the round's flow gives a "
                              "stage's step from build on (default: builder) or the "
                              "round step's role with --step")
+    parser.add_argument("--no-session", dest="no_session", action="store_true",
+                        help="for a builder working where this machine can't see it "
+                             "(a cloud session): record the build's start in the flow's "
+                             "build-step role, with no session, launch id or settler; "
+                             "run once, by whoever starts that builder, when its session "
+                             "starts. Not with --step, and --role may name only the "
+                             "build step's role")
     _writes(parser)
 
 
@@ -2334,6 +2352,9 @@ def _claim(args, out) -> int:
     from . import acts, claiming
 
     name, stage = args.round, args.stage
+    if args.no_session and args.step is not None:
+        raise BadArgument("--no-session claims a build for its builder, not a round's own "
+                          "step", f"{args.prog} claim [ROUND B<n>] --no-session")
     if args.step is not None:
         if name is None:
             raise BadArgument("--step needs a round",
@@ -2361,9 +2382,10 @@ def _claim(args, out) -> int:
         raise BadArgument(f"{name} is named with no stage, and a claim is of one build",
                           f"moxi rounds claim {name} B<n>, or moxi rounds claim in the "
                           "build's worktree")
-    claimed = claiming.claim(name, stage, by=_actor(args), role=args.role)
+    claimed = claiming.claim(name, stage, by=_actor(args), role=args.role,
+                             no_session=args.no_session)
     _warn_of(claimed.failed, args.prog, args.verb)
-    if not claimed.caller.has_session:
+    if not claimed.caller.has_session and not claimed.no_session:
         print(acts.no_session_line("claim"), file=out)
     print(claimed.line, file=out, flush=True)
     return codes.OK
@@ -2417,16 +2439,18 @@ def _declare_check(verbs) -> None:
                         help="refuse at once when no place of this machine's check "
                              "lock can be taken now (every place held, a run waiting in "
                              "line, or too little memory), nor of a lane's, in place of "
-                             "waiting in line")
+                             "waiting in line; in a project that sets check_places, also "
+                             "while another check of the same build runs or waits")
     where = parser.add_mutually_exclusive_group()
     where.add_argument("--urgent", action="store_true",
                        help="run the check on this machine, waiting in its line, and "
-                            "ask no lane")
+                            "ask no lane, whatever the project's check_places says")
     where.add_argument("--lane", metavar="NAME",
                        help="run the check on the lane NAME, one the project's "
                             "[projects.<key>.lanes.NAME] names, waiting in that "
                             "machine's line; refused when it can't be reached or isn't "
-                            "ready")
+                            "ready; the order and the limits of check_places don't hold "
+                            "it back")
     parser.add_argument("--again", action="store_true",
                         help="for a check in a cloud session: ask for a fresh run at the "
                              "same tip, on a branch of its own (-r<n>), after a result "
@@ -2447,16 +2471,22 @@ def _declare_check(verbs) -> None:
     parser.add_argument("--local", action="store_true",
                         help="for a build checked in a cloud session: run its scoped "
                              "check here, as a project checked here would, in place of "
-                             "the cloud's; its pass meets the check")
+                             "the cloud's; its pass meets the check; in a project that "
+                             "sets check_places: run the check on this machine, whatever "
+                             "the order there, waiting in its line")
     parser.add_argument("--systems", action="store_true",
                         help="for a stage that names target systems: run no check; read "
                              "the proof run of the build's tip on those systems and "
                              "record the read, which the check step and finish need")
     parser.add_argument("--if-due", action="store_true", dest="if_due",
-                        help="run nothing and record nothing when a run is already "
-                             "recorded at the tip, of any result, or the build is "
-                             "finished, read before it takes its place in the check "
-                             "line and again once it holds the check lock; it then says "
+                        help="run nothing and record nothing when the build is finished "
+                             "or a run recorded at the tip stands, green or red: the "
+                             "newest that ran to its end, or the newest of all where "
+                             "every one was cut, but no green here that a change of the "
+                             "project's command has ended; with --step and for a check "
+                             "by CI, the newest run there, a cut included. It is read "
+                             "before the check takes its place in the check line and "
+                             "again once it holds the check lock; it then says "
                              "so and exits with that run's exit code (0 for a finished "
                              "build with no run at the tip). Else run every part the "
                              "build's pre-check owes, each in a place of its own in the "

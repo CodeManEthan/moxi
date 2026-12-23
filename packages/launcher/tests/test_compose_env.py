@@ -9,7 +9,7 @@ import pytest
 from moxi import modules
 from moxi.paths import Layout
 
-from moxi_launcher import compose, store
+from moxi_launcher import compose, selfrecycle, store
 from moxi_launcher.compose import Additions, Context, claude, codex, common
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -52,6 +52,7 @@ def test_the_launchers_own_stamps_are_named_exactly_so_its_configuration_stays()
                                      "MOXI_LAUNCHER_QUEUE_JOB",
                                      "MOXI_LAUNCHER_KEEP_WARM",
                                      "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY",
+                                     "MOXI_LAUNCHER_SCRATCH",
                                      "MOXI_USAGE_ACCOUNT", "MOXI_USAGE_CLI",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
                                      "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_AT_COMMIT",
@@ -396,6 +397,9 @@ def test_a_row_recorded_with_the_retired_compact_stamps_no_crossing(values):
 #: A Claude slot launch in a folder, which can recycle itself once it relaunches at a mark.
 SLOT_LAUNCH = {"harness": "claude", "target": "slot", "cwd": "/work",
                "recycle_at_limit": "relaunch"}
+#: turns' variable for the old-code line, and what an armed launch stamps under it.
+LINE_ENV = "MOXI_TURNS_OLD_CODE_LINE"
+ASKED = {LINE_ENV: selfrecycle.OLD_CODE_LINE}
 
 
 @pytest.fixture
@@ -415,7 +419,7 @@ def test_a_relaunch_launch_crosses_at_its_warn_at(slot_here, warn_at):
     assert common.limit_mark(values) == warn_at
     assert common.relaunch_holds(values)
     assert common.option_stamps(values) == {"MOXI_USAGE_CROSSING_AT": warn_at,
-                                            "MOXI_USAGE_CLI": "off"}
+                                            "MOXI_USAGE_CLI": "off", **ASKED}
 
 
 @pytest.mark.parametrize("change", [
@@ -424,7 +428,9 @@ def test_a_relaunch_launch_crosses_at_its_warn_at(slot_here, warn_at):
 def test_a_relaunch_launch_that_cannot_recycle_itself_is_not_stamped(slot_here, change):
     values = {**SLOT_LAUNCH, "warn_at": "2x", **change}
     assert not common.relaunch_holds(values)
-    assert common.option_stamps(values) == {"MOXI_USAGE_CLI": "off"}
+    # A launch with no mark is never told, and still may relaunch itself after an update.
+    assert common.option_stamps(values) == {"MOXI_USAGE_CLI": "off",
+                                            **(ASKED if "warn_at" in change else {})}
 
 
 def test_a_relaunch_launch_where_slots_do_not_run_is_not_stamped(slot_here, monkeypatch):
@@ -454,6 +460,139 @@ def test_a_config_naming_a_default_mark_moves_no_launch_mark():
     assert common.limit_mark({"recycle_at_limit": "relaunch", "warn_at": ""}) == ""
     assert common.option_stamps({"recycle_at_limit": "relaunch", "warn_at": ""}) == {
         "MOXI_USAGE_CLI": "off"}
+
+
+# -- asked to restart after an update -------------------------------------------------------
+
+
+#: The launches the line is weighed for: each change to `SLOT_LAUNCH`, by name.
+ASK_CASES = {
+    "warn-1x": {"warn_at": "1x"},
+    "warn-1.5x": {"warn_at": "1.5x"},
+    "warn-2x": {"warn_at": "2x"},
+    "warn-off": {"warn_at": "off"},
+    "warn-unset": {},
+    "terminal": {"target": "terminal"},
+    "codex": {"harness": "codex"},
+    "scratch": {"scratch": True},
+    "relaunch-off": {"recycle_at_limit": "off"},
+    "relaunch-compact": {"recycle_at_limit": "compact"},
+    "relaunch-unset": {"recycle_at_limit": None},
+}
+
+
+def asked_case(case: str) -> dict:
+    values = {**SLOT_LAUNCH, **ASK_CASES[case]}
+    return {name: value for name, value in values.items() if value is not None}
+
+
+@pytest.mark.parametrize("case", ["warn-1x", "warn-1.5x", "warn-2x", "warn-off",
+                                  "warn-unset"])
+def test_a_launch_that_may_relaunch_itself_is_asked_whatever_its_mark(slot_here, case):
+    values = asked_case(case)
+    assert common.relaunch_armed(values)
+    assert common.option_stamps(values)[LINE_ENV] == selfrecycle.OLD_CODE_LINE
+
+
+@pytest.mark.parametrize("case", ["terminal", "codex", "scratch", "relaunch-off",
+                                  "relaunch-compact", "relaunch-unset"])
+def test_a_launch_that_may_not_relaunch_itself_is_not_asked(slot_here, case):
+    assert LINE_ENV not in common.option_stamps(asked_case(case))
+
+
+def test_a_launch_where_slots_do_not_run_is_not_asked(slot_here, monkeypatch):
+    from moxi_launcher import catalog
+
+    monkeypatch.setattr(catalog, "slots_here", lambda: False)
+    assert LINE_ENV not in common.option_stamps(SLOT_LAUNCH)
+
+
+def test_a_launch_with_no_handoffs_dir_is_not_asked(slot_here, monkeypatch):
+    from moxi_launcher import handoffs
+
+    def homeless(cwd, **kw):
+        raise handoffs.NoNotesDir(cwd)
+
+    monkeypatch.setattr(handoffs, "handoff_dir", homeless)
+    assert LINE_ENV not in common.option_stamps(SLOT_LAUNCH)
+
+
+def test_relaunch_after_update_off_asks_no_launch(slot_here):
+    assert common.option_stamps({**SLOT_LAUNCH, "warn_at": "2x"}, after_update=False) == {
+        "MOXI_USAGE_CROSSING_AT": "2x", "MOXI_USAGE_CLI": "off"}
+    assert common.option_stamps(SLOT_LAUNCH, after_update=False) == {"MOXI_USAGE_CLI": "off"}
+    assert ctx(relaunch_after_update=False).options(SLOT_LAUNCH) == {"MOXI_USAGE_CLI": "off"}
+    assert ctx().options(SLOT_LAUNCH) == {"MOXI_USAGE_CLI": "off", **ASKED}
+
+
+@pytest.mark.parametrize("offered", [None, 9])
+def test_a_launch_without_a_turns_that_gives_the_line_is_not_asked(slot_here, monkeypatch,
+                                                                   offered):
+    # No turns at all, or a turns whose newest interface is older than the line's.
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=offered is not None and kw.get("interface", 0) <= offered,
+                        api=real(name, interface=offered).api if offered else None,
+                        reason="not offered")
+        if name == "turns" else real(name, **kw)))
+    assert common.option_stamps(SLOT_LAUNCH) == {"MOXI_USAGE_CLI": "off"}
+
+
+@pytest.mark.parametrize("case", sorted(ASK_CASES))
+@pytest.mark.parametrize("where", ["here", "no-slots", "no-handoffs"])
+def test_the_line_is_stamped_exactly_where_the_launch_may_relaunch_itself(
+        slot_here, monkeypatch, case, where):
+    # The one test decides both who is asked and whose relaunch the arm accepts.
+    from moxi_launcher import catalog, handoffs
+
+    if where == "no-slots":
+        monkeypatch.setattr(catalog, "slots_here", lambda: False)
+    if where == "no-handoffs":
+        def homeless(cwd, **kw):
+            raise handoffs.NoNotesDir(cwd)
+
+        monkeypatch.setattr(handoffs, "handoff_dir", homeless)
+    values = asked_case(case)
+    armed = selfrecycle.missing(harness=values["harness"], target=values["target"],
+                                in_slot=values["target"] == "slot", cwd=values["cwd"],
+                                values=values, source=None) is None
+    assert (LINE_ENV in common.option_stamps(values)) is armed
+    row = SimpleNamespace(harness=values["harness"], target=values["target"], slot="3",
+                          cwd=values["cwd"], values=values)
+    assert (selfrecycle.missing_of_row(row) is None) is armed
+
+
+def test_one_composed_launch_carries_the_line_into_its_childs_env(slot_here):
+    composition = claude.compose(dict(SLOT_LAUNCH), ctx())
+    assert composition.env[LINE_ENV] == selfrecycle.OLD_CODE_LINE
+    child = common.child_env({"PATH": "/usr/bin"}, composition, modules.session_env(),
+                             is_windows=False)
+    assert child[LINE_ENV] == selfrecycle.OLD_CODE_LINE
+    off = claude.compose(dict(SLOT_LAUNCH), ctx(relaunch_after_update=False))
+    assert LINE_ENV not in off.env
+
+
+def test_a_launch_from_inside_an_armed_session_has_no_line(slot_here):
+    # The armed session's own line is scrubbed; a launch that isn't armed adds none.
+    caller = {"PATH": "/usr/bin", LINE_ENV: selfrecycle.OLD_CODE_LINE}
+    composition = claude.compose({"harness": "claude", "cwd": "/work"}, ctx())
+    child = common.child_env(caller, composition, modules.session_env(), is_windows=False)
+    assert LINE_ENV not in child and LINE_ENV not in composition.env
+
+
+def test_the_launch_reads_relaunch_after_update_only_for_a_relaunch_launch(monkeypatch):
+    from moxi_launcher import settings
+
+    read = []
+    monkeypatch.setattr(compose.settings, "current", lambda: read.append(1) or {
+        "compaction.enabled": False, "relaunch.after_update": False})
+    found = compose.context({"harness": "claude", "cwd": "/work"}, request_id="r1",
+                            by="ann", modules=frozenset())
+    assert found.relaunch_after_update is True and len(read) == 1
+    found = compose.context({**SLOT_LAUNCH}, request_id="r1", by="ann",
+                            modules=frozenset())
+    assert found.relaunch_after_update is False
+    assert settings.schema().keys["relaunch.after_update"].default is True
 
 
 # -- a memory snapshot seat -----------------------------------------------------------------
@@ -529,7 +668,7 @@ def test_a_stop_stamps_its_mark_and_the_launchs_handoff_dir(slot_here):
     assert common.stop_holds(STOP_LAUNCH)
     assert common.option_stamps(STOP_LAUNCH) == {
         "MOXI_USAGE_CROSSING_AT": "2x", "MOXI_USAGE_STOP_AT": "2.5x",
-        "MOXI_USAGE_STOP_HANDOFFS": handoff_dir, "MOXI_USAGE_CLI": "off"}
+        "MOXI_USAGE_STOP_HANDOFFS": handoff_dir, "MOXI_USAGE_CLI": "off", **ASKED}
     # Naming the handoff folder doesn't make it.
     assert not handoffs.own_handoffs_dir(create=False).exists()
 
@@ -577,7 +716,7 @@ def test_a_usage_without_the_stop_gets_no_stop_stamps(slot_here, monkeypatch):
         SimpleNamespace(ok=False, api=None) if name == "usage" and kw.get("interface") == 3
         else real(name, **kw)))
     assert common.option_stamps(STOP_LAUNCH) == {"MOXI_USAGE_CROSSING_AT": "2x",
-                                                 "MOXI_USAGE_CLI": "off"}
+                                                 "MOXI_USAGE_CLI": "off", **ASKED}
 
 
 def usage_offering(monkeypatch, *interfaces: int) -> None:

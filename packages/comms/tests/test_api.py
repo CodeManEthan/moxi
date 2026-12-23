@@ -1,4 +1,4 @@
-"""comms' interfaces 2 through 9 (`moxi_comms.api`): the announcement, the pins, and
+"""comms' interfaces 2 through 11 (`moxi_comms.api`): the announcement, the pins, and
 the library's send against a live rig.
 
 The pins hold every public name and the send's signature, so a change to the interface
@@ -41,10 +41,10 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_through_9():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9})
+def test_the_announcement_offers_interfaces_2_through_11():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 9
+    assert api.INTERFACE == 11
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -55,6 +55,21 @@ def test_the_codex_wrapper_takes_a_resume():
     assert api.CODEX_RESUME is True
     parsed = build_parser().parse_args(["--name", "n", "--resume", "thread-old"])
     assert parsed.resume == "thread-old"
+
+
+def test_the_terminal_wrapper_takes_a_name_and_the_tools_command_line():
+    """A caller reads the constant to know `moxi comms terminal` is there: `--harness`,
+    `--name`, scope and director flags, then the tool's own command line after `--`,
+    which it passes on untouched; a comms without it has none."""
+    from moxi_comms.adapters.acp_wrapper import terminal_args
+
+    assert api.TERMINAL_WRAPPER is True
+    args = terminal_args(["--harness", "grok", "--name", "n", "--scope", "proj-a",
+                          "--director", "lead@proj-a", "--", "grok", "--model", "m",
+                          "--", "-x"])
+    assert (args.harness, args.name, args.scope, args.director) == (
+        "grok", "n", "proj-a", ["lead@proj-a"])
+    assert args.command == ["grok", "--model", "m", "--", "-x"]
 
 
 @LAUNCHES
@@ -131,7 +146,10 @@ def test_parse_exit_is_the_wrappers_parser():
 def test_the_bind_wait_is_the_longest_wrappers_wait():
     from moxi_comms.adapters import codex_wrapper, opencode_wrapper, session
 
+    from moxi_comms.adapters import acp_wrapper
+
     assert api.BIND_WAIT == max(
+        acp_wrapper.READY_WAIT_S,
         session.READY_WAIT,
         codex_wrapper.READY_WAIT,
         opencode_wrapper.READY_WAIT,
@@ -164,7 +182,13 @@ def test_load_finds_comms_and_its_api():
     found = modules.load("comms", interface=9)
     assert found.api is api and callable(found.api.replies_to)
     modules.reset()
-    assert not modules.load("comms", interface=10).ok
+    found = modules.load("comms", interface=10)
+    assert found.api is api and found.api.TERMINAL_WRAPPER is True
+    modules.reset()
+    found = modules.load("comms", interface=11)
+    assert found.api is api and callable(found.api.keeps_person_mark)
+    modules.reset()
+    assert not modules.load("comms", interface=12).ok
     modules.reset()
     assert not modules.load("comms", interface=1).ok
 
@@ -178,7 +202,7 @@ def test_interface_2_holds_its_names():
         "DaemonError", "DaemonOffline", "delete", "DeleteResult",
         "identity_state", "IdentityState", "Holder", "IDENTITY_STATES", "send_as", "send_under",
         "session_of", "caller_identity", "roster_rows", "RosterRow", "CacheFact",
-        "CODEX_RESUME", "WRAPPERS",
+        "CODEX_RESUME", "TERMINAL_WRAPPER", "WRAPPERS",
         "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT", "HEADLESS", "parse_exit", "BACKEND_ENV", "CLAIM_SOCKET_ENV",
         "COMMAND_ENV", "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV",
         "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "queue_owner",
@@ -194,7 +218,8 @@ def test_interface_2_holds_its_names():
         "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
         "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
         "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
-        "chat_link", "ChatLink", "operator_words", "OperatorWords"}
+        "chat_link", "ChatLink", "operator_words", "OperatorWords",
+        "keeps_person_mark"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
@@ -217,6 +242,16 @@ def test_interface_9_is_the_read_of_the_replies_to_one_message():
     assert list(params) == ["identity", "reply_to", "author", "timeout_s"]
     assert params["timeout_s"].kind is inspect.Parameter.KEYWORD_ONLY
     assert params["timeout_s"].default == api.READ_DEADLINE
+
+
+def test_interface_11_is_the_person_mark():
+    params = inspect.signature(api.keeps_person_mark).parameters
+    assert list(params) == ["timeout_s"]
+    assert params["timeout_s"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert params["timeout_s"].default == api.READ_DEADLINE
+    # Every public send takes no mark: only the page's server and the terminal set one.
+    assert "person" not in inspect.signature(api.send).parameters
+    assert "person" not in inspect.signature(api.check).parameters
 
 
 def test_interfaces_4_and_5_are_the_teller_and_owner_route():
@@ -319,7 +354,7 @@ def test_the_reads_and_names_are_pinned():
         assert list(inspect.signature(getattr(api, name)).parameters) == params, name
     assert list(api.Agent.__dataclass_fields__) == ["qualified", "name", "scope", "tier",
                                                     "adapter", "directors",
-                                                    "policy_directors"]
+                                                    "policy_directors", "seat_mark"]
     assert list(api.Standing.__dataclass_fields__) == ["qualified", "name", "scope",
                                                        "kind", "module", "holder"]
     assert list(api.IdentityState.__dataclass_fields__) == ["qualified", "state", "holder",
@@ -338,7 +373,7 @@ def test_the_reads_and_names_are_pinned():
     assert list(api.RosterRow.__dataclass_fields__) == [
         "qualified", "name", "scope", "live", "kind", "module", "tier", "adapter",
         "directors", "session_id", "bound_at", "awaiting", "cache", "holder", "via",
-        "policy_directors"]
+        "policy_directors", "seat_mark"]
     assert list(api.CacheFact.__dataclass_fields__) == ["kind", "until"]
     params = inspect.signature(api.roster_rows).parameters
     assert params["timeout_s"].default == api.READ_DEADLINE

@@ -36,10 +36,10 @@ the check lock, runs no pre-check gate and pushes nothing.
    else `red`. A skipped job beside jobs of the system that ran is the pick leaving out
    what the change does not reach, and is passed over.
 3. For a red system the failures are read from that system's failed jobs alone
-   (`failures.failed_jobs`, `gh run view --log-failed` as `queue_ci.LOG_FAILED` builds
-   it, `failures.tests_of_log`, `failures.of_run`). The target's reference run is the
-   newest completed run of the same workflow that `gh run list --branch
-   <systems_reference>` lists, read by ref and never by commit; its failures are read
+   (`failures.failed_of`, each one's log as `queue_ci.failed_tests` reads it, within
+   `ci.status_timeout_s` for the run's logs together, `failures.of_run`). The target's
+   reference run is the newest completed run of the same workflow that `gh run list
+   --branch <systems_reference>` lists, read by ref and never by commit; its failures are read
    the same way from the same system's jobs, and `failures.new` gives the build's own;
    it is read only where a system reads red.
    A reference run with none of that system's jobs run, or with one of them cancelled,
@@ -81,7 +81,7 @@ from . import failures as failing
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, Unmet
-from .queue_ci import LOG_FAILED
+from .queue_ci import failed_tests
 
 #: The record of a read of a stage's target systems.
 READ = "systems.read"
@@ -297,12 +297,12 @@ def system_reading(run: Mapping, jobs: Sequence[Mapping]) -> str:
     return GREEN if all(one.get("conclusion") == "success" for one in ran) else RED
 
 
-def _failures(jobs: Sequence[Mapping], log: str) -> list[dict]:
-    """The failures of a system's `jobs` from the run's failed-jobs `log`: each failed
-    job's tests, and a job that ran with neither success nor a failed conclusion as a
-    failure with no test named."""
+def _failures(jobs: Sequence[Mapping], tests: Mapping[str, Sequence[str]]) -> list[dict]:
+    """The failures of a system's `jobs` from the `tests` their logs name, by job: each
+    failed job's tests, and a job that ran with neither success nor a failed conclusion
+    as a failure with no test named."""
     failed = failing.failed_jobs(jobs)
-    found = failing.of_run(failed, failing.tests_of_log(log))
+    found = failing.of_run(failed, tests)
     found += [{"job": str(one.get("name")), "test": None} for one in _ran(jobs)
               if one.get("conclusion") != "success" and str(one.get("name")) not in failed]
     return found
@@ -350,23 +350,28 @@ def read_systems(found: ci.Declared, systems: Sequence[str], *, tip: str, cwd,
     red = [system for system in systems if readings[system]["reading"] == RED]
     reference = None
     if red:
-        log = _log_failed(found, run, cwd=cwd)
+        tests = _failed_tests(found, run, jobs, [by_system[system] for system in red],
+                              cwd=cwd)
         reference = reference_run(
             _objects(runs_argv(found, branch=found.systems_reference), cwd=cwd,
                      timeout_s=timeout_s), workflow=workflow)
         reference_jobs = ([] if reference is None
                           else _run_jobs(found, reference, values=values, cwd=cwd))
-        reference_log = None
+        compared = {}
         for system in red:
-            own_failures = _failures(by_system[system], log)
             theirs = jobs_of(reference_jobs, found.system_jobs(system) or ())
-            target: list[dict] = []
             usable = _ran(theirs) and not any(one.get("conclusion") == CANCELLED
                                               for one in theirs)
             if usable and any(one.get("conclusion") != "success" for one in _ran(theirs)):
-                if reference_log is None:
-                    reference_log = _log_failed(found, reference, cwd=cwd)
-                target = _failures(theirs, reference_log)
+                compared[system] = theirs
+        reference_tests = (_failed_tests(found, reference, reference_jobs,
+                                         list(compared.values()), cwd=cwd)
+                           if compared else {})
+        for system in red:
+            own_failures = _failures(by_system[system], tests)
+            target: list[dict] = []
+            if system in compared:
+                target = _failures(compared[system], reference_tests)
             mine = failing.new(own_failures, target)
             readings[system]["own"] = mine
             readings[system]["excused"] = [one for one in own_failures if one not in mine]
@@ -381,11 +386,13 @@ def _run_jobs(found: ci.Declared, run: Mapping, *, values: Mapping[str, str],
     return ci.run_jobs(found, str(run["databaseId"]), values=values, cwd=cwd)[1]
 
 
-def _log_failed(found: ci.Declared, run: Mapping, *, cwd) -> str:
-    argv = [*(word.replace(ci.RUN, str(run["databaseId"])) for word in LOG_FAILED),
-            *ci.gh_repo(found)]
-    return _output(argv, cwd=cwd, timeout_s=found.status_timeout_s).decode(
-        errors="replace")
+def _failed_tests(found: ci.Declared, run: Mapping, jobs: Sequence[Mapping],
+                  systems: Sequence[Sequence[Mapping]], *, cwd) -> dict[str, list[str]]:
+    """The tests the logs of `run`'s failed jobs of `systems` name, by job, each job of
+    `jobs`, the run's, read once though two systems hold it."""
+    held = [one for one in jobs if any(one is mine for each in systems for mine in each)]
+    return failed_tests(found, str(run["databaseId"]), failing.failed_of(held), cwd=cwd,
+                        timeout_s=found.status_timeout_s)
 
 
 def is_met(reading: Mapping) -> bool:

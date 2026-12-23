@@ -1,8 +1,10 @@
-"""comms' interfaces 2 through 9: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 11: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
 plus granted senders and the teller (all below). Interfaces 5 through 7 add the queue
 owner route, alert heads-ups and the operator tell. Interface 8 adds the linked-chat
-read and `operator_words`, and interface 9 adds `replies_to`. A module for which comms
+read and `operator_words`, and interface 9 adds `replies_to`. Interface 10 is interface
+9 plus the terminal wrapper: `TERMINAL_WRAPPER`. Interface 11 is interface 9 plus the
+person mark: `attributed`'s `person` and `keeps_person_mark()`. A module for which comms
 is optional loads the interface it needs to tell an older comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
@@ -241,6 +243,10 @@ every other refusal and comms' `unknown` end the send.
   `Agent`, `Owner` and `RosterRow` carry both lists, read from the claim files.
 * `CODEX_RESUME`: True when the Codex wrapper, `moxi comms codex --name N`, takes
   `--resume THREAD_ID`; a comms without it has no resume.
+* `TERMINAL_WRAPPER` (interface 10): True when `moxi comms terminal` takes `--harness`,
+  `--name`, scope and director flags and the tool's command line after `--`, and starts
+  the tool in the person's own terminal through turns' terminal host. Which tools that
+  host knows is turns' to say. A comms without it has no terminal wrapper.
 * `WRAPPERS`: a frozenset of harness names, `{"codex", "opencode"}`: the harnesses
   whose comms wrapper takes `--name`, scope and director flags, and turns' host flags.
   A launcher treats a comms without it as offering only the Codex wrapper.
@@ -259,7 +265,7 @@ every other refusal and comms' `unknown` end the send.
   the wrapper would refuse, and for a harness `HEADLESS` doesn't name. Its `cold_gap` says whether the rule warns that mail sent
   once the cache is cold waits for the name's next holder.
 * `BIND_WAIT`: the longest a wrapper the launcher starts waits for its bind, in seconds,
-  read from the wrappers' own waits.
+  read from the wrappers' own waits, the ACP and terminal wrapper's included.
 * `DaemonError`, `DaemonOffline`: what a read raises when the daemon refuses or is down.
 * `moxi_comms.api.tokens`: the token store the box's own consumers read.
 """
@@ -297,6 +303,7 @@ from .. import sending as _sending
 from .. import teller as _teller
 from .. import wire as _wire
 from .. import words as _words
+from ..adapters import acp_wrapper as _acp_wrapper
 from ..adapters import codex_wrapper as _codex_wrapper
 from ..adapters import opencode_wrapper as _opencode_wrapper
 from ..adapters import session as _claude_wrapper
@@ -314,11 +321,15 @@ from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 9).
-INTERFACE = 9
+#: The newest interface this module is (it offers 2 through 11).
+INTERFACE = 11
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
+
+#: `moxi comms terminal` takes `--harness`, `--name`, scope and director flags and the
+#: tool's command line after `--` (interface 10).
+TERMINAL_WRAPPER = True
 
 #: The harnesses whose wrapper takes `--name`, scope and director flags, and turns'
 #: host flags.
@@ -338,6 +349,7 @@ ENDS_ON_BIND_TIMEOUT = frozenset({
 
 #: The longest the hosted wrappers wait for their bind, in seconds.
 BIND_WAIT = max(
+    _acp_wrapper.READY_WAIT_S,
     _claude_wrapper.READY_WAIT,
     _codex_wrapper.READY_WAIT,
     _opencode_wrapper.READY_WAIT,
@@ -415,9 +427,22 @@ def check(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = 
                 asked=asked, check=True)
 
 
+def _page_send(sender: Sender, to, text: str, *, person: bool, posture, reply_to=None,
+               held: bool = False, new_name: bool = False, timeout_s: float = 30.0,
+               words=None) -> SendResult:
+    """`send` for comms' page server alone, whose acts read the page's own person mark
+    (`person`, ui's mark on the request) and pass it with the operator's send. Every other
+    caller of `send` sends no mark."""
+    return _run(sender, to, text, posture=posture, reply_to=reply_to, new=False,
+                audience=None, held=held, cap=None, no_cap=False, deadline=timeout_s,
+                standing=False, new_name=new_name, interrupt=False, expires=None,
+                ask=(), asks=(), see=(), on=None, words=words, asked=None, check=False,
+                person=person is True)
+
+
 def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_cap,
          deadline, standing, new_name, interrupt, expires, ask, asks, see, on, words,
-         asked, check) -> SendResult:
+         asked, check, person: bool = False) -> SendResult:
     if not isinstance(sender, Sender):
         raise TypeError(f"sender must be an api.Sender, not {type(sender).__name__}")
     if expires is not None:
@@ -433,7 +458,8 @@ def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_ca
                            see=_texts(see, "see"),
                            on=None if on is None else str(on),
                            words=words, asked=asked,
-                           check=check, reply_to=None, message_id=None)
+                           check=check, reply_to=None, message_id=None,
+                           person=person is True)
     tags = None
     if to is None:
         if reply_to is None:
@@ -791,11 +817,31 @@ _REPLIES_CAPABILITY = "connector"
 def attributed(message_id, *, timeout_s: float = READ_DEADLINE) -> dict | None:
     """One message with its author as the daemon attributes it, or None when the record
     holds no such id: `message_id`, `room`, `author` (`name`, `tier`, `attribution`),
-    `recipients`, `resolved`, `text`, `timestamp`. Raises `DaemonOffline` or
+    `recipients`, `resolved`, `text`, `timestamp`, and (interface 11) `person`, True only
+    for a message on the operator's lane whose sender said the person test held there.
+    A daemon that keeps no mark gives None, which is no mark. Raises `DaemonOffline` or
     `DaemonError`."""
     client = _daemon(timeout_s)
     try:
         return client.attributed_message(message_id)
+    finally:
+        client.close()
+
+
+#: The daemon capability that keeps the person mark (`wire.CAPABILITIES`).
+_PERSON_CAPABILITY = "person-mark"
+
+
+def keeps_person_mark(*, timeout_s: float = READ_DEADLINE) -> bool:
+    """Whether the running daemon keeps the person mark: the terminal's `send` and
+    `reply` on the operator's lane, and the comms page's send, mark a message whose
+    sender's person test held, and `attributed` gives the mark. False for an older
+    daemon. The mark is as strong as the operator's credential and no stronger: any
+    program of the same user that reads the credential can set it. Raises
+    `DaemonOffline`."""
+    client = _daemon(timeout_s)
+    try:
+        return _PERSON_CAPABILITY in client.capabilities
     finally:
         client.close()
 
@@ -997,7 +1043,9 @@ def caller_identity(env=None) -> str | None:
 @dataclass(frozen=True)
 class Agent:
     """A bound name: its binding as the daemon holds it, the directors its session runs
-    with, and the part of them only the box's `[policy] directors` gave."""
+    with, and the part of them only the box's `[policy] directors` gave. `seat_mark` is a
+    `SeatMark` (`seat`, `reason`) when the name is a seat's and its bind showed no launch
+    of that seat, else None."""
 
     qualified: str
     name: str
@@ -1006,6 +1054,7 @@ class Agent:
     adapter: str | None
     directors: tuple = ()
     policy_directors: tuple = ()
+    seat_mark: _name_holders.SeatMark | None = None
 
 
 @dataclass(frozen=True)
@@ -1117,7 +1166,8 @@ def roster(*, timeout_s: float = READ_DEADLINE) -> Roster:
     bound = tuple(Agent(qualified=b["qualified"], name=b.get("name"), scope=b.get("scope"),
                         tier=b.get("tier"), adapter=b.get("adapter"),
                         directors=directors.get(b["qualified"], ((), ()))[0],
-                        policy_directors=directors.get(b["qualified"], ((), ()))[1])
+                        policy_directors=directors.get(b["qualified"], ((), ()))[1],
+                        seat_mark=_name_holders.mark_of(b.get("seat_mark")))
                   for b in answer.get("bindings") or ())
     standing = tuple(Standing(qualified=s["qualified"], name=s.get("name"),
                               scope=s.get("scope"), kind=s.get("kind"),
@@ -1215,7 +1265,8 @@ class RosterRow:
     is comms' words
     for what a live row's binding is when its adapter kind says so: `Claude's apps,
     through the connector` for the connector's kind while the connector module is
-    installed; None for every other row."""
+    installed; None for every other row. `seat_mark` is a live row's `Agent.seat_mark`:
+    why a seat's name is bound with no launch of that seat; None for every other row."""
 
     qualified: str
     name: str
@@ -1233,6 +1284,7 @@ class RosterRow:
     holder: str | None = None
     via: str | None = None
     policy_directors: tuple = ()
+    seat_mark: _name_holders.SeatMark | None = None
 
 
 #: The module that hosts comms' tools in the Claude apps, which bind as the connector kind.
@@ -1283,7 +1335,8 @@ def roster_rows(*, timeout_s: float = READ_DEADLINE, with_roster: bool = False):
             session_id=session_id, bound_at=bound_at, awaiting=awaiting, cache=cache,
             holder=getattr(kept, "holder", None) if kept else None,
             via=_via(agent.adapter),
-            policy_directors=tuple(getattr(agent, "policy_directors", ()) or ())))
+            policy_directors=tuple(getattr(agent, "policy_directors", ()) or ()),
+            seat_mark=getattr(agent, "seat_mark", None)))
     for row in standing.values():
         rows.append(RosterRow(
             qualified=row.qualified, name=row.name, scope=row.scope, live=False,
@@ -1521,12 +1574,14 @@ __all__ = [
     "delivered_messages",
     "ring_chat",
     "RINGING_STATES",
-    "Recipient", "Refusal", "CODEX_RESUME", "WRAPPERS", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
+    "Recipient", "Refusal", "CODEX_RESUME", "TERMINAL_WRAPPER", "WRAPPERS",
+    "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
     "session", "session_of", "caller_identity", "roster", "owner", "Roster", "Agent",
     "Standing", "Waiting", "Owner", "roster_rows", "RosterRow", "CacheFact",
     "identity_state", "IdentityState", "Holder", "IDENTITY_STATES", "record_dir",
     "daemon_socket", "GLOBAL", "qualify", "split_tag", "NAME_RE", "policy_directors",
+    "keeps_person_mark",
     "queue_owner",
     "replies_to",
     "effective", "POLICY_DIRECTORS_ENV",

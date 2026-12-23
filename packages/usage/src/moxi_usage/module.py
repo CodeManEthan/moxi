@@ -25,14 +25,17 @@
 #: `signin_states` and `SigninResult`.
 #: Interface 16 is 15 plus `CLI_ENV`, the name of the launch's `usage_cli` level stamp,
 #: and its three words `CLI_OFF`, `CLI_OWN` and `CLI_ALL`.
-#: This version doesn't offer interface 17.
+#: Interface 17 is 15 plus `observed_account`, the account a launch's own sessions root
+#: belongs to.
 #: Interface 18 is 15 plus `session_estimates` and its `SessionEstimate`: the models a
 #: session was told have estimated marks.
 #: Interface 19 is 15 with the usage points in their present shape, a point being one
 #: percent of one account's window and a job's cost its priced requests times the
 #: window's rate; what 14 added has that shape under 14 and 15 too.
+#: Interface 20 is 19 plus `is_mark`: a warning mark is a named mark or a percent mark
+#: `<n>%` of the context window.
 #: A caller that needs a name asks for the interface that adds it: a later number
-#: doesn't promise it, as 18 and 19 don't promise 16's names. One written against 1
+#: doesn't promise it, as 17 to 20 don't promise 16's names. One written against 1
 #: still loads.
 INTERFACES = frozenset({
     1,
@@ -51,8 +54,10 @@ INTERFACES = frozenset({
     14,
     15,
     16,
+    17,
     18,
     19,
+    20,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"

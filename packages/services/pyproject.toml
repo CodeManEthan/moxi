@@ -32,6 +32,9 @@ projects = ["moxi-projects>=0.1.5,<0.2"]
 # What a stop of slots' server would end, which the page reads before it stops it.
 # services reaches slots only through moxi.modules.load("slots").
 slots = ["moxi-slots>=0.1.2,<0.2"]
+# The schedule guard, services.schedule: turns runs it before an agent's shell call
+# while its switch is on. services reaches turns only through moxi.modules.load("turns").
+turns = ["moxi-turns>=0.2.11,<0.3"]
 # The browser UI shell: with it, services' page shows there.
 ui = ["moxi-ui>=0.2.9,<0.3"]
 
@@ -42,6 +45,7 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 
 [project.scripts]
 moxi-services-alerts = "moxi_services.alerts:main"
+moxi-services-approvals = "moxi_services.watch:main"
 
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]
@@ -50,6 +54,10 @@ services = "moxi_services.module"
 # projects asks this before it removes a project: no project goes while a service names it.
 [project.entry-points."moxi.projects"]
 services = "moxi_services.projects_link"
+
+# The schedule guard, run by turns before a covered shell call while its switch is on.
+[project.entry-points."moxi.turns.guards"]
+services = "moxi_services.guards"
 
 [dependency-groups]
 # moxi-ui's pytest plugin runs services' page in a real shell; its testing extra brings

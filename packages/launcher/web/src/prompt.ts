@@ -538,6 +538,7 @@ import {
   SLOTS_UNREAD,
   STARTING,
   TARGETS_FRESH_MS,
+  acpOffered,
   afterNoAnswer,
   aroundLaunches,
   buttonWords,
@@ -1544,6 +1545,8 @@ export class LauncherPrompt extends LitElement {
   #formIn = false;
   /** The comms name the latest `/api/form` read was asked under; "" for none. */
   #identityAsked = "";
+  /** The launch target the rows were last built for (`#refill`); null before they are. */
+  #rowsFor: string | null = null;
   /** The address this piece was opened through; null on Home itself. Read once, when it connects. */
   #address: BoxAddress | null = null;
   /** The past session a resume address names, once that read has answered; null when it names none. */
@@ -1658,11 +1661,14 @@ export class LauncherPrompt extends LitElement {
     }
   }
 
-  /** Lets go of each value set on a row the panel no longer draws, once the place the
-   * button launches in, or the form, is another, and of `Send it too` once another preset
-   * is applied. */
+  /** Builds the rows again once the launch target of the place the button launches in is
+   * another than they were built for, before any row is read. Then lets go of each value
+   * set on a row the panel no longer draws, once that place, or the form, is another, and
+   * of `Send it too` once another preset is applied. */
   protected willUpdate(changed: Map<string, unknown>): void {
     if (changed.has("preset")) this.sendFor = sendForAt(this.sendFor, this.preset);
+    // The rows answer for the place the button launches in: built again once it is another.
+    if (this.#form !== null && this.#rowsFor !== this.#target) this.#refill();
     const query = lastQuery(this.preset, this.pick);
     if (query !== this.#lastQuery) {
       this.#readLast(query);
@@ -1963,12 +1969,18 @@ export class LauncherPrompt extends LitElement {
     if (!this.#presetsRead) void this.#readPresets();
   }
 
+  /** Builds the rows, `fields` and `baseFields`, from the catalog and the form, as the
+   * catalog answers for the harness and the launch target the button has now; for every
+   * target some row is taken on while that target is not read yet. */
   #refill(): void {
     if (this.#form === null) return;
     if (this.#catalog !== null && this.#catalog.state === "up") this.unread = "";
-    this.fields = filledFields(fieldsFor(this.#catalog, this.#form.harness), this.#form, this.#formChoice);
+    const target = this.#target;
+    this.#rowsFor = target;
+    const on = target === "" ? undefined : target;
+    this.fields = filledFields(fieldsFor(this.#catalog, this.#form.harness, on), this.#form, this.#formChoice);
     this.baseFields = this.#base === null ? this.fields
-      : filledFields(fieldsFor(this.#catalog, this.#base.harness), this.#base, NO_PRESET);
+      : filledFields(fieldsFor(this.#catalog, this.#base.harness, on), this.#base, NO_PRESET);
     this.#settle();
   }
 
@@ -4619,7 +4631,7 @@ export class LauncherPrompt extends LitElement {
   }
 
   #runMenu(targets: Targets, run: Run) {
-    const menu = runMenu(targets, run, times, this.#cloudWhy);
+    const menu = runMenu(targets, run, times, this.#cloudWhy, this.#form !== null && acpOffered(this.#form.modes));
     return html`<div class="menu run" data-menu="run">
       ${menu.slots.map((row) => this.#runRow(row))}
       ${menu.slots.length > 0 ? html`<hr>` : nothing}

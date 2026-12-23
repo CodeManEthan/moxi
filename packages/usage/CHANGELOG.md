@@ -11,12 +11,46 @@
   `moxi usage index` or `moxi usage prices update` name the user at their own terminal
   where the reader would be refused it. Once this is installed, an agent the launcher
   starts is refused `moxi usage` unless its launch sets `usage_cli`.
-
+- A limit rule may set `min_usage_points_left` and `when_usage_points_unknown`:
+  `room(..., work=LABEL)` refuses a job whose predicted share would leave a window under
+  the floor (`usage-points`), waits where it can't be told (`usage-points-unknown`) and
+  says what clears it, uses a window's last known rate in the plan epoch when the last
+  two days give none, and leaves the floor off a window with no rate ever known.
+  `moxi usage room` takes `--min-usage-points-left`, `--when-usage-points-unknown` and
+  `--work`. A share above zero that rounds to 0.0 prints as `under 0.1`.
+- `finish_job` runs no index pass for a run with no session id: it has nothing to join,
+  and the pass could wait up to `index.wait_s` for another one to end. Its result is
+  the same, and the next pass indexes what the run wrote.
+- Interface 17 is interface 15 plus `observed_account`: the account a launch's own
+  sessions root belongs to, with no home variable, or None when the root is no one
+  account's or the launch stamps another account. The launcher uses it to log a queued
+  run that selects no account under that account, so every queued run of a harness
+  usage reads has a job row.
+- `MOXI_USAGE_WARN_AT` and `MOXI_USAGE_CROSSING_AT` take a percent of the context window,
+  `<n>%` with n from 1 to 90, besides `1x`, `1.5x` and `2x`: it fires when `moxi usage
+  context` reads that percent, for the main session only (an agent's notice is then at
+  `2x`), and says it is an estimate when the window is borrowed or assumed. Interface 20
+  adds `is_mark`.
 - A session whose context marks are estimated is told so at its first tool call, in one
   line per model: what the marks go by, how the real numbers get in and the window they
   are capped to. `moxi doctor usage`'s `models.unpriced` also names a model with no
   cache-read price of its own and says what each model's marks would go by, and
   interface 18 adds `session_estimates`, the models a session was told of.
+- Usage records an unscheduled reset, a window whose share fell from 5% or more to 1% or
+  less before its reset time, in a new `unscheduled_resets` table of the readings store,
+  shows it in `moxi usage limits`, its `--json` and the page, and tells it through a new
+  `[[notice]]` kind, `unscheduled-reset`, to the recipients its row names; with no such
+  row nobody is told.
+- The worker ceiling and the stop raise when they can't check a call, where they let it
+  run with nothing said: turns still runs it, with one line telling the model the guard
+  could not check it and why. Each raises when a session's or an agent's record isn't
+  found or doesn't read, when a mark can't be worked out, and when a marker or latch that
+  is there can't be read, and the ceiling also when usage's config doesn't read (the stop
+  keeps its shipped words); the log says so once per kind and process. A refusal already
+  earned stands, a marker or latch that can't be written no longer lets the next call
+  through, and a new subagent whose record isn't written yet still passes. The ceiling
+  waits up to 2 seconds for a check. Each guards file names the settings its guards read,
+  `SETTING_KEYS`.
 - A window's rate still turns `changed` when one of its climbs had no use on this machine:
   such a climb among the newest three counts as above any rate. A job whose requests
   reported no token count at all has no recorded tokens, so its cost is unknown, not 0.

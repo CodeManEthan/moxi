@@ -17,7 +17,7 @@ from moxi_dev.testing import toml_string, wait_for
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness, run_child
-from moxi_launcher import api, cli, compose, first, handoffs, names, presets
+from moxi_launcher import api, cli, compose, first, handoffs, names, presets, scratch
 from moxi_launcher.compose import Additions, common
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -376,7 +376,8 @@ def test_preview_composes_what_resolve_returns(monkeypatch):
     assert list(got.argv) == [
         "claude", "--session-id", SID, "--append-system-prompt-file",
         str(Layout("launcher").state_dir() / "runs" / "r1.prompt.md"),
-        "--model", "opus", "-n", "20261108-1245-work", "--permission-mode", "default",
+        "--model", "opus", "--add-dir", str(scratch.place_of("r1")),
+        "-n", "20261108-1245-work", "--permission-mode", "default",
         "--settings", str(Layout("launcher").state_dir() / "runs" / "r1.settings.json")]
     assert got.target == "terminal" and got.mode == "interactive"
     # It starts nothing and writes nothing of the launcher's.
@@ -528,6 +529,7 @@ add_dir = [{toml_string(tmp_path)}]
     assert list(got.argv) == [
         "claude", "--session-id", SID, "--append-system-prompt-file", prompt_file,
         "--model", "opus", "--effort", "high", "--add-dir", str(tmp_path),
+        "--add-dir", str(scratch.place_of("r1")),
         "-n", f"20261108-1245-{tmp_path.name}-lead", "--permission-mode", "acceptEdits",
         "--settings", str(Layout("launcher").state_dir() / "runs" / "r1.settings.json")]
     assert "handoff dir:" in got.prompt_file.text      # the seat's name is its key
@@ -635,20 +637,18 @@ def test_native_and_nested_children_inherit_the_launch_roots(tmp_path):
     second_profile = str(tmp_path / "profiles" / "second")
     main_usage = str(tmp_path / "usage" / "main")
     second_usage = str(tmp_path / "usage" / "second")
+    # A Moxi home of its own: with none, the core reads this machine's accounts list.
+    outside = {"CLAUDE_CONFIG_DIR": main_profile, "MOXI_USAGE_STATE_HOME": main_usage,
+               "MOXI_HOME": str(tmp_path / "moxi")}
     outer = api.LaunchRequest(
         typed={"target": "headless", "brief": "b",
                "profile_dir": second_profile,
                "usage_state_home": second_usage},
         cwd=str(work), request_id="r1", session_id=SID, actor="ann")
-    composition = api.preview(
-        outer, env={"CLAUDE_CONFIG_DIR": main_profile,
-                    "MOXI_USAGE_STATE_HOME": main_usage})
+    composition = api.preview(outer, env=outside)
     assert composition.values["profile_dir"] == second_profile
     assert composition.values["usage_state_home"] == second_usage
-    native = api.child_env(
-        outer, composition,
-        env={"CLAUDE_CONFIG_DIR": main_profile,
-             "MOXI_USAGE_STATE_HOME": main_usage})
+    native = api.child_env(outer, composition, env=outside)
     assert native["CLAUDE_CONFIG_DIR"] == second_profile
     assert native["MOXI_USAGE_STATE_HOME"] == second_usage
 

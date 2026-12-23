@@ -10,6 +10,7 @@ import pytest
 from test_page_acts import (  # noqa: F401 -- the kit is a fixture
     ENDED, PROJECT, ROUND, kit)
 from test_page_answers import OTHER, Comms, rounds  # noqa: F401 -- the fixtures
+from test_references import SESSION
 
 from moxi_rounds import (answering, api, asking, asks, folders, index, log, moving,
                          questions, ruling, telling)
@@ -348,7 +349,10 @@ def test_a_reply_to_a_message_that_put_one_question_marks_it_answered(rounds, to
     assert found.answered.record == "comms:5002" and found.answered.told == SENDER
     assert answer["lines"] == [f"{ROUND} Q4 marked answered; {SENDER} told"]
     [message] = told.to(SENDER)
-    assert f"--record comms:5002" in message
+    assert f"moxi rounds rule {ROUND} Q4 --text TEXT --record comms:5002" in message
+    # rule copies the operator's words from the reply, so nothing asks for SAID.
+    assert "--said" not in message and answering.COPIED not in message
+    assert f"TEXT being your wording; {answering.FROM_MESSAGE}:" in message
 
 
 def test_a_reply_to_a_message_that_put_several_marks_each_replied(rounds, told):
@@ -364,8 +368,9 @@ def test_a_reply_to_a_message_that_put_several_marks_each_replied(rounds, told):
     assert len(told.to(SENDER)) == 1 and len(told.to("atlas-lead")) == 1
     for name in (SENDER, "atlas-lead"):
         [message] = told.to(name)
-        assert "--text TEXT --said SAID --record comms:5004" in message
-        assert "SAID is the operator's words, copied unchanged" in message
+        assert "--text TEXT --record comms:5004" in message
+        assert "--said" not in message and answering.COPIED not in message
+        assert f"TEXT being your wording; {answering.FROM_MESSAGE}:" in message
 
 
 def test_a_reply_to_one_question_moved_into_a_round_marks_the_arrival_answered(
@@ -394,21 +399,39 @@ def test_a_reply_that_meets_one_open_question_of_several_marks_it_replied(rounds
     assert answer["lines"] == [f"{ROUND} Q5 marked replied to; {SENDER} told"]
 
 
-def test_a_mark_that_fails_names_said_copied_unchanged(rounds, monkeypatch, told):
-    asks.record(asks.prepare(request(on=ROUND, ask=["Is the export signed?"]))["plan"],
-                "5001")
+def busy(*_args, **_kwargs):
     from moxi_rounds.errors import Locked
 
-    def busy(*_args, **_kwargs):
-        raise Locked("the round's lock", "another act", 5.0)
+    raise Locked("the round's lock", "another act", 5.0)
 
+
+def test_a_mark_that_fails_gives_the_command_that_copies_the_reply(rounds, monkeypatch,
+                                                                   told):
+    asks.record(asks.prepare(request(on=ROUND, ask=["Is the export signed?"]))["plan"],
+                "5001")
     monkeypatch.setattr(answering, "write_marks", busy)
 
     answer = asks.replied({"reply_id": "5002", "referent_id": "5001", "by": "you"})
 
-    assert "copied unchanged" in answer["failed"]
+    assert answer["failed"].endswith(f"; {answering.FROM_MESSAGE}")
+    assert "copied unchanged" not in answer["failed"]
     assert answer["commands"] == [
-        f"moxi rounds rule {ROUND} Q4 --text TEXT --said SAID --record comms:5002"]
+        f"moxi rounds rule {ROUND} Q4 --text TEXT --record comms:5002"]
+
+
+@pytest.mark.parametrize("pointer", [
+    "page:rounds/k3J9xQ2aZf1T@2026-11-21T04:18:05Z", SESSION,
+    "https://example.com/notes#answer"])
+def test_a_mark_that_fails_at_any_other_pointer_names_said_copied_unchanged(
+        rounds, monkeypatch, pointer):
+    monkeypatch.setattr(answering, "write_marks", busy)
+
+    answer = asks._written({ROUND: [{"id": "Q1", "record": pointer, "told": None}]},
+                           answered=True, by="you", settings=None, pointer=pointer)
+
+    assert answer["failed"].endswith(f". {answering.COPIED}")
+    assert answer["commands"] == [
+        f"moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record {pointer}"]
 
 
 def test_a_reply_to_a_message_that_put_nothing_marks_nothing(rounds, told):

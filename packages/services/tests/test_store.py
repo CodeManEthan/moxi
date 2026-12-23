@@ -16,7 +16,8 @@ from services_kit import add, adopted, written
 
 OWNER_TABLE = "_moxi_store_owner"
 #: The tables the approvals step adds (with the table SQLite keeps for AUTOINCREMENT).
-APPROVAL_TABLES = ("approvals", "declines", "requests", "sqlite_sequence")
+APPROVAL_TABLES = ("approvals", "declines", "holds", "marks", "messages", "notes",
+                   "requests", "ring", "sqlite_sequence", "taken", "told", "watch")
 
 
 def test_a_read_never_creates_the_store(store_path):
@@ -558,13 +559,13 @@ def _store_at(store_path, version: int) -> None:
     conn.close()
 
 
-def test_a_step_four_store_migrates_to_step_five_keeping_every_row(store_path):
+def test_a_step_four_store_migrates_keeping_every_row(store_path):
     _store_at(store_path, 4)
     before = store.read_rows()
     assert [r.name for r in before] == ["agent", "backup", "mail", "nightly", "note", "web"]
     assert store.migrate_existing() is True
     conn = sqlite3.connect(store_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 5
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 7
     tables = {r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     conn.close()

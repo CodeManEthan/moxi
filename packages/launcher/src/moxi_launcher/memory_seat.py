@@ -23,7 +23,9 @@ clone of the repo that the launch's live working folder has in the live work tre
 row keeps the live folder and the snapshot's name, so a relaunch, a replay or a fork makes
 a new run from the live folder. Every read composition makes of the folder (trust, skills,
 posture files, the project key, the handoff folder) reads the live one, which the clone
-mirrors and which exists before the run does; what the harness is told of its folder (its
+mirrors and which exists before the run does, except a project's own Codex config, which
+is not read for a seat: Codex starts in the clone and never reads the live folder's. What
+the harness is told of its folder (its
 argv, its identity block, its trust entry) and the folder the session starts in are the
 seat's.
 
@@ -87,6 +89,22 @@ transcript, which Claude Code keeps under its working folder, the earlier run's 
 is refused, unless the launch works in the caller's own clone (one made from inside that
 seat).
 
+**The main session as a copy of a cut session.** A launch whose
+`memory_snapshot_session` row names a session (`SESSION_ROW`) starts its main session as a
+resumed copy of that session as the snapshot's cut list holds it. `plan` takes the cut
+list from memory's plan and refuses a session sessions says it holds no entry for
+(`cut_list_holds`), and a sessions that doesn't publish the copy (`copy_cut_session`,
+interface `SESSIONS_INTERFACE`). The launch composes a resume of the session; a composer
+that can't resume a session of the seat's harness refuses it, and the launch is refused
+with its words. Once every refusal of the launch is behind it, a launch has sessions copy
+the session's entries, each up to its byte, under a new id into the live home its harness
+starts with, for the seat's working folder as the harness sees it (`copy_session`). That
+home is read from the environment the launch gives its harness (`common.child_env`), so
+an account's, a `profile_dir`'s and the accounts list's default each decide it. The
+launch is composed again as the resume of the copy, whose id the row records as the
+launch's session. A preview copies nothing and shows the resume of the session asked for.
+A resume or a fork, and a child of the seat, which drops the row, make no copy.
+
 **What the guard reads.** memory's snapshot-read guard reads every call of Claude Code and
 Pi, and only some of Codex's and OpenCode's (memory's README has the table). A seat on a
 harness it doesn't read whole launches, and the launch and its preview say which calls it
@@ -102,6 +120,7 @@ memory's snapshots and seats run on Linux, macOS and Windows, its locks going th
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 import secrets
@@ -119,8 +138,13 @@ from . import catalog
 
 #: The launcher row that names a memory snapshot.
 ROW = "memory_snapshot"
+#: The launcher row that names the session the seat's main session is a copy of.
+SESSION_ROW = "memory_snapshot_session"
 #: memory's interface that publishes the seat calls (`snapshot_plan`, `make_snapshot_run`).
 MEMORY_INTERFACE = 5
+#: sessions' interface that publishes the copy of a cut session, and its calls.
+SESSIONS_INTERFACE = 19
+SESSIONS_CALLS = ("copy_cut_session", "cut_list_holds")
 #: notes' interface whose `notes_dir` and `NOTES_DIR_ENV` a seat's notes stamp uses.
 NOTES_INTERFACE = 1
 #: The harnesses whose every call memory's snapshot-read guard reads.
@@ -171,6 +195,16 @@ def memory_api() -> Any | None:
     return api
 
 
+def sessions_api() -> Any | None:
+    """sessions' API when it publishes the copy of a cut session (interface 19), else
+    None."""
+    found = modules.load("sessions", interface=SESSIONS_INTERFACE)
+    api = getattr(found, "api", None) if getattr(found, "ok", False) else None
+    if api is None or not all(callable(getattr(api, name, None)) for name in SESSIONS_CALLS):
+        return None
+    return api
+
+
 def condition(harness: str | None) -> str | None:
     """Why the `memory_snapshot` row can't be offered here, or None when the installed
     memory publishes its seat calls."""
@@ -188,7 +222,10 @@ class Seat:
     `run_dir`, the run folder the launch makes; `stamps`, every variable of the plan and
     the frozen notes folder; `notes_dir`, the launch's live notes folder, None when it has
     none; `warning`, the guard's line, None for a harness it reads whole; `inherited`,
-    whether the snapshot came from the caller's seat."""
+    whether the snapshot came from the caller's seat. `copy_of` is the session the main
+    session is a copy of (the `memory_snapshot_session` row), None for a fresh one;
+    `cut_list`, the snapshot's cut list it is copied from; `copy_id`, the copy's id once a
+    launch made it."""
 
     name: str
     snapshot: str
@@ -199,6 +236,9 @@ class Seat:
     notes_dir: str | None = None
     warning: str | None = None
     inherited: bool = False
+    copy_of: str | None = None
+    cut_list: str | None = None
+    copy_id: str | None = None
 
 
 # -- reading ------------------------------------------------------------------------------
@@ -209,8 +249,10 @@ def plan(values: Mapping[str, object], *, request_id: str, env: Mapping[str, str
     """The seat of a launch of `values`, or None when it names no snapshot and its caller
     (`env`) runs in no seat. Reads, and makes nothing. Raises `SeatRefused` (memory's
     words and fix, a notes folder the snapshot froze no copy of, a harness that doesn't
-    take memory inside a seat, a resume or fork of a Claude Code seat from a new run), and
-    `NotYet` when the installed memory doesn't publish the seat calls."""
+    take memory inside a seat, a resume or fork of a Claude Code seat from a new run, a
+    `memory_snapshot_session` the cut list holds no entry for), and `NotYet` when the
+    installed memory doesn't publish the seat calls or, for a `memory_snapshot_session`,
+    the installed sessions doesn't publish the copy."""
     named = str(values.get(ROW) or "")
     api = memory_api()
     caller_run = str(env.get(api.SNAPSHOT_ENV) or "") if api is not None else ""
@@ -254,11 +296,75 @@ def plan(values: Mapping[str, object], *, request_id: str, env: Mapping[str, str
         stamped, notes_dir = _notes(values, live, found)
         if stamped is not None:
             stamps[stamped[0]] = stamped[1]
+    copy_of = str(values.get(SESSION_ROW) or "") if not (resume or fork) else ""
+    cut_list = _cut_list(found, copy_of, harness) if copy_of else None
     return Seat(name=str(found.name), snapshot=named or caller_run, work_dir=work,
                 seat_dir=str(found.seat_dir), run_dir=str(found.run_dir), stamps=stamps,
                 notes_dir=notes_dir, warning=guard_warning(harness, str(
                     values.get("target") or "")),
-                inherited=not named)
+                inherited=not named, copy_of=copy_of or None, cut_list=cut_list)
+
+
+def _cut_list(found: Any, session: str, harness: str) -> str:
+    """The snapshot's cut list, for a main session copied from `session`. Raises `NotYet`
+    when sessions doesn't publish the copy, and `SeatRefused` when the list can't be read
+    or holds no entry for the session of the launch's `harness`."""
+    api = sessions_api()
+    if api is None:
+        from .compose.common import NotYet
+
+        raise NotYet(SESSION_ROW, f"{SESSION_ROW} needs a sessions that copies a cut "
+                                  f"session (interface {SESSIONS_INTERFACE})",
+                     f"upgrade {names.distribution('sessions')}, or leave {SESSION_ROW} out")
+    path = str(found.cut_list)
+    try:
+        held = api.cut_list_holds(path, session, harness=harness)
+    except (OSError, ValueError) as exc:
+        raise SeatRefused(SESSION_ROW, f"the memory snapshot {found.name}'s cut list can't "
+                                       f"be read: {exc}",
+                          f"cut the snapshot again, or leave {SESSION_ROW} out") from None
+    if not held:
+        raise SeatRefused(SESSION_ROW, f"the memory snapshot {found.name}'s cut list holds no "
+                                       f"{harness} entry for session {session}",
+                          f"name a session the memory snapshot holds, or leave {SESSION_ROW} "
+                          "out")
+    return path
+
+
+def copy_session(seat: Seat, *, env: Mapping[str, str]) -> Seat:
+    """Have sessions copy the session the seat's main session starts as (`copy_of`) into
+    the live home the harness has in `env`, the environment the launch starts it with, for
+    the seat's working folder as the harness sees it (its real path), and give the seat
+    with the copy's id. Raises `NotYet` when sessions doesn't publish the copy and
+    `SeatRefused` with sessions' words when it refuses: the list holds no entry for the
+    session, or a file changed or is gone since the snapshot."""
+    api = sessions_api()
+    if api is None:
+        from .compose.common import NotYet
+
+        raise NotYet(SESSION_ROW, f"{SESSION_ROW} needs a sessions that copies a cut "
+                                  f"session (interface {SESSIONS_INTERFACE})",
+                     f"upgrade {names.distribution('sessions')}, or leave {SESSION_ROW} out")
+    assert seat.copy_of is not None and seat.cut_list is not None
+    try:
+        copied = api.copy_cut_session(seat.cut_list, seat.copy_of,
+                                      work_dir=os.path.realpath(seat.seat_dir), env=env)
+    except (OSError, ValueError) as exc:
+        raise SeatRefused(SESSION_ROW, f"session {seat.copy_of} can't be copied from the "
+                                       f"memory snapshot {seat.name}: {exc}",
+                          f"name a session the memory snapshot still holds whole, or leave "
+                          f"{SESSION_ROW} out") from None
+    return dataclasses.replace(seat, copy_id=str(copied))
+
+
+def copy_line(seat: Seat) -> str:
+    """The launch's line for a main session started as a copy of a cut session."""
+    if seat.copy_id is None:
+        return (f"memory snapshot: the main session resumes a copy of session "
+                f"{seat.copy_of} as the memory snapshot holds it, made under a new id when "
+                "the launch starts")
+    return (f"memory snapshot: the main session resumes {seat.copy_id}, a copy of session "
+            f"{seat.copy_of} as the memory snapshot holds it")
 
 
 def _cwd(values: Mapping[str, object]) -> str:

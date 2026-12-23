@@ -17,7 +17,11 @@ read-only.
 #: `glob_links`, `acp_call_guards`, the call-step guards an ACP host would load for a
 #: harness, and the profile's `prompts_off_proved` and `no_ask_modes`; interface 10 adds
 #: `OLD_CODE_LINE_ENV`, the per-launch line turns gives a session's main agent once its
-#: process holds old Moxi code.
+#: process holds old Moxi code; interface 11 adds `cloud_guards`, what the guards that are
+#: on need in a Claude Code cloud session, and `cloud_hook`, whether they decide in this
+#: one.
+#: Interface 13 adds `Session.window`, whether a person is at the session's prompt as its
+#: harness said, and `Session.guards`, the ids of the guards the session runs now.
 INTERFACES = frozenset({
     2,
     3,
@@ -28,7 +32,9 @@ INTERFACES = frozenset({
     8,
     9,
     10,
+    11,
     12,
+    13,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
@@ -65,6 +71,9 @@ INTERNAL_ENV = {
                              "judges a call",
     "MOXI_TURNS_CODEX_ACP_HOST": "the hook server's name the ACP host sets for a Codex "
                                  "launch, where the same hook asks the same",
+    "MOXI_TURNS_GROK_HOST": "the mark the ACP host sets on a Grok launch, so turns' "
+                            "user-level Grok guards hook lets a call run unless a guard's "
+                            "own judge refuses it",
     "MOXI_TURNS_CLAUDE_HOST": "the pid a headless Claude host sets in each run's "
                               "environment, so the endpoint turns' runner spawns in the "
                               "run serves the guards alone",
@@ -90,6 +99,7 @@ SESSION_ENV = {
                           "launch",
     "MOXI_TURNS_GUARDS_SEEN": "the record of the last guard table one Claude or Pi "
                               "launch names, stamped per launch",
+    "MOXI_TURNS_GROK_HOST": "the mark of one Grok launch over ACP, set per launch",
     "MOXI_TURNS_OLD_CODE_LINE": "the line one launch asks turns to give its main agent "
                                 "once the session holds old Moxi code, stamped per launch",
     "MOXI_TURNS_PI_MCP": "the MCP servers one Pi launch adds, stamped per launch",
@@ -107,7 +117,8 @@ SETTINGS = "settings.toml"
 QUESTIONS = {
     "guards.removal": "the removal guard (refuse a shell command with a cd, an rm and a "
                       "*, in Claude Code, Codex and OpenCode sessions alike; while it is "
-                      "on, Codex agents can't answer prompts or use terminal programs)",
+                      "on, a Codex Moxi started can't open a plain shell, and programs "
+                      "that need a terminal still open in one)",
     "kill_guard.enabled": "the kill guard (stop agents from ending the session manager, "
                           "the login, another session or a process they did not start)",
     "guards.no_nested_agents": "the no-nested-agents guard (stop subagents from starting "
@@ -157,6 +168,12 @@ DOCTOR = "moxi_turns.doctor:check"
 #: A hook may cost the agent at most twice the floor, `python -I -c pass`.
 BUDGETS = {"hook_ms": 2.0}
 STORES = {
+    "claude-settings": {"root": "state", "path": "claude-settings", "kind": "dir",
+                        "private": True, "retention": "keep", "rebuildable": False,
+                        "lazy": True},
+    "cloud-seal": {"root": "state", "path": "cloud-seal.json", "kind": "file",
+                   "private": True, "retention": "keep", "rebuildable": False,
+                   "lazy": True},
     "commands": {"root": "state", "path": "commands", "kind": "dir", "private": True,
                  "retention": "14d", "rebuildable": False, "lazy": True},
     "hook-times": {"root": "state", "path": "hook-times.jsonl", "kind": "jsonl",

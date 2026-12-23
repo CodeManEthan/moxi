@@ -318,12 +318,14 @@ open (`block`), null lets it end. The endpoint answers within the first line's
 `/ask/context` — `{event: "ready" | "prompt", source, session_id, wait_ms}` at
 `classic.SessionStart` (`ready`) and `classic.UserPromptSubmit` (`prompt`). A `ready` also
 carries `transcript_path`, the file Claude writes the session's records to (the hook
-input's), and `late: true` when the runner makes it after its SessionStart passed (its
-context goes nowhere, so the endpoint keeps a reporting child's duty line for the next
-prompt's answer); a `prompt` carries `text`, the prompt as the hook got it, `origin`, its
-origin's kind as the runner's `prompt.submit` hook recorded it, or null when the runner
-can't tie the two, and `opens`, true when no main-loop turn was open in the runner as the
-hook ran. The first ask also carries `abandon_ms`, the runner's outer bound. The endpoint
+input's), `is_interactive`, the `isInteractive` the runner's first `session.start` carried,
+as it came (left out when that carried none; the endpoint reads only true or false, as
+whether a person is at the prompt), and `late: true` when the runner makes it after its
+SessionStart passed (its context goes nowhere, so the endpoint keeps a reporting child's
+duty line for the next prompt's answer); a `prompt` carries `text`, the prompt as the hook
+got it, `origin`, its origin's kind as the runner's `prompt.submit` hook recorded it, or
+null when the runner can't tie the two, and `opens`, true when no main-loop turn was open
+in the runner as the hook ran. The first ask also carries `abandon_ms`, the runner's outer bound. The endpoint
 runs the event once. While it is unfinished, it answers
 `{"ok": true, "ask": <id>, "pending": true}`; the runner polls with
 `{ask: <id>, wait_ms}`. If the runner abandons an ask after receiving its id, it sends

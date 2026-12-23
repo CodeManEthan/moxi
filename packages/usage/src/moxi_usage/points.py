@@ -61,6 +61,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from moxi import times
+
 from . import accounts, cost, harnesses, readings, spend
 from . import windows as window_names
 
@@ -69,6 +71,8 @@ MIN_INTERVALS = 5
 MIN_QUANTA = 3.0
 #: How far back a work profile looks, in days.
 PROFILE_DAYS = 30
+#: How many days of readings a window's current rate is fitted from.
+RATE_DAYS = 2
 #: The run outcomes that say a run started no turn.
 NO_TURN_OUTCOMES = ("launch-failed", "synthetic-error")
 NO_READER = "no usage reader"
@@ -624,20 +628,37 @@ def _calibrate(account: accounts.UsageAccount, plan: accounts.Plan | None,
                epoch_id: int | None, epoch: Any, now: float,
                env: Mapping[str, str] | None, table: Any,
                ) -> tuple[Calibration, _Rate | None]:
-    from . import reports
+    """A window's rate from the last `RATE_DAYS` days of readings, with its evidence."""
+    refused = _plan_refusal(plan, epoch)
+    if refused is not None:
+        return refused, None
+    return _judge(_intervals(account, window, readings_conn, epoch_id,
+                             since=now - RATE_DAYS * readings.DAY, env=env, table=table))
 
+
+def _plan_refusal(plan: accounts.Plan | None, epoch: Any) -> Calibration | None:
+    """Why a plan gives no window a rate, or None when it can."""
     if plan is None or not plan.complete:
-        return Calibration(state="incomplete-plan", reasons=("plan is incomplete",)), None
+        return Calibration(state="incomplete-plan", reasons=("plan is incomplete",))
     if epoch is not None and bool(epoch["mismatch"]):
         return Calibration(state="plan-mismatch",
-                           reasons=("configured and detected plans disagree",)), None
+                           reasons=("configured and detected plans disagree",))
+    return None
+
+
+def _intervals(account: accounts.UsageAccount, window: accounts.PlanWindow,
+               readings_conn: sqlite3.Connection, epoch_id: int | None, *, since: float,
+               env: Mapping[str, str] | None, table: Any) -> list[_Interval]:
+    """The window's climbs from `since` on, inside the plan epoch, each with the account's
+    whole indexed flow over it."""
+    from . import reports
+
     stored = readings_conn.execute(
         "SELECT * FROM readings WHERE usage_account_id = ? AND harness = ? "
         "AND limit_id = ? AND window_minutes = ? AND used_percent IS NOT NULL "
         "AND observed_at >= ? "
         "ORDER BY observed_at, id",
-        (account.id, account.harness, window.id, window.minutes,
-         now - 2 * readings.DAY)).fetchall()
+        (account.id, account.harness, window.id, window.minutes, since)).fetchall()
     pairs = [(start, end) for start, end in _calibration_pairs(stored, window.minutes)
              if epoch_id is None or end["plan_epoch_id"] == epoch_id]
     spans = [(float(start["observed_at"]), float(end["observed_at"]))
@@ -646,10 +667,14 @@ def _calibrate(account: accounts.UsageAccount, plan: accounts.Plan | None,
     if spans:
         found = reports.account_sums(account.id, spans, env=env, table=table)
         sums = [None] * len(spans) if found is None else found
-    intervals = [
+    return [
         _Interval(span[0], span[1], float(end["used_percent"] - start["used_percent"]),
                   _pair_quantum(start, end), _span_size(total))
         for (start, end), span, total in zip(pairs, spans, sums, strict=True)]
+
+
+def _judge(intervals: Sequence[_Interval]) -> tuple[Calibration, _Rate | None]:
+    """The calibration a set of intervals gives, and the rate when it is ready."""
     complete = [item for item in intervals if item.size.complete]
     left_out = [item for item in intervals if not item.size.complete]
     unpriced = tuple(sorted({model for item in left_out
@@ -676,6 +701,27 @@ def _calibrate(account: accounts.UsageAccount, plan: accounts.Plan | None,
             reasons=("the newest three intervals do not overlap the active rate",),
             **common), None
     return Calibration(state="ready", **common), _fit(complete)
+
+
+def _last_known_rate(account: accounts.UsageAccount, window: accounts.PlanWindow,
+                     readings_conn: sqlite3.Connection, epoch_id: int | None, *,
+                     now: float, days: float, env: Mapping[str, str] | None,
+                     table: Any) -> tuple[_Rate | None, float | None]:
+    """The newest rate the kept readings gave, and how many seconds old it is.
+
+    The readings of the last `days` days inside the plan epoch are read once. For each
+    interval end, newest first, the intervals of the `RATE_DAYS` days up to that end are
+    judged as `_calibrate` judges the current ones; the first that is ready is the rate,
+    its age `now` less that end. `(None, None)` when none is."""
+    intervals = _intervals(account, window, readings_conn, epoch_id,
+                           since=now - days * readings.DAY, env=env, table=table)
+    for end in sorted({item.end for item in intervals}, reverse=True):
+        start = end - RATE_DAYS * readings.DAY
+        _, rate = _judge([item for item in intervals
+                          if item.start >= start and item.end <= end])
+        if rate is not None:
+            return rate, max(0.0, now - end)
+    return None, None
 
 
 def _fit(intervals: Sequence[_Interval]) -> _Rate:
@@ -1268,6 +1314,169 @@ def usage_point_jobs(*, work: str | None = None, since: float | None = None,
                           observations=tuple(records))
 
 
+# --- a floor of usage points left ----------------------------------------------------
+
+#: A window's states under a floor: the job leaves the floor or more, leaves less, can't
+#: be told, or has no rate the readings ever gave, so the floor doesn't apply.
+FITS, SHORT, POINTS_UNKNOWN, NO_RATE = "fits", "short", "unknown", "no-rate"
+_RATE_STATES = frozenset({"collecting", "changed"})
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class FloorWindow:
+    """One plan window of an account under a floor of usage points left after a job.
+
+    `state` is `fits`, `short`, `unknown` or `no-rate`. `usage_points_left` is measured,
+    from a fresh reading only. `predicted` is the job's predicted share: the high size of
+    the work label's profile for the entry harness at the window's conservative rate, an
+    estimate and local-only. `after` is `usage_points_left` less `predicted`. Each value
+    is None where it can't be told. `rate_age_s` is how old the rate is when it is the
+    window's last known one, None for the current rate. `reason` says why the window is
+    unknown or has no rate, `clears` what clears an unknown window, and
+    `unpriced_models` names the profile's models with no price."""
+
+    window: str
+    limit_id: str
+    window_minutes: int
+    state: str
+    floor: float
+    usage_points_left: ProvenancedNumber
+    predicted: ProvenancedNumber
+    after: ProvenancedNumber
+    rate_age_s: float | None = None
+    reason: str | None = None
+    clears: str | None = None
+    unpriced_models: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"window": self.window, "limit_id": self.limit_id,
+                "window_minutes": self.window_minutes, "state": self.state,
+                "floor": self.floor,
+                "usage_points_left": self.usage_points_left.as_dict(),
+                "predicted": self.predicted.as_dict(), "after": self.after.as_dict(),
+                "rate_age_s": self.rate_age_s, "reason": self.reason,
+                "clears": self.clears, "unpriced_models": list(self.unpriced_models)}
+
+
+def floor_windows(usage_account: str, *, harness: str, work: str | None, floor: float,
+                  rows: Sequence[Any], now: float, max_age_s: float,
+                  env: Mapping[str, str] | None = None,
+                  ) -> tuple[list[FloorWindow], str | None]:
+    """Each plan window of `usage_account` under `floor`, for one job of `work` run by
+    `harness`, and why the floor applies to none of them (None when it may).
+
+    `rows` are the account's limits rows as `limits()` gives them. The order per window
+    decides: no rate ever known (the current one, else the last known one inside the
+    plan epoch from the kept readings) is `no-rate`, and neither the reading nor the
+    profile is asked; a reading that is not fresh is `unknown`; a profile that is missing,
+    holds a job on a model with no price or a job with no recorded tokens is `unknown`;
+    else `short` when what is left less the predicted share is under `floor`, and `fits`
+    otherwise. Only the profile of `harness` is read, never another harness's."""
+    settings = _settings(env)
+    table = _table(env)
+    _check_index(env)
+    account = accounts.by_id(usage_account, settings, env=env)
+    days = float(settings["limits.history_days"])
+    readings_conn = readings.open_store(env)
+    readings_conn.row_factory = sqlite3.Row
+    try:
+        known = _stored_windows(readings_conn, [account], now, days)
+        frame = _frames([account], readings_conn, now, env, table, known)[0]
+        if frame.reason is not None:
+            return [], f"{account.harness} has {frame.reason}, so no rate was ever known"
+        rates = {}
+        for item in frame.windows:
+            rate, age = item.rate, None
+            if rate is None and item.calibration.state in _RATE_STATES:
+                rate, age = _last_known_rate(account, item.plan_window, readings_conn,
+                                             frame.epoch_id, now=now, days=days, env=env,
+                                             table=table)
+            rates[item.plan_window] = (rate, age)
+        profile = None
+        if work is not None and any(rate is not None for rate, _ in rates.values()):
+            found, _ = work_profiles(readings_conn, now=now, work=work, table=table)
+            profile = next((item for item in found if item.harness == harness), None)
+    finally:
+        readings_conn.close()
+    by_window = {(row.limit_id, _known_int(row.window_minutes)): row for row in rows}
+    out = []
+    for item in frame.windows:
+        plan_window = item.plan_window
+        rate, age = rates[plan_window]
+        row = by_window.get((plan_window.id, plan_window.minutes))
+        out.append(_floor_window(
+            plan_window, item.calibration, rate, age, row, profile, account=account,
+            harness=harness, work=work, floor=floor, max_age_s=max_age_s))
+    return out, None
+
+
+def _floor_window(plan_window: accounts.PlanWindow, calibration: Calibration,
+                  rate: _Rate | None, age: float | None, row: Any,
+                  profile: WorkProfile | None, *, account: accounts.UsageAccount,
+                  harness: str, work: str | None, floor: float,
+                  max_age_s: float) -> FloorWindow:
+    unknown = _measured(None)
+    common = {"window": plan_window.name, "limit_id": plan_window.id,
+              "window_minutes": plan_window.minutes, "floor": floor}
+    if rate is None:
+        return FloorWindow(state=NO_RATE, usage_points_left=unknown, predicted=unknown,
+                           after=unknown, reason=f"no rate was ever known "
+                           f"({calibration.reason})", **common)
+    age_s = _known_number(None if row is None else row.age_s)
+    fresh = (row is not None and row.state == "fresh" and age_s is not None
+             and age_s <= max_age_s)
+    used = _known_number(row.used_percent) if fresh else None
+    left = _measured(None if used is None else max(0.0, 100.0 - used))
+    common.update(usage_points_left=left, rate_age_s=age)
+    if used is None:
+        clears = "the next reading of the account clears it"
+        if account.harness == "claude":
+            clears += ("; a Claude account is read only through a live session there, "
+                       "so an idle one waits until a session runs on it")
+        return FloorWindow(state=POINTS_UNKNOWN, predicted=unknown, after=unknown,
+                           reason="the reading is stale or missing", clears=clears,
+                           **common)
+    if profile is None or (profile.high is None and not profile.unpriced_models
+                           and not profile.no_token_jobs):
+        label = "a job with no work label" if work is None else work
+        return FloorWindow(
+            state=POINTS_UNKNOWN, predicted=unknown, after=unknown,
+            reason=f"{harness} has no profile for {label}: it ended no such job in the "
+                   f"last {PROFILE_DAYS} days",
+            clears="one ended job clears it, from an entry with no floor or with "
+                   "when_usage_points_unknown = go", **common)
+    if profile.unpriced_models:
+        return FloorWindow(
+            state=POINTS_UNKNOWN, predicted=unknown, after=unknown,
+            reason=f"{harness}'s {profile.work} profile: {profile.reason}",
+            clears=f"to clear it, {PRICE_FIX}", unpriced_models=profile.unpriced_models,
+            **common)
+    if profile.high is None:
+        clears = None if profile.clear_at is None else (
+            f"it clears on {times.day(profile.clear_at)}, when the last such job leaves "
+            "the profile")
+        return FloorWindow(
+            state=POINTS_UNKNOWN, predicted=unknown, after=unknown,
+            reason=f"{harness}'s {profile.work} profile: {profile.reason}",
+            clears=clears, **common)
+    predicted = _convert(profile.high, rate, local=True).conservative
+    after_value = None if predicted.value is None or left.value is None else (
+        left.value - predicted.value)
+    after = ProvenancedNumber(value=after_value,
+                              provenance_labels=predicted.provenance_labels,
+                              uncertainty=predicted.uncertainty,
+                              absent_classes=predicted.absent_classes)
+    state = SHORT if after_value is not None and after_value < floor else FITS
+    return FloorWindow(state=state, predicted=predicted, after=after, **common)
+
+
+def shown_points(value: float) -> str:
+    """Usage points in text: one decimal, and `under 0.1` for a value above zero that
+    rounds to 0.0, so that it isn't read as nothing."""
+    text = f"{value:.1f}"
+    return "under 0.1" if value > 0 and text == "0.0" else text
+
+
 # --- small helpers --------------------------------------------------------------------
 
 def _known_int(value: Any) -> int | None:
@@ -1336,6 +1545,7 @@ def _table(env: Mapping[str, str] | None) -> Any:
 
 __all__ = [
     "Calibration",
+    "FloorWindow",
     "JobUsagePoints",
     "PointBounds",
     "ProfileCost",
@@ -1347,7 +1557,9 @@ __all__ = [
     "UsageWindowPoints",
     "WindowCost",
     "WorkProfile",
+    "floor_windows",
     "job_usage_points",
+    "shown_points",
     "usage_point_jobs",
     "usage_points",
     "work_profiles",

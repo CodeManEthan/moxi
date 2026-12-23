@@ -2,6 +2,99 @@
 
 ## Unreleased
 
+- A verdict recorded inside a launch carries the launch's request id, and the read API's
+  `launch_results` says, for each launch that claimed a step recording its own result or
+  was queued for one, whether that result is recorded.
+- A command rounds prints for recording the operator's words at a comms message holds no
+  `--said SAID`, since `rule` copies the words from that message: the command in the
+  message that tells an agent of an answer or a reply, the fix of a question marked
+  answered already, a reply's mark that failed, and the command for a correction or own
+  words that the page sends with its message as the pointer, with the text around each
+  saying so. One at any other pointer keeps `--said SAID` and its line. With comms not
+  installed, the command a correction is kept with, and the one the page's tray shows,
+  read `--text TEXT [--said SAID unless PTR is comms:<digits>]`.
+- The board's value says how long building usually takes: each line serves its open
+  build's `building`, when its builder first claimed it and when it was handed over, and
+  the board serves `usual`, each repo's range of its newest 40 build times, from 20 on,
+  worked out from the logs the index keeps, with no setting. `moxi rounds claim
+  --no-session` records the claim for a builder working where this machine can't see it,
+  run once by whoever starts it, so its build has a start.
+- A project can say which machines its checks run on, and in what order: `check_places`
+  lists `"here"` and the names of its lanes. A check then goes to the first of them that
+  fits the build and can start it, so a project can use its lanes before this machine. A
+  lane's new `packages_max` and `not_packages` keep a build off it by the packages it
+  picks. A build that fits no place is refused with each place's reason. All three ship
+  unset, and a project without the list is checked as before.
+- In such a project one check at a time runs or waits for a build. A second one waits for
+  the first, and for a run left behind by a check that was killed; with `--first` it raises
+  the first one's ticket. A result another command records while a check waits ends that
+  check, which exits with the run's own code. `--local` runs the check on this machine
+  whatever the order, as `--urgent` does and `--lane` on a lane. `--no-wait` is refused
+  while another check of the build runs or waits. A check with no place left, or whose
+  line hasn't moved for six hours, exits 75.
+- A run's record in such a project names each place passed over with its reason
+  (`passed_over`), and the record of a full check says so (`full`) in every project.
+- A merge queue batch's local check (`ci.local`) runs in the background, in a thread of
+  the lander and a worktree of its own (`.queue-local`), so a check that waits for its
+  place in the machine's check line, or runs, no longer holds the lander's pass: the
+  other batches are read, built, pushed and landed meanwhile, and only that batch waits
+  for its result, which the next pass records. A batch with no result, or one red
+  result, owes its check and lands nothing; a red one is started again at once. Each
+  start is recorded (`local check`), and each end that gives no result too (`local check
+  ended`, with `why`). The lander keeps one of its runs in the check line at a time: a
+  newer batch's check gives way to an older batch's local check, check at the base,
+  carry's check or focused retest, and starts again later. An install update ends a
+  waiting check and lets its ticket go before the lander's lock; the next lander ends a
+  check an ended lander left. `moxi rounds queue` names a check that waits or runs. A
+  critical hold ends a running batch whose check has not passed yet, and its check.
+- The lander reruns alone, at most twice, a job still red after a red run's one rerun
+  that ended cancelled in its attempt before, before it lists failures or halves.
+- A green check lasts as long as what it checked. The newest whole check at a build's tip
+  now decides, on this machine, on a lane or in the cloud and by either `check_by`, for the
+  check step, finish, join, the read API's `check_due` and what `show` and the board
+  print. So a lane's green still counts after the lane's words change or the lane is
+  removed, a green here after the check's `workers` or `memory_mib` change, and a green in
+  the cloud after the project goes back to `check_by = "local"`. A later red at the same
+  tip now also ends a green from the cloud. A green here still ends when the project's own
+  `check.scoped` or `check.command` changes; `check_due` then reads due, and `moxi rounds
+  check --if-due` runs the check again, or asks the cloud afresh in a project checked
+  there. A run that
+  was cut (its time limit, memory, a signal, exit 75) hides no earlier result. Every
+  `check.ran` names its `place`, a run here also the words it was declared with
+  (`declared`), and a build's `check` in `show --json` its `place`; records without them
+  are read as before. A check by CI is read as before.
+- A command rounds prints with `PTR` for its pointer, in `next`, `show`, the board's data,
+  the round note and the fixes `rule` names, writes `--text TEXT [--said SAID unless PTR
+  is comms:<digits>]`: beside a comms message `rule` copies the operator's words from it
+  and refuses `--said`. The fixes that name `PTR` in a sentence say it is the pointer given
+  to `--record`.
+- The lander reruns alone, at most twice, a job still red after a red run's one rerun
+  that ended cancelled in its attempt before, before it lists failures or halves.
+- The rounds notice pass lists the stages that read ready with nobody on them. A stage
+  of an open round whose commission reads ready, with no build, recorded start, open
+  queue job or hold, keeps a `ready` row in `stalls.jsonl`; once it has read ready for
+  `defaults.ready_notice_days` (new, 7, 0 through 90, project-overridable; 0 sends no
+  list), the queue owner and the round's lead are told it once, in a list sent at most
+  once a day to each. `moxi rounds list` shows each such stage on its round's line, and
+  its JSON row has `ready_stages`. `moxi-rounds-notices --ready-list` prints what a pass
+  would send, and to whom, and writes nothing. `notices.tell_stalls` switches it too.
+- The next `moxi rounds fold` of a design needs an `[[exists]]` row naming every build
+  stage it still has to finish: for each mechanism the design adds, the existing code or
+  command that does the same or nearly the same (`found`, paths read at `exists_at`), and
+  whether it is reused, extended or built new and why. A design already verified gains
+  its rows with `fold --records-only --record PTR`. A full design pass over a version
+  with rows says `exists = "searched"` in its report, and a finding of what the rows
+  missed is major with `missed`. A project turns the rows off with `exists_check =
+  false` in its `[projects.<key>]` table.
+- rounds' guards file names, beside `GUARDS`, the settings the watched-paths guard's verdict
+  depends on (`SETTING_KEYS`): its switch, `watched_paths_guard.enabled`. turns reads them
+  to carry the guard to a Claude Code cloud session; a turns that knows no `SETTING_KEYS`
+  loads the file as before.
+- The failures of a red run, for the lander and `moxi rounds check --systems`, are read
+  from each failed job's own log by its id, one after another within the read's one
+  bound; a run whose failed jobs don't all have an id is read by
+  `gh run view <run> --log-failed`. A job concluded `startup_failure` whose log
+  the host doesn't have counts as failed with no test named.
 - The lander holds a critical hold while a member at a level that runs alone is in the
   queue: no other batch is built, each running batch is let finish when its CI left is
   under the new `let_finish_minutes` (10 by default; 0 to 240) or else ended with its
@@ -37,6 +130,14 @@
   group made of each fix alone (`small_fixes_least` 1, `small_fixes_days` 0); the person
   at the keyboard can. While `notices.timer` is off, `moxi rounds list` and the doctor name each due group with the
   command that makes it.
+- A ruling with a `comms:<digits>` pointer takes the operator's words from that message:
+  `moxi rounds rule` reads comms' `operator_words` (comms interface 8) before it locks
+  anything and copies them as `said`, and the event records `said_from` (`message`, or
+  `typed` for a `--said` given with any other pointer). A `--said` beside a comms pointer
+  is refused; a ruling given with `--text` whose message carries no words that count is
+  refused with the cure for its cause; a pick, a switch's answer or an act on the process
+  is recorded without them and with a note; a message rounds can't read refuses the
+  ruling. `--answered-by` carries the earlier ruling's `said` and `said_from`.
 - rounds can send a project's cloud checks itself. With `cloud_check.start` naming a cloud
   task, `moxi rounds check --wait` and `--if-due` ask for the check, push the tip to the
   check's branch, start the task, wait for its result and record it; `at_once` bounds the

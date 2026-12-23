@@ -22,7 +22,12 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    `done` (by its waiter or here), and for each early job or check job the tick queued
    that ended at all, whether the stage's check follows it, and queues the early job or
    the check job if so, at most one check job per tip; a reading that failed to read is
-   read again a minute later, up to ten tries (`moxi_launcher.queued_check`);
+   read again a minute later, up to ten tries (`moxi_launcher.queued_check`); then
+   reads, in one call to rounds, whether the runs of the agent jobs not ended have their
+   claimed step's result recorded, and ends each running one that has through
+   `queue.end_launch` (its tree a tick later, if its harness still lives) and each
+   continuing, waiting or held one `done` at once, so it is never launched again
+   (`moxi_launcher.step_result`);
 3. sweeps ended jobs older than `queue.keep_days` and their hand-off folders, lets the
    teller try again the queue's sends it still holds, and tells the notices not yet
    told; this runs at every tick, the switch on or off, so a send held over the
@@ -46,6 +51,14 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    build's level runs `never` is passed over, keeping its state, its stale wait words
    dropped; one whose level can't be read is passed over and keeps its place, each cause
    written and told once (`levels-unread`).
+   That order is merged project by project, so each lane's places are shared between
+   projects (`moxi_launcher.share`, `queue_store.shared_order`): the jobs at a level that
+   runs `alone` first, then, by turns, the next job of the project with the fewest jobs
+   running. A job that would take an entry or the command lane passes it over
+   (`share <entry>`, `share commands`) while another project with fewer jobs running
+   there has a job waiting that it can take; after the walk, the jobs passed over only
+   for that are walked again, without the jobs that were walked and could not start, until
+   a pass changes nothing more.
    Those places are the positions `queue list` prints. A command job needs no rotation
    entry and runs on its own lane, up to `queue.commands_max`; past it, or while a job
    out of the count wants in, the job waits `commands-full` (`counting`). A watcher
@@ -134,7 +147,9 @@ sweep removes the folders of the jobs it deletes. Only the file's first line is 
 
 For an agent job the outcomes, first match wins: off its branch, or with a commit that was
 there when the job began gone from its history (a job may amend or rebase its own
-commits), `failed` `off-branch`; ended by `queue remove --end`, `removed`; a run its waiter
+commits), `failed` `off-branch`; ended by `queue remove --end`, `removed`; a last run the
+tick marked with its step's recorded result, `done` `result-recorded`, whatever its end;
+a run its waiter
 ended at a held screen past `queue.held_screen_end_s`, `failed` `held-screen`, naming the
 screen; ended with no end written, the
 first time `continuing` `lost`, the second `failed` `lost`; a hand-off that reads
@@ -225,6 +240,16 @@ pre-merge), which its later runs carry; where that was 0, each run's end records
 uncommitted (`uncommitted`), and a job that ends `done` with any tells its notify name
 once. Every headless run carries its job id (`queue_job`).
 
+Every run of a job, agent or command, works with the job's one scratch folder,
+`job-<seq>-<created_at digits>` under the launcher's scratch root (`scratch.make`): its
+first run that gets past every refusal makes it, and a later run, or the same run made
+again, reuses it, making it again when it is gone. An agent run's request names the job
+(`scratch_job`) and `api.launch` makes the folder; a command job's run makes it after its
+launch row is written, just before its waiter starts, and sets `MOXI_LAUNCHER_SCRATCH` in
+the command's environment over any the tick's own process carries. A folder that can't
+be made, or something else at its place, fails the run and the job (`no-scratch`,
+`scratch-taken`).
+
 Each retry writes an event with the attempt, error and delay. Every rate-limited attempt
 also writes the lane's backoff, including the final attempt after the job exhausts its
 retries. Its rotation entry launches nothing new during that delay: 60 seconds for the
@@ -295,7 +320,8 @@ from moxi.config import ConfigError
 
 from . import (accounts, catalog, counting, jobcap, levels_read, live, own_key, presets,
                queue, queue_store, queued_check, quota, room, rotation, round_pull,
-               round_step, run_limit, store, targets, usage_client, waiter)
+               round_step, run_limit, scratch, share, step_result, store, targets,
+               usage_client, waiter)
 from .tick_stamp import LOCK_NAME, STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
@@ -604,11 +630,11 @@ def _get(found: Mapping[str, Any], key: str, default: Any = None) -> Any:
 def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
          teller: Any = ..., launch: Callable[..., Any] | None = None,
          at: datetime | None = None, rounds_api: Any = ...,
-         check_api: Any = ...) -> Ticked:
+         check_api: Any = ..., result_api: Any = ...) -> Ticked:
     """Run one tick. `room_api` is usage's room interface, `teller` comms' teller (None:
     none), `launch` the launcher's `api.launch`, `rounds_api` rounds' read API at
-    interface 2 and `check_api` at interface 12 (None: none); each found as installed
-    when left out."""
+    interface 2, `check_api` at interface 12 and `result_api` at interface 10 (None:
+    none); each found as installed when left out."""
     round_dirs = _ROUND_DIRS.set({})
     try:
         with files.lock(lock_path(env), timeout_s=0):
@@ -618,7 +644,8 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
                 try:
                     ticking = _Tick(conn, env=env, room_api=room_api,
                                     teller=teller, launch=launch, at=at,
-                                    rounds_api=rounds_api, check_api=check_api)
+                                    rounds_api=rounds_api, check_api=check_api,
+                                    result_api=result_api)
                     with _rounds_reading(ticking.rounds_api, ticking.check_api):
                         done = ticking.run()
                 finally:
@@ -661,13 +688,17 @@ def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None) ->
 
 class _Tick:
     def __init__(self, conn, *, env, room_api, teller, launch, at,
-                 rounds_api: Any = None, check_api: Any = ...) -> None:
+                 rounds_api: Any = None, check_api: Any = ...,
+                 result_api: Any = ...) -> None:
         self.conn, self.env = conn, env
         #: The job and entry whose request the last room check could not resolve.
         self.request_refused: tuple[int, str] | None = None
         self.rounds_api = round_step.rounds_api() if rounds_api is ... else rounds_api
         #: rounds' read API with `check_due`, looked up only when a build job owes it.
         self.check_api = check_api
+        #: rounds' read API with `launch_results`, looked up when a job not ended has a
+        #: run, or a done end asks.
+        self.result_api = result_api
         self.room_api = room_api
         self.usage_api = usage_client.api() if room_api is ... else room_api
         self.teller = _teller(teller)
@@ -708,6 +739,7 @@ class _Tick:
             self._reap(job, enabled=enabled)
         self.lines += counting.sweep_marks(self.conn)
         self._checks()
+        self._results()
         self._hold_reminders()
         keep = _clamp(_get(self.settings, "queue.keep_days", 90), KEEP_DAYS, 90)
         gone = queue_store.sweep(self.conn, keep, at=store.stamp(self.at))
@@ -825,7 +857,8 @@ class _Tick:
                 self._admitted(admission, self._start(job, item, request_id=request_id))
                 return
             new = settle(self.conn, job, None, {"lost": True}, room_api=self.room_api,
-                         env=self.env, at=self.at, limit=entry_limit)
+                         env=self.env, at=self.at, limit=entry_limit,
+                         result_api=self._result_reader())
             self._settled(new)
             return
         if row.state == "failed":
@@ -856,7 +889,23 @@ class _Tick:
             end = {**end, "cause": jobcap.WAITER_GONE}
         if end is not None:
             self._settled(settle(self.conn, job, row, end, room_api=self.room_api,
-                                 env=self.env, at=self.at, limit=entry_limit))
+                                 env=self.env, at=self.at, limit=entry_limit,
+                                 result_api=self._result_reader()))
+
+    def _result_reader(self) -> Any:
+        """rounds' read API at `step_result.ROUNDS_INTERFACE`, looked up once a tick."""
+        if self.result_api is ...:
+            self.result_api = step_result.rounds_api()
+        return self.result_api
+
+    def _results(self) -> None:
+        """Read whether the runs of the jobs not ended have their step's result recorded,
+        and end each that has (`step_result`)."""
+        if not any(step_result.readable(job) for job in
+                   queue_store.jobs(self.conn, step_result.FOLLOWED)):
+            return
+        self.lines += step_result.follow(self.conn, self._result_reader(), at=self.at,
+                                         env=self.env)
 
     def _checks(self) -> None:
         """Read, for each ended job that owes it (`queue_store.CHECK_OWED`), whether its
@@ -927,6 +976,10 @@ class _Tick:
         if self.entries_read:
             bases.reconcile()
         order = self._by_level(queue_store.jobs(self.conn, queue_store.PICKABLE))
+        sharing = self.share = share.Share(
+            [*order, *queue_store.jobs(self.conn, ("launching", "running"))],
+            levels=self._level_reader().place(order),
+            is_held=lambda one: bool(self._holds(one, held_places)))
         self._displace(order, running, held_places)
         for job, item, request_id in self.relaunch:
             now = queue_store.get(self.conn, job.seq)
@@ -935,16 +988,19 @@ class _Tick:
                 self.lines.append(f"{job.job_id}: launching again with its request id")
                 self._admitted(admission, self._start(now, item, request_id=request_id))
         stalled: list[tuple[queue_store.Job, list[str]]] = []
-        for job in order:
+        for job in sharing.walk(order):
             if job.settings.get("base"):
                 continue
             holds = self._holds(job, held_places)
             if holds:
+                sharing.note_held(job)
                 job = self._waits(job, holds)
                 stalled.append((job, holds))
                 continue
             if job.is_command:
-                full = _count_full(job, found, caps)
+                full = _count_full(job, found, caps) or sharing.passes(job, None)
+                if sharing.walked(job, [full] if full else [], to_start=not full):
+                    continue
                 if full:
                     reasons = [full]
                     job = self._waits(job, reasons)
@@ -955,6 +1011,7 @@ class _Tick:
                     stalled.append(self.gate_held)
                     continue
                 started = self._admitted(admission, self._start_command(job))
+                sharing.note_started(started, None)
                 if started is not None and started.state in ("launching", "running"):
                     found = counting.counts(self.conn, caps)
                     if started.place:
@@ -962,7 +1019,9 @@ class _Tick:
                 elif self.not_admitted is not None:
                     stalled.append(self.not_admitted)
                 continue
-            reasons, item, job = self._walk(job, running, ask_tier=True)
+            reasons, item, job = self._walk(job, running, ask_tier=True, shared=True)
+            if sharing.walked(job, reasons, lane=item, to_start=item is not None):
+                continue
             if item is None:
                 job = self._waits(job, reasons)
                 stalled.append((job, reasons))
@@ -976,7 +1035,9 @@ class _Tick:
                 job, item,
                 fork=decided.base if decided is not None and decided.kind == "fork" else None,
                 fresh_because=decided.why if decided is not None else ())
-            self._started(self._admitted(admission, started), item, running, held_places)
+            started = self._admitted(admission, started)
+            sharing.note_started(started, item)
+            self._started(started, item, running, held_places)
         self._stalls(stalled)
         self._base_pass(bases, running, held_places)
 
@@ -1315,6 +1376,8 @@ class _Tick:
                              f"{binding['id']}")
             elif end != "done":
                 out.append(f"after-failed {binding['id']}")
+                if dep is not None and dep.reason == step_result.NO_RESULT:
+                    end = f"{end} ({step_result.NO_RESULT})"
                 text = (f"queue: {job.chain}: {job.job_id} waits on {binding['id']}, "
                         f"which ended {end}; it launches only after a job that ended done.")
                 _add_notices(self.conn, job, text, f"after-failed:{job.seq}:"
@@ -1394,13 +1457,14 @@ class _Tick:
         return started
 
     def _walk(self, job: queue_store.Job, running: Mapping[str, int], *,
-              ask_tier: bool = False,
+              ask_tier: bool = False, shared: bool = False,
               ) -> tuple[list[str], rotation.Entry | None, queue_store.Job]:
         """Why each entry passed over can't take `job`, the first that can, or None, and
         the job. Without `ask_tier` the tier kept on a round step's job stands. With it,
         rounds is asked once, at the first entry with a place that has room or that only the
         kept tier keeps from the job; when the tier changed, the job comes back with it and
-        the answer is a new walk's."""
+        the answer is a new walk's. With `shared`, an entry with a place and room is passed
+        over for another project's contender (`share.Share.passes`)."""
         reasons: list[str] = []
         usable = self._usable()
         own = (job.settings.get("base") or {}).get("entry")
@@ -1436,7 +1500,7 @@ class _Tick:
                     fresh, ask_tier = self._fresh_tier(job), False
                     if fresh.settings.get(round_step.ROUND_TIER) \
                             != job.settings.get(round_step.ROUND_TIER):
-                        return self._walk(fresh, running)
+                        return self._walk(fresh, running, shared=shared)
                 if refused_tier:
                     reasons.append(no_model)
                     continue
@@ -1445,6 +1509,9 @@ class _Tick:
                     expected = (f" (room expected {room.expected(answer.room_at)})"
                                 if answer.room_at else "")
                     reasons.append(f"no-room {item.name}: {why}{expected}")
+                    continue
+                if shared and (passed := self.share.passes(job, item)):
+                    reasons.append(passed)
                     continue
                 return reasons, item, job
         return reasons, None, job
@@ -1522,6 +1589,8 @@ class _Tick:
             self.shown[item.name] = room.BILLS_OWN_KEY
             return room.BILLS_OWN_KEY
         key = f"{item.name}:{account_id}"
+        if room.has_floor(item.limit):
+            key += f":{job.work}"
         if key not in self.answers:
             if account_id == accounts.UNLISTED and not cross_plan:
                 self.answers[key] = room.no_readings(item.harness, item.limit,
@@ -1533,7 +1602,7 @@ class _Tick:
                                account_id if account_id in configured_ids
                                else item.usage_account)
                 self.answers[key] = room.ask(
-                    item.harness, item.limit, usage_account=ask_account,
+                    item.harness, item.limit, usage_account=ask_account, work=job.work,
                     api=self.usage_api)
             self.shown[item.name] = self.answers[key]
         return self.answers[key]
@@ -1716,6 +1785,15 @@ class _Tick:
                                           **_ends_by(self.conn, job, request_id)) or job
         output = Path(_run_log(request_id, self.env))
         output.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            made = scratch.make(request_id, scratch.JobOwner(job.seq, job.job_id,
+                                                             job.created_at), env=self.env)
+        except scratch.NotMade as exc:
+            targets.fail(self.conn, request_id, exc.code, exc.problem)
+            self._fail_command(job, exc.code, exc.problem, expect=("launching",),
+                               request_id=request_id)
+            return None
+        child_env[scratch.SCRATCH_ENV] = str(made)
         launch = SimpleNamespace(request_id=request_id, deliverer_env=self.env,
                                  cwd=job.cwd, conn=self.conn, env=child_env)
         try:
@@ -1806,6 +1884,7 @@ class _Tick:
 
             mark_env = common.launch_env(
                 resolved.values, dict(os.environ if self.env is None else self.env))
+            observed = self._usage_observation(choice, selected, mark_env)
             marks_choice = ((stored_marks or MarkChoice(intended=False)) if again else
                             mark_choice(job, item, env=mark_env))
             request = launch_request(
@@ -1856,7 +1935,9 @@ class _Tick:
                          "usage_account": resolved.values.get(accounts.ACCOUNT),
                          "account_env": dict(choice.env),
                          "account_source": choice.source,
-                         **({"usage_started_at": time.time()} if selected else {}),
+                         **({"usage_started_at": time.time()}
+                            if selected or isinstance(observed, usage_client.Selected)
+                            else {}),
                          **git_at(cwd), **baseline, **_reuse_marks(planned, fresh_why),
                          **marks_choice.as_run(item.harness),
                          **outside_marks(job, item.harness, marks_choice)})
@@ -1913,6 +1994,10 @@ class _Tick:
             if stored is None:
                 return None
             job = stored
+        if observed is not None:
+            job = self._begin_observation(job, item, request_id, observed, resolved)
+            if job is None:
+                return None
         launch_call = self.launch_call or api.launch
         current = job.runs[-1] if job.runs else {"n": 1}
         try:
@@ -2006,6 +2091,58 @@ class _Tick:
         except (ConfigError, LookupError, OSError, ValueError):
             return None
 
+    def _usage_observation(self, choice: accounts.Choice,
+                           selected: usage_client.Selected | None,
+                           launch_env: Mapping[str, str]
+                           ) -> usage_client.Selected | str | None:
+        """The account usage watches a launch under when it selects none: when the
+        choice is `unlisted`, or the core accounts list has no row of its harness. It is
+        the account whose source root the launch's own environment (`launch_env`) gives,
+        and it never changes the launch. That environment is handed to usage only when
+        it differs from the queue's, so a root set in sessions' config still holds.
+        Returns the account, the words of a usage fault (`_words`, else the
+        exception's type), or None."""
+        if selected is not None or (choice.id != accounts.UNLISTED
+                                    and accounts.configured(choice.harness, self.env)):
+            return None
+        queue_env = dict(os.environ if self.env is None else self.env)
+        try:
+            return usage_client.observe(
+                choice.harness, api=self.usage_api, env=self.env,
+                launch_env=None if dict(launch_env) == queue_env else launch_env)
+        except Exception as exc:  # noqa: BLE001 -- usage owns this boundary
+            return _words(exc) or type(exc).__name__
+
+    def _begin_observation(self, job: queue_store.Job, item: rotation.Entry,
+                           request_id: str, observed: usage_client.Selected | str,
+                           resolved) -> queue_store.Job | None:
+        """Begin usage's watch of a run it observes (`_usage_observation`) and keep the
+        handle on the run, or keep a usage fault there as `usage_error`; the run
+        launches either way. A run made again keeps a handle it has, and says so when the
+        account's source root changed meanwhile. None when the run's row moved on."""
+        runs = [dict(run) for run in job.runs]
+        run = runs[-1]
+        handle = run.get("usage_job")
+        if isinstance(observed, str):
+            run["usage_error"] = observed
+        elif handle is not None:
+            if handle.get("source_root") == observed.source_root:
+                return job
+            run["usage_error"] = "the usage account's source root changed before launch"
+        else:
+            started_at = run.get("usage_started_at")
+            if started_at is None:
+                run["usage_started_at"] = started_at = time.time()
+            model = resolved.values.get("model")
+            try:
+                run["usage_job"] = usage_client.begin(
+                    self.usage_api, request_id, item.name, observed, job.work,
+                    str(model) if model else None, float(started_at), env=self.env)
+                run.pop("usage_error", None)
+            except Exception as exc:  # noqa: BLE001 -- usage owns this boundary
+                run["usage_error"] = _words(exc) or type(exc).__name__
+        return queue_store.update(self.conn, job.seq, expect=("launching",), runs=runs)
+
     def _finish_usage(self, job: queue_store.Job, outcome: str, *,
                       session_id: str | None = None) -> None:
         """Close a passive observation for a launch that failed before settlement."""
@@ -2017,7 +2154,7 @@ class _Tick:
             runs[-1]["usage_result"] = usage_client.finish(
                 self.usage_api, handle, time.time(), outcome, session_id, env=self.env)
         except Exception as exc:  # noqa: BLE001 -- launch failure still must be recorded
-            runs[-1]["usage_error"] = str(exc)
+            runs[-1]["usage_error"] = _words(exc) or type(exc).__name__
         queue_store.update(self.conn, job.seq, expect=("launching",), runs=runs)
 
     def _write_room(self) -> None:
@@ -2079,7 +2216,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     harness, and its row records its mark. A round job on a harness whose catalog
     names a `reach` row also carries its scratch folder (`queue_dirs`): its stage's
     for a staged job, its step's for a round's own step, or why none was passed
-    (`queue_dirs_line`); a harness with no `reach` row is not read for it."""
+    (`queue_dirs_line`); a harness with no `reach` row is not read for it. Every run
+    names its job (`scratch_job`), whose one scratch folder it works with."""
     from . import api
     from .compose import plain
 
@@ -2141,6 +2279,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         context_handoff=CONTEXT_HANDOFF if marked else _unmarked_handoff(job),
         queue_stop=str(typed["handoff_to"]) if marked else None,
         queue_job=job.job_id if typed["target"] == "headless" else None,
+        scratch_job=scratch.JobOwner(job.seq, job.job_id, job.created_at),
         queued=True,
         stamps=stamps,
         round_step=found.get(round_step.ROUND_STEP),
@@ -2931,12 +3070,15 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
            end: Mapping[str, Any], *, room_api: Any = ...,
            env: Mapping[str, str] | None = None,
            at: datetime | None = None,
-           limit: Mapping[str, object] | None = None) -> queue_store.Job | None:
+           limit: Mapping[str, object] | None = None,
+           result_api: Any = ...) -> queue_store.Job | None:
     """Settle `job`'s ended run by the outcomes, once: None when the job is no longer
     `launching` or `running` (another settled it). `limit` is the run's entry's limit
     rule: a `plan` naming another harness makes the cut-off test read that harness's
     limit, accountless as the room check does, instead of the run's own harness. A run
-    that billed the person's own key (`own_key`) is not cut off by its harness's plan."""
+    that billed the person's own key (`own_key`) is not cut off by its harness's plan.
+    `result_api` is rounds' read API at `step_result.ROUNDS_INTERFACE` (None: none), found
+    as installed when left out and asked only at an end read `done`."""
     runs = [dict(r) for r in job.runs]
     run = runs[-1] if runs else {}
     request_id = run.get("request_id") or job.request_id
@@ -2946,6 +3088,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     lost_before = sum(1 for r in runs[:-1] if (r.get("end") or {}).get("outcome") == "lost")
     log_words = f" Run log: {_run_log(request_id, env)}." if request_id else ""
     tell, behind = None, False
+    done_tell: str | None = None
+    unread: str | None = None
+    marked = run.get(step_result.RESULT) if not job.is_command else None
     cut: dict[str, Any] | None = None
     began = began_on(runs)
     moved = None if job.is_command else off_branch(run, began)
@@ -3005,6 +3150,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         tell, behind = f"failed (off-branch: {moved}).", True
     elif run.get("ended_by_hand"):
         state, reason, outcome = "removed", "removed by hand", "removed"
+    elif isinstance(marked, Mapping):
+        state, reason, outcome = "done", step_result.RECORDED, step_result.RECORDED
+        done_tell = step_result.done_words(marked, ended=bool(marked.get("end_asked")))
     elif quota_event is not None:
         state, reason, outcome = "failed", quota.REASON, quota.REASON
     elif held_end_event is not None:
@@ -3243,6 +3391,24 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         tell, behind = (f"failed (session-cap: {FIX_SESSIONS} sessions in total, the last "
                         f"one ended {reason}){written}.", True)
         state, reason = "failed", "session-cap"
+    extra_events: list[queue_store.NewEvent] = []
+    if state == "done" and not job.is_command and not job.settings.get("base") \
+            and not step_result.has_result(job):
+        # A run of a step that records its own result is no pass without that result.
+        api = step_result.rounds_api() if result_api is ... else result_api
+        read = step_result.read_end(job, api)
+        if read is not None and read.recorded:
+            outcome = reason = step_result.RECORDED
+            rid = str(read.request_id)
+            run[step_result.RESULT] = step_result.mark(rid, read.answer, end_asked=False)
+            extra_events.append(step_result.recorded_event(job, rid, read.answer))
+            done_tell = step_result.done_words(read.answer, ended=False)
+        elif read is not None:
+            state = "failed"
+            outcome = reason = step_result.NO_RESULT
+            unread = read.error
+            extra_events.append(step_result.no_result_event(read))
+            tell, behind = step_result.no_result_words(job, read), True
     if state == "done" and job.work == rotation.WORKS[0] \
             and all("commits" in one for one in runs) and not job_commits(runs) \
             and (stop_line := background_stopped(harness, request_id, env)) is not None:
@@ -3254,6 +3420,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                         f"the job made no commit{left_words}).", True)
     if state in ("done", "removed"):
         tell = f"ended {state}."
+    if state == "done" and done_tell:
+        tell = done_tell
     if state == "done" and outcome == "done" and limit_refused and handoff.state == "done":
         tell = ("ended done: the run limit stopped it after it said it was done."
                 if limit_answer else "ended done: it said it was done, and turns can't "
@@ -3278,6 +3446,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             run["end"]["screen"] = str(held_end_event.detail.get("screen", ""))
         if end.get("cause") in (jobcap.MEMORY, jobcap.WAITER_GONE):
             run["end"]["cause"] = end["cause"]
+        if unread is not None:
+            run["end"][step_result.UNREAD] = unread
         if limit_refused:
             run["end"][RUN_LIMIT] = "refused" if limit_answer else "unknown"
         handle = run.get("usage_job")
@@ -3289,12 +3459,12 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                     getattr(row, "session_id", None) if row is not None else None,
                     env=env)
             except Exception as exc:  # noqa: BLE001 -- settlement itself must continue
-                run["usage_error"] = str(exc)
+                run["usage_error"] = _words(exc) or type(exc).__name__
     for key in ("stop_end", "in_hand_in"):
         if run and key in end:
             run[key] = end[key]
     events = [queue_store.NewEvent("ended", {"state": state, "cause": outcome,
-                                             "request_id": request_id})]
+                                             "request_id": request_id}), *extra_events]
     if synthetic_event is not None:
         events.append(queue_store.NewEvent("synthetic-error", synthetic_event))
     if synthetic_backoff is not None:
@@ -3364,9 +3534,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                                if k not in WAIT_KEYS}
     if state == "done" and queued_check.read_step(job.settings) is not None:
         # The next tick reads whether the stage's check follows it, from no tries.
-        changes["settings"] = {**{k: v for k, v in job.settings.items()
-                                  if k not in queue_store.CHECK_OWED_KEYS},
-                               queue_store.CHECK_OWED: True}
+        changes["settings"] = queued_check.owing(job.settings)
     new = queue_store.update(conn, job.seq, expect=("launching", "running"),
                              events=events, at=store.stamp(moment), **changes)
     return new
@@ -4197,7 +4365,8 @@ def _entry_limit(job: queue_store.Job) -> Mapping[str, object] | None:
 
 def on_run_end(conn, request_id: str, detail: Mapping[str, Any], *, lock: Path,
                room_api: Any = ..., teller: Any = ...,
-               wait_s: float = SETTLE_WAIT_S) -> queue_store.Job | None:
+               wait_s: float = SETTLE_WAIT_S,
+               result_api: Any = ...) -> queue_store.Job | None:
     """A waiter's settling of its own job, once its run ended: under the queue's lock,
     waiting up to `wait_s` for it, else left to the next tick. Nothing for a launch no
     queued job made."""
@@ -4211,7 +4380,8 @@ def on_run_end(conn, request_id: str, detail: Mapping[str, Any], *, lock: Path,
                     or job.request_id != request_id:
                 return None
             new = settle(conn, job, store.get(conn, request_id), detail,
-                         room_api=room_api, limit=_entry_limit(job))
+                         room_api=room_api, limit=_entry_limit(job),
+                         result_api=result_api)
             tell_notices(conn, _teller(teller), retry=False, seq=job.seq)
             return new
     except files.LockTimeout:
@@ -4477,11 +4647,13 @@ def _running_facts(conn: Any, job: queue_store.Job) -> dict[str, Any]:
 def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
             levels: levels_read.Reader | None = None) -> queue.Said:
     """`queue list`: each rotation entry, then the jobs running, waiting in pick order
-    with their reasons and positions, and the last ended. The waiting jobs walk as the
-    pick walks them: by the level each stands at (`levels`, read from the installed
-    rounds when left out, once the launch log is closed), its rank, continuations before
-    waiting jobs, each urgent first, then by `queue first`'s order and added order; a
-    held job by the group it waits in. Writes nothing."""
+    with their reasons, positions and projects, and the last ended. The waiting jobs walk
+    as the pick walks them: by the level each stands at (`levels`, read from the
+    installed rounds when left out, once the launch log is closed), its rank,
+    continuations before waiting jobs, each urgent first, then by `queue first`'s order
+    and added order; a held job by the group it waits in; that order merged project by
+    project (`queue_store.shared_order`, the projects read once, `share.read`). Writes
+    nothing."""
     lines: list[str] = ["entries:"]
     entries_data: list[dict[str, Any]] = []
     presets_error: str | None = None
@@ -4598,12 +4770,13 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
         if conn is not None:
             conn.close()
     placed = _listed_levels(jobs, levels)
-    waiting = sorted(
+    projects = share.read(jobs)
+    waiting = queue_store.shared_order(
         (j for j in jobs if j.state in queue_store.PICKABLE or (
             j.state == "held"
             and (j.settings.get("held_from") or "waiting") in queue_store.PICKABLE)),
-        key=lambda j: queue_store.walk_key(j, placed))
-    pos = queue_store.positions(jobs, placed)
+        placed, projects)
+    pos = queue_store.positions(jobs, placed, projects)
     lines.append(f"running: {counting.header(found_counts)}")
     lines += [f"  {j.job_id}  on {j.entry}, {_job_kind(j)}, "
               + ("no folder held" if j.is_command and not j.place and not holds_place(j)
@@ -4628,6 +4801,7 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
               + (f", position {pos[j.seq]} of {len(pos)}" if j.seq in pos
                  else ", no position")
               + f", work {j.work}, {_job_kind(j)}"
+              + f", project {projects.of.get(j.seq) or share.NO_PROJECT}"
               + (f": {_listed_reason(j, placed)}" if _listed_reason(j, placed) else "")
               for j in waiting] or ["  none"]
     lines.append("ended:")
@@ -4644,7 +4818,8 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
                          "moved_first": j.first_rank is not None,
                          "urgent": j.urgent, "reason": _listed_reason(j, placed),
                          "level": placed[j.seq].level, "rank": placed[j.seq].rank,
-                         "level_read": placed[j.seq].read} for j in waiting],
+                         "level_read": placed[j.seq].read,
+                         "project": projects.of.get(j.seq)} for j in waiting],
             "walked": len(pos),
             "ended": [j.as_json() for j in ended]}
     return queue.Said(tuple(lines), data)

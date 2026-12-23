@@ -14,6 +14,7 @@ launched.
                         [--json]
     moxi launcher allow --request ID [--said WORDS] [--json]
     moxi launcher answer ID yes|no [--words TEXT] [--json]
+    moxi launcher answer ID yes --said WORDS [--json]
     moxi launcher log [--table runs|exits|holds|declarations|queue] [--limit N] [--before TIME]
                       [--json]
     moxi launcher log --machine NAME | --all-machines [--limit N] [--before TIME] [--json]
@@ -599,6 +600,11 @@ def table_line(table: str, row) -> str:
         if getattr(row, "allow", None) is not None:
             from . import allow, store
 
+            if row.kind == store.REQUEST_KIND:
+                used = "used" if row.request_id else "unused"
+                return (f"{times.moment(row.created_at, show_seconds=True)}  "
+                        f"{row.declaration_id}  {allow.row_words(row)}  by {row.actor}  "
+                        f"{used}")
             if row.kind == store.CHANGE_KIND:
                 used = "made" if row.request_id else "not made"
                 return (f"{times.moment(row.created_at, show_seconds=True)}  "
@@ -1373,6 +1379,13 @@ def _allow(args: argparse.Namespace, prog: str) -> int:
 def _answer(args: argparse.Namespace, prog: str) -> int:
     from . import allow
 
+    if args.said is not None:
+        from . import approvals
+
+        if args.words is not None:
+            print(f"{prog} answer: --said and --words don't go together", file=sys.stderr)
+            return codes.USAGE
+        return _said(approvals.answer_said(args.request, args.word, args.said), args)
     return _said(allow.answer_at_terminal(args.request, args.word, words=args.words),
                  args)
 
@@ -1761,12 +1774,17 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
 
     answer = verbs.add_parser(
         "answer", help="answer a request at your own terminal",
-        description="Record your own answer to a request the allow list made: a launch's "
-                    "or a change's, asked or untold, whatever its door.")
+        description="Record your own answer to a request the allow list made: a launch's, "
+                    "a change's or a module's, asked or untold, whatever its door. An agent "
+                    "the user gave a yes to a module's request in its session quotes it "
+                    "with --said.")
     answer.add_argument("request", metavar="ID", help="the request's id")
     answer.add_argument("word", choices=("yes", "no"), help="yes or no")
     answer.add_argument("--words", metavar="TEXT",
                         help="the words to keep with the answer (else yes or no)")
+    answer.add_argument("--said", metavar="WORDS",
+                        help="for a module's request, the user's yes as they gave it in "
+                             "this agent's session, quoted exactly")
     answer.add_argument("--json", action="store_true", help="print one JSON object")
 
     log = verbs.add_parser("log", help="list launches, newest first",
@@ -1799,8 +1817,10 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                       "entry: harness, in_rotation, preset, off_posture, "
                                       "max_running, accepts, target, and the limit rule as "
                                       "limit.plan=HARNESS, limit.marks='[...]', "
-                                      "limit.wrap_marks='[...]' and "
-                                      "limit.when_unknown=wait|go.")
+                                      "limit.wrap_marks='[...]', "
+                                      "limit.when_unknown=wait|go, "
+                                      "limit.min_usage_points_left=POINTS and "
+                                      "limit.when_usage_points_unknown=wait|go.")
     presets.add_argument("action", nargs="?", choices=PRESET_ACTIONS, default="list",
                          help="list (the default), list child, show NAME, check, set "
                               "seat|project|child|rotation NAME ROW=VALUE ..., or remove "
@@ -2084,8 +2104,9 @@ def _act_parsers(verbs) -> None:
     listed.add_argument("--json", action="store_true", help="print one JSON object")
 
     watch = verbs.add_parser(
-        "watch", help="read whether the queue has stopped, a lead went cold or a "
-                      "keep-warm cache can't be read, and tell each once",
+        "watch", help="read whether the queue has stopped, a lead went cold, a "
+                      "keep-warm cache can't be read or a launch runs on a model usage "
+                      "can't price, and tell each once",
         allow_abbrev=False,
         description="Run one pass of the launcher's watch, as its timer does every 5 "
                     "minutes: tell the queue owner and watch.queue_stop_to when the queue "
@@ -2093,7 +2114,8 @@ def _act_parsers(verbs) -> None:
                     "whose launched session went cold with work out. While watch.enabled is "
                     "off it makes neither check. Either way it tells a launch's directors "
                     "and the operator, once per spell, when keep-warm can't read its "
-                    "session's cache.")
+                    "session's cache, and its directors, else the operator, once per "
+                    "model, when its session runs on a model usage can't price.")
     watch.add_argument("--dry-run", action="store_true",
                        help="read and print what would be told; write and send nothing")
     watch.add_argument("--json", action="store_true", help="print one JSON object")

@@ -88,7 +88,7 @@ def test_the_announcement_declares_the_doctor_budget_and_store():
     modules.reset()
     found = modules.load("turns", interface=2)
     assert found.state == modules.PRESENT, found.reason
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 12})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
     fork_found = modules.load("turns", interface=3)
     assert fork_found.state == modules.PRESENT, fork_found.reason
     shell_found = modules.load("turns", interface=4)
@@ -156,6 +156,7 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
         command=lambda _settings, _env: ("sample-acp",),
         tested="1.2.3",
         version_cmd=("sample-acp", "--version"),
+        guard_list_tested="1.2.3",
     )
     only_profile(monkeypatch, profile)
     monkeypatch.setattr(doctor, "_found_command", lambda _word: "/bin/sample-acp")
@@ -170,7 +171,9 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
     assert [row.name for row in rows] == ["ACP sample", "ACP sample MCP"]
     assert rows[0].state == "ok"
     assert "command /bin/sample-acp" in rows[0].detail
-    assert "version 1.2.3, tested 1.2.3; ACP v1" in rows[0].detail
+    assert "version 1.2.3" in rows[0].detail
+    assert "tested 1.2.3; ACP v1" in rows[0].detail
+    assert "guard tool list read from 1.2.3" in rows[0].detail
 
 
 @pytest.mark.parametrize(
