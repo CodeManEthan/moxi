@@ -1,0 +1,17 @@
+{
+  "tip": "745840f46df838fc2568857f79378960674d988c",
+  "base": "9010de2031bfbd5b5ca0cf280a76909ed9db6500",
+  "command": "uv run --locked moxi-dev check --base 9010de2031bfbd5b5ca0cf280a76909ed9db6500",
+  "exit": 1,
+  "packages": {
+    "comms": "not run"
+  },
+  "failed_ids": [
+    "static: renames packages/comms/tests/test_connector_tools.py:789 string lookup still names 'refused'"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 502,
+  "notes": "The renames static step failed on a line this build added (test_the_connector_answers_a_send_only_names_message_that_takes_replies), so the check stopped before stamps/web/sync/lint and the comms suite never ran. Sandbox git is 2.43.0 (git-core PPA blocked); Chromium 1243 linked as 1248."
+}
