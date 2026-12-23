@@ -53,6 +53,18 @@ def person(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def launcher(monkeypatch):
+    """The launcher's API as services' asking loads it: absent unless a test sets
+    `launcher["api"]` (a stand-in), so no test asks a real launcher. `launcher["real"]`
+    is services' own loader."""
+    from moxi_services import asking
+
+    held = {"api": None, "real": asking.launcher}
+    monkeypatch.setattr(asking, "launcher", lambda: held["api"])
+    return held
+
+
+@pytest.fixture(autouse=True)
 def comms(monkeypatch):
     """comms' API as services' approvals load it: absent unless a test sets
     `comms["api"]` (a `FakeComms`, or any stand-in), so no test reads a real comms.

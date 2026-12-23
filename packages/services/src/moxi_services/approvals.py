@@ -14,7 +14,11 @@ The rule, which `acts` and the CLI follow:
 - An approval is given at the operator's own terminal (`moxi services approve`), by a
   message read through comms (`--approved comms:<id>`, `message_refusal`), or by a prompt
   typed to the asking agent's Claude session, which the prompt-approval guard records
-  (`moxi_services.prompt_approval`, way `prompt`).
+  (`moxi_services.prompt_approval`, way `prompt`). Where the launcher is installed, an
+  agent's refused turn-on also asks through it, and its yes is one more way (`asking`,
+  way `launcher`). A yes by any way counts for a row behind a settings switch only while
+  the core's settings history shows no change of the switch since the request
+  (`switched_since`).
 - An off ends an approval in use: the operator's off, the page's, and any off made
   outside `moxi services` (`ended_by_read`). Only another run's own `moxi services
   disable` of a row that is on is a pause, and a paused approval turns the unchanged row
@@ -132,6 +136,7 @@ ENDED_REVOKED = "revoked"
 ENDED_DECLINED = "declined"
 ENDED_APPROVED = "approved"
 ENDED_REMOVED = "the row was removed"
+ENDED_SWITCHED = "the row's switch was changed outside moxi services since the request"
 
 
 # --- who asks -----------------------------------------------------------------------------
@@ -153,6 +158,8 @@ class Caller:
     #: What `name` is, for the request: `comms`, `harness` or `none` (`asker`); None
     #: when not known.
     asker: str | None = None
+    #: The launcher's request `--request RID` names (`asking`).
+    request: str | None = None
 
 
 #: The operator at their own terminal.
@@ -162,9 +169,9 @@ PAGE = Caller(PAGE_KIND, "the services page")
 
 
 def other(name: str | None = None, message: str | None = None,
-          asker: str | None = None) -> Caller:
+          asker: str | None = None, request: str | None = None) -> Caller:
     """A caller that isn't the person: its turn-on needs an approval."""
-    return Caller(OTHER_KIND, name, message, asker)
+    return Caller(OTHER_KIND, name, message, asker, request)
 
 
 def is_person() -> bool:
@@ -910,6 +917,27 @@ def _switched_by_another(row) -> bool:
     return bool(changes) and changes[-1].get("by") not in (BY_ACTS, BY_PAGE)
 
 
+def switched_since(row, since: str) -> bool:
+    """Whether the row's settings switch was changed by something other than `moxi
+    services` after `since` (a request's time), as the core's settings history has it.
+    False for a row with no such switch; True where the history can't be read."""
+    switch = _switch_of(row)
+    if switch is None:
+        return False
+    start = instant(since)
+    try:
+        changes = moxi.config.history(*switch, tail=None)
+    except (OSError, ValueError):
+        return True
+    for change in changes:
+        if change.get("by") in (BY_ACTS, BY_PAGE):
+            continue
+        at = instant(change.get("at"))
+        if at is None or start is None or at > start:
+            return True
+    return False
+
+
 def _off_outside(row, approval: store.Approval, *, flag: bool | None, st) -> bool:
     """Whether the row was turned off outside `moxi services` while `approval` was in
     use. Under a pause the row is off already, so only what the pause didn't do counts: a
@@ -1016,7 +1044,7 @@ def state_json(found: State | None) -> dict | None:
         "reason": found.reason,
         "request": None if request is None else {
             "code": request.code, "asked_by": request.asked_by, "asked": request.asked,
-            "block": request.block.split("\n")},
+            "block": request.block.split("\n"), "rid": request.rid},
         "approval": None if approval is None else {
             "way": approval.way, "pointer": approval.pointer, "approved": approval.given,
             "by": approval.given_by, "used": approval.used, "used_by": approval.used_by,
@@ -1039,6 +1067,8 @@ def state_lines(found: State | None) -> list[str]:
         request = found.request
         head = (f"waiting: asked by {escape(request.asked_by)} at "
                 f"{times.moment(request.asked)}, code {request.code}")
+        if request.rid:
+            head += f", launcher request {request.rid}"
     elif found.state == DECLINED and found.decline is not None:
         head = (f"declined by {escape(found.decline.declined_by)} at "
                 f"{times.moment(found.decline.declined)}")
@@ -1055,7 +1085,9 @@ def state_lines(found: State | None) -> list[str]:
     out = [head]
     if found.state != WAITING and found.request is not None:
         out.append(f"a request waits: asked by {escape(found.request.asked_by)}, code "
-                   f"{found.request.code}")
+                   f"{found.request.code}"
+                   + (f", launcher request {found.request.rid}" if found.request.rid
+                      else ""))
     if found.request is not None:
         out += found.request.block.split("\n")
     return out
@@ -1231,13 +1263,18 @@ def turned_off(row, caller: Caller) -> None:
     off, and is paused when any other run did. For another run the caller has already
     settled, before the switch and under the same core lock, the end a read works out
     (`settle`), so only an approval that still stands is paused (the module doc's rule).
+    The person's or the page's off also ends the row's open request, approval or none:
+    a yes given before it counts for nothing.
     """
     by = caller.name or (BY_PERSON if caller.kind == PERSON_KIND else NO_SESSION)
     reason = ENDED_OFF_PERSON if caller.kind == PERSON_KIND else ENDED_OFF_PAGE
 
     idents = covered(row)
     ledger = store.read_ledger()
-    if not any(ledger.standing(ident) is not None for ident in idents):
+    standing = any(ledger.standing(ident) is not None for ident in idents)
+    if caller.kind == OTHER_KIND and not standing:
+        return
+    if caller.kind != OTHER_KIND and not standing and ledger.waiting(row.id) is None:
         return
 
     def change(conn):
@@ -1246,6 +1283,8 @@ def turned_off(row, caller: Caller) -> None:
                 store.mark_paused(conn, ident, by=by)
             else:
                 store.end_approval(conn, ident, reason)
+        if caller.kind != OTHER_KIND:
+            store.end_request(conn, row.id, reason)
     store.write(change)
 
 
@@ -1336,6 +1375,7 @@ __all__ = [
     "state_json",
     "state_lines",
     "state_of",
+    "switched_since",
     "turned_off",
     "unit_digests",
     "ways",

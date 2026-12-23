@@ -12,7 +12,7 @@
     moxi services add NAME --unit REF.service --triggered [--project KEY] [--doc TEXT]
     moxi services remove ID
     moxi services start|stop|restart ID...
-    moxi services enable ID... | enable ID --approved comms:<id>
+    moxi services enable ID... | enable ID --approved comms:<id> | enable ID --request RID
     moxi services disable ID...
     moxi services approve|decline|revoke ID
     moxi services watch [ID...] [--every-s SECONDS] [--json]
@@ -54,7 +54,10 @@ after a typed answer; from any other run they exit 3 with nothing asked or writt
 --approved comms:<id>` takes one ID and reads that comms message as the approval: it
 counts when comms verifies its author as the connector's identity, or as the operator with
 comms' person mark, it was sent after the request, and its text says `approve` and the
-request's code with no word of refusal. An approval ends when the row changes, the
+request's code with no word of refusal. Where the launcher is installed, a refused
+turn-on also asks the operator through it, and a plain yes there approves; `enable ID
+--request RID` reads that request's answer and asks nothing. An approval ends when the
+row changes, the
 operator turns it off with `disable`, it is turned off outside `moxi services`, or it is
 revoked, declined or removed. A `disable` from any other run is a pause: the row may be
 turned on again on the same approval. `show` and `list --json` give each timer's and
@@ -294,6 +297,9 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         if name == "enable":
             p.add_argument("--approved", metavar="comms:<id>",
                            help="the comms message that approves it (one ID only)")
+            p.add_argument("--request", metavar="RID",
+                           help="the launcher's request whose yes approves it (one ID "
+                                "only; asks nothing)")
 
     p = verb("watch", "print a line whenever a row's verdict changes, until interrupted",
              reads=True)
@@ -369,13 +375,13 @@ def _say(outcome: acts.Outcome, out) -> None:
         print(f"  fix: {outcome.fix}", file=sys.stderr)
 
 
-def _caller(message: str | None = None) -> approvals.Caller:
+def _caller(message: str | None = None, request: str | None = None) -> approvals.Caller:
     """Who this command acts for, from one `moxi.terminal.person()` test: the person, or
     another run named as comms or the agent test names it."""
     if approvals.is_person():
         return approvals.PERSON
     name, kind = approvals.asker()
-    return approvals.other(name, message, kind)
+    return approvals.other(name, message, kind, request)
 
 
 def _act(args, out) -> int:
@@ -390,7 +396,10 @@ def _act(args, out) -> int:
             if message is None:
                 raise Usage(f"--approved {args.approved!r}: give comms:<id>, the id of "
                             "the comms message that approves it", None)
-        extra["caller"] = _caller(message)
+        request = getattr(args, "request", None)
+        if request is not None and len(args.ids) != 1:
+            raise Usage("--request takes exactly one ID", None)
+        extra["caller"] = _caller(message, request)
     found = []
     for ident in args.ids:
         outcome = act(ident, **extra)
