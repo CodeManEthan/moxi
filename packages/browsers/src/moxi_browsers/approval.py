@@ -28,10 +28,13 @@ single quotes, inside which PowerShell reads nothing but a quote, so a quote (or
 typographic one, which PowerShell reads as a quote too) is doubled. Windows PowerShell 5.1
 hands a program a double quote, an empty word, a trailing backslash in a word with a space
 in it, or the word `--%` (quoted or not) differently from PowerShell 7.3 and later, so a
-line holding one of those is written after PowerShell's stop-parsing word `--%`, with the
-program's own quoting, which both read alike. A line whose words also hold a `|`, a line
-break or a `%NAME%` can't go after `--%` (PowerShell ends it at `|` and reads `%NAME%` there),
-so it keeps the single quotes and reads back the same in PowerShell 7.3 and later only.
+line holding one of those runs in a block that sets `$PSNativeCommandArgumentPassing` to
+`Legacy`, the way 5.1 passes words, and gives each such word already in the program's own
+quoting, which the old way passes on as it is. The setting lasts only inside the block. A
+line after PowerShell's stop-parsing word `--%` isn't used: PowerShell 7 splits its text
+at spaces whatever its quotes say. One word still reads back the same in PowerShell 7 only:
+one with a space after an odd number of double quotes that each come right after a
+backslash, since 5.1 counts those quotes where 7 doesn't.
 
 These checks guide agents that aren't trying to get around them; they don't stop a program
 that sets out to pose as the person at a terminal.
@@ -42,7 +45,6 @@ from __future__ import annotations
 import re
 import shlex
 import socket
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -72,8 +74,9 @@ PROGRAM = ("moxi", "browsers")
 _PS_PLAIN = re.compile(r"-[A-Za-z0-9-]*|[A-Za-z0-9_./:\\=+][A-Za-z0-9_./:\\=+-]*")
 #: The quotes PowerShell ends a single-quoted string at: `'` and the typographic ones.
 _PS_QUOTES = "'\u2018\u2019\u201a\u201b"
-#: What ends PowerShell's `--%` or is read after it: `|`, a line break, `%NAME%`.
-_PS_STOP_UNSAFE = re.compile(r"[|\r\n]|%[^%\s\"]+%")
+#: The opening of a block in which PowerShell passes words to a program the way Windows
+#: PowerShell 5.1 does; the setting ends with the block.
+_PS_LEGACY = "& { $PSNativeCommandArgumentPassing = 'Legacy'; "
 
 
 class Withheld(Exception):
@@ -139,11 +142,12 @@ def command_line(words: Sequence[str], *, windows: bool | None = None) -> str:
         return " ".join(_posix_word(word) for word in words)
     program, rest = words[0], words[1:]
     head = program if _PS_PLAIN.fullmatch(program) else f"& {_ps_quote(program)}"
-    tail = subprocess.list2cmdline(rest)
-    if any(_legacy_differs(word) for word in rest) and not _PS_STOP_UNSAFE.search(tail):
-        return f"{head} --% {tail}"
-    return " ".join([head, *(word if _PS_PLAIN.fullmatch(word) else _ps_quote(word)
-                             for word in rest)])
+    if not any(_legacy_differs(word) for word in rest):
+        return " ".join([head, *(word if _PS_PLAIN.fullmatch(word) else _ps_quote(word)
+                                 for word in rest)])
+    body = " ".join([head, *(word if _PS_PLAIN.fullmatch(word)
+                             else _ps_quote(_windows_word(word)) for word in rest)])
+    return f"{_PS_LEGACY}{body} }}"
 
 
 def _posix_word(word: str) -> str:
@@ -154,6 +158,26 @@ def _posix_word(word: str) -> str:
 def _ps_quote(word: str) -> str:
     """`word` as one PowerShell single-quoted string: each quote doubled."""
     return "'" + "".join(c * 2 if c in _PS_QUOTES else c for c in word) + "'"
+
+
+def _windows_word(word: str) -> str:
+    """`word` in double quotes as a Windows program reads its command line, written so that
+    PowerShell's old way passes it on as it is. A quote is doubled, which Windows PowerShell
+    5.1 and PowerShell 7 both count as two quotes; one right after a backslash is escaped
+    instead, with the backslashes before it, and so are backslashes before the closing
+    quote."""
+    out, slashes = ['"'], 0
+    for char in word:
+        if char == "\\":
+            slashes += 1
+            continue
+        if char == '"':
+            out.append("\\" * (slashes * 2 + 1) + '"' if slashes else '""')
+        else:
+            out.append("\\" * slashes + char)
+        slashes = 0
+    out.append("\\" * (slashes * 2) + '"')
+    return "".join(out)
 
 
 def _legacy_differs(word: str) -> bool:

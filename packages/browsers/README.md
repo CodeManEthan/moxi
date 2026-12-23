@@ -63,9 +63,10 @@ when the login has a terminal. A command typed inside an agent's own session, su
 other caller counts as an agent, one Moxi can't place included: it is refused with exit 3,
 nothing changes, and it prints the exact command for the person to run in a terminal
 window they opened themselves. A person whose terminal Moxi can't place is told the same.
-The printed command is for a POSIX shell on Linux and macOS and for PowerShell on Windows;
-there an argument holding a double quote together with a `|` or a `%NAME%` reads back the
-same in PowerShell 7.3 and later only.
+The printed command is for a POSIX shell on Linux and macOS and for PowerShell on Windows,
+where it reads back the same in Windows PowerShell 5.1 and in PowerShell 7. One argument
+reads back the same in PowerShell 7 only: one with a space after an odd number of double
+quotes that each come right after a backslash.
 
 These checks run under your own account. They guide agents that aren't trying to get
 around them, and they catch mistakes and crashes. They don't stop a program that sets out
