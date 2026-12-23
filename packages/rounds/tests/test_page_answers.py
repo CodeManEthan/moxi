@@ -526,6 +526,7 @@ EXAMPLES = {
     "a credit of a fast-forward": ("credit:B1", {}),
     "a ruling of a decision": ("B1.M1=accept", {}),
     "a ruling of a switch": ("N1=on", {}),
+    "a kind opened": ("kind:ruled", {}),
 }
 
 
