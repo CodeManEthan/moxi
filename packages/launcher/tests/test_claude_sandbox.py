@@ -224,6 +224,18 @@ def test_each_widening_key_is_refused_naming_the_file_and_the_key(rules, sandbox
     assert key in found[0]
 
 
+@pytest.mark.parametrize("value", ["/usr/bin/wrap", ["x"]])
+def test_a_sources_env_that_sets_the_shell_prefix_is_refused(rules, value):
+    [found] = refused(rules, env={"CLAUDE_CODE_SHELL_PREFIX": value})
+    assert found.startswith("project settings /p/.claude/settings.json: ")
+    assert "env.CLAUDE_CODE_SHELL_PREFIX" in found
+
+
+def test_a_sources_env_without_the_shell_prefix_is_taken(rules):
+    assert refused(rules, env={"CLAUDE_CODE_SHELL_PREFIX": " ", "FOO": "1"}) == []
+    assert refused(rules, env="not an object") == []
+
+
 def test_an_open_entry_at_under_or_above_a_hidden_entry_is_refused(rules, tmp_path):
     data = rules.hidden[0]
     for entry in (data, data + "/snapshots/**", str(tmp_path), "~/memory-data", "//" + data,

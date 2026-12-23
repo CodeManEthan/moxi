@@ -192,6 +192,28 @@ def test_a_probe_line_missing_or_failed_refuses(seat, monkeypatch, fake_kw, word
     assert words in refusal(seat, Fake(seat.run, **fake_kw), monkeypatch)
 
 
+def test_a_probe_that_cant_tell_the_clone_refuses_quoting_its_sentence(seat, monkeypatch):
+    sentence = ("the seat's clone can't be told: this command's working folder, `/x`, lies "
+                "in no run's `work/`")
+    problem = refusal(seat, Fake(seat.run, line={"refused": sentence}), monkeypatch)
+    assert f"the probe refused: {sentence}" in problem
+
+
+def test_the_settings_report_headings_of_the_minimum_version_are_read():
+    # As Claude Code 2.1.323, the harness table's minimum, prints them in a -p run.
+    stderr = ("These settings files did not load, so nothing in them is in effect, "
+              "including hooks and permission rules. Each loads again once the problem "
+              "listed for it is fixed:\n"
+              "  /h/cfg/settings.json (permissions.defaultMode): Invalid value.\n"
+              "These settings entries were skipped; the rest of each file is in effect:\n"
+              "  /h/cfg/settings.json (permissions.allow): Invalid permission rule\n"
+              "Fix each problem listed, then start Claude Code again.\n")
+    lines = seat_sandbox.report_lines(stderr)
+    assert len(lines) == 4
+    assert lines[1].startswith("/h/cfg/settings.json (permissions.defaultMode)")
+    assert lines[3].startswith("/h/cfg/settings.json (permissions.allow)")
+
+
 def test_another_runs_line_is_not_this_probes(seat, monkeypatch):
     fake = Fake(seat.run)
     fake.run = seat.run.parent / "r2"

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A sandboxed memory snapshot seat is also refused when a settings source's `env` sets
+  `CLAUDE_CODE_SHELL_PREFIX`, and when memory's launch probe says it can't tell the
+  seat's clone, quoting its sentence.
 - `--memory-snapshot-sandboxed`, the `memory_snapshot_sandboxed` row (off by default):
   a Claude Code seat on a memory snapshot runs its shell calls in Claude Code's own
   sandbox on Linux and macOS, with memory's rules as its `sandbox` settings. Before the

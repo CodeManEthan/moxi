@@ -815,12 +815,14 @@ which fails the launch with the reason:
   its home; the project and local files of each settings folder; the launch's own value)
   must read, and none may widen the reach (an excluded command, unsandboxed commands
   allowed, an `allowRead` or `allowWrite` entry reaching a hidden folder, Unix sockets, an
-  `Edit(...)` rule, added folder or `--add-dir` reaching one, and the like);
+  `Edit(...)` rule, added folder or `--add-dir` reaching one, an `env` key setting
+  `CLAUDE_CODE_SHELL_PREFIX`, and the like);
 - the probe turn: one headless `claude -p` turn with the seat's binary, settings, model,
   added folders, environment and folder runs `moxi memory snapshot probe` once. Its
   stderr must list no setting that did not load or was skipped, and its line in the run's
   `state/sandbox-signs.jsonl`, read from outside, must show the canary refused (the canary
-  there and holding its token) and the run's `state/` written and read back within 120 s.
+  there and holding its token) and the run's `state/` written and read back within 120 s;
+  a line in which the probe says it can't tell the seat's clone refuses, quoting it.
   The launch reads that line, never the model's reply. The probe turn carries no launch
   request stamp, so its session never takes the launch's row.
 

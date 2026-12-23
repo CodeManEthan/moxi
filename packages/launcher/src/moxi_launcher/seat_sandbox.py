@@ -15,7 +15,8 @@ checks, each of which refuses the launch (`SandboxRefused`) when it fails:
    folders, environment and working folder runs `moxi memory snapshot probe` once. Its
    line in the run's `state/sandbox-signs.jsonl`, read from outside the sandbox, must be
    this probe's, show the canary refused, and the run's `state/` written and read back,
-   while the canary is there and holds its token.
+   while the canary is there and holds its token. A line that says the probe couldn't
+   tell the seat's clone refuses, quoting its sentence.
 
 A fork child or a nested launch of a sandboxed seat has its own run and runs all three
 again. The launch reads the probe's line, never the model's reply.
@@ -247,7 +248,12 @@ def probe_line(run_dir: str, *, since: float) -> dict[str, Any] | None:
 
 def judged(line: Mapping[str, Any], canary: str) -> list[str]:
     """Each part of a probe's `line` that failed, as a phrase. A refused canary counts
-    only when the canary is there and holds its token, seen from outside."""
+    only when the canary is there and holds its token, seen from outside. A line in which
+    the probe says it couldn't tell the seat's clone (`refused`) fails on that alone,
+    quoting its sentence."""
+    refused = line.get("refused")
+    if refused:
+        return [f"the probe refused: {refused}"]
     out = []
     if line.get("canary") != "refused":
         out.append("the canary was read")

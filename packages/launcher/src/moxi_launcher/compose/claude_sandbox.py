@@ -34,7 +34,9 @@ leaves it alone is refused, naming the file and the key: `enabled` true,
 `credentials.files` and `credentials.envVars` entries that deny or mask, and `network`
 keys other than `allowUnixSockets` and `allowAllUnixSockets`. So are an `Edit(...)` allow
 rule, a `permissions.additionalDirectories` entry and an `--add-dir` that reach a hidden
-entry, since Claude Code adds them to what sandboxed commands can write.
+entry, since Claude Code adds them to what sandboxed commands can write. So is a source's
+`env` key that sets `CLAUDE_CODE_SHELL_PREFIX`, which would wrap the seat's commands, and
+its hooks, with a program the sandbox doesn't know.
 
 A sandbox path resolves by its prefix, as Claude Code's settings reference gives it: `/`
 and `//` from the root, `~/` from the home folder, and `./` or none from the source's own
@@ -249,10 +251,25 @@ def refusals(sources: Iterable[Source], rules: Any, *, home: str,
             continue
         out += [f"{where}: {line}" for line in _sandbox(source, hidden, home)]
         out += [f"{where}: {line}" for line in _permissions(source, hidden, home, seat_dir)]
+        out += [f"{where}: {line}" for line in _env(source)]
     for added in add_dirs:
         if _reaches(_resolve(str(added), root=seat_dir, home=home), hidden):
             out.append(f"--add-dir {added} reaches a folder the sandbox hides")
     return out
+
+
+def _env(source: Source) -> list[str]:
+    from .common import SHELL_PREFIX_ENV
+
+    assert source.content is not None
+    found = source.content.get("env")
+    if not isinstance(found, Mapping):
+        return []
+    value = found.get(SHELL_PREFIX_ENV)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return []
+    return [f"env.{SHELL_PREFIX_ENV} sets a shell-call prefix, which would wrap the seat's "
+            "commands with a program the sandbox doesn't know"]
 
 
 def _sandbox(source: Source, hidden: tuple[str, ...], home: str) -> list[str]:
