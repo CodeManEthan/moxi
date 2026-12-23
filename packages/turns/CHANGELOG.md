@@ -10,6 +10,10 @@
   refuses. Claude Code's runner and Pi's extension leave out the lines they make
   themselves for such a guard (a failed or late trip, a `match` that doesn't compile
   there) and write the reason to their own log. The runner is 0.3.18.
+- The Claude Code runner is 0.3.18, so that `moxi install turns` updates an installed copy.
+  An older copy doesn't pass on whether a person is at the prompt, and `Session.window` is
+  None there.
+
 - turns no longer writes `unified_exec_tty = false` under `[features]` in your Codex config,
   and asks Codex nothing about it. `moxi install turns` takes that line out of every file on
   turns' record (`codex-terminal-shells.json`), whatever the guards, with its `[features]`

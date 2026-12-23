@@ -17,7 +17,7 @@
     moxi rounds brief ROUND STAGE --role build|fix|merge|check [--slices FILE]
                       [--report FILE] [--base-read PATH]... [--note TEXT] [--out FILE]
                       [--as NAME]
-    moxi rounds claim [ROUND STAGE] [--role ROLE] [--as NAME]
+    moxi rounds claim [ROUND STAGE] [--role ROLE] [--no-session] [--as NAME]
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
                       [--urgent | --lane NAME] [--first] [--as NAME]
     moxi rounds check [ROUND STAGE] --if-due [--early] [--first] [--timeout-s N]
@@ -2320,7 +2320,9 @@ def _declare_claim(verbs) -> None:
             "in a role its flow gives: the session turns serves above this command, the "
             "launcher request id when stamped, and the act's id printed last; with no "
             "session found it still records the claim. A step claim also makes the "
-            "step's scratch folder and prints its line before the act line.")
+            "step's scratch folder and prints its line before the act line. With "
+            "--no-session it records, for a builder working elsewhere, that the "
+            "building began, with no session and nothing that looks for one.")
     parser = verbs.add_parser("claim", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
                         help="the round, <project>/<slug>; left out in a build's "
@@ -2336,6 +2338,13 @@ def _declare_claim(verbs) -> None:
                         help="the role you work in, one the round's flow gives a "
                              "stage's step from build on (default: builder) or the "
                              "round step's role with --step")
+    parser.add_argument("--no-session", dest="no_session", action="store_true",
+                        help="for a builder working where this machine can't see it "
+                             "(a cloud session): record the build's start in the flow's "
+                             "build-step role, with no session, launch id or settler; "
+                             "run once, by whoever starts that builder, when its session "
+                             "starts. Not with --step, and --role may name only the "
+                             "build step's role")
     _writes(parser)
 
 
@@ -2343,6 +2352,9 @@ def _claim(args, out) -> int:
     from . import acts, claiming
 
     name, stage = args.round, args.stage
+    if args.no_session and args.step is not None:
+        raise BadArgument("--no-session claims a build for its builder, not a round's own "
+                          "step", f"{args.prog} claim [ROUND B<n>] --no-session")
     if args.step is not None:
         if name is None:
             raise BadArgument("--step needs a round",
@@ -2370,9 +2382,10 @@ def _claim(args, out) -> int:
         raise BadArgument(f"{name} is named with no stage, and a claim is of one build",
                           f"moxi rounds claim {name} B<n>, or moxi rounds claim in the "
                           "build's worktree")
-    claimed = claiming.claim(name, stage, by=_actor(args), role=args.role)
+    claimed = claiming.claim(name, stage, by=_actor(args), role=args.role,
+                             no_session=args.no_session)
     _warn_of(claimed.failed, args.prog, args.verb)
-    if not claimed.caller.has_session:
+    if not claimed.caller.has_session and not claimed.no_session:
         print(acts.no_session_line("claim"), file=out)
     print(claimed.line, file=out, flush=True)
     return codes.OK

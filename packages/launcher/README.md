@@ -2723,16 +2723,29 @@ nothing.
 
 What passes: a kill of your own session's processes, of a session's own harness process
 (that ends the session rather than waking it), of processes under no session, or under a
-session whose cache is warm, fresh or can't be read. A command the shell reader doesn't
-read passes too: one that needs running to know what it does (a variable, `eval`,
+session whose cache is warm or fresh, has no cache read (cache isn't installed, or the
+session's harness has none), or is unknown for another reason than a failed read: cache
+found no record of the session where it looked, was told no place to look (a Codex,
+OpenCode or Pi session the launcher didn't start), or read a record that doesn't say.
+A command the shell reader doesn't read passes too: one that needs running to know what it does (a variable, `eval`,
 `printf ... | sh`, a script file, an option of `sudo` or `env` the reader doesn't know,
 such as `sudo --login`), a target the guard can't work out (a file it reads), and a kill
 written in another language, which the guard doesn't see. If the guard breaks or runs
 late, the call goes ahead.
 
+A cache that can't be read is no verdict: cache is installed and doesn't load, or it
+couldn't read the session's record, a config file or its lifetime table. So is a session
+cache knows nothing of while the launch log, which says where the session's record is,
+can't be read. When a kill would end processes of such a session, the guard looks at
+every other session the kill reaches first: a cold one refuses the call. Otherwise the
+guard breaks: the call goes ahead, and the agent reads turns' one line saying the guard
+couldn't check it. A kill that reaches no other session's processes reads no cache, and
+never breaks this way.
+
 The guard is on by default where turns and cache are installed. Turn it off with
 `moxi config set launcher wake_guard.enabled false`; naming `launcher.wake` on turns'
-`guards.run` turns it on again regardless.
+`guards.run` turns it on again regardless. A mistake in `relaunch.pass_env` or
+`relaunch.director_pass_env` doesn't turn it back on.
 
 **On Windows** Claude Code's `Bash` tool runs Git Bash, whose `kill` takes Git Bash's
 own process ids, not Windows ones, and whose `pkill` and `killall` see only Git Bash's
@@ -4173,13 +4186,15 @@ the queue owner (comms' `policy.queue_owner`) when the queue stops, and a round'
 when its launched session goes cold with work out. Those two checks act only while
 `watch.enabled` is on (`moxi config set launcher watch.enabled true`). Every pass also
 reads each live launch keep-warm is on for and tells an unread-cache spell as described
-under "What a timer ask writes," even while `watch.enabled` is off. With
+under "What a timer ask writes," even while `watch.enabled` is off, and tells a launch's
+directors when its session runs on a model usage can't price (below), on or off too. With
 `relaunch.stuck = "restart"`, every pass also ends and tells stale or overdue outside
 relaunch jobs and retries eligible holds, even while `watch.enabled` is off. `moxi
 launcher watch` runs one pass by hand, `--dry-run` reads and prints what it would tell and
 writes and sends nothing, and `--json` prints `{queue: {reading, at, told}, cold: [{lead,
 session, since, told}], cold_failed}` on stdout, where `cold_failed` is null or why the
-cold-lead half failed, and sends the lines the pass says to stderr.
+cold-lead half failed, and `tells` lists what the pass told or, in a dry run, would
+tell; the lines the pass says go to stderr.
 
 **It has no switch of the core's.** A gated timer reads its switch from the launcher's
 config file through the core's gate, and a file that won't parse stops every timer gated
@@ -4187,8 +4202,8 @@ on it. So `watch` is declared at run time with no switch, and each pass reads it
 itself and copies them into its record, `watch.json` beside the launch log. While the
 config can't be read (it won't parse, or holds a value of the wrong type), the watch acts
 on the settings it copied last. If it never read them, or both the watch and stuck-session
-restart were off, it still checks unread keep-warm caches and does none of the
-settings-driven work. So a broken config is told too, once the watch was on before it
+restart were off, it still checks unread keep-warm caches and unknown models, and does
+none of the settings-driven work. So a broken config is told too, once the watch was on before it
 broke, and copied restart settings can still tend outside jobs.
 
 **A queue stop.** The watch never takes the queue's lock. It reads the queue timer's run
@@ -4237,6 +4252,27 @@ has an alert it hasn't read. A plain harness's session, which cache doesn't read
 lead started by hand, which has no launch, are never read. When this half can't run (a
 module it reads won't import), the pass says so in one line, still tells the queue's stop
 and writes its record, then exits 1, so the watch's own run line reads failed.
+
+**An unknown model.** With usage installed (interface 18), every pass asks it which models
+each live launch's newest session was told have estimated context marks (usage tells a
+session once per model when its price table lacks the model), reading usage under the
+launch's own environment, so a launch with its own usage state home is read there. Each
+model is told once per launch, under `("unknown-model", <request id>, <model>)`:
+`Moxi launcher: launch <id>[ in slot <slot>] (session <id>) runs on <model>, which usage's
+price table lacks. Its context marks are <usage's words>.`, usage's words saying what the
+estimate rests on and how the real numbers get in. It goes to the launch's directors, the
+policy's directors and `relaunch.fallback`, never to the launch itself; with none of them,
+to the operator's comms copy without a ring (comms' interface 7; an older comms tells
+nobody). A relaunch is a new launch and is told again; a resume is not. A model whose
+prices came in by the time of the pass is not told, and nor is a session usage marks no
+estimate for (a harness usage doesn't mark, a launch with no mark). Each pass first retries
+the kept `unknown-model` tells comms couldn't send, with `watch.enabled` on or off and with
+a config it can't read; one whose model's prices came in meanwhile is dropped for good, and
+one usage can't be asked about (the launch has ended, its session changed, the read fails)
+is sent. Without comms nothing is told or kept, so the tell goes out on the first pass with
+comms. A launch whose models can't be read is one line of the pass's output, and the other
+launches and checks go on; it changes neither the pass's exit nor `watch.json`. A dry run
+says each tell comms doesn't already hold, with the names it would go to or "the operator".
 
 ## In the UI shell
 
@@ -4757,7 +4793,7 @@ and the `launcher section` row says so.
 | `moxi launcher clear-expired [--session ID] [--dry-run] [--json]` | the expiry ask of every live launch that recycles on expiry, or of the one whose current session is ID, now |
 | `moxi launcher keep-warm --session ID [--dry-run] [--json]`, `keep-warm --dry-run [--json]` | the keep-warm ask of one session now; with `--dry-run` alone, of every live launch keep-warm is on for |
 | `moxi launcher keep-warm hold NAME`, `release NAME`, `holds [--json]` | this session's named holds |
-| `moxi launcher watch [--dry-run] [--json]` | one pass of the watch now: tell a queue stop, its end, a lead gone cold with work out, or a keep-warm cache that can't be read (see "The watch") |
+| `moxi launcher watch [--dry-run] [--json]` | one pass of the watch now: tell a queue stop, its end, a lead gone cold with work out, a keep-warm cache that can't be read, or a launch on a model usage can't price (see "The watch") |
 | `moxi launcher show [SESSION_ID\|REQUEST_ID] [--json]` | a launched session's state, and whether it needs a look |
 | `moxi launcher queue add --brief-file FILE [settings] [--json]` | queue a launch: the brief copied in, its settings checked and kept beside it (see "The run queue") |
 | `moxi launcher queue tick [--json]` | one tick now: settle ended runs, tell what they owe, and with the switch on launch what has room |
@@ -4793,7 +4829,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
 | memory | the `memory_snapshot` and `memory_snapshot_session` rows: a launch on a memory snapshot (see "On a memory snapshot") | the rows are not offered |
-| usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
+| usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop; the watch's tell of a launch on a model usage can't price, with the watch on or off (interface 18, see "The watch") | the rows are not offered; queued runs run unmarked, the gap shown; no unknown model is told |
 | ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the Modules page, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page; with interface 7, a yes quoted with `--said` looked for in the session | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list; a quoted yes is recorded `unchecked` |
 | cloud | `Cloud` under the caret of Home's box: a session started on claude.ai from a link, through cloud's start; with interface 2, its `Notes` line | no `Cloud` choice |

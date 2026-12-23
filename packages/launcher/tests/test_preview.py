@@ -637,20 +637,18 @@ def test_native_and_nested_children_inherit_the_launch_roots(tmp_path):
     second_profile = str(tmp_path / "profiles" / "second")
     main_usage = str(tmp_path / "usage" / "main")
     second_usage = str(tmp_path / "usage" / "second")
+    # A Moxi home of its own: with none, the core reads this machine's accounts list.
+    outside = {"CLAUDE_CONFIG_DIR": main_profile, "MOXI_USAGE_STATE_HOME": main_usage,
+               "MOXI_HOME": str(tmp_path / "moxi")}
     outer = api.LaunchRequest(
         typed={"target": "headless", "brief": "b",
                "profile_dir": second_profile,
                "usage_state_home": second_usage},
         cwd=str(work), request_id="r1", session_id=SID, actor="ann")
-    composition = api.preview(
-        outer, env={"CLAUDE_CONFIG_DIR": main_profile,
-                    "MOXI_USAGE_STATE_HOME": main_usage})
+    composition = api.preview(outer, env=outside)
     assert composition.values["profile_dir"] == second_profile
     assert composition.values["usage_state_home"] == second_usage
-    native = api.child_env(
-        outer, composition,
-        env={"CLAUDE_CONFIG_DIR": main_profile,
-             "MOXI_USAGE_STATE_HOME": main_usage})
+    native = api.child_env(outer, composition, env=outside)
     assert native["CLAUDE_CONFIG_DIR"] == second_profile
     assert native["MOXI_USAGE_STATE_HOME"] == second_usage
 
