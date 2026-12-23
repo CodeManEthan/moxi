@@ -730,7 +730,8 @@ def test_a_repo_that_can_t_be_counted_gets_no_guess_and_the_gather_goes_on(
     if broken == "git-fails":
         monkeypatch.setattr(gitreads.Git, "_file_count", failing)
     else:
-        shutil.rmtree(kestrel_git.root)
+        # Moved, not removed: Windows refuses to delete git's read-only object files.
+        kestrel_git.root.rename(Path.home() / "kestrel-gone")
     if broken == "no-commit":
         kestrel_git.root.mkdir()
         kestrel_git.git("init", "-q", "-b", "main")
