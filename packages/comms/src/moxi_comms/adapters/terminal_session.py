@@ -152,7 +152,7 @@ class TerminalAdapter(AcpAdapter):
                                project=self.agent.scope, adapter=self.KIND,
                                report=self.session_report(register=True),
                                claim=self.claims.key, work_dir=self.work_dir(),
-                               asks=True)
+                               launch=self.launcher_request.value(), asks=True)
 
         def accept(resp):
             qualified = resp["identity"]["qualified"]

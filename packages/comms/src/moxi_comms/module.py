@@ -31,9 +31,12 @@ OPTIONAL = {
                 "4, an adapter records each answer beside the launch's run files until "
                 "the first turn error, so a queued run can distinguish completed work "
                 "from a harness error. Through interface 2, comms revokes a granted "
-                "sender when its launch ends. Without launcher no launch record is "
-                "written, and the grant stays until its claiming process ends or it is "
-                "revoked directly.",
+                "sender when its launch ends. Through interface 10, the daemon asks "
+                "whether a name is a seat's and whose launch a bind is: a session the "
+                "launcher started as another name is refused a seat's name, and one whose "
+                "launch can't be shown binds it with a mark. Without launcher no launch "
+                "record is written, the grant stays until its claiming process ends or it "
+                "is revoked directly, and no name is a seat's.",
     "cache": "The cold-send hold: mail to an agent whose prompt cache went cold waits for "
              "its next turn, and a cache comms cannot read refuses the send. Without it "
              "every agent reads as having no cache, gets its mail at once, and each "

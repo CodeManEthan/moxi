@@ -22,6 +22,7 @@ import sys
 import textwrap
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
 
@@ -1078,11 +1079,46 @@ def test_the_hosts_reason_shows_in_explain_and_agents_and_goes_once_it_was_seen(
     assert f"unsent: {RECIPIENT}: its session's words: two sessions look resident" in out
     host.can = PutIn("can")
     tick(a)
-    see(a, hand_of(a))
+    ref = hand_of(a)
+    assert ends(mid) == [None] and reasons() == (None, None)
+    see(a, ref)
     assert wait_until(lambda: ends(mid) == [books.SEEN])
     assert reasons() == (None, None)
     code, out = rig.cli(["agents"])
     assert "unsent:" not in out
+
+
+def test_the_tools_reason_from_a_later_look_reaches_the_row_explain_and_agents(
+        rig, launch):
+    """The host took the text, and the tool refuses it afterwards: `shown` says so, and
+    its words stay while the message waits, also over a hand the host never had."""
+    a = launch()
+    mid = post(rig, "one")
+    ref = hand_of(a)
+    a.host.sights[ref] = [Shown(REFUSED, TOOL_REFUSED, "Grok says: queue is full")]
+    tick(a)
+    assert wait_until(lambda: ends(mid) == [books.REFUSED])
+    assert hands_of(mid)[0].refused == "Grok says: queue is full"
+    settle(a)
+
+    def reasons():
+        info = rig.daemon._explain_query({"identity": RECIPIENT, "message_id": mid})
+        mine = next(b for b in rig.daemon._agents_query({})["bindings"]
+                    if b["qualified"] == RECIPIENT)
+        return info["delivery"].get("unsent_reason"), mine["unsent_reason"]
+
+    assert reasons() == ("Grok says: queue is full", "Grok says: queue is full")
+    tick(a, REFUSED_WAIT_S + STEP_S)
+    a.host.sights[hand_of(a, 1)] = [Shown("never-had-it")]
+    a.host.can = PutIn(REFUSED, "turn-runs")
+    tick(a)
+    assert wait_until(lambda: ends(mid) == [books.REFUSED, books.NEVER_HAD_IT])
+    assert reasons() == ("Grok says: queue is full", "Grok says: queue is full")
+    a.host.can = PutIn("can")
+    tick(a)
+    see(a, hand_of(a, 2))
+    assert wait_until(lambda: ends(mid)[-1] == books.SEEN)
+    assert reasons() == (None, None)
 
 
 def test_a_reason_shows_in_agents_only_while_mail_waits(rig, launch):
@@ -1204,7 +1240,7 @@ def test_the_terminal_dry_run_shows_the_hosts_words_no_tools_and_the_cli_layer_o
     assert "  tools " not in out and "token" not in out
     launch_line = next(line for line in out.splitlines() if line.startswith("  launch"))
     words = launch_line.split()
-    assert words[1].endswith(acp_wrapper.TERMINAL_HOST)
+    assert Path(words[1]).stem == acp_wrapper.TERMINAL_HOST   # `.exe` on Windows
     assert words[2:6] == ["--harness", "grok", "--cwd", str(tmp_path)]
     assert words[-6:] == ["--", "grok", "--model", "grok-code", "--", "x"]
     told = words[words.index("--instructions-file") + 1]

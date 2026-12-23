@@ -153,6 +153,16 @@ so these two are `planner` and `reviewer`; add `@scope` only to keep apart two a
 one name in different projects. Each session is shown a short block at start explaining
 how to send and reply, and the current roster.
 
+With the launcher installed, a seat preset's name is the seat's. A session the launcher
+started as another name, or with no comms name, is refused it and given the seat's
+command: `planner is the name of seat planner, and this session was launched as builder.
+Start the seat with: moxi launcher run --seat planner`. A session started outside the
+launcher, like the two above, binds a seat's name while no session holds it. So does one
+whose wrapper sent no launch, or whose launch the launch log doesn't have or can't read.
+`moxi comms agents` then ends its row with `not launched as seat planner: started outside
+the launcher` (or the other reason), and `moxi doctor comms` warns once for each such
+binding. With no launcher or no seat presets, nothing changes.
+
 The lower-level `moxi comms claude` and `moxi comms pi` wrappers pass everything after
 `--` to their harness unchanged and do not apply the launcher's permission or prompt
 checks. The launcher checks its own launches before they reach either wrapper.

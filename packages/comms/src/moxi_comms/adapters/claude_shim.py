@@ -105,7 +105,7 @@ from .. import (attribution, cache, claimfile, constants, delivered,
 from ..claimhold import ClaimHolder, is_given_refusal
 from ..attribution import TIER_CHOSEN, TIER_OPERATOR, VERIFIED
 from ..client import (DaemonClient, DaemonError, DaemonOffline, DaemonTimeout,
-                      backoff_delays, own_work_dir)
+                      LauncherRequest, backoff_delays, own_work_dir)
 from ..directors import standing_of
 from ..scoping import GLOBAL, project_key, qualify
 from . import binding
@@ -621,6 +621,8 @@ class ClaudeShim:
         #: module that keeps questions as the sender's folder.
         self.work_dir: str | None = (str(work_dir) if work_dir is not None
                                      else own_work_dir())
+        #: The launch this session belongs to, which each bind names.
+        self.launcher_request = LauncherRequest()
         #: Whether the session has a turns endpoint this shim delivers through, as its
         #: adapter last found it. None for a shim with no such state (the `--inject-file`
         #: seam, a test's shim): nothing is reported. The Claude adapter sets it, and it
@@ -906,7 +908,8 @@ class ClaudeShim:
                                adapter="claude-shim", session_id=session_id,
                                projects_root=projects_root,
                                turned=turned, endpoint=endpoint,
-                               claim=self.claims.key, work_dir=self.work_dir)
+                               claim=self.claims.key, work_dir=self.work_dir,
+                               launch=self.launcher_request.value())
 
         owed_ready = None
 

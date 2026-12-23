@@ -25,6 +25,13 @@ A live row of `api.roster_rows()` and `agents --json` bound as the `connector` k
 carries `via`, `Claude's apps, through the connector`, while the connector module is
 installed; every other row's `via` is null. The Comms page shows it after the name.
 
+A live row whose name is a seat's, where the bind showed no launch of that seat, carries
+`seat_mark`, `{"seat": ..., "reason": ...}`; every other row's is null. `moxi comms
+agents` prints it after the adapter, as in `planner  standing  adapter claude-shim, not
+launched as seat planner: started outside the launcher`, and `moxi doctor comms` gives a
+warning row for it. The other reasons are `its wrapper sent no launch; relaunch it`, `its
+launch is not in the launch log` and `its launch log could not be read`.
+
 `moxi install comms` puts the wrappers in the `moxi` tool's environment, and uv puts none
 of them on PATH, so run one by its path: `"$(uv tool dir)/moxi/bin/moxi-comms-codex" <identity>`.
 The Claude wrapper also runs as `moxi comms claude`.

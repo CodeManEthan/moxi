@@ -1043,7 +1043,9 @@ def caller_identity(env=None) -> str | None:
 @dataclass(frozen=True)
 class Agent:
     """A bound name: its binding as the daemon holds it, the directors its session runs
-    with, and the part of them only the box's `[policy] directors` gave."""
+    with, and the part of them only the box's `[policy] directors` gave. `seat_mark` is a
+    `SeatMark` (`seat`, `reason`) when the name is a seat's and its bind showed no launch
+    of that seat, else None."""
 
     qualified: str
     name: str
@@ -1052,6 +1054,7 @@ class Agent:
     adapter: str | None
     directors: tuple = ()
     policy_directors: tuple = ()
+    seat_mark: _name_holders.SeatMark | None = None
 
 
 @dataclass(frozen=True)
@@ -1163,7 +1166,8 @@ def roster(*, timeout_s: float = READ_DEADLINE) -> Roster:
     bound = tuple(Agent(qualified=b["qualified"], name=b.get("name"), scope=b.get("scope"),
                         tier=b.get("tier"), adapter=b.get("adapter"),
                         directors=directors.get(b["qualified"], ((), ()))[0],
-                        policy_directors=directors.get(b["qualified"], ((), ()))[1])
+                        policy_directors=directors.get(b["qualified"], ((), ()))[1],
+                        seat_mark=_name_holders.mark_of(b.get("seat_mark")))
                   for b in answer.get("bindings") or ())
     standing = tuple(Standing(qualified=s["qualified"], name=s.get("name"),
                               scope=s.get("scope"), kind=s.get("kind"),
@@ -1261,7 +1265,8 @@ class RosterRow:
     is comms' words
     for what a live row's binding is when its adapter kind says so: `Claude's apps,
     through the connector` for the connector's kind while the connector module is
-    installed; None for every other row."""
+    installed; None for every other row. `seat_mark` is a live row's `Agent.seat_mark`:
+    why a seat's name is bound with no launch of that seat; None for every other row."""
 
     qualified: str
     name: str
@@ -1279,6 +1284,7 @@ class RosterRow:
     holder: str | None = None
     via: str | None = None
     policy_directors: tuple = ()
+    seat_mark: _name_holders.SeatMark | None = None
 
 
 #: The module that hosts comms' tools in the Claude apps, which bind as the connector kind.
@@ -1329,7 +1335,8 @@ def roster_rows(*, timeout_s: float = READ_DEADLINE, with_roster: bool = False):
             session_id=session_id, bound_at=bound_at, awaiting=awaiting, cache=cache,
             holder=getattr(kept, "holder", None) if kept else None,
             via=_via(agent.adapter),
-            policy_directors=tuple(getattr(agent, "policy_directors", ()) or ())))
+            policy_directors=tuple(getattr(agent, "policy_directors", ()) or ()),
+            seat_mark=getattr(agent, "seat_mark", None)))
     for row in standing.values():
         rows.append(RosterRow(
             qualified=row.qualified, name=row.name, scope=row.scope, live=False,

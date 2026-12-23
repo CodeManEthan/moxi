@@ -352,7 +352,9 @@ class Watch:
         now = self.daemon.clock()
         with self._cond:
             self.asked_at[qualified] = Asked(at=now, can=can, code=code)
-            if not can and reason:
+            if can:
+                self.reasons.pop(qualified, None)
+            elif reason:
                 self.reasons[qualified] = (reason, now)
         self.wake()
 
@@ -375,8 +377,9 @@ class Watch:
 
     def reason_for(self, qualified: str, message_id: str | None) -> str | None:
         """Why mail to `qualified` waits, in its session's words: the newer of the
-        reason its tool last gave for not taking a text and the reason it gave for
-        refusing `message_id`, kept until a hand of it is seen. None when it gave none."""
+        reason its tool gives for not taking a text, gone once it says it can, and the
+        reason it gave for refusing `message_id`, kept until a hand of it is seen. None
+        when it gave none."""
         with self._cond:
             held = self.reasons.get(qualified)
         refused = None

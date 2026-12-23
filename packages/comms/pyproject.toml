@@ -35,7 +35,8 @@ codex = ["moxi-turns[codex]>=0.2.12,<0.3"]
 # Headless adapters record each turn's outcome through launcher's interface 4 so the
 # run queue can distinguish completed work from a harness error. A grant claimed for
 # a launcher run is revoked when that launch has ended; comms reaches the launch log
-# only through moxi.modules.load("launcher", interface=2).
+# only through moxi.modules.load("launcher", interface=2). Through interface 10 the
+# daemon asks whether a bound name is a seat's, and whose launch the bind is.
 launcher = ["moxi-launcher>=0.1.5,<0.2"]
 # The cold-send hold reads each agent's prompt cache through the cache module, an
 # optional Moxi module comms reaches only through moxi.modules.load("cache").
