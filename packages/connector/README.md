@@ -273,12 +273,32 @@ structured value also carries it as the value's `facilitate`:
 
 The switch belongs to the sign-in, not to one chat: a call carries its grant and nothing
 that names the chat. Turned on, it stays on in every chat that uses that connector entry
-in the app, until the user turns it off or the sign-in is revoked; either chat can turn
-it off for all. An assistant given a connector entry of its own signs in as its own grant
-and has its own switch. A new sign-in starts off, and the switch outlives a restart of
-the connector. The connector keeps the grant ids that are on in
-`STATE/connector/facilitate/facilitate.json`, and `moxi connector status` names the
-sign-ins that are on.
+in the app, until the user turns it off; either chat can turn it off for all. An
+assistant given a connector entry of its own signs in as its own grant and has its own
+switch, and the switch outlives a restart of the connector.
+
+**The label keeps the switch.** A sign-in minted with `moxi connector code --label phone`
+is the same as an earlier one when it has the same label, comes through the same app (the
+callback list that let it in) and acts as the same identity; a key is the same as an
+earlier key with the same label and identity. A new sign-in that is the same as one that
+was on starts with facilitate mode on, also when the earlier one was revoked (by
+`revoke`, `revoke --all` or `disable`) or has expired. Labels are compared exactly. A
+sign-in with no label, or one made before grants recorded their app, is the same as no
+other: it starts off, and its switch ends with it. Two accounts of one app that sign in
+with one label share its switch, so give each account its own label.
+
+So that a switch is never lost without a word, `moxi connector code` refuses a code with
+no label while a label's switch is on or a live sign-in is on with no label of its own,
+and `moxi connector key` refuses a key with no label while a key's label is on. Both
+refuse a label that differs only in case from one that is on (`Phone` beside `phone`).
+Each refusal exits 3 and says how to go on. After the code, the verb says whether the new
+sign-in starts on and which live sign-in already has the label.
+
+The connector keeps the grant ids and the labels that are on in
+`STATE/connector/facilitate/facilitate.json`. A file from before labels were kept is
+brought over at the connector's first start: a labelled sign-in that was on, and is the
+last made with its label, gives its label the switch. `moxi connector status` names the
+sign-ins that are on and each label that is kept on with no live sign-in.
 
 The connector can't check that the user asked for a call of `facilitate`: only the tool's
 description, which tells the app to call it when the user says so, holds the app to the

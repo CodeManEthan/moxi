@@ -1296,6 +1296,8 @@ connector	packages/connector/src/moxi_connector/daemon.py	_serve	name	e	exc
 connector	packages/connector/src/moxi_connector/daemon.py	await self.host.signin.stopping(switch_on)	use	stopping(switch_on)	stopping(switch_on=switch_on)
 connector	packages/connector/src/moxi_connector/daemon.py	main	name	e	exc
 connector	packages/connector/src/moxi_connector/doctor.py	take	name	e	exc
+connector	packages/connector/src/moxi_connector/facilitate.py	made, used = _when(rec.get("made")), _when(rec.get("used"))	keep	used	used
+connector	packages/connector/src/moxi_connector/facilitate.py	made=_when(rec.get("made")), used=_when(rec.get("used"))))	keep	used	used
 connector	packages/connector/src/moxi_connector/grants.py	"made": grant.get("made"), "used": grant.get("used"), "state": state,	keep	used	used
 connector	packages/connector/src/moxi_connector/grants.py	"app": None, "identity": identity, "made": now, "used": None,	keep	used	used
 connector	packages/connector/src/moxi_connector/grants.py	"used": None, "refreshed": now, "revoked": None, "revoked_by": None}	keep	used	used
@@ -1334,6 +1336,7 @@ connector	packages/connector/tests/test_calllog.py	_days	name	directory	log_dir
 connector	packages/connector/tests/test_calllog.py	every_byte	name	directory	log_dir
 connector	packages/connector/tests/test_control.py	client.call("status", None, timeout=2)	use	timeout=	timeout_s=
 connector	packages/connector/tests/test_door.py	broken_manager.set_	kwonly	broken	broken
+connector	packages/connector/tests/test_facilitate.py	"used": used, "refreshed": made if refreshed is None else refreshed,	keep	used	used
 connector	packages/connector/tests/test_grants.py	assert rows[new]["client_name"] == "Claude" and rows[new]["used"] is None	keep	used	used
 connector	packages/connector/tests/test_grants.py	start.set()	keep	set	set
 connector	packages/connector/tests/test_identities.py	"app": None, "identity": None, "made": d.clock(), "used": None,	keep	used	used
