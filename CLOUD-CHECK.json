@@ -1,0 +1,24 @@
+{
+  "tip": "60f7bff3b1434742af0ee815894396a1233c1c16",
+  "base": "3a45528ea928242b72148b7fa47361c7409dc272",
+  "command": "uv run --locked moxi-dev check --base 3a45528ea928242b72148b7fa47361c7409dc272",
+  "exit": 1,
+  "packages": {
+    "usage": "passed",
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/usage/tests/test_browser_frame.py::test_the_page_keeps_the_contract_in_text_tokens"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "usage": 3,
+    "launcher": 1
+  },
+  "duration_s": 2494,
+  "failure_text": {
+    "packages/usage/tests/test_browser_frame.py::test_the_page_keeps_the_contract_in_text_tokens": "seeded = <moxi_ui.testing.shell.TestShell object at 0x7f3e278e0b90>\nseeded_page = <Page url='http://127.0.0.1:34263/m/ui/blank'>\nui_component_check = <function check_component at 0x7f3e341945e0>\n\n    def test_the_page_keeps_the_contract_in_text_tokens(seeded, seeded_page, ui_component_check):\n        # The page reads launcher's running launches, with launcher installed.\n        check = ui_component_check(seeded_page, \"usage\", \"page\", {\"route\": \"\"},\n                                   tokens=(\"text\", \"text-dim\"), keep=True, allow=(\"launcher\",))\n        assert check.element == \"moxi-usage-page\"\n        for read in (\"limits\", \"status\", \"daily?\", \"readings?\", \"models?\"):\n>           assert any(f\"/m/usage/api/{read}\" in url for url in check.requests), (read, check.requests)\nE           AssertionError: ('readings?', ['http://127.0.0.1:34263/m/usage/page.js', 'http://127.0.0.1:34263/m/usage/api/limits', 'http://127.0.0....0.1:34263/m/launcher/api/running', 'http://127.0.0.1:34263/m/usage/api/models?since=2026-11-24&until=2026-12-23', ...])\nE           assert False\nE            +  where False = any(<generator object test_the_page_keeps_the_contract_in_text_tokens.<locals>.<genexpr> at 0x7f3e275605f0>)\n\ntests/test_browser_frame.py:192: AssertionError"
+  },
+  "notes": "All static steps passed; check exited 1 only for one usage browser test that passed its rerun alone (flaky). git 2.43.0 (PPA blocked), older than 2.54; browser tests ran with preinstalled Chromium 1243 symlinked as 1248."
+}
