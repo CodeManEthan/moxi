@@ -630,15 +630,16 @@ class Checked:
     (`check_places`): a whole check on record keeps it from asking or sending, and `offer`
     is how it sends. `on_look` is called with no argument wherever it looks at the quiet
     gate, so at each poll of every wait; what it raises ends the wait, all it held given
-    back."""
+    back. With `first` it goes ahead of every other check that waits for the turn."""
 
     def __init__(self, name: str, stage: str, *, repo: str, by: str, settings,
                  home: folders.Home, slug: str, stamp: quiet.RecordStamp | None,
                  wait_s: float = write.WAIT_S, at: str | None = None, env=None,
                  say: Callable[[str], None] | None = None,
                  count: queue_count.Count | None = None, among_places: bool = False,
-                 on_look: Callable[[], None] | None = None) -> None:
+                 on_look: Callable[[], None] | None = None, first: bool = False) -> None:
         self.name, self.stage, self.repo, self.by = name, stage, repo, by
+        self.first = first
         self.among_places, self.on_look = among_places, on_look
         self.count, self.stamp = count, stamp
         self.settings, self.env, self.at = settings, env, at
@@ -986,13 +987,15 @@ class Checked:
 
     # -- the requests ------------------------------------------------------------------
 
-    def begin(self, *, if_due: bool = False) -> None:
+    def begin(self, *, if_due: bool = False, limits: bool = True) -> None:
         """Read the build and its pick, before anything is asked. Raises what `read_build`
-        does and `cloud_check.KeptHere` for a build its pick keeps on this machine. With
+        does and `cloud_check.KeptHere` for a build its pick keeps on this machine, with
+        `limits` false only one that no check in the cloud can pass. With
         `if_due` it notes a newest request that is spent, which `_pass` asks anew."""
         view = write.look(self.where, wait_s=self.lock_wait_s, env=self.env)
         self.read_build(view, if_due=if_due)
-        cloud_check._refuse_kept(self.look, settings=self.settings, say=self.say)
+        cloud_check._refuse_kept(self.look, settings=self.settings, say=self.say,
+                                 limits=limits)
         newest = self.newest(view.state) if if_due else None
         if newest is not None and cloud_check.is_spent(
                 view.state, self.stage, newest, name=self.name, tip=self.look.tip,
@@ -1003,12 +1006,14 @@ class Checked:
         return [one for one in cloud_check.requests(state, self.stage)
                 if one.get("commit") == self.look.tip]
 
-    def ask(self, found: Standing, *, most: int | None = None) -> dict | None:
+    def ask(self, found: Standing, *, most: int | None = None,
+            again: bool = False) -> dict | None:
         """Record a new request after `found`, the newest one's standing, and return it.
         None, with nothing recorded, where a newer request or a result of that one is there
         by the hold of the round's lock that would record it, or no session is needed
         (`_needs_none`). With `most`, `Refused` where
-        the build has that many requests at the tip."""
+        the build has that many requests at the tip. `again` marks the request as one a
+        person asked for (`check_places.AGAIN`)."""
         seen = None if found.request is None else found.request["n"]
 
         def gate(view):
@@ -1031,7 +1036,8 @@ class Checked:
                 stage=self.stage, tip=self.look.tip, n=1 + len(asked))
             return write.Entry(cloud_check.REQUESTED, {
                 "stage": self.stage, "commit": self.look.tip,
-                "merge_base": self.look.merge_base, "branch": branch})
+                "merge_base": self.look.merge_base, "branch": branch,
+                **({check_places.AGAIN: True} if again else {})})
 
         with self._at_work():
             written = write.record(self.where, by=self.by, gates=[gate], event=event,
@@ -1114,7 +1120,8 @@ class Checked:
             last_s = now_s
             mine = check_line.ticket_at(ticket_path)
             waiting = [one for one in check_line.tickets(lock_path)
-                       if mine is not None and not one.dead and one.n < mine.n]
+                       if mine is not None and not one.dead
+                       and check_line.order(one) < check_line.order(mine)]
             held = check_line.holder(lock_path) is not None
             self._say_waiting(str(request["branch"]), len(waiting) + held)
 
@@ -1169,6 +1176,8 @@ class Checked:
         lock_path = turn_lock(self.repo, self.env)
         fields = {**check_line.me(), "round": self.name, "stage": self.stage,
                   "step": "send", "repo": self.repo}
+        if self.first:
+            fields |= {"priority": check_line.above_all(lock_path), "priority_by": self.by}
         with ExitStack() as held:
             try:
                 held.enter_context(check_line.slot(
@@ -1339,21 +1348,33 @@ class Checked:
 
     # -- asking afresh -----------------------------------------------------------------
 
-    def again(self) -> cloud_check.CloudChecked:
+    def again(self, *, listed: bool = False) -> cloud_check.CloudChecked:
         """Record one new request and end, whatever the newest one came to, for a person
         who wants a fresh session. Records nothing where a request is there that a waiting
         check would send (`unsent`) or record (`answered`), nor where another check asked
-        or recorded a result meanwhile, and says so."""
-        self.begin()
+        or recorded a result meanwhile, and says so.
+
+        With `listed`, for a project that names the cloud among its places
+        (`check_places`), the request is marked as asked for by a person, and the cloud's
+        limits don't keep the build from it. An unsent request without the mark is only
+        weighed there, and may never be sent, so a new one is recorded over it."""
+        self.begin(limits=not listed)
+
+        def is_there(found: Standing) -> bool:
+            return found.state == ANSWERED or found.state == UNSENT and (
+                not listed or found.request.get(check_places.AGAIN) is True)
+
         try:
             found, _state = self.see()
-            if found.state not in (UNSENT, ANSWERED):
-                asked = self.ask(found)
+            while not is_there(found):
+                asked = self.ask(found, again=listed)
                 if asked is not None:
                     return cloud_check.CloudChecked(
                         **self._base(), branch=str(asked["branch"]), state=cloud_check.ASKED,
                         request={**asked, "repo": self.repo})
                 found, _state = self.see()
+                if not listed or found.state != UNSENT:
+                    break
         except cloud_check.ReadFailed as exc:
             raise Refused([Unmet(
                 f"the newest request's branch could not be read: {' '.join(exc.argv)}: "
@@ -1417,12 +1438,14 @@ def _repo_unlocked(where: write.Where, stage: str) -> str | None:
 
 def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.Home, slug: str,
           stamp: quiet.RecordStamp | None, wait: bool, again: bool = False,
-          if_due: bool = False, wait_s: float = write.WAIT_S, at: str | None = None,
-          env=None, say: Callable[[str], None] | None = None) -> cloud_check.CloudChecked:
+          if_due: bool = False, listed: bool = False, wait_s: float = write.WAIT_S,
+          at: str | None = None, env=None,
+          say: Callable[[str], None] | None = None) -> cloud_check.CloudChecked:
     """Check the build of `stage` in the round `name`, of the project `repo`, in a cloud
     session. With `wait`, send it and wait for the result, as the module's docstring says;
     `if_due` yields at the start to a run on record at the tip. Without it nothing is sent:
-    `again` asks for a fresh session and ends (`Checked.again`), and with neither the check
+    `again` asks for a fresh session and ends (`Checked.again`, which `listed` is for), and
+    with neither the check
     asks or reads once (`cloud_check.check`). `stamp` is the install's record as the
     process started (`quiet.record_stamp`), and `wait_s` is how long each write waits for
     the round's lock.
@@ -1440,7 +1463,7 @@ def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.
     try:
         if wait or again:
             one = Checked(name, stage, repo=repo, stamp=stamp, count=count, **options)
-            done = one.wait(if_due=if_due) if wait else one.again()
+            done = one.wait(if_due=if_due) if wait else one.again(listed=listed)
         else:
             with at_work(name, stage, stamp, env):
                 done = cloud_check.check(name, stage, **options)

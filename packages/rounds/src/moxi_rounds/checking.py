@@ -1587,6 +1587,11 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
     here, as `urgent` does, and with `lane` it is refused. Where the cloud is in the list,
     the check goes by its newest cloud request first and the cloud is weighed as one of the
     places (`cloud_place`); it gives a `cloud_check.CloudChecked` where the cloud ended it.
+    There a check with neither `wait_for_result` nor `if_due` sends nothing: beside a
+    request that a session may have been started for it reads its branch once and ends,
+    with no lock of the build taken, and where it picks the cloud it records the request
+    and ends. `local` and `lane` run at that place whatever the requests there say, and
+    `ask_again` records a request that the cloud alone may answer, whatever its limits.
 
     With `if_due`, a run of `run_as` (the check, or `step`) recorded at the tip, of any
     result, or the build being finished, makes it run nothing and record nothing and
@@ -1611,7 +1616,9 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
     `ask_again` records one request and ends, and is refused beside either of them.
 
     `first` puts the run's tickets ahead of every other waiting check, as `moxi rounds
-    line --first` does; a check that takes no place here is not changed by it.
+    line --first` does, in the line of the checks that wait to be sent to the cloud too
+    where the cloud is in the project's list; any other check that takes no place here is
+    not changed by it.
 
     Started inside a place of the line (a held command, another check), a run that needs
     a place here is refused, its owed pre-check parts too (`_not_inside`): one job holds
@@ -1633,7 +1640,10 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
     `full`, `urgent` with `lane`, `step` with `lane`, a `step` whose name no step of
     the user's own can have, `local` with any of `step`, `full`, `ask_again` and
     `wait_for_result`; `ask_again`, `wait_for_result` or `local` for a check that is not
-    in the cloud; and `urgent` or `lane` for one that is, unless with `local`; what
+    in the cloud; and `urgent` or `lane` for one that is, unless with `local`, but where
+    the cloud is in the project's list only `urgent`, `lane` with any of `local`,
+    `ask_again` and `wait_for_result`, and `wait` false with `wait_for_result` or `if_due`
+    in a check that names no place; what
     `folders.home` raises for a round that can't be found; and `Refused` with every
     condition that does not hold before the run, with a refused push, with what
     changed during the run, with the check lock held and `wait` false, or with a
@@ -1683,9 +1693,17 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
                           f"the places of its checks (check_places), and the check of "
                           f"{name} {stage} is neither: it runs here already",
                           "leave --local out")
-    if local and lane is not None and not in_the_cloud:
+    if local and lane is not None and (cloud_listed or not in_the_cloud):
         raise BadArgument("--local keeps the check on this machine, and --lane sends it "
                           "to another", "give one of them")
+    if cloud_listed and lane is not None and (ask_again or wait_for_result):
+        raise BadArgument("--lane runs the check on that lane, and --again and --wait ask "
+                          "the cloud for it", "give one of them")
+    if (cloud_listed and not wait and (wait_for_result or if_due)
+            and not (local or early or lane is not None)):
+        raise BadArgument("--no-wait asks each place of the check once, and --wait and "
+                          "--if-due send it to a cloud session and wait for the result",
+                          "leave --no-wait out, or name the place: --local or --lane NAME")
     if in_the_cloud and ask_again and (wait_for_result or if_due):
         from . import cloud_send
 
@@ -1702,9 +1720,24 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
                            + (" --if-due" if if_due else " --wait" if wait_for_result
                               else "")),
                     limits=LockLimits(settings), quiet_gate=gate, count=count)
-    if driver is not None and not (step is not None or early or urgent or local
-                                   or lane is not None or ask_again
-                                   or (wait_for_result and not cloud_listed)):
+    names_none = not (step is not None or early or urgent or local or lane is not None
+                      or ask_again)
+
+    def in_the_place(**more) -> cloud_send.Checked:
+        """The check as the cloud, one of its project's places, has it."""
+        return cloud_send.Checked(
+            name, stage, repo=cloud_repo, by=by, settings=settings, home=home, slug=slug,
+            stamp=gate.stamp, wait_s=wait_s, at=at, env=env, say=say, among_places=True,
+            **more)
+
+    if cloud_listed:
+        from . import cloud_place, cloud_send
+
+        if names_none and not (wait_for_result or if_due):
+            done = cloud_place.read_sent(in_the_place())
+            if done is not None:
+                return done
+    if driver is not None and names_none and (cloud_listed or not wait_for_result):
         driver.begin(name, where, settings, full=full, wait_s=wait_s,
                      read=(functools.partial(
                          _past_lock, where, stage, settings=settings, wait_s=wait_s,
@@ -1743,16 +1776,17 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
                 count.end()
         if stopped is not None:
             return stopped
-    if in_the_cloud and not local and not by_choice:
+    if in_the_cloud and not (local or by_choice or (cloud_listed and lane is not None)):
         from . import cloud_check, cloud_send
 
-        cloud_check.refuse_elsewhere(urgent=urgent, lane=lane)
+        cloud_check.refuse_elsewhere(urgent=urgent, lane=lane, listed=cloud_listed)
         # An asked-for fresh run looks for no run on record and waits only when told to.
         yields = if_due and not ask_again
         waits = wait_for_result or yields
         sends = cloud_send.starts(settings, cloud_repo)
         run = cloud_send.check if sends else cloud_check.check
-        options = ({"repo": cloud_repo, "stamp": gate.stamp} if sends
+        options = ({"repo": cloud_repo, "stamp": gate.stamp, "listed": cloud_listed}
+                   if sends
                    else {"quiet_gate": gate})
         try:
             done = run(name, stage, by=by, settings=settings, home=home, slug=slug,
@@ -1799,7 +1833,8 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
                           by_ci_run=step is None and not full, full=full)
             if step is None:
                 # A driver asks its project's places once the pick is read (`act`).
-                here_only = urgent or drives or (local and not in_the_cloud)
+                here_only = urgent or drives or (local and (cloud_listed
+                                                            or not in_the_cloud))
                 _lanes_look(found, settings, lane=lane, urgent=here_only, again=again,
                             say=say, said=passed_over)
             looked[id(view)] = found
@@ -1927,13 +1962,8 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
 
     cloud = None
     if by_choice:
-        from . import cloud_place, cloud_send
-
         cloud = cloud_place.CloudPlace(
-            cloud_send.Checked(
-                name, stage, repo=cloud_repo, by=by, settings=settings, home=home, slug=slug,
-                stamp=gate.stamp, wait_s=wait_s, at=at, env=env, say=say, count=count,
-                among_places=True, on_look=driver.poll),
+            in_the_place(count=count, on_look=driver.poll, first=first),
             lock_path=lock_file(env), sends=wait_for_result or if_due, if_due=if_due,
             standing=standing)
         driver.watch = cloud.watch

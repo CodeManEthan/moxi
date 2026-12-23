@@ -39,6 +39,7 @@ from pathlib import Path
 from moxi import files
 
 from . import builds, check_line, check_places, checking, log, paths, places, write
+from . import settings as own
 from . import state as states
 from .errors import Refused, RoundsError, Unmet
 
@@ -79,6 +80,9 @@ class Driver:
         self.where: write.Where | None = None
         self.drives = False
         self.full = False
+        #: The line of the checks that wait to be sent to the build's cloud, where that is
+        #: one of the places its project names.
+        self.cloud_line: Path | None = None
         #: The number of the round's last event as the command began.
         self.began = 0
         #: Called with the round's state at each read of a wait's poll; it may raise to end
@@ -110,6 +114,10 @@ class Driver:
         self.drives = (build is not None and build.ended is None
                        and check_places.order(settings, build.repo) is not None)
         if self.drives:
+            if own.PLACE_CLOUD in check_places.order(settings, build.repo):
+                from . import cloud_send
+
+                self.cloud_line = cloud_send.turn_lock(build.repo, self.env)
             self.began = self._began_before()
             if self.began is None:
                 self.began = max((one["n"] for one in view.state.history), default=0)
@@ -202,11 +210,18 @@ class Driver:
 
     def _raise_other(self, held: checking._Held) -> None:
         """Put the ticket of the build's other check ahead of every other, as `moxi
-        rounds prioritize` does, and say so, or say that it holds none."""
-        try:
-            check_line.prioritize(checking.lock_file(self.env), self.name, self.stage,
-                                  by=self.by)
-        except ValueError:
+        rounds prioritize` does, and say so, or say that it holds none. One that waits to
+        be sent to the cloud goes ahead in that line too."""
+        raised = 0
+        for line in (checking.lock_file(self.env), self.cloud_line):
+            if line is None:
+                continue
+            try:
+                check_line.prioritize(line, self.name, self.stage, by=self.by)
+                raised += 1
+            except ValueError:
+                pass
+        if not raised:
             self._say(held, f"--first raised nothing: the other check of {self.name} "
                             f"{self.stage} waits in no line now; once it does, moxi rounds "
                             f"prioritize {self.name} {self.stage}")

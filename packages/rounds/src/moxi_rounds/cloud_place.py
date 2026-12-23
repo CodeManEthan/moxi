@@ -21,8 +21,10 @@
    for meanwhile (`--again`), raise `checking.ReadAgain`: the check lets go of its machines, ticket
    and lane sessions, and starts at 1 again.
 
-A plain check, with neither `--wait` nor `--if-due` (`sends` false), never sends: where it
-would go to the cloud it records the request, or names the one that is there, and ends.
+A plain check, with neither `--wait` nor `--if-due` (`sends` false), never sends. Beside a
+request that a session may have been started for, it ends with what one read of the
+request's branch says (`read_sent`), before any lock is taken. Else, where it
+would go to the cloud, it records the request, or names the one that is there, and ends.
 Once it waits for its machines it stays with them, and its ticket names the cloud never,
 since it could not say whether the cloud takes checks again.
 
@@ -40,7 +42,7 @@ from pathlib import Path
 from . import check_line, check_places, checking, cloud_check, cloud_send
 from . import settings as own
 from . import state as states
-from .errors import Locked, Refused
+from .errors import Locked, Refused, Unmet
 
 #: A cloud that wasn't seen to take nothing for longer than this, in seconds, begins a new
 #: row of refusals: a try after the last one may take a push up to its time limit.
@@ -49,6 +51,55 @@ ROW_GAP_S = 900.0
 SETTINGS_KEPT_S = 15.0
 #: The clock, which a test that fakes it patches.
 _monotonic = time.monotonic
+
+
+def read_sent(one: cloud_send.Checked) -> cloud_check.CloudChecked | None:
+    """What a plain check ends with whose newest cloud request a session may have been
+    started for and that has no recorded end: its branch is read once, and a result that is
+    there recorded. None, with nothing read or recorded, for any other check. It takes
+    no lock but the round's, and says a whole check on record first. Raises `Refused`
+    for a build that can't be checked, and where the remote gives no answer."""
+    state = one.read_log()
+    request = one.newest(state)
+    if request is None or cloud_check.result_of(state, one.stage, request) is not None:
+        return None
+    failed = found = None
+    try:
+        found = one.stand(state, request)
+    except cloud_check.ReadFailed as exc:
+        failed = exc
+    step = check_places.by_request(state, one.stage, request, found, tip=one.look.tip,
+                                   run=None, waited=True)
+    if step.act not in (check_places.WAITS, check_places.RECORDS, check_places.ENDS):
+        return None
+    run = check_places.on_record(state, one.stage, name=one.name, tip=one.look.tip,
+                                 settings=one.settings)
+    if run is not None:
+        one.say(_not_run(one, run).line)
+    if found is None:
+        raise Refused([Unmet(
+            f"{request['branch']} could not be read: {' '.join(failed.argv)}: {failed.why}",
+            f"fix what git says (the remote, or its sign-in), then {one.command}")])
+    if step.act == check_places.RECORDS:
+        done = one._record()
+        if done is not None:
+            cloud_send.Sessions(one.repo, one.env, one.say).remove(done.branch)
+            return replace(done, sends=True)
+    elif found.state == cloud_check.UNUSABLE:
+        return replace(one._ended(found), sends=True)
+    limit_s = float(one.table()["wait_s"])
+    why = (f"no result in {limit_s:g} s, so --wait asks for a fresh session"
+           if found.state == cloud_send.DEAD else
+           f"no result yet, {found.passed_s:.0f} s of {limit_s:g} s passed")
+    return cloud_check.CloudChecked(
+        **one._base(), branch=str(request["branch"]), state=cloud_check.PENDING,
+        request={**request, "repo": one.repo}, read=found.read, sends=True,
+        why=(why, *([f"session: {found.session}"] if found.session else [])))
+
+
+def _not_run(one: cloud_send.Checked, run: Mapping) -> checking.NotRun:
+    return checking.NotRun(name=one.name, stage=one.stage, step=checking.CHECK,
+                           commit=one.look.tip, run=dict(run))
 
 
 class CloudPlace:
@@ -144,10 +195,7 @@ class CloudPlace:
         return None
 
     def _already(self, run: Mapping) -> checking._AlreadyChecked:
-        one = self.checked
-        return checking._AlreadyChecked(checking.NotRun(
-            name=one.name, stage=one.stage, step=checking.CHECK, commit=one.look.tip,
-            run=dict(run)))
+        return checking._AlreadyChecked(_not_run(self.checked, run))
 
     def watch(self, state: states.State) -> None:
         """At a poll of a wait, from the round's `state`: raise `ReadAgain` where a person
@@ -299,5 +347,6 @@ __all__ = [
     "CloudPlace",
     "ROW_GAP_S",
     "SETTINGS_KEPT_S",
+    "read_sent",
     # keep-sorted end
 ]
