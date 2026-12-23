@@ -1,6 +1,8 @@
 """Windows' separate display: a desktop of one open's own, never the input desktop; a
 program started there draws there, a start that fails leaves nothing, and a killed
-supervisor takes its programs with it. The live tests run on Windows only."""
+supervisor takes its programs with it. The live tests run on Windows only, each under a
+generation of its own: a desktop's name is shared by every process of the session, tests
+running beside this one included."""
 
 from __future__ import annotations
 
@@ -14,7 +16,7 @@ import time
 import pytest
 from moxi import proc
 
-from moxi_browsers import display, display_windows, places
+from moxi_browsers import display, display_windows, lock, places
 from moxi_browsers.records import Display
 
 WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="a desktop is Windows' own")
@@ -38,8 +40,8 @@ def account_places(tmp_path):
 def desktop(account_places):
     started = []
 
-    def make(generation="g1"):
-        one = display.start(account_places, generation)
+    def make(generation=None):
+        one = display.start(account_places, generation or lock.new_generation())
         started.append(one)
         return one
     yield make
@@ -65,9 +67,10 @@ def test_off_windows_no_desktop_is_made(account_places):
 
 @WINDOWS
 def test_a_desktop_of_its_own_is_never_the_input_desktop(desktop):
-    one = desktop("g1")
+    generation = lock.new_generation()
+    one = desktop(generation)
     assert one.display.provider == "desktop" and one.display.proc is None
-    assert one.name == display_windows.DESKTOP_PREFIX + "g1"
+    assert one.name == display_windows.DESKTOP_PREFIX + generation
     assert display_windows.input_desktop() != one.name
     assert one.healthy() == "" and display.probe(one.display) == ""
     assert one.env == {} and "DISPLAY" not in one.child_env({"DISPLAY": ":0"})
@@ -100,20 +103,20 @@ def test_a_program_started_on_it_draws_there(desktop, tmp_path):
         root.after(30000, root.destroy)
         root.mainloop()
     """))
-    _draws(desktop("g1"), [sys.executable, str(script)])
+    _draws(desktop(), [sys.executable, str(script)])
 
 
 @pytest.mark.skipif(not CHROME, reason="no Chrome at its usual places")
 @WINDOWS
 def test_a_headed_browser_renders_on_it(desktop, tmp_path):
-    _draws(desktop("g1"), [CHROME, f"--user-data-dir={tmp_path / 'store'}",
-                           "--no-first-run", "--no-default-browser-check",
-                           "data:text/html,<body style='background:%23c03'><h1>x</h1>"])
+    _draws(desktop(), [CHROME, f"--user-data-dir={tmp_path / 'store'}",
+                       "--no-first-run", "--no-default-browser-check",
+                       "data:text/html,<body style='background:%23c03'><h1>x</h1>"])
 
 
 @WINDOWS
 def test_a_start_that_fails_leaves_nothing(desktop, tmp_path):
-    one = desktop("g1")
+    one = desktop()
     with pytest.raises(OSError, match="CreateProcessW"):
         one.start_child([str(tmp_path / "missing.exe")], env=dict(os.environ))
     assert one.windows() == []
@@ -121,13 +124,14 @@ def test_a_start_that_fails_leaves_nothing(desktop, tmp_path):
 
 @WINDOWS
 def test_a_killed_supervisor_takes_its_programs_with_it(account_places, tmp_path):
+    generation = lock.new_generation()
     code = textwrap.dedent(f"""
         import json, os, sys, time
         from moxi_browsers import display, places
         found = places.of_account(places.Account(home={str(account_places.home)!r},
             roaming={str(account_places.home / "AppData" / "Roaming")!r},
             local={str(account_places.home / "AppData" / "Local")!r}))
-        one = display.start(found, "g1")
+        one = display.start(found, {generation!r})
         child = one.start_child([sys.executable, "-c", "import time; time.sleep(60)"],
                                 env=dict(os.environ))
         print(json.dumps({{"pid": child.pid}}), flush=True)
@@ -144,7 +148,6 @@ def test_a_killed_supervisor_takes_its_programs_with_it(account_places, tmp_path
         supervisor.wait(10)
         supervisor.stdout.close()
     assert until(lambda: not proc.alive(child), 10.0)
-    gone = display.probe(Display(provider="desktop",
-                                         resources={"desktop": "moxi-browsers-g1"}))
-    assert until(lambda: "has ended" in display.probe(Display(
-        provider="desktop", resources={"desktop": "moxi-browsers-g1"})), 10.0), gone
+    left = Display(provider="desktop", resources={
+        "desktop": display_windows.DESKTOP_PREFIX + generation})
+    assert until(lambda: "has ended" in display.probe(left), 10.0), display.probe(left)
