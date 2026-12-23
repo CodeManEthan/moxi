@@ -984,6 +984,7 @@ ui = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "cryptography" },
     { name = "google-re2", marker = "python_full_version < '3.15' and platform_python_implementation == 'CPython'" },
     { name = "httpx2" },
     { name = "moxi-cache" },
@@ -1019,6 +1020,7 @@ provides-extras = ["codex", "launcher", "cache", "ui", "connector", "secrets", "
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "cryptography", specifier = ">=46" },
     { name = "google-re2", marker = "python_full_version < '3.15' and platform_python_implementation == 'CPython'", specifier = ">=1.1" },
     { name = "httpx2", specifier = ">=2.16,<3" },
     { name = "moxi-cache", editable = "packages/cache" },

@@ -1057,6 +1057,56 @@ is the connector's log, and in any other process it is dropped unless that proce
 logging takes that logger. The `comms ring` row of `moxi connector status` still counts
 the attempt.
 
+### Wake routes
+
+A ring by `claude` reaches only a Claude chat. A name whose app can be woken another way
+gets a wake route instead, set at your own terminal:
+
+```text
+moxi comms wake set grok-bot --webhook https://example.com/your-routine-webhook
+moxi comms wake list
+moxi comms wake remove grok-bot
+```
+
+`wake set` reads the app's key from a prompt that doesn't echo it, or from one line of
+stdin, never from the command line. It takes an `https://` URL with a DNS host and no
+user name, password or fragment, a key of at most 1,024 characters with no whitespace,
+and a name comms acts for. `grok-bot` here is an example name you list in `[connector]
+identities`; no name ships with a route. `wake set` and `wake remove` refuse to run
+inside an agent session's process tree, as `moxi connector code` does.
+
+- **One route per name.** A name with no route rings by `claude`, as above. A name with a
+  route rings only by it, even when a chat has also passed `startup` a session id for it,
+  and never falls back to `claude`; a machine with no `claude` still rings it. Its ring
+  state (the clock, the backoff, each message's state) is kept in its address file as for
+  any ring.
+- **The webhook.** A ring is one HTTPS `POST` to the URL with the key as `Authorization:
+  Bearer <key>` and `{"text": ...}`, the text a ring by `claude` would carry, under the
+  same `ring_chat`, `ring_text` and one-ring-a-minute rules. It follows no redirect and
+  reads no proxy setting, so behind a proxy it answers "couldn't reach HOST". A 2xx is
+  accepted. 401, 403, 404 and 410 mark the route stale, and nothing rings until `wake
+  set` writes it again. Any other answer is refused, and a timeout or a failure after
+  sending began is unknown, as for `claude`.
+- **When it rings.** Only while a live sign-in of the connector can act as the name: one
+  names it, or the name is `[connector] identity` or listed in `identities` and a
+  sign-in names no identity. Revoking every sign-in stops its rings; the route and its key
+  stay until `wake remove`.
+- **What it costs.** Each ring starts a run in the app and spends that app's usage. Grok
+  Bot's routines allow 200 runs an hour, above comms' one a minute; a run there likely
+  opens as a task under the Bot rather than as a turn of the chat you have open.
+- **Other modules' rings.** `ring_chat` from another module's process rings nothing for
+  a name with a route and answers `off`: only the connector's process knows whether a
+  sign-in acts as the name, so that module's line waits for `check_messages` there.
+- **Which apps have one.** Grok Bot, by its routine's webhook. ChatGPT's MCP Events, a
+  draft spec, isn't built. The Gemini app, Muse and the Grok apps can start a task from
+  mail to their own address, which comms doesn't send; they read their mail with
+  `check_messages`.
+
+`wake list` shows each route's name, host, whether the credential chain holds its key and
+whether that key was stored for the route's URL, whether the route is stale, and its last
+ring; a key with no route is listed too. While `wakes.json` in comms' state folder can't be
+read, no name rings, by either route, and the ring row says so.
+
 ## Security
 
 A name is a claim made by a process running as your user. comms keeps agents from

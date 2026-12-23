@@ -1458,7 +1458,11 @@ def _asleep(ctx, targets) -> dict:
     """The Claude apps' chats among `targets` while ringing is on and no ring can wake
     them, each by the one state its address file keeps: `{name: CHAT_ASLEEP}`, else
     empty. Only the connector's own bindings of the names it acts for
-    (`ConnectorConfig.name_set`) are those chats."""
+    (`ConnectorConfig.name_set`) are those chats. A name with a wake route (`wakes`) is
+    asleep only while its route is marked stale, whatever its address file says; while
+    `wakes.json` can't be read, no name can be woken."""
+    from . import wakes
+
     bound = {t.label for t in targets if t.adapter == "connector"}
     if not bound:
         return {}
@@ -1466,8 +1470,15 @@ def _asleep(ctx, targets) -> dict:
     if not connector.ring_chat:
         return {}
     asleep = {}
+    routes = wakes.read(ctx.env)
     for name in connector.name_set:
         if name not in bound:
+            continue
+        entry = routes.entries.get(name)
+        if routes.state == wakes.UNREADABLE or (entry is not None and entry.get("stale")):
+            asleep[name] = CHAT_ASLEEP
+            continue
+        if entry is not None:
             continue
         doc = chat_address.read(name=name, names=connector.name_set, env=ctx.env)
         if chat_address.wake_state(doc, name) in chat_address.CANT_WAKE:
