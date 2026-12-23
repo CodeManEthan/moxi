@@ -5,16 +5,27 @@ launcher's API and a stand-in for comms."""
 
 from __future__ import annotations
 
+import re
 import sqlite3
+import subprocess
+import sys
+import threading
+import time
 from types import SimpleNamespace
 
+import moxi.config
 import moxi.store
 import pytest
+from moxi.paths import Layout
 
-from moxi_services import approvals, asking, cli, store
+from moxi_services import acts, approvals, asking, cli, prompt_approval, store
+from moxi_services.rows import MODULE
 
-from test_approvals import FakeComms, a_timer, approve_at_terminal, ledger, run, standing
-from test_approvals import waiting
+from fake_units import Unit
+from services_kit import add, adopted
+from test_approvals import KINDS, LINUX, FakeComms, Form, a_timer, approve_at_terminal
+from test_approvals import jotter  # noqa: F401 -- a fixture
+from test_approvals import ledger, run, standing, waiting
 
 ROW = "services/nightly"
 
@@ -128,6 +139,22 @@ def on() -> bool:
     return store.get("nightly").enabled is True
 
 
+@pytest.fixture(params=KINDS)
+def a_row(request, fake, site):
+    """One row of each kind that differs here: a written timer, a written daemon, an
+    adopted daemon and a module's daemon behind its switch."""
+    switches = request.getfixturevalue("jotter") if request.param == "module" else None
+    return Form(request.param, fake, site, switches)
+
+
+def asked_earlier(monkeypatch, capsys, ident: str) -> None:
+    """An agent's `enable` of `ident`, recorded a few seconds back: the settings
+    history's times are whole seconds, so a change made next is after it."""
+    monkeypatch.setattr(store, "clock", lambda: time.time() - 5)
+    assert run(capsys, "enable", ident)[0] == 75
+    monkeypatch.setattr(store, "clock", time.time)
+
+
 # --- nothing lost ---------------------------------------------------------------------------
 
 def test_an_agents_enable_adds_one_ask_to_the_one_request(fake, capsys, api, agent_run):
@@ -197,6 +224,25 @@ def test_an_expired_or_unknown_ask_is_asked_again_with_the_same_code(fake, capsy
     assert run(capsys, "enable", "nightly")[0] == 75
     assert len(api.asked) == 2 and rid() == "r0002"
     assert waiting().code == code_words and len(ledger().requests) == 1
+
+
+def test_each_kind_of_row_asks_once_and_a_plain_yes_turns_it_on_once(a_row, capsys, api,
+                                                                     agent_run):
+    row = a_row
+    code, _out, err = run(capsys, "enable", row.name)
+    assert code == 75, err
+    assert waiting(row.id).rid == "r0001"
+    assert api.asked[0][2] == ["moxi", "services", "enable", row.id]
+    assert not row.is_on()
+    api.answer("r0001", "yes")
+    code, _out, err = run(capsys, "enable", row.name, "--request", "r0001")
+    assert code == 0, err
+    assert row.is_on() and standing(row.id).pointer == "launcher:r0001"
+    # An agent's disable then enable asks nothing.
+    assert run(capsys, "disable", row.name)[0] == 0 and not row.is_on()
+    code, _out, err = run(capsys, "enable", row.name)
+    assert code == 0, err
+    assert row.is_on() and len(api.asked) == 1 and len(ledger().approvals) == 1
 
 
 # --- a yes, and the operator's last act -----------------------------------------------------
@@ -359,6 +405,32 @@ def test_a_switch_changed_since_the_request_is_asked_again(fake, capsys, monkeyp
     assert ledger().request(old.id).end_reason == approvals.ENDED_SWITCHED
 
 
+@pytest.mark.parametrize("form", ["module", pytest.param("adopted timer", marks=LINUX)])
+def test_a_yes_then_on_and_off_in_settings_is_asked_again(fake, site, capsys, monkeypatch,
+                                                          api, agent_run, request, form):
+    if form == "module":
+        switches = request.getfixturevalue("jotter")
+        ident, module, key = "jotter/relay", "jotter", "relay.enabled"
+    else:
+        switches = None
+        fake.foreign["backup.timer"] = Unit("timer", enabled=False)
+        add(**adopted("backup", unit="backup.timer"))
+        ident, module, key = "services/backup", MODULE, "adopted.backup"
+    asked_earlier(monkeypatch, capsys, ident)
+    old = waiting(ident)
+    api.answer("r0001", "yes")
+    for value in (True, False):
+        moxi.config.set_value(module, key, value, by="someone")
+    code, _out, err = run(capsys, "enable", ident)
+    assert code == 75, err
+    assert standing(ident) is None and waiting(ident).id != old.id
+    assert ledger().request(old.id).end_reason == approvals.ENDED_SWITCHED
+    assert run(capsys, "enable", ident, "--request", "r0001")[0] == 3
+    assert standing(ident) is None
+    if switches is not None:
+        assert switches["relay.enabled"] is False
+
+
 def test_the_switch_history_read(monkeypatch):
     row = SimpleNamespace()
     monkeypatch.setattr(approvals, "_switch_of", lambda r: ("m", "k"))
@@ -377,15 +449,113 @@ def test_the_switch_history_read(monkeypatch):
 
 # --- two at once and stops ------------------------------------------------------------------
 
-def test_a_second_agent_during_the_asking_sends_nothing(fake, capsys, monkeypatch, api,
-                                                        agent_run):
-    a_timer(fake)
+HOLDER = """
+import sys
+import moxi.files
 
-    def held(row_id):
-        raise asking.moxi.files.LockTimeout("asking.lock", 1234)
-    monkeypatch.setattr(asking, "_row_lock", held)
+with moxi.files.lock(sys.argv[1]):
+    print("held", flush=True)
+    sys.stdin.readline()
+"""
+
+
+class Holder:
+    """Another process that holds row `row_id`'s asking lock, as a first agent's asking
+    does, until `release`."""
+
+    def __init__(self, row_id: str):
+        state_dir = Layout(MODULE).state_dir()
+        state_dir.mkdir(parents=True, exist_ok=True)
+        path = state_dir / asking.ASK_LOCK.format(re.sub(r"[^a-z0-9_-]", "_", row_id))
+        self.proc = subprocess.Popen([sys.executable, "-c", HOLDER, str(path)],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     text=True)
+        assert self.proc.stdout.readline() == "held\n"
+
+    def release(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.stdin.write("\n")
+            self.proc.stdin.flush()
+        self.proc.wait(timeout=30)
+
+    def close(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait(timeout=30)
+        for stream in (self.proc.stdin, self.proc.stdout):
+            stream.close()
+
+
+@pytest.fixture
+def holder():
+    made: list[Holder] = []
+
+    def hold(row_id: str = ROW) -> Holder:
+        made.append(Holder(row_id))
+        return made[-1]
+    yield hold
+    for one in made:
+        one.close()
+
+
+def test_a_second_agent_that_waits_past_the_bound_sends_nothing(fake, capsys, monkeypatch,
+                                                                 api, agent_run, holder):
+    a_timer(fake)
+    monkeypatch.setattr(asking, "ASK_WAIT_S", 0.3)
+    held = holder()
     code, _out, err = run(capsys, "enable", "nightly")
+    held.release()
     assert code == 75 and "another agent is asking" in err and api.asked == []
+    assert waiting() is not None and rid() is None
+
+
+def test_a_second_agent_waits_for_the_first_and_finds_its_ask(fake, api, agent_run, holder):
+    row = a_timer(fake)
+    request = approvals.ask(row, approvals.read_digest(row), asked_by="first",
+                            asker=store.ASKER_SERVICES)
+    held = holder()
+    found = {}
+    waiter = threading.Thread(target=lambda: found.update(
+        asked=asking.ask(api, row, request, locked=acts._locked)))
+    waiter.start()
+    try:
+        time.sleep(0.3)
+        assert waiter.is_alive()  # it waits on the lock the first holds
+        # The first agent's asking, done while it holds the lock: one ask, its id noted.
+        first = api.ask_approval(asking.ASKER, request.block,
+                                 asking.launcher_digest(ROW, request.digest, request.id),
+                                 ["moxi", "services", "enable", ROW])
+        assert store.write(lambda c: store.set_rid(c, request.id, first.id)) is True
+        held.release()
+    finally:
+        waiter.join(timeout=30)
+    assert not waiter.is_alive()
+    asked = found["asked"]
+    assert not asked.busy and asked.approval is not None and asked.approval.id == "r0001"
+    assert len(api.asked) == 1 and rid() == "r0001"
+
+
+def test_a_request_ended_before_its_id_was_noted_ends_the_launchers_ask(fake, capsys, api,
+                                                                        agent_run):
+    a_timer(fake)
+    asks = api.ask_approval
+
+    def ask_then_revoked(*args):
+        # The operator's revoke lands while the launcher is being asked.
+        made = asks(*args)
+        store.write(lambda c: store.end_request(c, ROW, "revoked"))
+        return made
+    api.ask_approval = ask_then_revoked
+    code, _out, err = run(capsys, "enable", "nightly")
+    assert code == 3, err
+    assert "The launcher was not asked: the request ended while it was being asked." in err
+    assert api.ended == ["r0001"] and api.rows["r0001"]["state"] == "ended"
+    (ended,) = ledger().requests
+    assert ended.rid is None and ended.end_reason == "revoked"
+    assert ledger().to_let_go() == ()
+    api.ask_approval = asks
+    assert run(capsys, "enable", "nightly", "--request", "r0001")[0] == 3
+    assert not on()
 
 
 def test_a_stop_before_the_id_was_noted_keeps_the_yes(fake, capsys, api, agent_run):
@@ -468,6 +638,119 @@ def test_the_code_is_named_where_the_ask_takes_no_reply(fake, capsys, api, comms
     assert f'They can say "approve {code_words}" in the chat.' in err
     assert f'They can say "approve {code_words}" in a comms message of their own.' in err
     assert "Nobody can tell you when they answer" in err
+
+
+#: The lines of a refusal that name a way: with a plain yes, or with the code.
+P_THERE = "They can answer there with a plain yes."
+P_AGENT = 'They can say yes to you here. Then run: moxi launcher answer r0001 yes --said'
+C_AGENT = 'They can say "approve {code}" to you here. Then run this command again.'
+C_CHAT = 'They can say "approve {code}" in the chat. Then run: moxi services enable nightly'
+C_LANE = 'They can say "approve {code}" in a comms message of their own.'
+#: What each kind of machine and session has, where the launcher asks: comms, a linked
+#: chat and the person mark; the launcher's door (None for none); `typed_yes()`'s find;
+#: the prompt-approval guard's read; and the lines the refusal names.
+MACHINES = {
+    "comms with a door, a session typed_yes finds": dict(
+        comms=True, door="claude-app", typed=True, guard=True, named={P_THERE, P_AGENT}),
+    "the same without comms": dict(
+        comms=False, door=None, typed=True, guard=True, named={P_AGENT}),
+    "the same with no door": dict(
+        comms=True, linked=False, mark=False, door=None, typed=True, guard=True,
+        named={P_AGENT}),
+    "comms, no sessions or an older one": dict(
+        comms=True, door="claude-app", typed=False, guard=True, named={P_THERE, C_AGENT}),
+    "comms, the ask takes no reply": dict(
+        comms=True, door=None, typed=True, guard=True, named={P_AGENT, C_CHAT, C_LANE}),
+    "comms, allow.door names an agent": dict(
+        comms=True, door="personal-assistant", typed=True, guard=True,
+        named={P_THERE, P_AGENT, C_CHAT}),
+    "Codex, Pi, a headless run: the ask takes a reply": dict(
+        comms=True, door="claude-app", typed=False, guard=False, named={P_THERE}),
+    "Codex, Pi, a headless run: the ask takes no reply": dict(
+        comms=True, door=None, typed=False, guard=False, named={C_CHAT, C_LANE}),
+}
+
+
+def a_machine(monkeypatch, comms, api, case: dict) -> FakeComms | None:
+    chat = None
+    if case["comms"]:
+        chat = FakeComms()
+        chat.link.linked = case.get("linked", True)
+        chat.mark = case.get("mark", True)
+        comms["api"] = chat
+    api.no_door = case["door"] is None
+    api.door = case["door"] or "claude-app"
+    api.typed = SimpleNamespace(found=case["typed"], window=case["typed"], why="")
+    monkeypatch.setattr(prompt_approval, "typed_yes_works", lambda env=None: case["guard"])
+    return chat
+
+
+@pytest.mark.parametrize("case", list(MACHINES), ids=list(MACHINES))
+def test_each_machine_names_the_ways_it_has(fake, capsys, monkeypatch, api, comms,
+                                            agent_run, case):
+    a_timer(fake)
+    chat = a_machine(monkeypatch, comms, api, MACHINES[case])
+    code, _out, err = run(capsys, "enable", "nightly")
+    code_words = waiting().code
+    assert code == (75 if MACHINES[case]["door"] else 3), err
+    for line in (P_THERE, P_AGENT, C_AGENT, C_CHAT, C_LANE):
+        said = line.format(code=code_words)
+        assert (said in err) is (line in MACHINES[case]["named"]), said
+    assert "At their own terminal: moxi services approve nightly" in err
+    if chat is not None and chat.link.linked:
+        # A code nobody was offered still works.
+        chat.message(7, f"approve {code_words}")
+        code, _out, err = run(capsys, "enable", "nightly", "--approved", "comms:7")
+        assert code == 0, err
+        assert on()
+
+
+#: main's own ways, each with the code.
+MAIN_WAYS = (
+    "at their own terminal: moxi services approve nightly",
+    'through claude-app: it sends you a message that says "approve {code}"',
+    'in a comms message of their own that says "approve {code}"',
+    'by saying "approve {code}" to you in this session',
+)
+
+
+@pytest.mark.parametrize("case", ["over its limit", "no launcher"])
+def test_where_the_launcher_asks_nothing_every_way_of_mains_is_named(
+        fake, capsys, monkeypatch, launcher, comms, agent_run, case):
+    a_timer(fake)
+    found = FakeLauncher()
+    launcher["api"] = found if case == "over its limit" else None
+    found.limit = 0
+    a_machine(monkeypatch, comms, found, dict(comms=True, door="claude-app", typed=True,
+                                              guard=True))
+    code, _out, err = run(capsys, "enable", "nightly")
+    assert code == 3 and found.asked == []
+    code_words = waiting().code
+    for line in MAIN_WAYS:
+        assert line.format(code=code_words) in err
+    assert "plain yes" not in err and "moxi launcher answer" not in err
+
+
+@pytest.mark.parametrize("loaded, present", [
+    (SimpleNamespace(state="present", api="the api"), True),
+    (SimpleNamespace(state="too-old", api=None), False),
+    (SimpleNamespace(state="absent", api=None), False),
+    (OSError("broken"), False),
+], ids=["at interface 12", "older", "absent", "won't load"])
+def test_the_launcher_is_loaded_at_its_interface_or_not_at_all(monkeypatch, launcher,
+                                                                loaded, present):
+    import moxi.modules
+
+    asked = []
+
+    def load(name, *, interface=None):
+        asked.append((name, interface))
+        if isinstance(loaded, BaseException):
+            raise loaded
+        return loaded
+    monkeypatch.setattr(moxi.modules, "load", load)
+    assert launcher["real"]() == ("the api" if present else None)
+    assert asked == [("launcher", 12)]
 
 
 def test_show_and_list_give_the_launcher_request(fake, capsys, api, agent_run):

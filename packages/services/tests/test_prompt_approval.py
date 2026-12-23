@@ -21,6 +21,7 @@ from moxi_services import approvals, cli, prompt_approval, rows, state, store
 
 from fake_units import Unit
 from services_kit import add, written
+from test_approvals import jotter  # noqa: F401 -- a fixture
 
 PY = sys.executable
 turns = modules.load("turns").api
@@ -212,6 +213,41 @@ def test_a_row_that_moved_since_the_request_records_nothing(asked):
     store.write(lambda c: store._set(c, "nightly", "test", "every", "1h"))
     prompt_approval.judge(call(prompts=[prompt(f"approve {asked.code}")]))
     assert standing() is None
+
+
+def test_a_switch_changed_outside_since_the_request_records_nothing_and_asks_again(
+        fake, jotter, capsys, person, agent, monkeypatch):
+    person["answer"], agent["harness"] = False, "claude"
+    monkeypatch.setattr(prompt_approval, "launch_args", list)
+    assert run(capsys, "enable", "jotter/sweep")[0] == 3
+    request = store.read_ledger().waiting("jotter/sweep")
+    later = time.time() + 5
+    monkeypatch.setattr(store, "clock", lambda: later)
+    for on in (True, False):
+        # On and off in Settings, a few seconds after the request.
+        moxi.config.set_value("jotter", "sweep.enabled", on, by="someone")
+    prompt_approval.judge(call("moxi services enable jotter/sweep",
+                               prompts=[prompt(f"approve {request.code}")]))
+    ledger = store.read_ledger()
+    assert ledger.standing("jotter/sweep") is None
+    assert ledger.request(request.id).end_reason == approvals.ENDED_SWITCHED
+    assert run(capsys, "enable", "jotter/sweep")[0] == 3
+    assert jotter["sweep.enabled"] is False
+    assert store.read_ledger().waiting("jotter/sweep").id != request.id
+
+
+def test_a_switch_nothing_else_changed_since_the_request_records_the_typed_yes(
+        fake, jotter, capsys, person, agent, monkeypatch):
+    person["answer"], agent["harness"] = False, "claude"
+    monkeypatch.setattr(prompt_approval, "launch_args", list)
+    assert run(capsys, "enable", "jotter/sweep")[0] == 3
+    request = store.read_ledger().waiting("jotter/sweep")
+    prompt_approval.judge(call("moxi services enable jotter/sweep",
+                               prompts=[prompt(f"approve {request.code}")]))
+    assert store.read_ledger().standing("jotter/sweep") is not None
+    code, out, err = run(capsys, "enable", "jotter/sweep")
+    assert code == 0, (out, err)
+    assert jotter["sweep.enabled"] is True
 
 
 def test_a_lock_held_past_the_wait_refuses_through_on_error(asked, monkeypatch):

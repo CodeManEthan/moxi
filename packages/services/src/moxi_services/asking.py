@@ -150,9 +150,9 @@ class Asked:
 def _row_lock(row_id: str) -> AbstractContextManager[None]:
     """The lock of row `row_id`'s asking, waited for `ASK_WAIT_S` seconds."""
     safe = re.sub(r"[^a-z0-9_-]", "_", row_id)
-    folder = Layout(MODULE).state_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    return moxi.files.lock(folder / ASK_LOCK.format(safe), timeout_s=ASK_WAIT_S)
+    state_dir = Layout(MODULE).state_dir()
+    state_dir.mkdir(parents=True, exist_ok=True)
+    return moxi.files.lock(state_dir / ASK_LOCK.format(safe), timeout_s=ASK_WAIT_S)
 
 
 def ask(api, row, request: store.Request, *,
