@@ -120,6 +120,17 @@ jobs:
       - name: install the root's npm packages for the compare
         if: needs.pick.outputs.whole != 'true'
         run: npm ci
+      # memory's really sandboxed test runs under bubblewrap, which the runner image does
+      # not list. The step installs it, lets it make a user namespace, which Ubuntu's
+      # AppArmor refuses an unprivileged process by default, and sets MOXI_TEST_BUBBLEWRAP,
+      # with which a bubblewrap that is missing or can't start fails the test, not skips it.
+      - name: bubblewrap for memory's sandboxed test
+        run: |
+          "$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" retry-packages bubblewrap
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          echo MOXI_TEST_BUBBLEWRAP=1 >> "$GITHUB_ENV"
       - name: check everything
         if: needs.pick.outputs.whole == 'true'
         run: uv run --locked moxi-dev check --full
