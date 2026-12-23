@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Interface 15 adds `seat_handoff(key)`, the newest handoff file of a seat and when it
+  was written, and `start_skipped(env)`, whether a session's start shows its seat no
+  lines of its own (a headless launch, a fork, a session started inside a launch). Both
+  read only.
 - A named Grok or Muse launch is taken on acp and, behind comms' terminal wrapper, in a
   terminal or a slot. Its own refusals there end `or start it with --target acp`, and a
   named headless launch's refusal names the terminal, slot and acp targets.

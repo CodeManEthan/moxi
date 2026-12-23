@@ -445,6 +445,22 @@ label = "A leftover must sit unchanged for"
 line = "At least 1."
 unit = "hours"
 
+[start_lines.max]
+type = "int"
+default = 8
+doc = "The most lines a lead's or the queue tender's session start shows of its rounds, with turns installed and rounds on turns' start.order."
+read = "use"
+label = "Start lines, at most"
+line = "With rounds on turns' start.order."
+
+[start_lines.rounds]
+type = "int"
+default = 5
+doc = "How many of a lead's rounds its session start shows a line for; the rest are counted, with the command that lists them."
+read = "use"
+label = "Rounds shown at a start"
+line = "The rest are counted."
+
 [notices.timer]
 type = "bool"
 default = false

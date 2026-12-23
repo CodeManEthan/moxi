@@ -4618,6 +4618,7 @@ rounds	packages/rounds/src/moxi_rounds/stages.py	write.Where(home.project, home.
 rounds	packages/rounds/src/moxi_rounds/stages.py	write.Where(home.project, home.folder, slug), actor=by,	use	actor=	by=
 rounds	packages/rounds/src/moxi_rounds/stages.py	write.Where(home.project, home.folder, slug), actor=by,	use	home.folder	home.rounds_dir
 rounds	packages/rounds/src/moxi_rounds/stages.py	write.Where(home.project, home.folder, slug), by=by,	use	folder	rounds_dir
+rounds	packages/rounds/src/moxi_rounds/start_lines.py	_ROUND = "round"	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/starting.py	if stage.round is not None:	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/starting.py	return [Unmet(f"{stage_id} stands for the round {stage.round}, which is run "	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/starting.py	f"moxi rounds next {stage.round}")]	keep	round	round

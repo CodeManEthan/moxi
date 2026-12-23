@@ -119,6 +119,33 @@ def _lines(conn, where, key) -> list[str]:
     return lines + handoffs.other_lines(handoffs.others(conn, where, key))
 
 
+def start_skipped(env) -> bool:
+    """Whether a session's start shows a seat no lines of its own, read from the launch
+    whose stamp the session's environment `env` carries: true for a headless launch, a
+    fork, and a session started from inside the launched one (the launch held by another
+    endpoint that still runs). False with no stamp, no launch log or no such launch, and
+    for a launch no endpoint holds yet. Reads the launch log and writes nothing but an
+    older log's schema update; it claims nothing, as `answer` does."""
+    from . import store
+
+    request_id = env.get(listeners.REQUEST_ENV)
+    if not request_id:
+        return False
+    conn = listeners.open_store()
+    if conn is None:
+        return False
+    try:
+        row = store.get(conn, request_id)
+    finally:
+        conn.close()
+    if row is None:
+        return False
+    if row.target == "headless" or row.fork_of:
+        return True
+    held = row.endpoint
+    return bool(held) and held != listeners.endpoint_id() and not store.endpoint_gone(held)
+
+
 def _cwd(event, env) -> str:
     """The session's folder: the event's, else the session's `PWD`, else the endpoint's."""
     return getattr(event, "cwd", None) or env.get("PWD") or os.getcwd()

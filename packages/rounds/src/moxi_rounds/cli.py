@@ -78,7 +78,7 @@
     moxi rounds serve [--probe]
     moxi rounds next --schema design|build|step|majors|retro|answer
     moxi rounds show ROUND [--json]
-    moxi rounds list [PROJECT] [--closed] [--json]
+    moxi rounds list [PROJECT] [--closed] [--lead NAME] [--json]
     moxi rounds list [PROJECT] --waiting [--summary] [--json]
     moxi rounds list [PROJECT] --numbers [--json]
     moxi rounds list ROUND --questions [--view docket|ratify] [--json] [--out DIR]
@@ -4016,6 +4016,9 @@ def _declare_list(verbs) -> None:
                              "you, by kind and by project, and nothing else")
     parser.add_argument("--closed", action="store_true",
                         help="list the rounds that have ended, not the open ones")
+    parser.add_argument("--lead", metavar="NAME",
+                        help="keep the rounds listing to the rounds NAME leads, their own "
+                             "lead or else their project's, any @scope left off")
     parser.add_argument("--numbers", action="store_true",
                         help="sum the numbers of the closed rounds: passes, folds, "
                              "time in each step, findings, questions, decisions, "
@@ -4052,6 +4055,10 @@ def _list(args, out) -> int:
     if args.summary and not args.waiting:
         raise BadArgument("--summary counts what waits on you",
                           "add --waiting, or leave --summary out")
+    if args.lead is not None and (args.waiting or args.numbers or args.questions
+                                  or args.tags):
+        raise BadArgument("--lead keeps the rounds listing to a lead's rounds",
+                          "list the open or --closed rounds with it, or leave it out")
     if args.questions:
         return _list_questions(args, out)
     for flag, given in (("--view", args.view), ("--out", args.out)):
@@ -4077,6 +4084,8 @@ def _list(args, out) -> int:
         as_text = listing.numbers_as_text
     else:
         found = listing.rounds(args.name, ended=args.closed)
+        if args.lead is not None:
+            found = listing.led_by(found, args.lead)
         as_text = listing.rounds_as_text
     out.write(listing.as_json(found) if args.as_json else as_text(found))
     if as_text is listing.rounds_as_text and not (args.closed or args.as_json):
