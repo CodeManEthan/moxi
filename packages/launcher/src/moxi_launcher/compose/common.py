@@ -10,7 +10,8 @@ environment every `CLAUDE*` name but the user's own Claude configuration and sig
 session carries none of that session's stamps. Then the launch's own
 stamps go in: `MOXI_LAUNCHER_REQUEST` always, `MOXI_TURNS_COMMANDS=exit` when turns is
 installed, the launch additions' environment, usage's warning mark and notes' directory
-when those rows are set, a memory snapshot seat's variables (`memory_seat`), and
+when those rows are set, this machine's safety limit on context while it is on
+(`safety_stamp`, whatever the launch's `warn_at`), a memory snapshot seat's variables (`memory_seat`), and
 `MOXI_LAUNCHER_SCRATCH`, the launch's own scratch folder (`Context.launch_scratch_dir`),
 for every harness and target. `TMPDIR`, `TEMP` and `TMP` stay as the launch's environment
 has them. The stamps alone are what a launch records and `preview` shows; the whole
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import getpass
 import json
+import logging
 import os
 import re
 import stat
@@ -50,6 +52,8 @@ from ..skills import Skill
 
 if TYPE_CHECKING:
     from .codex import UserConfig as CodexUserConfig
+
+_log = logging.getLogger("moxi.launcher.compose")
 
 #: The first line of the identity block.
 HEADER = "--- LAUNCH IDENTITY (stamped at launch) ---"
@@ -947,7 +951,8 @@ def option_stamps(values: Mapping[str, object], *,
     variables, where usage offers them. The lead_fleet row, on, stamps 1 under fleet's
     variable, which makes the session the fleet lead. The usage_cli row's level, `off`
     included, is stamped under usage's `CLI_ENV` on every launch where the installed usage
-    offers it. With `after_update` (`relaunch.after_update`), a launch that may relaunch
+    offers it, and so is this machine's safety limit on context while it is on
+    (`safety_stamp`), read at each launch and replay. With `after_update` (`relaunch.after_update`), a launch that may relaunch
     itself (`relaunch_armed`) stamps the old-code line (`selfrecycle.OLD_CODE_LINE`) under
     turns' `OLD_CODE_LINE_ENV`, where turns offers it."""
     env: dict[str, str] = {}
@@ -990,7 +995,26 @@ def option_stamps(values: Mapping[str, object], *,
         _stamp(env, "fleet", 1, "LEAD_ENV", "1")
     _stamp(env, "usage", catalog.CLI_USAGE_INTERFACE, "CLI_ENV",
            str(values.get(catalog.USAGE_CLI) or "off"))
+    env.update(safety_stamp())
     return env
+
+
+def safety_stamp() -> dict[str, str]:
+    """This machine's safety limit on context as a launch stamps it: `<n>%` under usage's
+    `SAFETY_AT_ENV`, read now (`safety_limit_percent`), whatever the launch's harness,
+    preset and `warn_at`. Nothing at 0, where usage lacks the safety (interface
+    `catalog.SAFETY_USAGE_INTERFACE`), or when the read fails, which is logged and lets
+    the launch go on."""
+    found = modules.load("usage", interface=catalog.SAFETY_USAGE_INTERFACE)
+    if not found.ok or found.api is None:
+        return {}
+    try:
+        limit = int(found.api.safety_limit_percent())
+    except Exception as exc:  # noqa: BLE001 -- the launch goes on, unstamped
+        _log.warning("the safety limit on context is not stamped: %s",
+                     str(exc) or type(exc).__name__)
+        return {}
+    return {str(found.api.SAFETY_AT_ENV): f"{limit}%"} if limit > 0 else {}
 
 
 def relaunch_holds(values: Mapping[str, object]) -> bool:
@@ -1284,7 +1308,9 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "LAUNCH_HEADER", "launch_lines",
            "instructions_path", "limit_mark", "locator", "no_credentials", "option_stamps",
            "options_path", "prompt_path", "relaunch_armed", "relaunch_holds", "stop_holds",
-           "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
+           "launch_env", "replay_env",
+           "safety_stamp",
+           "scratch_dir", "scratch_name", "scratch_root",
            "SCRATCH_ADD_DIR", "with_launch_scratch",
            "scratch_root_problem", "scrub", "seat_text",
            "settings_arg",

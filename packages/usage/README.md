@@ -832,7 +832,10 @@ The safety limit on context is one machine setting, `marks.safety_limit_percent`
 percent from 1 to 80, 0 (the default) for no limit; `moxi config set` and `moxi config
 check` refuse any other value. The listener doesn't read the setting itself but the stamp
 `MOXI_USAGE_SAFETY_AT=<n>%` in the session's environment, so a session without the stamp
-gets nothing and a change reaches a running session at its next relaunch. Past n% of its
+gets nothing and a change reaches a running session at its next relaunch. The launcher
+stamps it on every launch, of any harness and whatever its `warn_at`, and its watch
+tells whoever leads the session 10 points later (the launcher's README, "The watch").
+Past n% of its
 window, measured as a percent mark is, a stamped main session is told once per rise:
 `context 121k (60% of 200,000): past this machine's safety limit of 60%.` and what to do,
 by the launch's own stamps: a queued run

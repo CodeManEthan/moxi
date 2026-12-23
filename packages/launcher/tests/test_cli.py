@@ -252,6 +252,18 @@ def test_run_help_says_where_a_slot_launch_goes(capsys):
     assert "park's reservation among them, is refused" in said
 
 
+def test_the_help_says_a_run_past_the_safety_limit_is_told_of_whatever_notify_on(capsys):
+    with pytest.raises(SystemExit) as done:
+        cli.main(["queue", "add", "--help"])
+    assert done.value.code == 0
+    said = " ".join(capsys.readouterr().out.split())
+    assert "A run past the context safety limit is told of all the same" in said
+    with pytest.raises(SystemExit):
+        cli.main(["watch", "--help"])
+    said = " ".join(capsys.readouterr().out.split())
+    assert "10 points past this machine's safety limit on context" in said
+
+
 def test_no_verb_says_it_is_not_built(capsys):
     """Every verb is wired: none prints the skeleton's placeholder any more."""
     source = Path(cli.__file__).read_text(encoding="utf-8")

@@ -2,7 +2,8 @@
 usage: each queue-stop reading and their order, one tell per stop and one clear line, who
 hears it, a broken config read through the settings copied last, the timer declared with
 no switch, the cold-lead alert once per spell, only for a round's lead with work out, and
-the unknown-model tell once per launch and model, with the watch on or off."""
+the unknown-model tell once per launch and model, with the watch on or off, and the
+context-safety tell once per launch, session and rise to whoever leads the launch."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import contextlib
 import importlib
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -25,6 +27,7 @@ from moxi_launcher import (
     live,
     module,
     outside,
+    queue_store,
     store,
     tick,
     tick_stamp,
@@ -1432,8 +1435,8 @@ def test_the_watch_on_keeps_retrying_its_own_prefixes_besides():
     turn_on()
     comms = teller()
     unknown_pass(comms, None)
-    assert comms.api.retried == [("unknown-model",), ("queue-stop",), ("queue-runs",),
-                                 ("cold-lead",)]
+    assert comms.api.retried == [("unknown-model",), ("context-safety",), ("queue-stop",),
+                                 ("queue-runs",), ("cold-lead",)]
 
 
 def test_a_session_usage_gives_no_estimate_for_is_not_told():
@@ -1561,3 +1564,273 @@ def test_a_dry_run_without_comms_or_recipients_says_so():
     [line] = said
     assert line.startswith("would tell the operator, but comms is not available: ")
     assert [t.state for t in found.told] == ["not-sent"]
+
+
+# -- the context safety limit -------------------------------------------------------------
+
+
+STAMPED = {"MOXI_USAGE_SAFETY_AT": "60%"}
+RISE = "2026-12-02T11:00:00.000000Z"
+
+
+class FakeSafety:
+    """usage's interface 21: `session_safety`, from a reading per session, None for a
+    launch with no safety stamp; each reading a mapping over `reading`'s defaults."""
+
+    def __init__(self, read=None, raises=()):
+        self.read, self.raises, self.asked = dict(read or {}), set(raises), []
+
+    def session_estimates(self, session_id, *, harness=None, env=None):
+        return []
+
+    def session_safety(self, session_id, *, harness=None, env=None):
+        self.asked.append((session_id, harness, dict(env or {})))
+        if "MOXI_USAGE_SAFETY_AT" not in (env or {}):
+            return None
+        if session_id in self.raises:
+            raise RuntimeError("the marks file is unreadable")
+        return reading(**self.read.get(session_id, {}))
+
+
+def reading(*, percent=71.4, rise=RISE, told=True, told_percent=61, words=None,
+            reason=None, limit=60):
+    readable = reason is None
+    return SimpleNamespace(
+        limit_percent=limit, lead_percent=limit + 10,
+        tokens=int(percent * 2000) if readable else None,
+        window=200_000 if readable else None, percent=percent if readable else None,
+        words=words, is_past_lead=readable and percent >= limit + 10, rise=rise,
+        told=told, told_percent=told_percent, reason=reason)
+
+
+class FormTeller(PolicyTeller):
+    """A teller with comms' form of a name, whose policy directs every launch."""
+
+    NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+    @staticmethod
+    def split_tag(tag):
+        name, sep, scope = tag.partition("@")
+        return name, scope if sep else None
+
+
+def safety_tells(api):
+    return [told for told in api.tells if told.key[0] == watch.SAFETY_KEY]
+
+
+def queued(notify, *, request_id="r1", runs=None, settings=None):
+    """A queued job whose current run is `request_id`, notifying `notify`."""
+    conn = store.connect()
+    try:
+        job = queue_store.add(conn, job_id="csl", by="ann", work="build", harness="any",
+                              chain="csl", notify=notify, cwd="/work", brief="b",
+                              settings=settings or {})
+        queue_store.update(conn, job.seq, request_id=request_id,
+                           runs=runs or [{"n": 1, "request_id": request_id}])
+    finally:
+        conn.close()
+
+
+TEXT = (f"Moxi launcher: launch r1 in slot 3 (session {SID}) is at 71% of its "
+        "200,000-token context window, past this machine's safety limit of 60% plus 10. ")
+
+
+def test_a_launch_past_its_limit_plus_10_is_told_once_per_rise_to_its_directors():
+    launch(keep_warm="off", env=STAMPED)
+    comms = teller(watch.OPERATOR_INTERFACE)
+    usage = FakeSafety()
+    first = unknown_pass(comms, usage)
+    unknown_pass(comms, usage, now=NOW + 300)
+    [told] = safety_tells(comms.api)
+    assert told.key == ("context-safety", "r1", SID, RISE)
+    assert (told.module, told.name, told.to) == ("launcher", "console", ["director"])
+    assert told.text == TEXT + "The session itself was told at 61%."
+    assert [t.key for t in first.told] == [told.key]
+    assert usage.asked[0] == (SID, "claude", STAMPED)
+    usage.read[SID] = {"rise": "2026-12-02T12:01:00.000000Z"}
+    unknown_pass(comms, usage, now=NOW + 600)
+    assert [t.key[3] for t in safety_tells(comms.api)] == [
+        RISE, "2026-12-02T12:01:00.000000Z"]
+
+
+def test_under_the_limit_plus_10_or_with_no_stamp_nothing_is_told():
+    launch(keep_warm="off", env=STAMPED)
+    launch(keep_warm="off", request_id="r2", session_id=SID2)
+    comms = teller(watch.OPERATOR_INTERFACE)
+    usage = FakeSafety({SID: {"percent": 69.9}, SID2: {}})
+    assert unknown_pass(comms, usage).told == ()
+    assert comms.api.tells == comms.api.operators == []
+
+
+def test_the_lead_is_told_once_whether_the_session_is_told_before_or_after_the_pass():
+    launch(keep_warm="off", env=STAMPED)
+    comms = teller(watch.OPERATOR_INTERFACE)
+    usage = FakeSafety({SID: {"told": False, "told_percent": None}})
+    unknown_pass(comms, usage)
+    usage.read[SID] = {"told": True}
+    unknown_pass(comms, usage, now=NOW + 300)
+    [told] = safety_tells(comms.api)
+    assert told.text == TEXT + "The session itself has not been told yet."
+
+
+@pytest.mark.parametrize("told, last", [
+    (True, "The session itself was told at 61%."),
+    (False, "The session itself has not been told yet."),
+    (None, "Whether the session was told can't be read.")])
+def test_the_last_sentence_says_whether_the_session_was_told(told, last):
+    launch(keep_warm="off", env=STAMPED)
+    comms = teller(watch.OPERATOR_INTERFACE)
+    unknown_pass(comms, FakeSafety({SID: {"told": told}}))
+    [found] = safety_tells(comms.api)
+    assert found.text == TEXT + last
+
+
+def test_an_assumed_window_s_words_follow_it():
+    words = "estimated from an assumed 200,000-token window; for the real numbers run x"
+    launch(keep_warm="off", env=STAMPED)
+    comms = teller(watch.OPERATOR_INTERFACE)
+    unknown_pass(comms, FakeSafety({SID: {"words": words}}))
+    [found] = safety_tells(comms.api)
+    assert f"context window ({words}), past this machine's" in found.text
+
+
+def test_a_cycle_key_then_the_file_s_and_no_second_tell_after_a_watch_restart():
+    launch(keep_warm="off", env=STAMPED)
+    comms = teller(watch.OPERATOR_INTERFACE)
+    usage = FakeSafety({SID: {"rise": "cycle-1", "told": None}})
+    unknown_pass(comms, usage)
+    usage.read[SID] = {}
+    unknown_pass(comms, usage, now=NOW + 300)
+    watch.path().unlink(missing_ok=True)
+    unknown_pass(comms, usage, now=NOW + 600)
+    assert [t.key[3] for t in safety_tells(comms.api)] == ["cycle-1", RISE]
+
+
+@pytest.mark.parametrize("settings", [{}, {"notify_on": "failed"}],
+                         ids=["notify", "notify-on-failed"])
+def test_a_queued_run_tells_its_job_s_notify_name_alone(settings):
+    config.set_value("launcher", "relaunch.fallback", value="queue-owner", by="test")
+    launch(keep_warm="off", env=STAMPED, directors=("director",))
+    queued("fleet-helper", settings=settings)
+    comms = watch.Comms(FormTeller(), watch.OPERATOR_INTERFACE)
+    unknown_pass(comms, FakeSafety())
+    [told] = safety_tells(comms.api)
+    assert told.to == ["fleet-helper"]
+
+
+def test_an_earlier_run_of_a_job_tells_its_notify_name():
+    launch(keep_warm="off", env=STAMPED)
+    queued("fleet-helper", request_id="r9",
+           runs=[{"n": 1, "request_id": "r1"}, {"n": 2, "request_id": "r9"}])
+    comms = watch.Comms(FormTeller(), watch.OPERATOR_INTERFACE)
+    unknown_pass(comms, FakeSafety())
+    assert [t.to for t in safety_tells(comms.api)] == [["fleet-helper"]]
+
+
+@pytest.mark.parametrize("notify, said", [
+    ("rounds-lead", "notifies the run itself"),
+    ("no such name!", "notifies 'no such name!', which is no comms name"),
+    ("", None),
+    (None, None)], ids=["the-run-itself", "malformed", "empty", "none"])
+def test_a_job_with_no_usable_notify_name_falls_to_the_directors(notify, said):
+    # An empty name is a job whose end goes to comms' queue owner: the queue owner
+    # isn't told of its context, its directors are.
+    config.set_value("launcher", "relaunch.fallback", value="queue-owner", by="test")
+    launch(keep_warm="off", env=STAMPED)
+    queued(notify)
+    comms, lines = watch.Comms(FormTeller(), watch.OPERATOR_INTERFACE), []
+    unknown_pass(comms, FakeSafety(), say=lines.append)
+    [told] = safety_tells(comms.api)
+    assert told.to == ["director", "policy-lead", "queue-owner"]
+    mine = [line for line in lines if line.startswith("launcher watch:")]
+    assert mine == ([] if said is None else [
+        f"launcher watch: launch r1's job csl {said}; its directors are told of its "
+        "context"])
+
+
+def test_a_run_its_job_s_runs_don_t_hold_is_told_of_as_any_other_launch():
+    # A run that relaunched itself inside a queued run has a request id of its own.
+    launch(keep_warm="off", env=STAMPED, request_id="r2", session_id=SID2)
+    queued("fleet-helper", request_id="r1")
+    comms = teller(watch.OPERATOR_INTERFACE)
+    unknown_pass(comms, FakeSafety({SID2: {}}))
+    [told] = safety_tells(comms.api)
+    assert told.key[1] == "r2" and told.to == ["director"]
+
+
+def test_with_no_lead_the_operator_s_copy_goes_unrung():
+    launch(keep_warm="off", env=STAMPED, directors=())
+    comms = teller(watch.OPERATOR_INTERFACE)
+    unknown_pass(comms, FakeSafety())
+    assert safety_tells(comms.api) == []
+    [copy] = comms.api.operators
+    assert copy.key == ("context-safety", "r1", SID, RISE) and copy.ring is False
+    assert copy.text == TEXT + "The session itself was told at 61%."
+    assert copy.ring_line == ("Moxi launcher: launch r1 is past its context safety "
+                              "limit; details in comms")
+
+
+def test_a_policy_director_hears_beside_the_launch_s_own():
+    launch(keep_warm="off", env=STAMPED, directors=())
+    comms = watch.Comms(PolicyTeller(), watch.OPERATOR_INTERFACE)
+    unknown_pass(comms, FakeSafety())
+    assert [t.to for t in safety_tells(comms.api)] == [["policy-lead"]]
+
+
+def test_an_unreadable_session_is_one_line_and_nothing_kept():
+    launch(keep_warm="off", env=STAMPED)
+    launch(keep_warm="off", env=STAMPED, request_id="r2", session_id=SID2)
+    comms, lines = teller(watch.OPERATOR_INTERFACE), []
+    usage = FakeSafety({SID2: {"reason": "copilot has no reader"}}, raises={SID})
+    found = unknown_pass(comms, usage, say=lines.append)
+    assert found.told == () and comms.api.tells == comms.api.operators == []
+    assert sorted(line for line in lines if line.startswith("launcher watch:")) == [
+        "launcher watch: launch r1's context can't be read (the marks file is unreadable)",
+        "launcher watch: launch r2's context can't be read (copilot has no reader)"]
+    assert found.exit_code == 0
+
+
+def test_without_usage_at_interface_21_nothing_is_read():
+    launch(keep_warm="off", env=STAMPED)
+    comms = teller(watch.OPERATOR_INTERFACE)
+    found = unknown_pass(comms, FakeUsage())
+    assert found.told == () and comms.api.tells == []
+
+
+@pytest.mark.parametrize("later, sent_after", [
+    ({"percent": 65.0}, False),
+    ({"rise": "2026-12-02T12:01:00.000000Z", "percent": 65.0}, False),
+    ({"rise": "2026-12-02T12:01:00.000000Z"}, False),
+    ({"reason": "the transcript is gone"}, True),
+    ({}, True)], ids=["under", "new-rise-under", "new-rise", "unreadable", "still-past"])
+def test_a_kept_tell_is_rechecked_before_it_goes(later, sent_after, monkeypatch):
+    launch(keep_warm="off", env=STAMPED)
+    comms, sent = real_or_kept_teller(monkeypatch)
+    usage = FakeSafety()
+    unknown_pass(comms, usage)
+    assert sent() == []
+    usage.read[SID] = later
+    unknown_pass(comms, usage, now=NOW + 300)
+    first = [("director",)] if sent_after else []
+    # A new rise past the mark is a tell of its own, besides the kept one's end.
+    if later == {"rise": "2026-12-02T12:01:00.000000Z"}:
+        unknown_pass(comms, usage, now=NOW + 600)
+        assert sent() == [("director",)]
+    else:
+        assert sent() == first
+
+
+def test_a_dry_run_says_its_would_tell_and_sends_nothing():
+    launch(keep_warm="off", env=STAMPED)
+    comms, said = teller(watch.OPERATOR_INTERFACE), []
+    found = watch.run(dry_run=True, now=NOW, comms=comms, rounds_api=None, cache=None,
+                      usage=FakeSafety(), say=said.append)
+    assert said == ["would tell director: " + TEXT + "The session itself was told at 61%."]
+    assert [(t.key, t.to, t.state) for t in found.told] == [
+        (("context-safety", "r1", SID, RISE), ("director",), "would-tell")]
+    assert comms.api.tells == comms.api.operators == comms.api.retried == []
+    unknown_pass(comms, FakeSafety())
+    said.clear()
+    again = watch.run(dry_run=True, now=NOW + 300, comms=comms, rounds_api=None,
+                      cache=None, usage=FakeSafety(), say=said.append)
+    assert again.told == () and said == []
