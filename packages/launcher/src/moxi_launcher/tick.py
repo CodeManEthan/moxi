@@ -277,9 +277,13 @@ event written by the tick, and settled as a wall-clock cut-off; while its waiter
 only the waiter ends it. With the switch off no tick runs unless one is run by hand, so
 such a run goes on until then.
 
-A job's notify name is told of each end it owes. A job added with `--notify-on failed`
-ends `done` with its notice to the queue owner alone, while comms names one; with none,
-the notify name is told as for any job. A stall notice carries its subject as the
+Every notice is classed when it is made (`queue_store.notice`, `needs` required): it needs
+a lead, the queue's tender, or nothing (`notice_needs` classes a job's end). One that
+needs nothing is kept and sent to no one, its `told` reading `not-sent` "needs nothing".
+One for the tender goes to comms' queue owner alone while comms names one; with none, to
+the job's notify name. One for a lead goes to the job's notify name, the queue owner
+copied. A round job's `done` end carries rounds' `next_line` for its stage as its last
+line. A stall notice carries its subject as the
 tell's `heads_up` where comms takes one (`HEADS_UP_INTERFACE`), so a cold notify name's
 alert gets the heads-up name a line.
 
@@ -318,8 +322,8 @@ from moxi import modules
 from moxi import store as core_store
 from moxi.config import ConfigError
 
-from . import (accounts, catalog, counting, jobcap, levels_read, live, own_key, presets,
-               queue, queue_store, queued_check, quota, room, rotation, round_pull,
+from . import (accounts, catalog, counting, jobcap, levels_read, live, notice_needs, own_key,
+               presets, queue, queue_store, queued_check, quota, room, rotation, round_pull,
                round_step, run_limit, scratch, share, step_result, store, targets,
                usage_client, waiter)
 from .tick_stamp import LOCK_NAME, STAMP_NAME, read_stamp, stamp_path, state_dir
@@ -512,8 +516,8 @@ NOTICE_PURPOSE, QUEUE_STOP_PURPOSE = "notice", "queue-stop"
 #: The teller's record, the send-only name, the first segment of the queue's keys, and
 #: the send states that end without a post.
 MODULE, SENDER, KEY_SEGMENT = "launcher", "console", "queue"
-#: A notice's detail key: told to the queue owner alone while one is set.
-OWNER_ALONE = "owner_alone"
+#: Why a notice that needs nobody was sent to no one.
+NEEDS_NOTHING_WHY = "needs nothing"
 #: The longest heads-up subject comms takes.
 HEADS_UP_MAX = 200
 ENDED_WITHOUT_POST = ("refused", "error", "unknown", "unsent")
@@ -939,7 +943,7 @@ class _Tick:
             events=[queue_store.NewEvent("ended", {"state": "failed", "cause": code,
                                                    "words": words}),
                     *notices(self.conn, job, text, f"failed:{job.seq}",
-                             behind=True)])
+                             needs=notice_needs.refused(job), behind=True)])
         self._settled(new)
 
     def _fail_command(self, job: queue_store.Job, code: str, words: str, *,
@@ -954,7 +958,7 @@ class _Tick:
                                                    "words": words,
                                                    "request_id": request_id}),
                     *notices(self.conn, job, text, f"failed:{job.seq}",
-                             behind=True)])
+                             needs=notice_needs.refused(job), behind=True)])
         self._settled(new)
 
     # -- pick ----------------------------------------------------------------------------
@@ -1177,7 +1181,8 @@ class _Tick:
             self.conn, base, base_job, why=f"displaced by {job.job_id}",
             events=[queue_store.NewEvent("removed", {"by": "queue",
                                                      "displaced_by": job.job_id}),
-                    *notices(self.conn, job, text, f"displaced:{base.id}")],
+                    *notices(self.conn, job, text, f"displaced:{base.id}",
+                             needs=queue_store.NEEDS_NOTHING)],
             at=store.stamp(self.at))
         if new is None:
             return False
@@ -1279,7 +1284,8 @@ class _Tick:
         new = queue_store.end_unaccepted(
             self.conn, base, job, why=why,
             events=[queue_store.NewEvent("removed", {"by": "queue", "cause": why}),
-                    *notices(self.conn, job, text, f"unaccepted:{job.seq}")],
+                    *notices(self.conn, job, text, f"unaccepted:{job.seq}",
+                             needs=queue_store.NEEDS_TENDER)],
             at=store.stamp(self.at))
         self._settled(new)
 
@@ -1360,7 +1366,7 @@ class _Tick:
                 text = (f"queue: {job.chain}: {job.job_id} waits on {binding['id']}, "
                         "which no job has.")
                 _add_notices(self.conn, job, text, f"after-unknown:{job.seq}:"
-                             f"{binding['id']}")
+                             f"{binding['id']}", needs=_after_needs(job))
             elif end is None:
                 out.append(f"after {binding['id']}")
             elif end != "done" and dep is not None and queued_check.is_tick_check(dep):
@@ -1373,7 +1379,7 @@ class _Tick:
                         "way is refused at the finish gate, because no check has passed "
                         "at the tip.")
                 _add_notices(self.conn, job, text, f"after-released:{job.seq}:"
-                             f"{binding['id']}")
+                             f"{binding['id']}", needs=queue_store.NEEDS_TENDER)
             elif end != "done":
                 out.append(f"after-failed {binding['id']}")
                 if dep is not None and dep.reason == step_result.NO_RESULT:
@@ -1381,7 +1387,7 @@ class _Tick:
                 text = (f"queue: {job.chain}: {job.job_id} waits on {binding['id']}, "
                         f"which ended {end}; it launches only after a job that ended done.")
                 _add_notices(self.conn, job, text, f"after-failed:{job.seq}:"
-                             f"{binding['id']}")
+                             f"{binding['id']}", needs=_after_needs(job))
         if changed:
             queue_store.update(self.conn, job.seq,
                                settings={**job.settings, "after": bindings})
@@ -1661,7 +1667,7 @@ class _Tick:
             text = f"queue: {job.chain}: {count} job(s) wait on {said}."
             key = f"stall:{job.seq}:{since}:" + "|".join(cause(reasons))
             subject = f"queue job {job.chain} waiting on {', '.join(cause(reasons))}"
-            _add_notices(self.conn, job, text, key,
+            _add_notices(self.conn, job, text, key, needs=queue_store.NEEDS_TENDER,
                          extra={"heads_up": subject[:HEADS_UP_MAX]})
 
     def _hold_reminders(self) -> None:
@@ -1676,7 +1682,8 @@ class _Tick:
                 continue
             text = (f"queue: {job.chain}: {job.job_id} remains held by hand after "
                     f"{minutes} minutes: {job.reason or 'held by hand'}.")
-            _add_notices(self.conn, job, text, f"hold-reminder:{job.seq}:{held.id}")
+            _add_notices(self.conn, job, text, f"hold-reminder:{job.seq}:{held.id}",
+                         needs=queue_store.NEEDS_TENDER)
 
     def _no_entry(self, job: queue_store.Job, reasons: list[str]) -> None:
         """Tell a job waiting `no-entry-accepts` once it has waited on it
@@ -1701,7 +1708,8 @@ class _Tick:
                 + (f"out of rotation, {queue.entry_words(out)} would take it."
                    if out else "no entry out of rotation takes it either.")
                 + f" {_held_behind_words(self.conn, job)}")
-        _add_notices(self.conn, job, text, f"{NO_ENTRY}:{job.seq}:{since}:{slot}")  # noqa: MX7 -- a notice key
+        _add_notices(self.conn, job, text, f"{NO_ENTRY}:{job.seq}:{since}:{slot}",  # noqa: MX7 -- a notice key
+                     needs=queue_store.NEEDS_TENDER)
 
     # -- launch --------------------------------------------------------------------------
 
@@ -3071,14 +3079,16 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
            env: Mapping[str, str] | None = None,
            at: datetime | None = None,
            limit: Mapping[str, object] | None = None,
-           result_api: Any = ...) -> queue_store.Job | None:
+           result_api: Any = ..., line_api: Any = ...) -> queue_store.Job | None:
     """Settle `job`'s ended run by the outcomes, once: None when the job is no longer
     `launching` or `running` (another settled it). `limit` is the run's entry's limit
     rule: a `plan` naming another harness makes the cut-off test read that harness's
     limit, accountless as the room check does, instead of the run's own harness. A run
     that billed the person's own key (`own_key`) is not cut off by its harness's plan.
     `result_api` is rounds' read API at `step_result.ROUNDS_INTERFACE` (None: none), found
-    as installed when left out and asked only at an end read `done`."""
+    as installed when left out and asked only at an end read `done`; `line_api` is its
+    read API at `notice_needs.NEXT_LINE_INTERFACE`, found the same way and asked only for
+    a round job's `done` end notice (`notice_needs.round_done`)."""
     runs = [dict(r) for r in job.runs]
     run = runs[-1] if runs else {}
     request_id = run.get("request_id") or job.request_id
@@ -3494,7 +3504,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             events += notices(
                 conn, job, f"queue: {job.chain}: {job.job_id} ended done with "
                            f"{len(made)} commits, where one is expected{oids}.",
-                f"commits:{job.seq}")
+                f"commits:{job.seq}", needs=queue_store.NEEDS_TENDER)
     left_paths = run.get("uncommitted") or {}
     if state == "done" and not job.is_command and left_paths.get("count"):
         events += notices(
@@ -3503,7 +3513,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                        f"{', '.join(left_paths.get('first') or ())}). Its next job reads "
                        "the branch without them: commit them or drop them before that "
                        "job runs.",
-            f"uncommitted:{job.seq}")
+            f"uncommitted:{job.seq}", needs=queue_store.NEEDS_TENDER)
     if tell:
         if job.is_command:
             shown = queue.command_line(job.command[:3])
@@ -3523,11 +3533,14 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             text += f" {_held_behind_words(conn, job)}"
         if state == "failed" and not job.is_command:
             text += log_words
-        owner_alone = state == "done" and \
-            job.settings.get(queue.NOTIFY_ON) in queue.NOTIFY_ON_VALUES
-        events += notices(conn, job, text, f"{outcome}:{job.seq}:{request_id}",
-                          behind=behind,
-                          extra={OWNER_ALONE: True} if owner_alone else None)
+        # Read before the write below: the ending job still reads open to rounds.
+        classed = notice_needs.ended(
+            job, state, str(reason or outcome),
+            rate_limited=turn_result is not None and turn_result.rate_limited,
+            status=status if job.is_command else None, api=line_api)
+        events += notices(conn, job, classed.text(text),
+                          f"{outcome}:{job.seq}:{request_id}", needs=classed.needs,
+                          behind=behind, extra=classed.extra())
     changes: dict[str, Any] = {"state": state, "reason": reason, "runs": runs}
     if state in ("continuing", "waiting"):
         changes["settings"] = {k: v for k, v in job.settings.items()
@@ -4067,6 +4080,15 @@ def _held_behind(conn, job: queue_store.Job) -> list[queue_store.Job]:
     return sorted(behind, key=lambda j: j.seq)
 
 
+def _after_needs(job: queue_store.Job) -> str | None:
+    """The class of the notice that `job` waits on a job that failed or that no job has:
+    a lead for a job with no round step whose submitter named itself, as it will not
+    run; else the tender."""
+    if notice_needs.step_of(job) is None and notice_needs.named_itself(job):
+        return queue_store.NEEDS_LEAD
+    return queue_store.NEEDS_TENDER
+
+
 def _held_behind_words(conn, job: queue_store.Job) -> str:
     behind = _held_behind(conn, job)
     if not behind:
@@ -4079,26 +4101,26 @@ def _held_behind_words(conn, job: queue_store.Job) -> str:
 
 
 def notices(conn, job: queue_store.Job, text: str, key: str, *,
-            behind: bool = False,
+            needs: str | None, behind: bool = False,
             extra: Mapping[str, Any] | None = None) -> list[queue_store.NewEvent]:
-    """The notice event `text` makes, kept once by `key`: to `job`'s notify name and,
-    with `behind`, to the notify name of every chain with a job held behind it, its
-    detail laid over with `extra`. With nobody to tell, its names are empty and the
-    event keeps the text."""
+    """The notice event `text` makes, kept once by `key` and classed by `needs`
+    (`queue_store.NEEDS_VALUES`): to `job`'s notify name and, with `behind` for a
+    notice that needs a lead, to the notify name of every chain with a job held behind
+    it, its detail laid over with `extra`. With nobody to tell, its names are empty and
+    the event keeps the text."""
     names: list[str] = []
     if job.notify:
         names.append(job.notify)
-    if behind:
+    if behind and needs == queue_store.NEEDS_LEAD:
         for other in _held_behind(conn, job):
             if other.notify and other.notify not in names:
                 names.append(other.notify)
-    return [queue_store.NewEvent("notice", {**dict(extra or {}), "to": names,
-                                            "text": text}, once_key=key)]
+    return [queue_store.notice(names, text, key, needs=needs, extra=extra)]
 
 
 def _add_notices(conn, job: queue_store.Job, text: str, key: str, *,
-                 extra: Mapping[str, Any] | None = None) -> None:
-    for event in notices(conn, job, text, key, extra=extra):
+                 needs: str | None, extra: Mapping[str, Any] | None = None) -> None:
+    for event in notices(conn, job, text, key, needs=needs, extra=extra):
         queue_store.add_event(conn, job, event.kind, event.detail,
                               once_key=event.once_key)
 
@@ -4156,14 +4178,19 @@ def tell_notices(conn, teller: Any, *, retry: bool = True,
     for event in queue_store.untold(conn, seq):
         names = [str(n) for n in event.detail.get("to") or []]
         text = str(event.detail.get("text") or "")
+        needs = queue_store.needs_of(event)
+        if needs is queue_store.NEEDS_NOTHING:
+            queue_store.set_told(conn, event.id, {"state": "not-sent",
+                                                  "why": NEEDS_NOTHING_WHY})
+            continue
         if teller is None:
             queue_store.set_told(conn, event.id, {
                 "state": "not-sent", "why": "comms is not installed, or offers no teller"})
             continue
         key = teller_key(event)
         owner = _owner_name(teller)
-        if owner and event.detail.get(OWNER_ALONE):
-            # A done end of a job told of failures only: the queue owner alone hears it.
+        if owner and needs == queue_store.NEEDS_TENDER:
+            # The tender alone hears it; with none named, the names do.
             names = []
         options: dict[str, Any] = {}
         if isinstance(event.detail.get("heads_up"), str) and names:
@@ -4884,8 +4911,8 @@ __all__ = ["BACKGROUND_STOPPED",
            "MERGE_WAIT_S",
            "MarkChoice",
            "MarksFired",
+           "NEEDS_NOTHING_WHY",
            "NOTICE_PURPOSE",
-           "OWNER_ALONE",
            "QUEUE_STOP_AT",
            "QUEUE_STOP_AT_BY_HARNESS",
            "QUEUE_STOP_PURPOSE",
