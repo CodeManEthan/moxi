@@ -3028,11 +3028,20 @@ def _memory_snapshot(harness: str | None) -> str | None:
     return memory_seat.condition(harness)
 
 
+def _memory_snapshot_sandboxed(harness: str | None) -> str | None:
+    """Why `memory_snapshot_sandboxed` cannot be offered here, or None when memory
+    publishes its sandbox calls (`memory_seat.sandbox_condition`)."""
+    from . import memory_seat
+
+    return memory_seat.sandbox_condition(harness)
+
+
 #: The conditions a row or a value may name, each giving the words for why it does not
 #: hold (after the row's name), or None when it holds.
 CONDITIONS: Mapping[str, Callable[[str | None], str | None]] = MappingProxyType({
     "cache-timer": lambda harness: _cache_timer(harness),
     "memory-snapshot": lambda harness: _memory_snapshot(harness),
+    "memory-snapshot-sandboxed": lambda harness: _memory_snapshot_sandboxed(harness),
     "profile-dir": lambda harness: _profile_dir(harness),
     "slots-here": lambda harness: _slots_here(harness),
     "usage-state-home": lambda harness: _usage_state_home(harness),

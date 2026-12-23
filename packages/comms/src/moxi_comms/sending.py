@@ -14,6 +14,7 @@ import logging
 import math
 import os
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -83,6 +84,15 @@ WAITING_NOTE = ("NOTE: {name} is bound, but its session has had no turns endpoin
 HANDED_NOTE = ("NOTE: {name}: handed over when its terminal is free; Moxi tells you if it "
                "doesn't show there. If its session ends first, it waits for the name's "
                "next one.")
+#: Added to `HANDED_NOTE` when the recipient's terminal host says its terminal holds more
+#: than one session open (turns' `PutIn.sessions`, `several`): a message may run in the
+#: session the person left, after `/clear` or a `/resume` back.
+LEFT_SESSION = " It may be in the session the person left."
+#: The turns interface whose `put_in` with no text says how many sessions are open.
+SESSIONS_TURNS_INTERFACE = 14
+#: How long a send waits, in all, for the terminal hosts it asks, in seconds: one bound
+#: for every handed recipient together, asked at once.
+SESSIONS_WAIT_S = 1.5
 
 #: The same, in the connector's chat: the person there runs no command, so it says only
 #: that the message is held.
@@ -1358,11 +1368,59 @@ def _say_notes(ctx: Context, plan) -> None:
             if qualified in unbound or qualified in held:
                 continue
             if qualified in plan.handed:
-                ctx.note(HANDED_NOTE.format(name=qualified))
+                ctx.note(_handed_note(plan, qualified))
             elif qualified in plan.waiting:
                 ctx.note(_waiting_note(qualified, plan.waiting[qualified], ctx))
     for note in plan.notes + plan.ask_notes:
         ctx.note(note)
+
+
+def _handed_note(plan, qualified: str) -> str:
+    """`HANDED_NOTE` for `qualified`, with `LEFT_SESSION` where its terminal holds more
+    than one session open."""
+    note = HANDED_NOTE.format(name=qualified)
+    return note + LEFT_SESSION if qualified in plan.several else note
+
+
+def _several_open(targets) -> frozenset:
+    """The labels of `targets` (handed recipients) whose terminal host says, asked now,
+    that its terminal holds more than one session open. Each host is found by the
+    session id the daemon's `session` answer gave and asked `put_in` with no text, all at
+    once, with one deadline for them all (`SESSIONS_WAIT_S`): a host not found, one that
+    errs or doesn't answer in time, an older turns or host, and any other answer count
+    as one session, and the send goes on as before."""
+    asked = [t for t in targets if t.session_id]
+    if not asked or not modules.load("turns", interface=SESSIONS_TURNS_INTERFACE).ok:
+        return frozenset()
+    import moxi_turns
+
+    several: set[str] = set()
+    lock = threading.Lock()
+
+    def ask(target) -> None:
+        try:
+            session = moxi_turns.find(session_id=target.session_id)
+            if session is None:
+                return
+            with session:
+                answer = session.put_in()
+        except Exception as exc:                              # noqa: BLE001
+            log.info("%s's terminal host didn't say how many sessions are open: %s",
+                     target.label, exc)
+            return
+        if getattr(answer, "sessions", None) == "several":
+            with lock:
+                several.add(target.label)
+
+    threads = [threading.Thread(target=ask, args=(target,), daemon=True,
+                                name="comms-send-sessions") for target in asked]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + SESSIONS_WAIT_S
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    with lock:
+        return frozenset(several)
 
 
 def _asleep(ctx, targets) -> dict:
@@ -1436,6 +1494,9 @@ class SendPlan:
     #: The bound recipients whose adapter asks the daemon before it hands each message
     #: into its terminal (`HANDED_NOTE`).
     handed: frozenset = frozenset()
+    #: The handed recipients whose terminal holds more than one session open
+    #: (`LEFT_SESSION`).
+    several: frozenset = frozenset()
     #: Seconds from the post to the message's expiry (`--expires`, else the config's
     #: default); None: it never expires.
     expires_in: int | None = None
@@ -1761,13 +1822,15 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     # The bound recipients whose adapter asks before each text it puts in, by the
     # `session` answer the cache read already has; an older daemon's says none.
     handed = frozenset(t.label for t in targets if t.asks)
+    several = frozenset() if flagged else _several_open(
+        [t for t in targets if t.asks and t.label not in {h.target for h in held}])
     plan = SendPlan(resolved=resolved, deferred=deferred, tiers=tiers, held=held,
                     audience=audience, posture=posture, flagged=flagged,
                     cold_at=cold_at, marks=marks, sent_lines=sent_lines,
                     notes=notes, ask_notes=ask_notes, waiting=waiting,
                     interrupt=interrupt, expires_in=expires_in,
                     unchecked=unchecked, cold=cold,
-                    handed=handed)
+                    handed=handed, several=several)
 
     # ---- 7. the questions -------------------------------------------------------------
     code = _question_checks(args, ctx, plan, sender=sender, exempt=exempt, typed=typed,
@@ -3126,7 +3189,7 @@ def _recipients(plan, ctx) -> tuple:
         elif qualified in held:
             delivery, reason = DELIVERY_HELD_COLD, plan.cold[qualified]
         elif qualified in plan.handed:
-            delivery, reason = DELIVERY_WAITING, HANDED_NOTE.format(name=qualified)
+            delivery, reason = DELIVERY_WAITING, _handed_note(plan, qualified)
         elif qualified in plan.waiting:
             delivery, reason = DELIVERY_WAITING, _waiting_note(
                 qualified, plan.waiting[qualified], ctx)

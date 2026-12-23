@@ -797,6 +797,40 @@ memory's read guard reads every call of Claude Code and Pi; on another harness t
 and its preview say in one warning line which calls it doesn't read. memory's snapshots,
 and so its seats, run on Linux, macOS and Windows.
 
+`--memory-snapshot-sandboxed` (the `memory_snapshot_sandboxed` row, Config › Roots, off by
+default; needs a memory that publishes its seat's sandbox calls) also puts the seat's
+shell calls in its harness's own OS sandbox. Only Claude Code has one here, from 2.1.323,
+on Linux (bubblewrap) and macOS (Seatbelt); the row is refused on Windows, on any other
+harness, without a snapshot, and when the launch sets `CLAUDE_CODE_SHELL_PREFIX`. memory's
+rules decide what a shell call reaches: its data folder, notes and the canary hidden, the
+snapshot's opened parts read-only, the run's `state/`, `data/`, `runtime/` and clone
+writable, and the transcripts and every `.claude` settings folder of the clone and the
+seat's folder not writable. The launch lays that `sandbox` block over its own settings in
+the launch's settings run file, and before the seat starts runs three checks, each of
+which fails the launch with the reason:
+
+- the version: the binary the seat starts with must print 2.1.323 or later to
+  `--version`, which memory notes in the run's sandbox record;
+- the settings loaded: every settings source Claude Code loads for the seat (the managed
+  files and, on macOS, managed preferences; the server-managed cache and user settings in
+  its home; the project and local files of each settings folder; the launch's own value)
+  must read, and none may widen the reach (an excluded command, unsandboxed commands
+  allowed, an `allowRead` or `allowWrite` entry reaching a hidden folder, Unix sockets, an
+  `Edit(...)` rule, added folder or `--add-dir` reaching one, an `env` key setting
+  `CLAUDE_CODE_SHELL_PREFIX`, and the like);
+- the probe turn: one headless `claude -p` turn with the seat's binary, settings, model,
+  added folders, environment and folder runs `moxi memory snapshot probe` once. Its
+  stderr must list no setting that did not load or was skipped, and its line in the run's
+  `state/sandbox-signs.jsonl`, read from outside, must show the canary refused (the canary
+  there and holding its token) and the run's `state/` written and read back within 120 s;
+  a line in which the probe says it can't tell the seat's clone refuses, quoting it.
+  The launch reads that line, never the model's reply. The probe turn carries no launch
+  request stamp, so its session never takes the launch's row.
+
+The seat starts with `DISABLE_UPDATES=1`, so it runs the version the check read. A fork
+child or a launch from inside a sandboxed seat is sandboxed too, and runs all three checks
+for its own run.
+
 `--memory-snapshot-session ID` (the `memory_snapshot_session` row, beside it; needs
 `memory_snapshot`, and sessions at interface 19) starts the seat's main session as a
 resumed copy of session ID as the snapshot's cut list holds it, so a fork forks a real
@@ -4923,7 +4957,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache on Home's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | neither row is offered; no session reads as kept warm |
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
-| memory | the `memory_snapshot` and `memory_snapshot_session` rows: a launch on a memory snapshot (see "On a memory snapshot") | the rows are not offered |
+| memory | the `memory_snapshot`, `memory_snapshot_session` and `memory_snapshot_sandboxed` rows: a launch on a memory snapshot, and its OS sandbox (see "On a memory snapshot") | the rows are not offered |
 | usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop; the watch's tell of a launch on a model usage can't price, with the watch on or off (interface 18, see "The watch"); the safety limit on context, stamped on every launch and told to whoever leads a launch past it plus 10 (interface 21) | the rows are not offered; queued runs run unmarked, the gap shown; no unknown model is told; no safety limit is stamped or told |
 | ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the Modules page, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page; with interface 7, a yes quoted with `--said` looked for in the session | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list; a quoted yes is recorded `unchecked` |

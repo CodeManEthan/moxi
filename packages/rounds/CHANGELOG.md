@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- rounds' page says under each open build's line when its builder started and how long
+  building usually takes in its project, from rounds' own logs: `usually built in` a
+  repo's range once it has 20 build times, else for a project that tracks fewer than
+  1,000 files `a guess: built in 5m to 45m`, else `usual time not known yet`; once handed
+  over only the start, and with no start on record when it was commissioned. The phone's
+  list, a round's sheet, the Key and the placed round block show them too. The board's
+  `usual` entries gain `guess`, and `gitreads.Git` gains `file_count`.
+- The watched-paths guard sees Antigravity's `write_file` and `edit_file`. Grok's writes
+  aren't seen, since the names of its write tools aren't known.
 - A verdict recorded inside a launch carries the launch's request id, and the read API's
   `launch_results` says, for each launch that claimed a step recording its own result or
   was queued for one, whether that result is recorded.

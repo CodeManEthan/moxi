@@ -38,6 +38,9 @@ log = logging.getLogger("moxi.turns.terminal.grok")
 HARNESS = "grok"
 #: The harness's name in words people read.
 TITLE = "Grok"
+#: Grok's window is a client of a leader process on the launch's socket, which the host
+#: ends after the window.
+HAS_LEADER = True
 #: The oldest Grok whose terminal takes agents' messages.
 MIN_VERSION = (1, 0, 92)
 #: The systems, by `sys.platform`, a named Grok session in its own terminal was tried on.
@@ -237,12 +240,11 @@ def refusal(words: Sequence[str], env: Mapping[str, str], cwd: str) -> Refusal |
 
 # -- the launch and the leader -------------------------------------------------------------
 
-def window_argv(words: Sequence[str], socket: str, session_id: str,
-                start_text: str) -> list[str]:
+def window_argv(words: Sequence[str], start) -> list[str]:
     """The window's command line: Grok's own words with the host's flags right after the
-    program, so a first prompt keeps its place."""
-    return [words[0], "--leader", "--leader-socket", socket, "-s", session_id,
-            "--rules", start_text, *words[1:]]
+    program, so a first prompt keeps its place. `start` is the host's `Start`."""
+    return [words[0], "--leader", "--leader-socket", start.socket, "-s", start.session_id,
+            "--rules", start.text, *words[1:]]
 
 
 def client_argv(program: str, socket: str) -> list[str]:
@@ -459,40 +461,49 @@ class Way:
 
     # -- asked by the host -----------------------------------------------------------------
 
-    def check(self, *, deadline: float) -> str | NotNow:
-        """The session a text goes to now, or why none: the list is asked first."""
+    def check(self, *, deadline: float) -> tuple[str | NotNow, str]:
+        """The session a text goes to now, or why none, with how many sessions the
+        leader holds open (`results.PUT_IN_SESSIONS`): the list is asked first. The count
+        is `unknown` unless a list was read and the leader on the socket is this
+        launch's own; with one, a refusal of the session counts as a `can` does."""
         why = shared_service(self.env)
         if why is not None:
-            return NotNow("which-session", why)
+            return NotNow("which-session", why), "unknown"
         if not self.alive:
-            return NotNow("no-answer", "Grok's client for Moxi isn't running now")
+            return NotNow("no-answer", "Grok's client for Moxi isn't running now"), "unknown"
         listed = self._list(deadline=deadline)
         if isinstance(listed, NotNow):
-            return listed
+            return listed, "unknown"
         with self._lock:
-            if self.ambiguous is not None:
-                return NotNow("which-session", self.ambiguous)
-            target = self.current
-            if target is None or self._resident is None or target not in self._resident:
-                return NotNow("no-session", "Grok's terminal shows no session Moxi can put "
-                              "a text into yet: its sign-in, trust or start screen may be up")
-            if target not in self._open_sessions:
-                return NotNow("no-session", "Moxi is still opening the session Grok's "
-                              "terminal shows")
-            if self._activity.get(target) in BUSY_ACTIVITY:
-                return NotNow("turn-runs", "a turn runs in Grok's terminal")
-            if target in self._running:
-                return NotNow("turn-runs", "a turn runs in Grok's terminal")
-            for sent in self._sent.values():
-                if sent.session_id != target or sent.shown or sent.refused:
-                    continue
-                if sent.text in self._queued.get(target, ()) or (
-                        sent.future is not None and not sent.future.done()):
-                    return NotNow("turn-runs", "an earlier text from Moxi still waits in "
-                                  "Grok's queue")
+            found = self._target_locked()
+            resident = len(self._resident or ())
         foreign = self._foreign_leader()
         if foreign is not None:
-            return NotNow("which-session", foreign)
+            return NotNow("which-session", foreign), "unknown"
+        sessions = "unknown" if resident == 0 else "one" if resident == 1 else "several"
+        return found, sessions
+
+    def _target_locked(self) -> str | NotNow:
+        if self.ambiguous is not None:
+            return NotNow("which-session", self.ambiguous)
+        target = self.current
+        if target is None or self._resident is None or target not in self._resident:
+            return NotNow("no-session", "Grok's terminal shows no session Moxi can put "
+                          "a text into yet: its sign-in, trust or start screen may be up")
+        if target not in self._open_sessions:
+            return NotNow("no-session", "Moxi is still opening the session Grok's "
+                          "terminal shows")
+        if self._activity.get(target) in BUSY_ACTIVITY:
+            return NotNow("turn-runs", "a turn runs in Grok's terminal")
+        if target in self._running:
+            return NotNow("turn-runs", "a turn runs in Grok's terminal")
+        for sent in self._sent.values():
+            if sent.session_id != target or sent.shown or sent.refused:
+                continue
+            if sent.text in self._queued.get(target, ()) or (
+                    sent.future is not None and not sent.future.done()):
+                return NotNow("turn-runs", "an earlier text from Moxi still waits in "
+                              "Grok's queue")
         return target
 
     def write(self, target: str, ref: str, text: str) -> Sent:
@@ -911,7 +922,7 @@ def outcome(stop_reason: str | None) -> str:
 
 
 __all__ = [
-    "BUSY_ACTIVITY", "FIGHTING_FLAGS", "HARNESS", "HOST_FLAGS", "MIN_VERSION", "NotNow",
+    "BUSY_ACTIVITY", "FIGHTING_FLAGS", "HARNESS", "HAS_LEADER", "HOST_FLAGS", "MIN_VERSION", "NotNow",
     "Refusal", "SEEN_ON", "SUBCOMMANDS", "Sent", "TITLE", "Way", "client_argv", "flag_refusal",
     "is_leader", "is_leader_client", "leader_up", "lock_path", "outcome", "read_lock",
     "refusal", "sandbox_on", "shared_service", "tool_words", "version_of",

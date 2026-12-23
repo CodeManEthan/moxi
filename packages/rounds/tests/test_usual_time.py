@@ -330,11 +330,11 @@ def _stamp(at_s: int) -> str:
 def test_nineteen_builds_give_no_range_and_twenty_do():
     nineteen = made("kestrel", list(range(1, 20)))
     assert usual_time.usual(nineteen) == {
-        "kestrel": {"low_s": None, "high_s": None, "builds": 19, "needed": 20}}
+        "kestrel": {"low_s": None, "high_s": None, "builds": 19, "needed": 20, "guess": False}}
     # Minutes 1 to 20: the cuts are 126 s and 1134 s, rounded out to 2 and 20 minutes.
     twenty = made("kestrel", list(range(1, 21)))
     assert usual_time.usual(twenty) == {
-        "kestrel": {"low_s": 120, "high_s": 1200, "builds": 20, "needed": 20}}
+        "kestrel": {"low_s": 120, "high_s": 1200, "builds": 20, "needed": 20, "guess": False}}
 
 
 def test_only_the_newest_forty_by_hand_over_count_not_by_commission():
@@ -372,7 +372,7 @@ def test_a_repo_with_no_build_time_yet_has_its_entry_and_one_with_no_repo_none()
              Span("osprey", "B2", 2, at(10, 0), None),
              Span("", "B3", 3, at(10, 0), at(11, 0))]
     assert usual_time.usual(spans) == {
-        "osprey": {"low_s": None, "high_s": None, "builds": 0, "needed": 20}}
+        "osprey": {"low_s": None, "high_s": None, "builds": 0, "needed": 20, "guess": False}}
 
 
 def test_two_projects_never_mix_a_build_counting_where_its_repo_is():
@@ -393,10 +393,45 @@ def test_two_projects_never_mix_a_build_counting_where_its_repo_is():
     spans = [*usual_time.spans(kestrel_round.state()),
              *usual_time.spans(osprey_round.state())]
     found = usual_time.usual(spans)
-    assert found["osprey"] == {"low_s": 2400, "high_s": 2400, "builds": 20, "needed": 20}
+    assert found["osprey"] == {"low_s": 2400, "high_s": 2400, "builds": 20, "needed": 20, "guess": False}
     # Twenty ten-minute builds and one of two hours.
     assert found["kestrel"]["builds"] == 21
     assert (found["kestrel"]["low_s"], found["kestrel"]["high_s"]) == (600, 600)
+
+
+# -- the guess ---------------------------------------------------------------------------
+
+def entry(builds: int) -> dict:
+    """A repo's entry as `usual` gives it for `builds` build times of a minute each."""
+    return usual_time.usual(made("kestrel", [1] * builds))["kestrel"] if builds else {
+        "low_s": None, "high_s": None, "builds": 0, "needed": 20, "guess": False}
+
+
+GUESS = {"low_s": 300, "high_s": 2700, "guess": True}
+
+
+@pytest.mark.parametrize("builds", [0, 19])
+def test_a_small_project_with_too_few_builds_gets_the_guess(builds):
+    assert usual_time.guessed(entry(builds), 999) == {
+        **entry(builds), **GUESS}
+
+
+@pytest.mark.parametrize("files", [1000, None], ids=["large", "not-counted"])
+def test_a_large_project_or_one_not_counted_gets_no_guess(files):
+    assert usual_time.guessed(entry(19), files) == entry(19)
+    assert usual_time.guessed(entry(0), files) == entry(0)
+
+
+def test_the_twentieth_build_replaces_the_guess():
+    twenty = entry(20)
+    assert (twenty["low_s"], twenty["high_s"], twenty["guess"]) == (60, 60, False)
+    assert usual_time.guessed(twenty, 15) == twenty
+
+
+def test_the_guess_leaves_the_entry_it_was_given_as_it_was():
+    given = entry(3)
+    usual_time.guessed(given, 10)
+    assert given == entry(3)
 
 
 # -- the rounding ------------------------------------------------------------------------
@@ -418,14 +453,14 @@ def test_a_low_end_under_a_minute_is_a_minute():
     spans = [Span("kestrel", f"B{k}", k, _stamp(1000 * k), _stamp(1000 * k + 30))
              for k in range(1, 21)]
     assert usual_time.usual(spans)["kestrel"] == {
-        "low_s": 60, "high_s": 60, "builds": 20, "needed": 20}
+        "low_s": 60, "high_s": 60, "builds": 20, "needed": 20, "guess": False}
 
 
 def test_twenty_equal_times_give_a_range_round_that_time():
     spans = made("kestrel", [17] * 20)
     # 17 minutes, below an hour: to five minutes each way.
     assert usual_time.usual(spans)["kestrel"] == {
-        "low_s": 900, "high_s": 1200, "builds": 20, "needed": 20}
+        "low_s": 900, "high_s": 1200, "builds": 20, "needed": 20, "guess": False}
 
 
 # -- reading the spans once --------------------------------------------------------------

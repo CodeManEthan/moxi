@@ -23,6 +23,16 @@
   fetched, failed or was refused is one line of the pass's output; a dry run and an
   older usage fetch nothing.
 
+- A sandboxed memory snapshot seat is also refused when a settings source's `env` sets
+  `CLAUDE_CODE_SHELL_PREFIX`, and when memory's launch probe says it can't tell the
+  seat's clone, quoting its sentence.
+- `--memory-snapshot-sandboxed`, the `memory_snapshot_sandboxed` row (off by default):
+  a Claude Code seat on a memory snapshot runs its shell calls in Claude Code's own
+  sandbox on Linux and macOS, with memory's rules as its `sandbox` settings. Before the
+  seat starts, the launch checks the version (2.1.323 or later), reads every settings
+  source and refuses one that would widen the reach, and runs a headless probe turn whose
+  line must show the canary refused and the run written; the seat starts with Claude
+  Code's updates off.
 - The watch tells a launch's directors, the policy's directors and `relaunch.fallback`
   (else the operator's comms copy, without a ring) once per launch and model when usage
   told the launch's newest session that its context marks are estimates for a model its
