@@ -36,8 +36,9 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
 - `moxi-dev precheck show`, `run` and `settings` expose a check as short, stateless
   parts. `show --parts -` judges only the JSON parts handed on standard input; `run`
   runs one owed part in the check's memory scope and prints its result; `settings`
-  prints the exact workers, memory figures, lock, the suites' interpreter, tiers, sync
-  and pytest settings that identify a compatible run. With a caller's list of line
+  prints the exact workers, memory figures, lock, the Python the project asks for
+  (not the one the check's environment holds, which lint makes partway through), tiers,
+  sync and pytest settings that identify a compatible run. With a caller's list of line
   passes, `show` and `run` leave out what stands on them (see "Skipping what a line check
   already passed"). The command keeps no pass record. Its logs,
   run lock and detached-part result are under `.moxi-dev/run/precheck/` in the worktree.
@@ -75,14 +76,18 @@ uv run moxi-dev check
 
 ## Pre-check parts
 
-`moxi-dev precheck show [--base REV] [--parts -] [--passed LIST] [--json]` divides the touched check
-into one part for each whole-tree static step, stamps and web comparison, lint, and one
+`moxi-dev precheck show [--base REV] [--target REV] [--parts -] [--passed LIST] [--json]`
+divides the touched check into one part for each whole-tree static step, stamps and web comparison, lint, and one
 or more test shards for each touched package. With no parts on standard input every
 part is owed. A handed part counts only at the current commit under the current merge
 base. A later object for the same part supersedes an earlier one.
+`--target` names the branch the change lands on for the release step, as `moxi-dev
+check`'s does; without it a `--base` that is a branch is the target as well. A part that
+passed stands when the target moves on, so only the whole check, run last, sees a release
+cut after it.
 
-`moxi-dev precheck run [--base REV] [--parts -] [--passed LIST] [--bound-s S] [--json]
-PART` runs
+`moxi-dev precheck run [--base REV] [--target REV] [--parts -] [--passed LIST]
+[--bound-s S] [--json] PART` runs
 `next`, a part id such as `static:ruff` or `tests:rounds:2/4`, or `wait` for a detached
 part. Test shards partition pytest node ids by a stable SHA-256 residue. A cut shard
 that held two or more tests splits in two. A cut static, stamp or lint part, a cut shard
@@ -544,6 +549,24 @@ publishing needs on every package, whatever the change touched:
   compared with the work tree. The release sets both (`moxi publishing bump`), and its
   commit, which dates the version in the CHANGELOG, passes. A new requirement, a lowered
   floor, a changed ceiling and a new package are no raise;
+- there too, each `CHANGELOG.md` is merged into the tip the change lands on (`--target
+  REV`, or the tip of `--base`) as the landing will merge it: by git, from the fork point,
+  with the file's own merge driver (`union` here), the work tree's uncommitted lines
+  included. A line the change adds that would stand under a version the tip's CHANGELOG
+  already dates fails, naming the line and the version: a release cut there since the fork
+  would take it, and the union merge leaves no conflict to say so. The fix is to merge
+  that tip in and move the line under its `## Unreleased`. Correcting or removing a line
+  of a released version passes. A line counts as added when the change puts in a whole
+  entry (a bullet, or a paragraph after a blank line or a heading) and takes no text out
+  at that place; where it takes text out there, moves a line or goes on with an entry
+  already there, the line passes, and so does a new entry written right beside a corrected
+  one, which can't be told apart. A release commit dates a heading the tip hasn't, so it
+  passes, as does a package new there; a merge with a conflict, a driver other than git's
+  own `text` and `union`, and a base or fork that can't be read say nothing of where lines
+  land. Give `--target` when `--base` names the commit the branch left its target at,
+  which no later release shows in: `moxi-dev check --base <merge base> --target main`.
+  Where that name can't be read (a shallow clone, a project with no such branch) or is an
+  older copy than `--base`, the step says so and compares with `--base`;
 - a README link to a file in the repository, `<Repository URL>/blob/<ref>/<path>`,
   names the package's own release tag at its current version as the ref
   (`moxi-comms-v0.3.0`), so the page the index shows for a version links to that
@@ -688,7 +711,12 @@ outside a check (a plain `pytest`, a targeted run): `moxi-dev check` gives its s
 `MOXI_TEST_TEMP=disk` and names the reason in its summary's `temp` field, and
 `moxi-dev timed`, whose results the checks are held to, does the same.
 
-A `--basetemp` you pass is pytest's alone. A `PYTEST_DEBUG_TEMPROOT` you set is used when
+A `--basetemp` you pass is pytest's alone, once the kit has checked that pytest may
+empty it: a shared temp root, a folder that holds one, pytest's `pytest-of-<user>`
+container, and the folder of a run still in progress (a `pytest-<N>` whose `.lock`
+names a process that runs) or a path inside it, stop the run before a test runs. A
+run a test of that same run starts inside the run's folder is let through.
+A `PYTEST_DEBUG_TEMPROOT` you set is used when
 `MOXI_TEST_TEMP` is unset; a set `MOXI_TEST_TEMP` overrides it, and the header says so.
 
 Each run sweeps, at its start, what earlier runs that were killed left behind: only

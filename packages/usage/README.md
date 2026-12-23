@@ -1389,6 +1389,43 @@ the keys that differ.
 it every five minutes when `notices.enabled` is true. `--dry-run` prints what comms would
 send and records and sends nothing.
 
+### Who may run it
+
+An agent the launcher starts runs `moxi usage` at its launch's `usage_cli` level, which
+the launch stamps as `MOXI_USAGE_CLI`:
+
+- `off`, the default: every command is refused, `--help` and a bare `moxi usage`
+  included.
+- `own`: only a command that names the agent's own session: `context`, `restart-point`,
+  `marks` or `requests` with its id (with `--agent` for one of its agents), and `terms
+  --session` with it. Own means an id the launch log holds for the agent's launch, or
+  for any run of its queued job. Every other command, `--help` aside, is refused, and so
+  is an id that isn't its own. Arguments are read first, so a mistyped one exits 2 and
+  `--help` 0. `requests` and `terms` still run the index's pass first.
+- `all`: every command.
+
+A refusal is one line on stderr and exit 3, with `--json` or without; it prints nothing
+on stdout. A value usage doesn't know reads as `off`.
+
+The level comes from the launch alone. A command typed inside a launched harness, by the
+user too, runs under that launch's level, and so does one in a harness a launched agent
+starts from its own shell, which inherits the stamp. A session opened outside the
+launcher, an agent's included, carries no stamp and isn't limited, nor is the user at
+their own terminal. The page, the queue, the limit notices, the connector's tool and the
+doctor are not limited. A change of level takes effect with a session's next launch.
+
+What `own` can do depends on whether the launch log learns the session's id:
+
+| Launch | `own` |
+| --- | --- |
+| Claude Code, Pi | works: the id minted at launch or a resume's and, on Linux and macOS, each id learned after a `/clear`. On Windows an id taken after a `/clear` isn't learned, so it is refused until the session is relaunched |
+| Codex, OpenCode, Copilot under turns' host | works once the host has learned the id; where the host can't run (Codex on Windows), only `--help` |
+| Codex in exec mode, any host harness without turns | only `--help`: no id is learned |
+| any harness on the `acp` target | works, where the ACP host runs |
+| Grok, Muse in plain mode, Antigravity | only `--help`: no id is known |
+
+The level is a guard on honest agents, not a security boundary.
+
 ## The page
 
 With the `ui` extra (`moxi-ui`, Moxi's browser UI shell), usage shows a page there, at
@@ -1995,6 +2032,13 @@ firings `STATE/usage/notices.json` (kept 8 days).
 - `points`: how many accounts have complete plans and a usage reader, and the attributed
   token and window evidence each window's rate has. Collecting evidence is not a fault.
 
+A row whose fix is `moxi usage index` or `moxi usage prices update`, read where that
+command would be refused (an agent whose launch sets `usage_cli` to `off` or `own`, or
+whose turns guard refuses it), names the user instead: `the user runs moxi usage index
+at their own terminal`. The `index` row's words with no index yet do the same, and so
+do usage's other texts that name one of the two: a report's note with no index or an
+older one, the usage points' older index, and a snapshot that can't be read.
+
 ## From Python
 
 ```python
@@ -2085,6 +2129,10 @@ api.room("claude", rule, usage_account=account.usage_account_id)
 # interface 13: modules.load("usage", interface=13)
 api.STOP_AT_COMMIT_ENV                         # "MOXI_USAGE_STOP_AT_COMMIT"
 
+# interface 16: modules.load("usage", interface=16)
+api.CLI_ENV                                    # "MOXI_USAGE_CLI", the launch's usage_cli
+api.CLI_OFF, api.CLI_OWN, api.CLI_ALL          # "off", "own", "all"
+
 # interface 17: modules.load("usage", interface=17)
 child_env = {**os.environ, "CODEX_HOME": str(Path.home() / ".codex-spare")}
 api.observed_account("codex", launch_env=child_env)  # AccountHome, or None
@@ -2108,7 +2156,7 @@ api.is_mark("95%"), api.is_mark("3x")          # False, False
 api.fetch_unknown_prices(["claude-opus-5-9"])  # PriceFetch: state, tried, priced, lacking
 ```
 
-usage offers interfaces 1 to 15 and 17 to 22. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 22. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -2136,7 +2184,8 @@ Interface 13 adds `STOP_AT_COMMIT_ENV`, the stamp of the commit switch (see The 
 Interface 14 adds usage points: `usage_points`, `job_usage_points`, `usage_point_jobs`
 and their result types.
 Interface 15 adds the sign-in reads: `signin_state`, `signin_states` and `SigninResult`.
-This version doesn't offer interface 16.
+Interface 16 adds `CLI_ENV`, the name of the launch's `usage_cli` level stamp, and its
+three words `CLI_OFF`, `CLI_OWN` and `CLI_ALL` (see Who may run it).
 Interface 17 is interface 15 plus `observed_account`, the account a launch's own
 sessions root belongs to (see Accounts and queued jobs).
 Interface 18 adds `session_estimates`, the models a session was told have estimated

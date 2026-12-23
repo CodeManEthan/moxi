@@ -1364,19 +1364,34 @@ def _ref_project(root: Path, ref: str, rows: Sequence[Row]) -> Project:
     return Project(root, texts, rows=rows)
 
 
-def main_leftovers(root: Path, project: Project, rows: Sequence[Row], states: Sequence[str],
-                   ref: str | None) -> tuple[list[Leftover], str]:
+def applied_on_main(root: Path, rows: Sequence[Row],
+                    ref: str | None) -> tuple[set[int] | None, str]:
+    """The indices of the `name` and `kwonly` rows `ref`'s tree reads as applied, or None
+    with why the comparison with main did not run. `ref`'s reading of the tree is let go
+    before this returns."""
     if ref is None:
-        return [], "comparison with main did not run; pass --main REF"
+        return None, "comparison with main did not run; pass --main REF"
     ancestor = _git(root, "merge-base", "--is-ancestor", ref, "HEAD")
     if ancestor.returncode != 0:
-        return [], f"comparison with main did not run; {ref} is not an ancestor of HEAD"
+        return None, f"comparison with main did not run; {ref} is not an ancestor of HEAD"
     main = _ref_project(root, ref, rows)
+    return {index for index, row in enumerate(rows)
+            if row.kind in ("name", "kwonly") and state(main, row) == "applied"}, ""
+
+
+def main_leftovers(project: Project, rows: Sequence[Row], states: Sequence[str],
+                   on_main: set[int] | None, why_not: str,
+                   ref: str | None) -> tuple[list[Leftover], str]:
+    """The leftovers of the rows that are not here or dead in `project` and that main
+    applied (`on_main`, from `applied_on_main`); `why_not` is what the comparison says
+    when it did not run."""
+    if on_main is None:
+        return [], why_not
     found = []
-    for row, status in zip(rows, states):
+    for index, (row, status) in enumerate(zip(rows, states)):
         if status not in ("not here", "dead") or row.kind not in ("name", "kwonly"):
             continue
-        if state(main, row) != "applied":
+        if index not in on_main:
             continue
         clearing = False
         for other in rows:
@@ -1450,6 +1465,9 @@ def apply_rows(root: Path, rows: Sequence[Row], texts: dict[str, str] | None = N
         for index in going:
             first[index] = "to apply"
         done.update(going)
+        # Let the tree's last reading go before the next is built: two whole readings of
+        # a large tree at once can take gigabytes.
+        del project
         project = Project(root, texts, rows=rows)
         states = [state(project, row) if row.kind in ("name", "kwonly") else "applied"
                   for row in rows]
@@ -1476,12 +1494,14 @@ def read(root: Path, rows: list[Row], *, main_ref: str | None = None) -> Reading
     texts, states, refused, written = apply_rows(root, rows)
     if refused:
         return Reading(rows, states, refused, [], "", texts, written)
+    # Main's reading is taken, and let go, before the tree's own last one is built.
+    on_main, why_not = applied_on_main(root, rows, main_ref)
     after = Project(root, texts, rows=rows)
     states = ["dead" if _dead(after, row)
               else line_state(texts, row, rows) if row.kind == "keep" else status
               for row, status in zip(rows, states)]
     remaining = leftovers(after, rows)
-    moved, comparison = main_leftovers(root, after, rows, states, main_ref)
+    moved, comparison = main_leftovers(after, rows, states, on_main, why_not, main_ref)
     remaining = sorted(set(remaining + moved))
     return Reading(rows, states, {}, remaining, comparison, texts, written)
 
