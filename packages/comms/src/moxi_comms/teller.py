@@ -1476,7 +1476,8 @@ def heads_up_text(module: str, recipient: str, subject: str, delivery: str,
 
     if delivery == "unbound":
         why = f"no session holds {recipient}"
-    elif delivery == "waiting" and recipient == config.load().connector.identity:
+    elif delivery == "waiting" and isinstance(recipient, str) \
+            and recipient in config.load().connector.name_set:
         why = f"the {recipient} chat can't be woken"
     elif delivery == "waiting":
         why = f"{recipient}'s session has no endpoint yet"

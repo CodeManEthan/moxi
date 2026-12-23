@@ -2,7 +2,9 @@
 
 `check_text(text)` is the announcement's `CONFIG_CHECK`: the schema's reader over the
 text, then the checks of the engines' and the profiles' tables, so `moxi config set`
-never leaves a file that `read` refuses. `read(path=, env=)` reads the whole config from
+never leaves a file that `read` refuses. `check_profile(policy, name, table)` holds one
+profile's table to the same checks beside the others, before a command writes it.
+`read(path=, env=)` reads the whole config from
 the file and the environment its caller names, and returns a `Policy`; nothing here
 works out where that file is. `read_at(places)` is that read at the account's places
 (`moxi_browsers.places.Places`): its config file with the environment made from the
@@ -177,6 +179,17 @@ def read_at(places: Places) -> Policy:
     `places.env`, afresh at each call. Raises `moxi.config.ConfigError` for a file that
     can't be read or breaks a check; no earlier read stands in for it."""
     return read(path=places.config_file, env=places.env)
+
+
+def check_profile(policy: Policy, name: str, table: Mapping[str, object]) -> Profile:
+    """The profile `table` gives as `[profiles.<name>]` beside `policy`'s others, held to
+    every check the file's own read makes of it. Raises `moxi.config.ConfigError`."""
+    def refuse(key, problem, fix):
+        return config.ConfigError(None, key, problem, fix)
+
+    found = _profile(name, table, refuse)
+    _shared_dirs((*(one for one in policy.profiles if one.name != name), found), refuse)
+    return found
 
 
 def extra_arg_problem(arg: str) -> str | None:
@@ -418,6 +431,7 @@ __all__ = [
     "Profile",
     "REFUSED_SWITCHES",
     "SCHEMA_FILE",
+    "check_profile",
     "check_text",
     "extra_arg_problem",
     "read",

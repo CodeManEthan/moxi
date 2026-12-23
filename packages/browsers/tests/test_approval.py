@@ -162,6 +162,8 @@ ARGVS = [
     ["shim", "$HOME", "`id`", "$(id)", "!", "*", "~", "=x", "-a.b", "a,b", "@x", "{a,b}",
      "--%", ""],
     ["open", "work", "--person", "it's a 'test'; echo no & echo no"],
+    ["clear", 'a\\"x\\" b\\\\', 'x\\\\"y', "\"", '""', "-x", '5" screen "x'],
+    ["clear", 'a\\" b'],
 ]
 STUB = "import json, sys\nprint(json.dumps(sys.argv[1:]))\n"
 
@@ -191,23 +193,32 @@ def test_each_printed_command_runs_as_printed(tmp_path, shell):
         pytest.skip("no shell of this system's kind on PATH")
     stub = tmp_path / "stub.py"
     stub.write_text(STUB, encoding="utf-8")
-    modern = not WINDOWS or _powershell_at_least_7_3(shell, tmp_path)
+    legacy = WINDOWS and _powershell_major(shell, tmp_path) < 6
     for argv in ARGVS:
         line = approval.command_line([sys.executable, "-I", str(stub), *argv])
-        if not modern and "--%" not in line and any('"' in word for word in argv):
-            continue  # the named miss: Windows PowerShell 5.1 drops this double quote
+        if legacy and any(_legacy_miss(word) for word in argv):
+            continue  # the named miss: Windows PowerShell 5.1 quotes this word again
         assert _run_line(shell, line, tmp_path) == argv, line
 
 
-def _powershell_at_least_7_3(shell, work_dir):
+def _powershell_major(shell, work_dir):
     script = work_dir / "version.ps1"
-    script.write_text("$v = $PSVersionTable.PSVersion; \"$($v.Major).$($v.Minor)\"\n",
-                      encoding="utf-8-sig")
+    script.write_text("$PSVersionTable.PSVersion.Major\n", encoding="utf-8-sig")
     done = subprocess.run([shell, "-NoLogo", "-NoProfile", "-NonInteractive",
                            "-ExecutionPolicy", "Bypass", "-File", str(script)],
                           capture_output=True, text=True, timeout=PROC_WAIT_S, check=False)
-    major, minor = (int(part) for part in done.stdout.strip().split("."))
-    return (major, minor) >= (7, 3)
+    return int(done.stdout.strip())
+
+
+def _legacy_miss(word):
+    """A space after an odd number of double quotes that each come right after a
+    backslash."""
+    escaped = 0
+    for before, char in zip(" " + word, word):
+        escaped += char == '"' and before == "\\"
+        if char.isspace() and escaped % 2:
+            return True
+    return False
 
 
 def test_the_refusal_prints_the_line_for_this_system():
@@ -215,6 +226,9 @@ def test_the_refusal_prints_the_line_for_this_system():
     with pytest.raises(approval.Withheld) as caught:
         ask(argv, person=False, found=UNPLACED)
     assert caught.value.command == "moxi browsers clear 'my work'"
+
+
+LEGACY = "& { $PSNativeCommandArgumentPassing = 'Legacy'; "
 
 
 @pytest.mark.parametrize(("words", "windows", "line"), [
@@ -227,13 +241,21 @@ def test_the_refusal_prints_the_line_for_this_system():
      "moxi browsers clear 'caf\u2019\u2019s'"),
     (["moxi", "browsers", "clear", "-a.b"], True, "moxi browsers clear '-a.b'"),
     (["moxi", "browsers", "clear", 'say "hi"'], True,
-     'moxi --% browsers clear "say \\"hi\\""'),
-    (["moxi", "browsers", "clear", ""], True, 'moxi --% browsers clear ""'),
-    (["moxi", "browsers", "clear", "a b\\"], True, 'moxi --% browsers clear "a b\\\\"'),
-    (["moxi", "browsers", "clear", 'a|"b"'], True, "moxi browsers clear 'a|\"b\"'"),
+     LEGACY + "moxi browsers clear '\"say \"\"hi\"\"\"' }"),
+    (["moxi", "browsers", "clear", ""], True, LEGACY + "moxi browsers clear '\"\"' }"),
+    (["moxi", "browsers", "clear", "a b\\"], True,
+     LEGACY + "moxi browsers clear '\"a b\\\\\"' }"),
+    (["moxi", "browsers", "clear", 'a|"b"'], True,
+     LEGACY + "moxi browsers clear '\"a|\"\"b\"\"\"' }"),
     (["C:\\Program Files\\moxi.exe", "x y"], True, "& 'C:\\Program Files\\moxi.exe' 'x y'"),
-    (["moxi", "browsers", "clear", "--%", "50%"], True, "moxi --% browsers clear --% 50%"),
-    (["moxi", "browsers", "clear", '"', "%PATH%"], True, "moxi browsers clear '\"' '%PATH%'"),
+    (["moxi", "browsers", "clear", "--%", "50%"], True,
+     LEGACY + "moxi browsers clear '\"--%\"' '\"50%\"' }"),
+    (["moxi", "browsers", "clear", '"', "%PATH%"], True,
+     LEGACY + "moxi browsers clear '\"\"\"\"' '\"%PATH%\"' }"),
+    (["moxi", "browsers", "clear", "it's \"x\""], True,
+     LEGACY + "moxi browsers clear '\"it''s \"\"x\"\"\"' }"),
+    (["moxi", "browsers", "clear", 'a\\"b'], True,
+     LEGACY + "moxi browsers clear '\"a\\\\\\\"b\"' }"),
 ])
 def test_command_line_quotes_for_each_shell(words, windows, line):
     assert approval.command_line(words, windows=windows) == line

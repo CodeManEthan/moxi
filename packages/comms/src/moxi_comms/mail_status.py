@@ -13,6 +13,11 @@ session: the adapter's two lines when its socket doesn't answer, the queue when 
 isn't running. Only an adapter that has no `mail` method reads as older than this comms;
 one whose `mail` answer fails says so. In `--json`, `mail_known` says whether `owed` and
 `last_refusal` came from the adapter, and `adapter_note` why not when they didn't.
+
+After the session come a line for each app name (`ConnectorConfig.name_set`, past the
+configured names) that the connector has bound for a chat app's sign-in, with how much
+mail waits unread for it, as the daemon's `agents` read says; `--json` has them in
+`app_identities`. There is none while the daemon doesn't answer, or no app is signed in.
 """
 
 from __future__ import annotations
@@ -22,7 +27,7 @@ import time
 
 from moxi import exit as moxi_exit
 
-from . import claimfile, claimhold
+from . import claimfile, claimhold, kinds
 from .client import DaemonError, DaemonOffline, VersionMismatch
 from .paths import OutsideRuntime
 from .roster_view import waited
@@ -77,9 +82,10 @@ def run(ctx, *, session: str | None = None, as_json: bool = False) -> int:
         ctx.say(json.dumps({key: report[key] for key in
                             ("name", "state", "kind", "queued", "owed", "last_refusal",
                              "mail_known", "adapter_note", "adapter_gone",
-                             "daemon_running")}))
+                             "daemon_running", "app_identities")}))
     else:
-        for line in render(report, now=ctx.clock()):
+        for line in (*render(report, now=ctx.clock()),
+                     *app_lines(report["app_identities"])):
             ctx.say(line)
     return moxi_exit.OK
 
@@ -112,7 +118,8 @@ def _read(ctx, path, record) -> dict | None:
     says what the session holds."""
     report = {"name": None, "state": None, "kind": None, "queued": None, "owed": None,
               "last_refusal": None, "mail_known": False, "adapter_gone": False,
-              "daemon_running": False, "adapter_note": None, "queued_note": None}
+              "daemon_running": False, "adapter_note": None, "queued_note": None,
+              "app_identities": []}
     try:
         state = claimhold.call(path, "state", timeout=_timeout(ctx))
     except claimhold.AdapterMismatch as exc:
@@ -171,9 +178,43 @@ def _read_queue(ctx, report) -> None:
     finally:
         client.close()
     report["daemon_running"] = True
+    report["app_identities"] = app_identities(info, _app_only(ctx))
     row = (info.get("waiting") or {}).get(report["name"]) if report["name"] else None
     report["queued"] = ({"count": int(row.get("count") or 0), "oldest": row.get("oldest")}
                         if row else {"count": 0, "oldest": None})
+
+
+def _app_only(ctx) -> frozenset:
+    """The app names comms acts for beside its configured ones; none when comms' config
+    can't be read."""
+    from . import config
+
+    try:
+        connector = config.load(env=ctx.env).connector
+    except config.ConfigError:
+        return frozenset()
+    return frozenset(connector.name_set) - frozenset(connector.names)
+
+
+def app_identities(info, app_names) -> list[dict]:
+    """Each of `app_names` the connector has bound for a chat app's sign-in, by name,
+    with its `unread` mail: the rows queued for the name or handed to its binding and not
+    yet read."""
+    waiting = info.get("waiting") or {}
+    rows = []
+    for b in info.get("bindings") or ():
+        name = b.get("qualified")
+        if b.get("adapter") != kinds.CONNECTOR_KIND or name not in app_names:
+            continue
+        queued = int((waiting.get(name) or {}).get("count") or 0)
+        rows.append({"name": name, "unread": max(queued, int(b.get("handed") or 0))})
+    return sorted(rows, key=lambda row: row["name"])
+
+
+def app_lines(rows: list[dict]) -> list[str]:
+    """A line for each row of `app_identities`."""
+    return [f"app identity {row['name']}: bound through the connector, {row['unread']} "
+            "unread" for row in rows]
 
 
 def _timeout(ctx) -> float:

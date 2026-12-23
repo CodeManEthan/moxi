@@ -4,6 +4,14 @@ Each row is one entry of `CHECKS`, a name and a function of the account's places
 policy; a check that raises gives a `fail` row of its own and hides no other. No row
 opens a browser, takes a profile's mutex or writes a profile's state.
 
+- profiles: each registered profile that isn't retired: its store, its engine's binary
+  and its copy checks. `ok` when every one passes; `warn` naming a missing store, a binary
+  that can't be found, or a store or account that couldn't be compared; `fail` naming a
+  copy signal or a store that can't be read; `off` with no profile.
+- stores: the browser stores beside the engines' own (each folder holding a `Local
+  State` in the folder above an own store) and in `doctor.scan_dirs`, and those folders
+  themselves, that hold a sign-in and are neither registered nor the person's own. `warn`
+  naming each, `ok` with none.
 - holds: `ok` with no hold waiting; `warn` naming each held profile and its reasons,
   with the command the person runs at their own terminal, over SSH too; `fail` naming a
   hold file that can't be read, with `moxi browsers repair-audit`.
@@ -22,21 +30,34 @@ opens a browser, takes a profile's mutex or writes a profile's state.
   each open's display in use; `warn` when it can't, saying why and what would let it,
   for a recorded display that no longer runs or stays separate, and for a display
   folder no open record keeps, which nothing serves once its display has ended.
+- places: `ok` naming the account's config, state and data folders; `warn` naming each
+  one this process's environment moves, with the fact that browsers doesn't use moved
+  folders in this version and refuses acts and opens until the variables are unset.
+
+Rows that name a person act say how to do it: the person runs the command at their own
+terminal, over SSH too. Where the audit keeps a profile shut, its row also says that the
+profile stays shut while the person can't reach a terminal of their own on this computer.
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
+from pathlib import Path
 
 from moxi import files
 from moxi.doctor import Row
 
-from . import audit, display, holds, lock
-from .places import Places, PlacesError, of_account
+from . import audit, display, engines, holds, lock, stores
+from .places import Places, PlacesError, moved, of_account
 from .records import RecordError
 
 MODULE = "browsers"
 PERSON_RUNS = "the person runs it at their own terminal, over SSH too"
+#: What a row of a shut profile says of a computer whose person has no terminal of
+#: their own to reach.
+NO_TERMINAL = ("where the person can't reach a terminal of their own on this computer, the "
+               "profile stays shut until they can")
 
 
 def rows() -> Iterator[Row]:
@@ -124,26 +145,28 @@ def check_locks(places: Places, policy) -> Row:
 
 def check_audit(places: Places, policy) -> Row:
     repair_fix = f"{audit.REPAIR_COMMAND}: {PERSON_RUNS}"
+    shut_fix = f"{repair_fix}; {NO_TERMINAL}"
     history = audit.read_history(places)
     if history.state == audit.UNREADABLE or (
             places.state_dir.is_dir() and not files.writable(places.state_dir)):
         detail = history.problem or f"{places.state_dir} can't be written"
         return Row(MODULE, "audit", "fail", detail,
                    f"restore this account's access to {places.state_dir}, then "
-                   f"{repair_fix}")
+                   f"{repair_fix}; {NO_TERMINAL}")
     names = _names(policy)
     found = [audit.problem(places, name, history) for name in names]
     found = [one for one in found if one]
     record = audit.read_repair(places)
     if record is not None or found or (not history.intact and history.state != audit.MISSING):
         detail = found[0] if found else (history.problem or record.reason)
-        return Row(MODULE, "audit", "fail", detail, repair_fix)
+        return Row(MODULE, "audit", "fail", detail, shut_fix)
     if history.state == audit.MISSING:
         return Row(MODULE, "audit", "off", "no audit yet: no profile is registered")
     damaged = _damaged(places, names)
     if damaged:
         first = next(iter(damaged.values()))
-        return Row(MODULE, "audit", "fail", first.found, f"{first.fix}: {PERSON_RUNS}")
+        return Row(MODULE, "audit", "fail", first.found,
+                   f"{first.fix}: {PERSON_RUNS}; {NO_TERMINAL}")
     for name in names:
         listed = {one.hold for one in holds.read_file(places, name)}
         now = {one.hold for one in holds.standing(places, name, history)}
@@ -191,12 +214,101 @@ def check_display(places: Places, policy) -> Row:
     return Row(MODULE, "display", "ok", detail)
 
 
+def check_profiles(places: Places, policy) -> Row:
+    live = [one for one in policy.profiles if not one.retired]
+    if not live:
+        return Row(MODULE, "profiles", "off", "no profile is registered")
+    own = [path for _, path in engines.own_stores(places)]
+    failed, warned, fixes = [], [], []
+    for profile in live:
+        try:
+            accepted = [one.gaia for one in stores.accepted(places, profile.name)]
+        except stores.StoreUnreadable as exc:
+            failed.append(f"{profile.name}: {exc}")
+            continue
+        others = {one.name: one.store_dir for one in policy.profiles
+                  if one.name != profile.name}
+        check = stores.copy_check(profile.store_dir, own=own, others=others,
+                                  accepted=accepted)
+        if check.read.state == stores.NEW:
+            warned.append(f"{profile.name}: its store {profile.store_dir} is empty or "
+                          "missing")
+            fixes.append(f"open {profile.name} yourself once and sign in by hand")
+        failed.extend(f"{profile.name}: {one.detail}" for one in check.signals)
+        warned.extend(f"{profile.name}: not compared, {one}" for one in check.unchecked)
+        try:
+            engines.binary(profile.engine, policy, places)
+        except engines.EngineError as exc:
+            warned.append(f"{profile.name}: {exc.reason}")
+            fixes.append(exc.fix)
+    if failed:
+        return Row(MODULE, "profiles", "fail", "; ".join(failed),
+                   "agents can't open a copied or unreadable store; register a store you "
+                   "signed in to by hand, or, for an account you did sign in to by hand, "
+                   f"moxi browsers clear NAME --signed-in-by-hand: {PERSON_RUNS}")
+    if warned:
+        return Row(MODULE, "profiles", "warn", "; ".join(warned), "; ".join(fixes) or None)
+    return Row(MODULE, "profiles", "ok", f"{len(live)} profile{'' if len(live) == 1 else 's'}"
+               ": stores, binaries and copy checks pass")
+
+
+def check_stores(places: Places, policy) -> Row:
+    own = {_folded(path) for _, path in engines.own_stores(places)}
+    registered = {_folded(Path(one.store_dir)) for one in policy.profiles}
+    roots = {path.parent for _, path in engines.own_stores(places)}
+    scan = [places.home / one[2:] if one.startswith("~") else Path(one)
+            for one in policy.scan_dirs]
+    candidates = set()
+    for candidate_dir in [*roots, *scan]:
+        if (candidate_dir / stores.LOCAL_STATE).is_file():
+            candidates.add(candidate_dir)
+        try:
+            children = [one for one in candidate_dir.iterdir() if one.is_dir()]
+        except OSError:
+            continue
+        candidates.update(one for one in children if (one / stores.LOCAL_STATE).is_file())
+    found = []
+    for store in sorted(candidates):
+        if _folded(store) in own or _folded(store) in registered:
+            continue
+        accounts, _ = stores.signed_in(store)
+        if accounts:
+            found.append(f"{store} ({', '.join(one.shown() for one in accounts)})")
+    if found:
+        return Row(MODULE, "stores", "warn", "signed-in stores no profile registers: "
+                   + "; ".join(found),
+                   "a copy of a signed-in store is never registered; remove a copy you "
+                   "made, or leave a store of your own as it is")
+    return Row(MODULE, "stores", "ok", "no unregistered signed-in store beside the "
+               "engines' own or in doctor.scan_dirs")
+
+
+def check_places(places: Places, policy) -> Row:
+    found = moved(places)
+    if found:
+        detail = "; ".join(f"this process's {one.kind} folder is {one.now}, not the "
+                           f"account's {one.must}" for one in found)
+        return Row(MODULE, "places", "warn", detail,
+                   "browsers doesn't use moved folders in this version: acts and opens "
+                   "refuse until the folder variables are unset, and unsetting them moves "
+                   "no data")
+    return Row(MODULE, "places", "ok", f"config {places.config_file}, state "
+               f"{places.state_dir}, data {places.data_dir}")
+
+
+def _folded(path: Path) -> str:
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
 #: The checks, in the order their rows show.
 CHECKS = (
+    ("profiles", check_profiles),
+    ("stores", check_stores),
     ("holds", check_holds),
     ("locks", check_locks),
     ("audit", check_audit),
     ("display", check_display),
+    ("places", check_places),
 )
 
 
@@ -206,5 +318,8 @@ __all__ = [
     "check_display",
     "check_holds",
     "check_locks",
+    "check_places",
+    "check_profiles",
+    "check_stores",
     "rows",
 ]
