@@ -647,7 +647,8 @@ choice or a sighting stands) and `dropped`; it is refused `unknown-message` for 
 message never sent into that recipient's terminal. `remove` answers `handed` too, the
 names with an open hand of the message; with nothing else withdrawn it is refused
 `already-delivered`, with `handed` in its data. `agents` gives each binding `asks` and,
-for one that asks, `unsent_reason`; `explain` gives the delivery's `hand` and
+for one that asks, `unsent_reason`; `session` answers `asks` too (None for an unbound
+name), which `moxi comms send` reads; `explain` gives the delivery's `hand` and
 `unsent_reason`. The
 daemon pushes `deliver` (a payload), `replay_complete` (after a bind's catch-up) and
 `notice`. It keeps at most 64 rows per binding pushed and not yet in a digest; further

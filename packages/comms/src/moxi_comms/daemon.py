@@ -2393,8 +2393,9 @@ class Daemon:
                          "endpoint": b.endpoint, "endpoint_since": b.endpoint_since,
                          "handed": len(b.delivered - b.handled), "asks": b.asks}
                         for b in sorted(self.bindings.values(), key=lambda x: x.qualified)]
-            waits = {b["qualified"]: sorted(self.queue.get(b["qualified"], {}), key=_as_id)
-                     for b in bindings if b["asks"]}
+            waits = {b.qualified: sorted(set(self.queue.get(b.qualified, {}))
+                                         | (b.delivered - b.handled), key=_as_id)
+                     for b in self.bindings.values() if b.asks}
             now = self.clock()
             waiting = self._waiting_view(now)
             unanswered = self._unanswered_rows(now)
@@ -2574,8 +2575,9 @@ class Daemon:
         that has not had its first look or turn event yet from one that never will.
         `endpoint` is whether the bound session has a turns endpoint its adapter delivers
         through (None when its adapter reports no such state), and `endpoint_for` how
-        long, on this daemon's clock, it has had it or lacked it. An unbound name answers `bound:
-        false` with every other field None; never a refusal.
+        long, on this daemon's clock, it has had it or lacked it. `asks` is whether the
+        binding asks before each text it puts into its terminal (`hand_next`). An unbound
+        name answers `bound: false` with every other field None; never a refusal.
         """
         identity = str(frame.get("identity") or "")
         now = self.clock()
@@ -2587,13 +2589,13 @@ class Daemon:
                         "bound_for": None, "cache_kind": None, "age_s": None,
                         "cache_reason": None, "cache_ttl": None, "cache_key": None,
                         "cache_code": None, "cache_source": None, "endpoint": None,
-                        "endpoint_for": None}
+                        "endpoint_for": None, "asks": None}
             answer = {"identity": identity, "bound": True, "adapter": b.adapter,
                       "session_id": b.session_id, "session_seen_at": b.session_seen_at,
                       "bound_at": b.bound_at, "bound_for": now - b.bound_at,
                       "cache_source": b.cache_source, "endpoint": b.endpoint,
                       "endpoint_for": (None if b.endpoint_since is None
-                                       else now - b.endpoint_since)}
+                                       else now - b.endpoint_since), "asks": b.asks}
         # The daemon's own read of the bound session's cache, by the function the gate
         # delivers by: the verb's hold and `moxi comms cache` read these.
         clock = self._read(b)
@@ -2742,6 +2744,7 @@ class Daemon:
             handed = {mid: at for (q, mid), at in self.handed_at.items() if q == identity}
             seen |= set(handed)
             waiting = sorted(self.queue.get(identity, {}), key=_as_id)
+            pushed = set(b.delivered - b.handled) if b is not None else set()
             through = self.injected_through.get(identity)
             digest = self.injected_digest.get(identity)
             activity = self.activity.get(identity)
@@ -2803,7 +2806,8 @@ class Daemon:
                 hand = {**unseen_mod.view(last),
                         "launch_bound": b is not None and b.claim_key == last.launch}
         unsent_reason = None
-        if b is not None and b.asks and message_id is not None and message_id in waiting:
+        if (b is not None and b.asks and message_id is not None
+                and (message_id in waiting or message_id in pushed)):
             unsent_reason = self.unseen.reason_for(identity, message_id)
         if delivery is not None:
             # The newest time the message was sent into the name's terminal, and why a

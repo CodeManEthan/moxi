@@ -85,7 +85,8 @@ def test_the_verbs_that_act_stay_four():
     itself posts nothing and reaches no credential, so the acting four are still four.
     `codex` is the same wrapper for a Codex session, through turns' Codex host,
     `opencode` for an OpenCode session, through its own server, `pi` for a Pi session,
-    and `acp` for any ACP session through turns' ACP host.
+    `acp` for any ACP session through turns' ACP host, and `terminal` for a tool in the
+    person's own terminal, through turns' terminal host.
 
     `migrate` is the STORE verb: it moves comms 0.2's files into comms.db through the
     store's one opener, as the daemon's start does, or with `--dry-run` says what that
@@ -106,14 +107,15 @@ def test_the_verbs_that_act_stay_four():
            == "verb"][0]
     assert set(sub.choices) == {"send", "reply", "agents", "history", "help", "whois",
                                 "explain", "cache", "doctor", "owner", "whoami",
-                                "acp", "claude", "codex", "opencode", "pi", "migrate",
+                                "acp", "claude", "codex", "opencode", "pi", "terminal",
+                                "migrate",
                                 "remove", "reserved",
                                 "send-only", "exit-session", "status", "notices",
                                 "unseen"}
     acting = {"send", "reply", "agents", "history"}
     reading = {"help", "whois", "explain", "cache", "doctor", "owner"}
     claim = {"whoami", "exit-session", "status"}
-    wrapper = {"acp", "claude", "codex", "opencode", "pi"}
+    wrapper = {"acp", "claude", "codex", "opencode", "pi", "terminal"}
     store_verb = {"migrate", "reserved", "send-only", "notices", "unseen"}
     # `remove` acts only on the sender's own message, taking back what it sent.
     withdraw = {"remove"}

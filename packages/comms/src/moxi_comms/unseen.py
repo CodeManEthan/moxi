@@ -366,6 +366,7 @@ class Watch:
         with self._cond:
             self.told_unsent.discard((message_id, qualified))
             self.first_due.pop((KEY_UNSENT, message_id, qualified), None)
+            self.reasons.pop(qualified, None)
 
     def wake(self) -> None:
         with self._cond:
