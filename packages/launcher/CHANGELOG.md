@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Interface 12: a module's request counts only a whole message of the person's, sent after
+  the request, that says a plain yes. A reply on the operator's own lane needs comms'
+  person mark; any other door's reply needs the person's quoted words, and the message
+  sent there asks for them; `moxi launcher answer ID yes|no` needs the core's person test;
+  and a quoted `--said` yes must find, in Claude Code's record, a message the person sent
+  at or after the request (by sessions' `sent`) that says yes as a whole. A prompt never
+  ends the reading back, so a yes is found whichever side of it an older waiting prompt
+  stands. What isn't counted records nothing and exits 3 with why and where an answer
+  still counts. New: `typed_yes()`, `Approval.replies` and `Approval.door`,
+  `end_approval(module, request, why)`, `words_limit()` (the words asked may now have
+  14,000 characters), and `use_approval` refuses a quoted yes whose message wasn't found.
+  A launch's approval and a change of the allow list keep their rules.
+
 - An Antigravity launch on the `acp` target writes its identity block, instructions and
   start posture into the host's instructions file, which turns sends in the session's
   `_meta`, and is no longer refused for bringing instructions or records its posture as

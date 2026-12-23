@@ -163,6 +163,35 @@ NO_SESSIONS = f"sessions is not installed or is older than interface {SESSIONS_I
 NO_SESSION_ID = "there is no session id"
 UNREAD_RECORDS = "the session's records can't be read"
 NO_TIMES = "its messages carry no time"
+#: The start of `allow_why` on a module's request its asker ended (`approvals.end_approval`):
+#: the row is `expired`, and no answer is read after it.
+ENDED_WHY = "ended: "
+#: The sessions interface a module's request reads a typed yes at: it gives each user
+#: message `sent`, when the person sent it.
+SENT_INTERFACE = 20
+#: Why a typed yes to a module's request is not counted (`NotCounted`).
+NOT_HELD = "no message they sent here since the request holds those words"
+SENT_BEFORE = "they sent that message before the request"
+NOT_TIMED = "the record doesn't say when that message was sent"
+NOT_PLAIN_YES = "the message those words are in doesn't say a plain yes: {text}"
+NO_WRITER = "this harness doesn't say who wrote a message"
+OLD_SESSIONS = "sessions isn't installed, or is too old to read this session"
+NO_RECORD = "this session has no id here, or its record can't be read"
+NO_WINDOW = "nobody can type in this session"
+#: The reasons after which a new answer in the session can count.
+ASK_AGAIN = frozenset({NOT_HELD, SENT_BEFORE, NOT_TIMED, NOT_PLAIN_YES})
+#: How much of the message that says no plain yes a refusal quotes.
+SHOWN_CHARS = 200
+#: Why an operator's reply to a module's request is not counted without comms' mark.
+NO_MARK = ("not counted: a reply on the user's own lane counts only when comms marks it as "
+           "sent by the person at their own terminal or page")
+OLD_MARK = ("not counted: the comms here keeps no person mark, so a reply on the user's "
+            "own lane can't count")
+#: What a reply by a door that isn't the user's own lane, to a module's request, gets
+#: without the person's words.
+NOT_QUOTED_DOOR = ("not counted as an answer: a reply that isn't the user's own counts only "
+                   "with the user's own words in quotes, saying the same, and a yes only "
+                   "when nothing in the reply says no or wait")
 #: The quote marks a quoted yes is folded without.
 _QUOTES = "\"'`\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u00ab\u00bb\u2039\u203a"
 _FOLD = str.maketrans({mark: " " for mark in _QUOTES})
@@ -188,11 +217,33 @@ class NotAtTerminal(catalog.Refused):
 
     code = "not-at-terminal"
 
-    def __init__(self):
+    def __init__(self, *, request: bool = False):
+        if request:
+            super().__init__("answer", "moxi launcher answer records the user's own answer "
+                                       "to a module's request only at their own terminal, "
+                                       "and this run is no person's at a terminal",
+                             "the user answers at their own terminal; an agent that was "
+                             "given a yes in its session quotes it with --said")
+            return
         super().__init__("answer", "moxi launcher answer records the user's own answer, "
                                    "and this is an agent's process",
                          "the user answers at their own terminal; an agent that was given "
                          "a yes in its session quotes it with --said")
+
+
+class NotCounted(catalog.Refused):
+    """A typed yes to a module's request that the launcher can't count: nothing is
+    recorded and the request goes on waiting. `reason` is one of the reasons above (the
+    template, for `NOT_PLAIN_YES`) and `said` it filled in."""
+
+    code = "not-counted"
+
+    def __init__(self, reason: str, shown: str = ""):
+        self.reason = reason
+        self.said = reason.format(text=shown) if reason == NOT_PLAIN_YES else reason
+        super().__init__("said", f"not counted: {self.said}",
+                         "ask the user again here" if reason in ASK_AGAIN
+                         else "the user answers at their own terminal")
 
 
 class RequestUnknown(catalog.Refused):
@@ -631,7 +682,8 @@ def ask(row: store.Declaration, *, found: Mapping[str, Any], api: Any = ...,
                      "can't answer its own request")
     refused = ""
     if own is not None and door != TERMINAL:
-        to_chat = connector is not None and door_identity == qualified(connector)
+        to_chat = ((connector is not None and door_identity == qualified(connector))
+                   or (row.kind == store.REQUEST_KIND and door_identity != OPERATOR))
         text = f"{words}\n{reply_line(row, own, to_chat=to_chat)}"
         try:
             sent = api.send(api.Sender.session(), door_identity, text, posture=POSTURE_OPEN)
@@ -923,33 +975,62 @@ def _relayed(text: str, said: Sequence[str] | None) -> tuple[str, str] | None:
 @dataclass(frozen=True)
 class _Read:
     """One counting reply as read: what it says (None for no answer), the words to keep,
-    how they are known (None for the author's own), and whether a chat wrote it."""
+    how they are known (None for the author's own), whether a chat wrote it, and why it is
+    no answer where that is none of the usual reasons."""
 
     state: str | None
     words: str
     known: str | None = None
     by_chat: bool = False
+    why: str | None = None
 
 
-def _read_reply(reply: Mapping[str, Any], api: Any) -> _Read:
+def _read_reply(reply: Mapping[str, Any], api: Any, row: store.Declaration) -> _Read:
     """What the counting `reply` says. Raises `CommsFailed` when comms can't say whether
-    its author relays a person's words."""
+    its author relays a person's words, or for a module's request whether the user's
+    own reply carries comms' person mark. For a module's request, the user's own reply
+    counts only with that mark, and every other author's only with the person's words
+    quoted."""
     text, name = str(reply["text"]), str(reply["author"]["name"])
-    if reply["author"].get("tier") != OPERATOR:
-        try:
-            carried = api.operator_words(str(reply["message_id"]))
-            relays = {qualified(str(sender)) for sender in carried.senders}
-        except Exception as exc:  # noqa: BLE001 -- not read now, never an answer
-            raise CommsFailed(_line(exc)) from exc
-        if qualified(name) in relays:
-            found = _relayed(text, carried.said)
-            if found is None:
-                return _Read(None, text, by_chat=True)
-            connector, _ = _connector(api)
-            chat = connector is not None and qualified(connector) == qualified(name)
-            known = RELAYED.format(relay="the chat" if chat else name)
-            return _Read(*found, known=known, by_chat=True)
-    return _Read(verdict(text), text)
+    request = row.kind == store.REQUEST_KIND
+    if reply["author"].get("tier") == OPERATOR:
+        if request:
+            why = _unmarked(reply, api)
+            if why is not None:
+                return _Read(None, text, why=why)
+        return _Read(verdict(text), text)
+    try:
+        carried = api.operator_words(str(reply["message_id"]))
+        relays = {qualified(str(sender)) for sender in carried.senders}
+    except Exception as exc:  # noqa: BLE001 -- not read now, never an answer
+        raise CommsFailed(_line(exc)) from exc
+    relay = qualified(name) in relays
+    if not relay and not request:
+        return _Read(verdict(text), text)
+    found = _relayed(text, carried.said if relay else None)
+    if found is None:
+        return _Read(None, text, by_chat=True)
+    connector, _ = _connector(api)
+    chat = connector is not None and qualified(connector) == qualified(name)
+    known = RELAYED.format(relay="the chat" if chat else name)
+    return _Read(*found, known=known, by_chat=True)
+
+
+def _unmarked(reply: Mapping[str, Any], api: Any) -> str | None:
+    """Why the user's own `reply` carries no person mark of comms', or None when it does
+    (`attributed`'s `person`, from comms' interface 11). Raises `CommsFailed` when comms
+    can't be read now."""
+    if not callable(getattr(api, "attributed", None)) \
+            or not callable(getattr(api, "keeps_person_mark", None)):
+        return OLD_MARK
+    try:
+        message = api.attributed(str(reply["message_id"]))
+        if isinstance(message, Mapping) and message.get("person") is True:
+            return None
+        keeps = api.keeps_person_mark()
+    except Exception as exc:  # noqa: BLE001 -- not read now, never an answer
+        raise CommsFailed(_line(exc)) from exc
+    return NO_MARK if keeps is True else OLD_MARK
 
 
 def _reply_order(reply: Mapping[str, Any]) -> int:
@@ -1039,11 +1120,12 @@ def _decide(row: store.Declaration, replies: Sequence[Any], lines: list[str], ap
             lines.append(f"{named} was not counted: it came after the request stopped "
                          "waiting")
             continue
-        read = _read_reply(reply, api)
+        read = _read_reply(reply, api, row)
         if read.state is not None:
             return read, reply
-        why = (NOT_QUOTED if read.by_chat else NOT_PLAIN if says_both(read.words)
-               else NOT_READ)
+        quoted = NOT_QUOTED_DOOR if row.kind == store.REQUEST_KIND else NOT_QUOTED
+        why = read.why or (quoted if read.by_chat else NOT_PLAIN if says_both(read.words)
+                           else NOT_READ)
         lines.append(f"{named} was {why}")
         _tell_once(row, reply, api, tell, why, by_chat=read.by_chat)
     if full:
@@ -1197,12 +1279,15 @@ def holds(text: object, words: str) -> bool:
 
 @dataclass(frozen=True)
 class Session:
-    """The session a command runs in: its harness, its id and its launch row, if the
-    launcher started it."""
+    """The session a command runs in: its harness, its id, its launch row, if the
+    launcher started it, and whether a person can type in it (`window`): turns' own
+    `Session.window` where turns finds it, else true for a launch the launcher started in
+    a terminal or a slot; None where neither says."""
 
     harness: str | None
     session_id: str | None
     row: Any = None
+    window: bool | None = None
 
 
 def session_here(env: Mapping[str, str] | None = None) -> Session:
@@ -1226,8 +1311,10 @@ def session_here(env: Mapping[str, str] | None = None) -> Session:
             row = None
         if row is not None:
             if live is not None and live.session_id and live.harness == row.harness:
-                return Session(row.harness, live.session_id, row)
-            return Session(row.harness, known[-1][0] if known else row.session_id, row)
+                return Session(row.harness, live.session_id, row, live.window)
+            started = getattr(row, "target", None) in ("slot", "terminal")
+            return Session(row.harness, known[-1][0] if known else row.session_id, row,
+                           True if started else None)
     return live if live is not None else Session(whose().harness, None)
 
 
@@ -1243,20 +1330,22 @@ def _live_session() -> Session | None:
     if found is None:
         return None
     try:
-        return Session(getattr(found, "harness", None), getattr(found, "session_id", None))
+        window = getattr(found, "window", None)
+        return Session(getattr(found, "harness", None), getattr(found, "session_id", None),
+                       window=window if isinstance(window, bool) else None)
     finally:
         close = getattr(found, "close", None)
         if callable(close):
             close()
 
 
-def sessions_api() -> Any | None:
-    """sessions' API at `SESSIONS_INTERFACE`, or None."""
+def sessions_api(interface: int = SESSIONS_INTERFACE) -> Any | None:
+    """sessions' API at `interface` (`SESSIONS_INTERFACE` unless named), or None."""
     from moxi import modules
 
     if not modules.available("sessions"):
         return None
-    found = modules.load("sessions", interface=SESSIONS_INTERFACE)
+    found = modules.load("sessions", interface=interface)
     return found.api if found.ok else None
 
 
@@ -1274,16 +1363,7 @@ def check_quote(words: str, since: datetime, session: Session, *, sessions: Any 
     floor = since.timestamp()
     timed = untimed = 0
     try:
-        root = None
-        if session.row is not None:
-            from . import joiner
-
-            root = joiner.transcripts_root(sessions, session.row,
-                                           os.environ if env is None else env,
-                                           session_id=session.session_id)
-        hits = [hit for hit in sessions.find(session.harness, session.session_id,
-                                             root=root).hits
-                if not hit.compressed and getattr(hit.source, "agent_id", None) is None]
+        hits = _hits(sessions, session, env)
         if not hits:
             return f"unchecked: {UNREAD_RECORDS}", None
         for hit in hits:
@@ -1313,13 +1393,138 @@ def check_quote(words: str, since: datetime, session: Session, *, sessions: Any 
     raise NotSaid()
 
 
+def _hits(sessions: Any, session: Session, env: Mapping[str, str] | None) -> list[Any]:
+    """The main records of `session` that sessions finds, not compressed, no subagent's."""
+    root = None
+    if session.row is not None:
+        from . import joiner
+
+        root = joiner.transcripts_root(sessions, session.row,
+                                       os.environ if env is None else env,
+                                       session_id=session.session_id)
+    return [hit for hit in sessions.find(session.harness, session.session_id,
+                                         root=root).hits
+            if not hit.compressed and getattr(hit.source, "agent_id", None) is None]
+
+
+def _sent_of(record: Any) -> float | None:
+    sent = getattr(record, "sent", None)
+    if isinstance(sent, (int, float)) and not isinstance(sent, bool):
+        return float(sent)
+    return None
+
+
+def typed_reader(session: Session, *, sessions: Any = ...,
+                 env: Mapping[str, str] | None = None) -> tuple[Any, list[Any]]:
+    """sessions' API at `SENT_INTERFACE` and the records of `session` it finds, for a
+    module's request. Raises `NotCounted` with the first reason that stops a typed yes
+    being read here: a harness that doesn't say who wrote a message, sessions missing or
+    too old, no id or no record."""
+    if session.harness not in QUOTE_HARNESSES:
+        raise NotCounted(NO_WRITER)
+    sessions = sessions_api(SENT_INTERFACE) if sessions is ... else sessions
+    if sessions is None or getattr(sessions, "writer", None) is None:
+        raise NotCounted(OLD_SESSIONS)
+    if not session.session_id:
+        raise NotCounted(NO_RECORD)
+    try:
+        hits = _hits(sessions, session, env)
+    except Exception:  # noqa: BLE001 -- a record that can't be read
+        hits = []
+    if not hits:
+        raise NotCounted(NO_RECORD)
+    return sessions, hits
+
+
+def check_typed(words: str, since: datetime, session: Session, *, sessions: Any = ...,
+                env: Mapping[str, str] | None = None) -> float:
+    """The time a person sent the message in `session` that answers a module's request
+    with `words`, or `NotCounted` with the reason (module doc of `approvals`).
+
+    The record is read back by its lines' times. A person's message never ends the
+    reading: Claude Code writes a prompt that waited where it joined the turn, so one
+    typed before the request may stand after the yes. Only a line that is no person's,
+    older than the request, ends it. Among the person's messages the newest that holds
+    the words, sent at or after the request, is the one judged, whole; a holder sent
+    before it, or with no time, is passed over, and its reason kept. A session nobody
+    can type in (`Session.window` not true) is refused first."""
+    sessions, hits = typed_reader(session, sessions=sessions, env=env)
+    if session.window is not True:
+        raise NotCounted(NO_WINDOW)
+    floor = since.timestamp()
+    passed: str | None = None
+    try:
+        for hit in hits:
+            back = sessions.records_back(hit.source, kinds=("message",))
+            try:
+                for record in back:
+                    if getattr(record, "agent_id", None) is not None:
+                        continue
+                    if sessions.writer(record) != "person":
+                        when = getattr(record, "time", None)
+                        if (isinstance(when, (int, float)) and not isinstance(when, bool)
+                                and when < floor):
+                            break
+                        continue
+                    text = getattr(record, "text", None)
+                    if not holds(text, words):
+                        continue
+                    sent = _sent_of(record)
+                    if sent is None:
+                        passed = passed or NOT_TIMED
+                        continue
+                    if sent < floor:
+                        passed = passed or SENT_BEFORE
+                        continue
+                    if verdict(text) != ALLOWED:
+                        raise NotCounted(NOT_PLAIN_YES, str(text)[:SHOWN_CHARS])
+                    return sent
+            finally:
+                close = getattr(back, "close", None)
+                if callable(close):
+                    close()
+    except NotCounted:
+        raise
+    except Exception:  # noqa: BLE001 -- a record that can't be read
+        raise NotCounted(NO_RECORD) from None
+    raise NotCounted(passed or NOT_HELD)
+
+
+@dataclass(frozen=True)
+class TypedYes:
+    """Whether a yes typed in this session, from here, can be found for a module's
+    request (`found`), whether a person can type in it (`window`), and why not."""
+
+    found: bool
+    window: bool
+    why: str = ""
+
+
+def typed_yes(*, env: Mapping[str, str] | None = None, sessions: Any = ...) -> TypedYes:
+    """Whether a yes typed in the session that runs this, from here, can be found (module
+    doc of `approvals`). It writes nothing; a read that raises is a no."""
+    try:
+        session = session_here(env)
+        window = session.window is True
+        try:
+            typed_reader(session, sessions=sessions, env=env)
+        except NotCounted as exc:
+            return TypedYes(found=False, window=window, why=exc.said)
+        return TypedYes(found=True, window=window, why="" if window else NO_WINDOW)
+    except Exception as exc:  # noqa: BLE001 -- a read that raises is a no
+        return TypedYes(found=False, window=False,
+                        why=f"the session can't be read here ({_line(exc)})")
+
+
 def quote(row: store.Declaration, words: str, *, found: Mapping[str, Any] | None = None,
           api: Any = ..., sessions: Any = ..., env: Mapping[str, str] | None = None,
           at: datetime | None = None) -> tuple[store.Declaration, list[str]]:
     """Record the yes the user gave this agent in its session, quoted as `words`, for
     request `row`, and return the row with what to print. The door is read first: a no
     there wins. A row no longer `asked` or `untold` is returned as it is, for the
-    command's own check of its state. Raises the `--said` refusals, recording nothing."""
+    command's own check of its state. Raises the `--said` refusals, recording nothing.
+    For a module's request the words must find a message the person sent here after the
+    request that says a plain yes (`check_typed`); else `NotCounted`."""
     who = whose()
     if who.queued:
         raise NotASession()
@@ -1344,8 +1549,12 @@ def quote(row: store.Declaration, words: str, *, found: Mapping[str, Any] | None
     env = os.environ if env is None else env
     by = first.actor(env)
     session = session_here(env)
-    check, when = check_quote(words, store.parse_time(row.created_at), session,
-                              sessions=sessions, env=env)
+    since = store.parse_time(row.created_at)
+    if row.kind == store.REQUEST_KIND:
+        check, when = "found", check_typed(words, since, session, sessions=sessions,
+                                           env=env)
+    else:
+        check, when = check_quote(words, since, session, sessions=sessions, env=env)
     moment = (datetime.fromtimestamp(when, timezone.utc) if when is not None else at)
     pointer = f"{session.session_id or 'no-session'}@{_stamp_of(moment)}"
     conn = store.connect()
@@ -1425,6 +1634,16 @@ def held_state(row: store.Declaration) -> str | None:
 # -- the user's answer at a terminal --------------------------------------------------------
 
 
+def person() -> bool:
+    """The core's person test (`moxi.terminal.person`); a test that raises is no."""
+    try:
+        from moxi import terminal
+
+        return terminal.person() is True
+    except Exception:  # noqa: BLE001 -- a test that can't be made is no person
+        return False
+
+
 @dataclass(frozen=True)
 class Said:
     """A verb's result: its lines, its data and its exit code."""
@@ -1438,16 +1657,28 @@ def answer_at_terminal(request: str, word: str, *, words: str | None = None,
                        found: Mapping[str, Any] | None = None, api: Any = ...) -> Said:
     """`moxi launcher answer ID yes|no`: record the user's own answer to request
     `request`, a launch's, a change's or a module's, asked or untold, whatever its door.
-    The door is read first: an answer there decides."""
-    if whose().agent:
-        raise NotAtTerminal()
-    if word not in ("yes", "no"):
-        raise catalog.BadValue("answer", f"{word!r} is no answer", "answer yes or no")
-    conn = store.connect(create=False)
+    The door is read first: an answer there decides. A module's request takes it only
+    where the core's person test holds (`person`); a launch's and a change's wherever
+    the process is no agent's (`whose`)."""
+    from moxi import store as core_store
+
+    try:
+        conn = store.connect(create=False)
+    except core_store.StoreError as exc:
+        if isinstance(exc, core_store.StoreTooNew) or not whose().agent:
+            raise
+        raise NotAtTerminal() from None
     try:
         row = store.get_declaration(conn, request)
     finally:
         conn.close()
+    if row is not None and row.kind == store.REQUEST_KIND:
+        if not person():
+            raise NotAtTerminal(request=True)
+    elif whose().agent:
+        raise NotAtTerminal()
+    if word not in ("yes", "no"):
+        raise catalog.BadValue("answer", f"{word!r} is no answer", "answer yes or no")
     if row is None or row.allow in (None, LISTED):
         raise RequestUnknown(request)
     found = current() if found is None else found
@@ -1540,6 +1771,8 @@ def state_words(row: store.Declaration) -> str:
     if row.allow in (ALLOWED, REFUSED):
         answer = "allowed" if row.allow == ALLOWED else "refused"
         return f"{answer} by {row.allow_by} ({row.allow_reply}), {words_known(row)}"
+    if row.allow == EXPIRED and str(row.allow_why or "").startswith(ENDED_WHY):
+        return f"ended by {row.allow_module}: {row.allow_why[len(ENDED_WHY):]}"
     if row.allow == EXPIRED:
         return "expired: not answered in time"
     if row.allow == UNTOLD:
@@ -1812,6 +2045,7 @@ __all__ = [
     "CommsFailed",
     "DOOR",
     "ENABLED",
+    "ENDED_WHY",
     "EXPIRED",
     "HOLD_WORDS",
     "LISTED",
@@ -1822,10 +2056,12 @@ __all__ = [
     "NoDoor",
     "NotASession",
     "NotAtTerminal",
+    "NotCounted",
     "NotSaid",
     "QUOTE_HARNESSES",
     "REFUSED",
     "RequestUnknown",
+    "SENT_INTERFACE",
     "SESSIONS_INTERFACE",
     "Said",
     "SaidByUser",
@@ -1834,6 +2070,7 @@ __all__ = [
     "SaidNotYes",
     "Session",
     "TERMINAL",
+    "TypedYes",
     "UNTOLD",
     "WAIT",
     "Who",
@@ -1846,6 +2083,7 @@ __all__ = [
     "change",
     "check_change",
     "check_quote",
+    "check_typed",
     "comms_api",
     "current",
     "declarer_words",
@@ -1858,6 +2096,7 @@ __all__ = [
     "is_on",
     "make_request",
     "pending",
+    "person",
     "qualified",
     "quote",
     "quoted_verdict",
@@ -1873,6 +2112,8 @@ __all__ = [
     "steps_asked",
     "steps_of",
     "teller_tell",
+    "typed_reader",
+    "typed_yes",
     "until_of",
     "verdict",
     "wait_hours",
