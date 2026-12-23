@@ -20,6 +20,17 @@
   launch's own scratch folder. A folder you passed with `add_dir`, or a name that can't be
   read for sure, ends the launch at once as `screen-not-answered`, with nothing pressed.
 
+- Every launch, resume, relaunch and queued run of every harness is stamped with this
+  machine's safety limit on context, usage's `marks.safety_limit_percent`, as
+  `MOXI_USAGE_SAFETY_AT=<n>%` (usage's interface 21), whatever its `warn_at`; nothing at
+  0, with an older usage, or when the read fails, which is logged. The name is scrubbed
+  from what a launch inherits. The watch tells whoever leads a launch whose newest
+  session is at or past the limit plus 10, once per launch, session and rise
+  (`context-safety`): a queued run's notify name alone, else the launch's directors, the
+  policy's and `relaunch.fallback`, else the operator's comms copy without a ring, with
+  `watch.enabled` on or off. Its kept tells are rechecked each pass, and a dry run says
+  each tell it would make. The unknown-model tell and this one share one function, which
+  takes the operator's line.
 - An Antigravity launch on the `acp` target writes its identity block, instructions and
   start posture into the host's instructions file, which turns sends in the session's
   `_meta`, and is no longer refused for bringing instructions or records its posture as
