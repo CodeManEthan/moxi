@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The watch tells a launch's directors, the policy's directors and `relaunch.fallback`
+  (else the operator's comms copy, without a ring) once per launch and model when usage
+  told the launch's newest session that its context marks are estimates for a model its
+  price table lacks, with `watch.enabled` on or off. It reads usage's interface 18 under
+  the launch's own environment, retries its kept tells each pass, and a dry run says each
+  tell it would make. `keepwarm.unread_recipients` is the recipients helper's public name.
+
 - The run queue shares each lane's places between projects. A job counts as its round's
   project, else as the registered project of its folder (projects' `for_paths`), else as
   `(none)`; the pick takes the projects by turns, the fewest running first, a tie to the
