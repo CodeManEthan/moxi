@@ -1,0 +1,24 @@
+{
+  "tip": "194a178bafc88d6556ccd9e4714a2c52508d67da",
+  "base": "f9c841603e35b525dc1dfb919a29d75071ddfa93",
+  "command": "uv run --locked moxi-dev check --base f9c841603e35b525dc1dfb919a29d75071ddfa93",
+  "exit": 1,
+  "packages": {
+    "turns": "passed",
+    "usage": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/usage/tests/test_browser_frame.py::test_the_page_keeps_the_contract_in_text_tokens"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 21,
+    "usage": 3
+  },
+  "duration_s": 1107,
+  "notes": "Check exited 1 only for one usage browser test that passed when rerun alone (flaky). git 2.43.0 (PPA blocked, older than 2.54); memory not capped (no systemd user manager).",
+  "failure_text": {
+    "packages/usage/tests/test_browser_frame.py::test_the_page_keeps_the_contract_in_text_tokens": "seeded_page = <Page url='http://127.0.0.1:46311/m/ui/blank'>\nui_component_check = <function check_component at 0x7f0324e3b560>\n\n    def test_the_page_keeps_the_contract_in_text_tokens(seeded, seeded_page, ui_component_check):\n        # The page reads launcher's running launches, with launcher installed.\n        check = ui_component_check(seeded_page, \"usage\", \"page\", {\"route\": \"\"},\n                                   tokens=(\"text\", \"text-dim\"), keep=True, allow=(\"launcher\",))\n        assert check.element == \"moxi-usage-page\"\n        for read in (\"limits\", \"status\", \"daily?\", \"readings?\", \"models?\"):\n>           assert any(f\"/m/usage/api/{read}\" in url for url in check.requests), (read, check.requests)\nE           AssertionError: ('readings?', ['http://127.0.0.1:46311/m/usage/page.js', 'http://127.0.0.1:46311/m/usage/api/limits', 'http://127.0.0....0.1:46311/m/launcher/api/running', 'http://127.0.0.1:46311/m/usage/api/models?since=2026-11-24&until=2026-12-23', ...])\nE           assert False\nE            +  where False = any(<generator object test_the_page_keeps_the_contract_in_text_tokens.<locals>.<genexpr> at 0x7f031cb14930>)\n\ntests/test_browser_frame.py:192: AssertionError"
+  }
+}
