@@ -1027,7 +1027,8 @@ def test_catalog_ends_each_reason_before_the_description(capsys):
     lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
              if line.startswith("  ")}
     assert "Claude and Codex sessions only. The comms name" in lines["identity"]
-    assert "director is not taken by grok launches. " in lines["director"]
+    # A named launch in Grok's own terminal takes directors, through comms.
+    assert "director needs comms. " in lines["director"]
     assert "retired." in lines["limit_at"]
     assert "needs None" not in lines["limit_at"]
 

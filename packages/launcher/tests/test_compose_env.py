@@ -817,10 +817,15 @@ def test_the_harness_and_the_target_both_reach_the_answer_to_not_carried(
     assert (caught.value.problem, caught.value.hint) == (
         "toy launches take no comms name: comms reaches Claude and Codex sessions only",
         "leave identity out of a toy launch")
-    for target in ("terminal", "slot", "headless"):
-        with pytest.raises(plain.NotCarried) as caught:
+    with pytest.raises(plain.NotCarried) as caught:
+        _named("grok", "headless", str(tmp_path))
+    assert caught.value.problem.startswith("grok launches take no comms name")
+    for target in ("terminal", "slot"):
+        # A named Grok launch here runs behind comms' terminal wrapper, which this
+        # context doesn't offer.
+        with pytest.raises(plain.common.NotYet) as caught:
             _named("grok", target, str(tmp_path))
-        assert caught.value.problem.startswith("grok launches take no comms name"), target
+        assert "terminal wrapper" in caught.value.problem, target
 
 
 # -- the safety limit on context ------------------------------------------------------------

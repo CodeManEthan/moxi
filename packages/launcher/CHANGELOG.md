@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A Grok or Muse launch with an identity in a terminal or a slot runs behind comms'
+  terminal wrapper (`moxi comms terminal`), with its scope, directors, start posture and
+  instructions, and both targets watch its bind as for Codex. It is refused before
+  anything starts on a system not yet tried, for a Grok with a sandbox profile, for a Grok
+  or Muse too old, and for a comms or turns without the terminal wrapper or host. An
+  unnamed launch is composed as before.
 - Interface 12: a module's request counts only a whole message of the person's, sent after
   the request, that says a plain yes. A reply on the operator's own lane needs comms'
   person mark; any other door's reply needs the person's quoted words, and the message

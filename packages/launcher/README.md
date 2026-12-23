@@ -325,7 +325,8 @@ catalog does not offer `add_dir`; a Grok launch works only in its own directory.
 headless Grok launch's run log holds Grok's stderr
 lines mixed in with its output, so with a JSON `--output-format` keep the lines that parse
 as JSON. A plain launch carries no comms name, seat instructions or start posture (each
-refused, `not-carried`), mints no session id, and starts no turns host; resume, fork,
+refused, `not-carried`), mints no session id, and starts no turns host, but for a named
+Grok or Muse launch in a terminal or a slot (below); resume, fork,
 relaunch, keep-warm and clear-expired refuse it (`plain-harness`: use the harness itself),
 and park leaves it alone. `moxi launcher show` and `exit-session` take the launch's
 request id; exit-session ends a plain launch's process tree at once. A first turn on the
@@ -333,6 +334,24 @@ command line of a command found as a Windows `.cmd` or `.bat` file is refused
 (`batch-prompt`). A harness with a headless mode may launch headless; one without needs a
 non-batch form of its command. `moxi launcher preview` prints a `removes:` line naming the
 environment names a launch takes out.
+
+A Grok or Muse launch with an `identity` in a terminal or a slot runs behind comms'
+terminal wrapper, `moxi comms terminal --harness grok|muse --name NAME [--scope S]
+[--director D]... [--no-policy-directors] --cwd DIR --instructions-file F -- grok ...`,
+so agents' messages reach the person's own Grok or Muse window; the tool's command line
+after `--` is the unnamed launch's, its brief, model and permission mode included. The
+instructions file holds the seat text: the identity block, the standing instructions and
+the `start posture:` line. Scope, directors, posture and instructions go only with a
+name: without one each is refused as before, and an unnamed launch has the words and
+environment it had. Both targets watch the wrapper's bind as for Codex, and an
+unanswered bind ends the launch `comms-no-answer`. The launch is refused before anything
+starts, in the words turns' terminal host would use after the bind, on a system the
+named terminal hasn't been tried on (Linux only so far; Muse never on Windows), for a
+Grok with `sandbox_profile` set, for a Grok older than 1.0.92 or a Muse older than 1.5.1
+(the catalog's command run with `--version`, as the host runs it), and for a comms without the terminal wrapper or a turns without its terminal
+host (interface 12). A sandbox profile in Grok's own config files, or in
+`GROK_SANDBOX` (which the launch takes out), is the host's to refuse after the bind. A
+named headless launch, and a named Copilot launch in a terminal, are refused as before.
 
 **Grok's guards and folder trust.** turns judges Grok's calls through a hook it places in
 Grok's own hooks folder (turns' README, "Grok's hook"), not through the launch, so a Grok

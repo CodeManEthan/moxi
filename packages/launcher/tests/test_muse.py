@@ -13,6 +13,7 @@ from moxi_launcher import (api, catalog, compose, doctor, own_key, presets, star
 from moxi_launcher.compose import Context, common, plain
 from moxi_launcher.presets import Request
 
+from test_grok import refused, words_of
 from test_presets import NONE, write
 
 
@@ -528,3 +529,20 @@ def test_the_doctor_says_who_pays_while_the_setting_is_on_or_a_key_is_set():
     assert with_key.detail.endswith("is set here")
     assert without.detail.endswith("is not set here")
     assert "k-value" not in repr((off, with_key, without))
+
+
+# -- a named Muse launch in its own terminal ------------------------------------------
+
+
+def test_each_muse_refusal_comes_in_its_own_words():
+    assert refused("muse") is None
+    assert words_of(lambda: refused("muse", platform="win32")) == (
+        "Muse has no session messages on Windows, so a named Muse session can't run in "
+        "its own terminal there. Leave the name out.")
+    assert words_of(lambda: refused("muse", platform="darwin")) == (
+        "A named Muse session in its own terminal hasn't been tried on macOS, so Moxi "
+        "doesn't start one there. Leave the name out.")
+    assert words_of(lambda: refused("muse", run=lambda argv, env: (0, "muse 1.5.0"))) == (
+        "Muse 1.5.0 can't take agents' messages in its terminal: 1.5.1 or newer is "
+        "needed. Update Muse, or leave the name out.")
+    assert refused("muse", {"sandbox_profile": "x"}) is None

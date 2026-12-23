@@ -138,6 +138,7 @@ from . import catalog, first, identity, scratch, seed, skills, slots, startup, s
 from .compose import Composition
 from .compose.common import SETTINGS_SUFFIX
 from .compose.plain import BRIEF_SUFFIX
+from .compose.plain import TERMINAL_WRAPPER
 
 log = logging.getLogger("moxi.launcher.targets")
 
@@ -1175,18 +1176,24 @@ def bind_wait(comms: Any) -> float:
 
 def ends_on_bind_timeout(comms: Any) -> frozenset[str]:
     """The harnesses whose comms wrapper ends the launch when its bind isn't answered in
-    time, as comms' API lists them; empty with a comms that doesn't list them, or none."""
-    from . import presets
+    time, as comms' API lists them, and, with a comms that offers its terminal wrapper,
+    the harnesses a named launch runs behind it (`named_terminal.HARNESSES`), since that
+    wrapper always does; empty with a comms that lists none and has no terminal wrapper,
+    or none."""
+    from . import named_terminal, presets
 
-    return presets.comms_ends_on_bind_timeout(comms)
+    listed = presets.comms_ends_on_bind_timeout(comms)
+    if getattr(comms, "TERMINAL_WRAPPER", False) is True:
+        listed |= frozenset(named_terminal.HARNESSES)
+    return listed
 
 
 def _wrapped(composition: Composition) -> bool:
-    """Whether the launch runs under comms' wrapper (`moxi comms <harness>`): it has a
-    comms identity."""
+    """Whether the launch runs under comms' wrapper (`moxi comms <harness>`, or for a
+    named Grok or Muse launch `moxi comms terminal`): it has a comms identity."""
     argv = composition.argv
     return bool(composition.values.get("identity")) and len(argv) > 2 and \
-        tuple(argv[1:3]) == ("comms", composition.harness)
+        tuple(argv[1:3]) in (("comms", composition.harness), TERMINAL_WRAPPER)
 
 
 def _comms() -> Any:

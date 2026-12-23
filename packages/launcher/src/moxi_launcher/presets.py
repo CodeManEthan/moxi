@@ -70,6 +70,7 @@ from moxi.paths import Layout
 from . import accounts
 from . import catalog
 from . import children
+from . import named_terminal
 from . import slots
 from .catalog import BadValue
 from .catalog import NeedsModule
@@ -3520,12 +3521,16 @@ def comms_api() -> object | None:
 def comms_wrapper(harness: str, api: object | None = None) -> bool:
     """Whether comms offers its wrapper for `harness`, `moxi comms <harness>`: its API
     names the harnesses in `WRAPPERS`. A comms older than that name offers only its
-    Codex wrapper, which every comms that speaks the launcher's interface has. False
-    with no comms. `api` is comms' API when the caller has read it, else it is read."""
+    Codex wrapper, which every comms that speaks the launcher's interface has. For Grok
+    and Muse it is the terminal wrapper, `moxi comms terminal`, which comms offers with
+    `TERMINAL_WRAPPER` true. False with no comms. `api` is comms' API when the caller has
+    read it, else it is read."""
     if api is None:
         api = comms_api()
     if api is None:
         return False
+    if harness in named_terminal.HARNESSES:
+        return bool(getattr(api, "TERMINAL_WRAPPER", False))
     value = getattr(api, "WRAPPERS", None)
     if value is None or isinstance(value, str):
         return harness == "codex"
