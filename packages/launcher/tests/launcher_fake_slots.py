@@ -61,7 +61,9 @@ The script's keys, each with its default:
   process behind its pane has ended, as slots reads a dead pane (false).
 - `frames`: what each `read_screen` sees in turn, the last repeated: `{"screen": NAME or
   null, "full": true, "dead": false, "rows": [...]}`, NAME a screen constant's name; the
-  read gives that `Screen` itself, as slots does. `dead` is the pane's `pane_dead`, `rows`
+  read gives the caller's own `Screen` of that name, as slots does. `dirs` is what a screen
+  that names a directory names, `"own"` standing for the one the caller bound it to: as in
+  slots, only that one alone reads `names_own` and `full`. `dead` is the pane's `pane_dead`, `rows`
   the rows the read gives. Default: no screen.
 - `capture`: what `capture` reads: `{"text": ... or null, "dead": false, "why": ...}`.
   By default it has no text and says the slot has no run pane.
@@ -81,7 +83,7 @@ import json
 import os
 import subprocess
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from moxi import proc
@@ -219,6 +221,12 @@ class Items:
 
 
 @dataclass(frozen=True)
+class NamedDir:
+    after: str
+    before: str
+
+
+@dataclass(frozen=True)
 class Screen:
     name: str
     phrases: tuple[str, ...]
@@ -232,6 +240,11 @@ class Screen:
     card: bool = False
     foot: bool = False
     other_phrases: tuple[tuple[str, ...], ...] = ()
+    named_dir: NamedDir | None = None
+    own_dirs: tuple[str, ...] = ()
+
+    def for_dir(self, *own_dirs: str) -> Screen:
+        return replace(self, own_dirs=own_dirs)
 
 
 @dataclass(frozen=True)
@@ -242,6 +255,7 @@ class Seen:
     rows: tuple[str, ...] = ()
     dead: bool = False
     pane_id: str | None = None
+    names_own: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -274,6 +288,11 @@ CLAUDE_TRUST_DIR = Screen(
     phrases=("Accessing workspace:", "Enter to confirm"),
     option="Yes, I trust this folder", move=True, then="gone",
     other_phrases=(("Trust this folder?", "enter to confirm"),))
+CLAUDE_ADD_DIR = Screen(
+    name="CLAUDE_ADD_DIR",
+    phrases=("Adding a new directory:", "This session hasn't worked", "enter to confirm"),
+    option="Yes, add it", move=True, then="gone",
+    named_dir=NamedDir(after="Adding a new directory:", before="This session hasn't worked"))
 CLAUDE_DEV_CHANNELS = Screen(
     name="CLAUDE_DEV_CHANNELS",
     phrases=("Loading development channels", "Enter to confirm"),
@@ -323,6 +342,7 @@ SCREENS = {"AGY_CARD": AGY_CARD,
            "AGY_QUOTA": AGY_QUOTA,
            "AGY_TRUST_DIR": AGY_TRUST_DIR,
            "CLAUDE_TRUST_DIR": CLAUDE_TRUST_DIR,
+           "CLAUDE_ADD_DIR": CLAUDE_ADD_DIR,
            "CLAUDE_DEV_CHANNELS": CLAUDE_DEV_CHANNELS,
            "CLAUDE_BYPASS_WARNING": CLAUDE_BYPASS_WARNING,
            "CLAUDE_THEME_PICKER": CLAUDE_THEME_PICKER,
@@ -332,8 +352,9 @@ SCREENS = {"AGY_CARD": AGY_CARD,
 
 
 def screen_name(screen: Screen) -> str:
-    """The constant `screen` is declared under, checked to be that constant."""
-    assert SCREENS[screen.name] is screen, screen
+    """The constant `screen` is declared under, checked to be that constant, bound to a
+    directory or not."""
+    assert SCREENS[screen.name] == replace(screen, own_dirs=()), screen
     return screen.name
 
 
@@ -614,9 +635,17 @@ def read_screen(slot, screens) -> Seen:
     frame = _nth(frames, _turns.reads)
     _turns.reads += 1
     name = frame.get("screen")
-    return Seen(SCREENS[name] if name else None, frame.get("full", True),
-                frame.get("why", ""), tuple(frame.get("rows", ())),
-                bool(frame.get("dead", False)), "%7")
+    screen = next((s for s in screens if s.name == name), SCREENS[name]) if name else None
+    full, why, names_own = frame.get("full", True), frame.get("why", ""), None
+    if screen is not None and screen.named_dir is not None:
+        named = [screen.own_dirs[0] if shown == "own" else shown for shown in frame["dirs"]]
+        mine = len(named) == 1 and named[0] in screen.own_dirs
+        names_own = mine if screen.own_dirs else None
+        if not mine:
+            full = False
+            why = "it names " + " and ".join(repr(shown) for shown in named)
+    return Seen(screen, full, why, tuple(frame.get("rows", ())),
+                bool(frame.get("dead", False)), "%7", names_own)
 
 
 def capture(slot) -> Capture:
@@ -629,7 +658,10 @@ def capture(slot) -> Capture:
 
 
 def answer_screen(slot, screen, wait_s=5) -> Answer:
-    record("answer_screen", slot=slot, screen=screen_name(screen), wait=wait_s)
+    record("answer_screen", slot=slot, screen=screen_name(screen), wait=wait_s,
+           own_dirs=list(screen.own_dirs))
+    if screen.named_dir is not None and not screen.own_dirs:
+        raise UsageError(f"the {screen.name} screen names a directory")
     answers = script().get("answers") or [{"outcome": "gone"}]
     answer = _nth(answers, _turns.answers)
     _turns.answers += 1

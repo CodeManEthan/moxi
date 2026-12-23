@@ -589,7 +589,16 @@ one of them, whatever your settings say. A screen whose `startup.*` setting is o
 answered; one whose setting is off ends the launch at once, `screen-not-answered`, with
 nothing pressed, the rows the screen showed, and the setting that would answer it. With
 `startup.trust_dialog` on, the launch first marks its folder's git root trusted in Claude
-Code's own config, so the trust screen does not show at all. A `bypassPermissions` slot
+Code's own config, so the trust screen does not show at all. Claude Code also asks, one
+screen each, about every folder passed with `--add-dir` that it doesn't trust, and every
+launch passes its own scratch folder that way. The launcher answers "Yes, add it" for that
+folder, with no setting, and only while the screen names exactly it. That answer lets
+Claude Code load skills, commands and agents from the folder, so a folder you passed with
+`add_dir` ends the launch at once, `screen-not-answered`: attach and answer it, or run
+`claude` once in that folder and trust it there, and it is not asked about again. A
+launch in this terminal watches for none of these screens: you answer them yourself, the
+question about the scratch folder too, and the launcher sends no first turn it owes when the
+session isn't ready by the end of `ready.wait_s`. A `bypassPermissions` slot
 launch passes Claude Code a settings file of its own, `<request id>.settings.json` among
 its run files, holding `skipDangerousModePermissionPrompt: true` for that launch only; a
 `--settings` you pass is read (never changed) and merged into it, so the session gets one.

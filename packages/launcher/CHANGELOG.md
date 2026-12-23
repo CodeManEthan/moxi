@@ -14,6 +14,11 @@
   `end_approval(module, request, why)`, `words_limit()` (the words asked may now have
   14,000 characters), and `use_approval` refuses a quoted yes whose message wasn't found.
   A launch's approval and a change of the allow list keep their rules.
+- A Claude slot launch or relaunch gets past the question Claude Code 2.1.357 asks before it
+  starts about the scratch folder the launcher passes with `--add-dir`: the launcher answers
+  "Yes, add it", with no setting. It does so only while the screen names exactly that
+  launch's own scratch folder. A folder you passed with `add_dir`, or a name that can't be
+  read for sure, ends the launch at once as `screen-not-answered`, with nothing pressed.
 
 - An Antigravity launch on the `acp` target writes its identity block, instructions and
   start posture into the host's instructions file, which turns sends in the session's
