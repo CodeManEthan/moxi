@@ -599,6 +599,8 @@ def _waiter(ticket) -> str:
     if not check_line.takes_here(ticket):
         lanes = ", ".join(check_line.lane_names(ticket))
         elsewhere = f", not for this machine ({f'lanes {lanes}' if lanes else 'no place'} now)"
+    if fields.get(check_line.FOR_CLOUD) is True:
+        elsewhere += ", waits for its project's cloud to take checks again"
     return (f"pid {fields.get('pid')} {check_line.run_name(fields)}{came} "
             f"for {check_line.age(fields.get('since'))}{elsewhere}")
 

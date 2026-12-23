@@ -61,6 +61,20 @@
   line hasn't moved for six hours, exits 75.
 - A run's record in such a project names each place passed over with its reason
   (`passed_over`), and the record of a full check says so (`full`) in every project.
+- A project checked in a cloud session can name the cloud as one place among its machines:
+  `"cloud"` in `check_places`, with `check_by = "cloud"` and `cloud_check.start` set. A
+  build outside the cloud's `packages_max` and `not_packages` then goes to the next place
+  that fits, a lane included, where it always ran here. Machines named ahead of the cloud
+  are asked once, and a cloud with `at_once` sessions going is waited for. A cloud that
+  takes nothing is noted for the whole project: its checks wait for their machines
+  meanwhile, one at a time tries again, and the rest follow in their order.
+- In such a project a check starts no session beside a whole check on record at the tip, and
+  makes no more than three requests there; `--again` goes past both. A plain check never
+  sends: it reads once what a session left, or records the request. `--lane NAME` works for
+  a cloud-checked build, `--first` counts in the cloud's line too, and `--no-wait` is
+  refused beside `--wait` and `--if-due`, unless with `--local`, `--lane` or `--early`. A
+  check with only the cloud left exits 75 when it
+  took nothing for `cloud_check.wait_s`. A project without the list is checked as before.
 - A merge queue batch's local check (`ci.local`) runs in the background, in a thread of
   the lander and a worktree of its own (`.queue-local`), so a check that waits for its
   place in the machine's check line, or runs, no longer holds the lander's pass: the
