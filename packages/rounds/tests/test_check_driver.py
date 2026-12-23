@@ -19,7 +19,7 @@ from test_check_slots import SLEEP, a_tag, record, started  # noqa: F401 -- a fi
 from test_lane_check import WAITING_HERE, lanes  # noqa: F401 -- a fixture
 from test_quiet_places import met, starting
 
-from moxi_rounds import check_driver, check_line, checking, queue_count
+from moxi_rounds import check_driver, check_line, checking, queue_count, write
 from moxi_rounds.errors import Refused
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="on Windows a run ends with "
@@ -186,8 +186,8 @@ def test_a_check_that_ends_while_it_waits_leaves_no_mark(listed, holder, count, 
 
 def test_first_raises_the_ticket_of_the_check_that_drives_the_build(listed, holder):
     other = holder(build_lock())
-    fields = {**check_line.me(), "round": ROUND, "stage": "B1", "step": "check"}
-    ahead = check_line.take(checking.lock_file(), {**fields, "round": "proj-a/other",
+    fields = {**check_line.me(), write.ROUND: ROUND, "stage": "B1", "step": "check"}
+    ahead = check_line.take(checking.lock_file(), {**fields, write.ROUND: "proj-a/other",
                                                    "priority": 3})
     theirs = check_line.take(checking.lock_file(), fields)
     raised: list = []
@@ -223,7 +223,7 @@ def left_run(started, *, stage: str = "B1", step: str = "check",  # noqa: F811
     dead.wait(timeout=PROC_WAIT_S)
     began = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - since_s))
     files.atomic_write(check_line.holder_file(checking.lock_file()), json.dumps({
-        "pid": dead.pid, "created": time.time() - 50, "round": ROUND, "stage": stage,
+        "pid": dead.pid, "created": time.time() - 50, write.ROUND: ROUND, "stage": stage,
         "step": step, "check_lock": 1, "memory_mib": 100,
         **record(run, tag=tag), "since": began}))
     return run
