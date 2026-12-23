@@ -26,8 +26,8 @@
   the script would carry, and that a change of a guard, or turning this off, needs a new
   print and paste of the script; `warn` when `install_from` ends in a commit id, since
   sessions then stay on that Moxi whatever is fixed later; `fail` with the reasons where
-  the script would be refused for your guards (`moxi_cloud.script.make`, which writes
-  nothing and starts no session).
+  the script would be refused, for your guards or for anything else
+  (`moxi_cloud.script.make`, which writes nothing and starts no session).
 - trigger gate: `off` with both `triggers_guard` switches off; `fail` when either is on
   and turns is not installed (no guard runs), and when `triggers_guard.round` is on and
   rounds is not installed or doesn't load at the interface the gate reads (every cloud
@@ -343,9 +343,11 @@ def session_guards_row() -> Row:
     except Exception as exc:  # noqa: BLE001 - the doctor never raises
         return Row(MODULE, name, "warn", f"not checked: making the script failed "
                    f"({type(exc).__name__}: {exc})")
-    if made.refused_for_guards or made.carried is None:
+    if made.text is None:
         return Row(MODULE, name, "fail", "the script would be refused: "
-                   + " ".join((made.refused or "refused").split()), fix_off)
+                   + " ".join((made.refused or "refused").split()),
+                   fix_off if made.refused_for_guards else
+                   "fix that, then print and paste moxi cloud script again")
     count = script.guard_count(made.carried)
     detail = (f"the script carries {count} {'guard' if count == 1 else 'guards'} into cloud "
               "sessions; a change of a guard, its settings or its file, or turning this "

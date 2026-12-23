@@ -290,6 +290,21 @@ def test_a_module_the_session_installs_is_not_installed_again(loadout_clone, mon
     assert secrets.endswith("say 'installing secrets failed; the notes watcher is off'")
 
 
+@pytest.mark.parametrize("notes", [False, True])
+def test_a_module_the_guards_need_says_so_wherever_it_is_installed(notes):
+    cloud = settings.Cloud(modules=("memory", "rounds"), extras={}, install_from="",
+                           environment="", loadout_repo="", env={}, cli_wait_s=1)
+    says = {i.module: i.fails for i in script._installs(
+        cloud, notes=notes, guards=("rounds", "turns", "usage"))}
+    assert says["memory"] == "the session goes on without it"
+    assert says["rounds"] == ("the session goes on without it, and your guards allow "
+                              "nothing")
+    assert says["usage"] == "your guards allow nothing in this session"
+    assert says["turns"] == ("the notes watcher's hook is off, and your guards allow nothing"
+                             if notes else "your guards allow nothing in this session")
+    assert "guards" not in " ".join(i.fails for i in script._installs(cloud, notes=notes))
+
+
 # -- your guards in the session ---------------------------------------------------------------
 
 MADE = "2026-12-08T10:00:00Z"
@@ -761,7 +776,7 @@ NOT_NEEDED = {
     "installing the core failed; moxi cloud setup won't run":
         "the stand-in uv installs nothing either way, and this checkout's moxi is on PATH; "
         "in a session no core means no moxi, and the last step can't run",
-    "installing cloud failed; the session goes on without it":
+    "installing cloud failed; the session goes on without it, and your guards allow nothing":
         "moxi install is a stand-in here; a module that isn't there leaves its guard "
         "unloaded, which the seal sees",
     "installing loadout failed; the session goes on without it": "moxi install is a "
@@ -837,20 +852,21 @@ ODD = "-n 'one' \"two\" $HOME `id` $(id)\nsecond line \\ end"
 
 
 @needs_bash
+@pytest.mark.parametrize("value", [ODD, "-x", "--"])
 def test_odd_values_and_names_arrive_byte_for_byte(loadout_clone, monkeypatch,
-                                                   session_root):
+                                                   session_root, value):
     name = "-it's a \"guard\" $x `y`.py"
     body = OWN + "# 'q' \"d\" $HOME `id`\r\n# no last newline"
-    user(loadout_clone, monkeypatch, files=[(name, body)], env_name=ODD)
+    user(loadout_clone, monkeypatch, files=[(name, body)], env_name=value)
     made = script.make(made=MADE)
-    assert ("cloud", "environment", ODD) in {(s.module, s.key, s.text)
+    assert ("cloud", "environment", value) in {(s.module, s.key, s.text)
                                              for s in made.carried.settings}
     vm = Session(session_root)
     done = vm.run(made.text)
     assert done.returncode == 0, done.stderr
     assert b"moxi cloud script:" not in done.stderr, done.stderr
     env = {**vm.env}
-    assert settings.read(env).environment == ODD
+    assert settings.read(env).environment == value
     turns_dir = Path(subprocess.run(["moxi", "config", "turns", "path"], env=vm.env,
                                     capture_output=True, text=True, check=True)
                      .stdout.strip()).parent

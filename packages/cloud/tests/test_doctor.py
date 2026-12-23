@@ -350,6 +350,24 @@ def test_the_session_guards_row_fails_with_the_refusal_and_never_raises(monkeypa
     assert row.state == "warn" and "RuntimeError: boom" in row.detail
 
 
+@pytest.mark.parametrize("for_guards", [True, False])
+def test_the_session_guards_row_fails_with_guards_that_could_be_carried(monkeypatch,
+                                                                        for_guards):
+    # A text too large for the box, and one refused for something that isn't the guards'.
+    from moxi_cloud import script
+
+    write_config("cloud", "[session_guards]\nenabled = true\n")
+    made(monkeypatch, script.Script(refused="too large" if for_guards else
+                                    "loadout_repo is not set",
+                                    carried=carried("turns.removal"),
+                                    refused_for_guards=for_guards))
+    row = doctor.session_guards_row()
+    assert row.state == "fail"
+    assert row.detail.startswith("the script would be refused: ")
+    assert row.fix == ("moxi config set cloud session_guards.enabled false" if for_guards
+                       else "fix that, then print and paste moxi cloud script again")
+
+
 def test_the_session_guards_row_with_a_real_refusal(monkeypatch):
     write_config("cloud", "[session_guards]\nenabled = true\n")
     real = modules.load

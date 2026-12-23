@@ -200,18 +200,22 @@ def _installs(cloud: Cloud, *, notes: bool = False,
               guards: tuple[str, ...] = ()) -> list[Install]:
     """Each `moxi install` the script runs, each module once, in the script's order:
     cloud, then the session's modules; with `notes`, the notes watcher's; then turns and
-    the `guards` modules."""
+    the `guards` modules. A module an earlier part installs says in its failure line that
+    the guards need it too."""
     wanted = [(MODULE, SESSION_PART, "the session goes on without it")]
     wanted += [(name, SESSION_PART, "the session goes on without it")
                for name in cloud.session_modules()]
     if notes:
         wanted += [(name, NOTES_PART, fails) for name, fails in NOTES_INSTALLS]
-    if guards:
-        wanted += [(name, GUARDS_PART, "your guards allow nothing in this session")
-                   for name in (TURNS, *sorted(set(guards) - {TURNS}))]
+    needed = (TURNS, *sorted(set(guards) - {TURNS})) if guards else ()
     out: dict[str, Install] = {}
     for name, part, fails in wanted:
+        if name in needed:
+            fails += ", and your guards allow nothing"
         out.setdefault(name, Install(name, tuple(cloud.extras.get(name, ())), part, fails))
+    for name in needed:
+        out.setdefault(name, Install(name, tuple(cloud.extras.get(name, ())), GUARDS_PART,
+                                     "your guards allow nothing in this session"))
     return list(out.values())
 
 
