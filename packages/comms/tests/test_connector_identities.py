@@ -1084,6 +1084,69 @@ def test_status_rows_name_each_bound_app_name(rig, host):
         f"app identity {GEMINI}: bound through the connector, 2 unread"]
 
 
+def test_a_sign_in_can_act_as_a_name_it_names_or_a_configured_one_when_it_names_none(rig):
+    comms, _provider, _tools = built()
+    comms.on_identities({None})
+    assert not comms.is_live(ME)                       # no config read yet: none can
+    write_config(None, QUIET)
+    host = Host(rig)
+    try:
+        live, push = host.comms.is_live, host.comms.on_identities
+        assert not any(live(name) for name in (ME, CALL, GEMINI))
+        push({None})
+        assert live(ME) and live(CALL) and not live(GEMINI)
+        push({GEMINI})
+        assert live(GEMINI) and not live(ME) and not live(CALL)
+        push({CALL, GEMINI})
+        assert live(CALL) and live(GEMINI) and not live(ME)
+        push(set())
+        assert not any(live(name) for name in (ME, CALL, GEMINI))
+    finally:
+        host.close()
+
+
+@needs_11
+def test_a_sign_in_going_live_rings_a_webhook_names_waiting_mail_at_once(rig, monkeypatch):
+    from moxi_comms import wakes
+    from moxi_comms.connector.ringer import Ringer
+
+    from test_wakes import KEY, URL, FakeChain, Sender
+
+    chain = FakeChain()
+    wakes.set_route(ME, URL, KEY, chain=chain)
+    monkeypatch.setattr(Ringer, "_route",
+                        lambda self: wakes.route(self.identity, keys=True, chain=chain))
+    write_config(None, "[connector]\n")
+    host = Host(rig)
+    try:
+        assert wait_until(lambda: host.comms.link.bound)
+        ringer = host.comms.named[ME].ringer
+        sent, looks, real = Sender(), [], ringer.live
+        ringer.sender, ringer.redaction = sent, lambda: (lambda text: text, None)
+
+        def live():
+            got = real()
+            looks.append((bool(host.comms.link.pending()), got))
+            return got
+
+        ringer.live = live
+        post(rig, ME, "for the bot")
+        assert wait_until(lambda: (True, False) in looks)       # looked, and none was live
+        assert sent.calls == []
+        host.push(None)
+        assert wait_until(lambda: sent.calls, timeout=10)
+        [(url, key, _text)] = sent.calls
+        assert (url, key) == (URL, KEY)
+        woken = []
+        ringer.wake = lambda: woken.append(True)
+        host.push(None)
+        assert woken == []                               # the same set wakes no ringer
+        host.push()
+        assert woken == [True]
+    finally:
+        host.close()
+
+
 @pytest.mark.parametrize("top", [8, 9, 10])
 def test_a_host_below_11_gets_no_identity_and_says_why(rig, monkeypatch, top):
     host_at(monkeypatch, top)

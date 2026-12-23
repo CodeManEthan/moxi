@@ -24,10 +24,11 @@ if not modules.load("connector", interface=1).ok:
     pytest.skip("the connector module is not installed", allow_module_level=True)
 
 from moxi_comms import chat_address as address
-from moxi_comms import cli, ring, secrets, wakes
+from moxi_comms import cli, ring, secrets, sending, wakes
 from moxi_comms import gate
 from moxi_comms.connector.ringer import Ringer
 
+from conftest import write_config
 from test_ring import CLAUDE, NAMES, T0, Clock, FakeLink, Runner, msg, redactor
 
 ME = NAMES[0]
@@ -208,11 +209,25 @@ def test_a_plain_https_url_with_a_port_and_query_is_taken():
     assert wakes.check_url("https://api.example.com:8443/hooks/x?y=1") is None
 
 
-@pytest.mark.parametrize("key,why", [("", "empty"), ("a b", "whitespace"),
-                                     ("k" * 1025, "over 1024")])
-def test_wake_set_refuses_an_empty_spaced_or_long_key(key, why):
-    assert why in wakes.check_key(key)
+@pytest.mark.parametrize("key,why", [
+    ("", "empty"), ("a b", "whitespace"), ("k" * 1025, "over 1024"),
+    ("k\u20ac", "outside printable ASCII"), ("k\u00e9", "outside printable ASCII"),
+    ("k\x7f", "outside printable ASCII"), ("k\x00", "outside printable ASCII")])
+def test_wake_set_refuses_an_empty_spaced_long_or_non_ascii_key(key, why):
+    got = wakes.check_key(key)
+    assert why in got and all(ch not in got for ch in key if not ch.isascii())
     assert wakes.check_key("k" * 1024) is None
+    assert wakes.check_key("".join(chr(c) for c in range(0x21, 0x7f))) is None
+
+
+def test_a_stored_key_that_check_key_refuses_is_no_key_and_rings_nothing(chain):
+    put_route(chain)
+    chain.steps["keychain"][wakes.secret_id(ME)] = wakes.value_for(URL, "k\u20ac")
+    got = wakes.route(ME, keys=True, chain=chain)
+    assert got.key is None and got.why == wakes.MISMATCH_TEXT.format(identity=ME)
+    r = ringer(chain)
+    r.link.push(msg(1))
+    assert once(r) == float(ring.RING_BACKOFF_S) and r.send.calls == []
 
 
 def test_set_writes_the_entry_0600_and_remove_takes_both_away(chain):
@@ -355,10 +370,11 @@ def test_any_other_status_is_refused_and_a_redirect_is_not_followed(server, code
     assert [path for path, _h, _b in server.seen] == [f"/s/{code}"]
 
 
-def test_a_certificate_the_default_check_refuses_is_couldnt_reach(server):
+def test_a_certificate_the_default_check_refuses_is_couldnt_reach_and_says_why(server):
     got = wakes.send(server.base + "/hooks", KEY, "t")
-    assert (got.cls, got.reason, got.status) == (wakes.REFUSED, "couldn't reach localhost",
-                                                 None)
+    assert (got.cls, got.reason, got.status) == (
+        wakes.REFUSED, "couldn't reach localhost: its certificate didn't pass the check on "
+        "this machine", None)
     assert server.seen == []
 
 
@@ -544,6 +560,22 @@ def test_a_webhook_name_gets_no_wake_line_and_its_address_row_names_the_route(ch
     assert address.wake_line(ME, names=NAMES) is None
     [(label, level, text)] = address.status_rows(ME, names=NAMES)
     assert level == "ok" and "rings by its wake route" in text
+
+
+def test_the_sender_is_told_a_webhook_name_is_asleep_only_while_its_route_is_stale(chain):
+    write_config(None, f'[connector]\nidentities = ["{OTHER}"]\n')
+    ctx = SimpleNamespace(env=dict(os.environ))
+    targets = [SimpleNamespace(label=name, adapter="connector") for name in NAMES]
+    address.record_session(OTHER, A, names=NAMES)
+    assert sending._asleep(ctx, targets) == {ME: sending.CHAT_ASLEEP}
+    put_route(chain)
+    assert sending._asleep(ctx, targets) == {}
+    rung = wakes.read().entries[ME]
+    assert wakes.mark_stale(ME, rung, 404, now=T0)
+    assert sending._asleep(ctx, targets) == {ME: sending.CHAT_ASLEEP}
+    wakes.path().write_text("{broken")
+    assert sending._asleep(ctx, targets) == {ME: sending.CHAT_ASLEEP,
+                                             OTHER: sending.CHAT_ASLEEP}
 
 
 # --------------------------------------------------------------------------- the verbs

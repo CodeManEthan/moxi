@@ -52,7 +52,8 @@ either. When no load works, importing this package raises `ImportError` with the
   `start` read, for the process's life: a config change takes effect at the next start.
 * `gate` is comms' mint gate (`gate`).
 * A name with a wake route (`wakes`) rings by its webhook only while a live sign-in can
-  act as it (`is_live`, by `on_identities`' last set), and never by `claude`.
+  act as it (`is_live`, by `on_identities`' last set), and never by `claude`. A set that
+  changed wakes the configured names' ringers.
 
 **Sign-ins that name an identity (interface 11).** On a host offering interface 11 the
 provider declares `identity = "caller"`, and acts for one more kind of name: the app names
@@ -461,10 +462,18 @@ class Comms:
 
     def on_identities(self, ids) -> None:
         """The identity of every live grant, None for grants that name none: kept as the
-        last set, and handed to the app names' bindings, which join and leave by it."""
-        self.identities = frozenset(ids)
+        last set, and handed to the app names' bindings, which join and leave by it. A set
+        that changed wakes the configured names' ringers, so mail already waiting for a
+        name a sign-in can now act as rings at once (`is_live`)."""
+        ids = frozenset(ids)
+        changed = ids != self.identities
+        self.identities = ids
         if self.apps is not None:
             self.apps.push(self.identities)
+        if changed:
+            for tools in list(self.named.values()):
+                if tools.ringer is not None:
+                    tools.ringer.wake()
 
     def read_mail(self):
         """The `mail` section's read: a `Reading` of the link's pending mail, or, while

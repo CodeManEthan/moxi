@@ -26,7 +26,8 @@ every name's ring, the `claude` route's included, and is never read as empty.
 certificate check: no redirect followed, no proxy read, `RING_TIMEOUT_S`. A 2xx is
 accepted; 401, 403, 404 and 410 are refused and the route is marked stale (`mark_stale`,
 only into the entry that was rung); any other status is refused; a connection or TLS
-handshake that fails before the request is sent is refused as "couldn't reach HOST"; a
+handshake that fails before the request is sent is refused as "couldn't reach HOST" (with
+`CERT_REFUSED` after it for a certificate the check refuses); a
 timeout or failure after sending began is unknown; a stop asked for before the
 connection opened is an abort. Nothing it returns, logs or raises holds the key, the
 URL's path or the answer's body.
@@ -89,6 +90,8 @@ STALE_TEXT = ("the wake route for {identity} was refused with {status} at {at}, 
               "no more; run moxi comms wake set again")
 #: Why a stop asked for before the connection opened ended the attempt.
 STOPPED = "stopped before the webhook was called"
+#: What follows "couldn't reach HOST" when the default certificate check refused the host.
+CERT_REFUSED = "its certificate didn't pass the check on this machine"
 
 _HEX = re.compile(r"[0-9a-f]{64}")
 _DNS_LABEL = re.compile(r"(?!-)[A-Za-z0-9-]{1,63}(?<!-)")
@@ -211,11 +214,11 @@ def value_for(url: str, key: str) -> str:
 
 
 def key_for(value: str, url: str) -> str | None:
-    """The key `value` holds when it is of the form `sha256:<hex>:<key>` and its hash is
-    `url`'s; else None."""
+    """The key `value` holds when it is of the form `sha256:<hex>:<key>`, its hash is
+    `url`'s and the key passes `check_key`; else None."""
     kind, _, rest = str(value).partition(":")
     digest, _, key = rest.partition(":")
-    if kind != "sha256" or not _HEX.fullmatch(digest) or not key:
+    if kind != "sha256" or not _HEX.fullmatch(digest) or check_key(key) is not None:
         return None
     return key if hmac.compare_digest(digest, url_hash(url)) else None
 
@@ -318,6 +321,8 @@ def send(url: str, key: str, text: str, *, cancelled: threading.Event | None = N
             conn.connect()
         except (OSError, ssl.SSLError) as exc:
             log.info("the webhook at %s couldn't be reached: %s", host, type(exc).__name__)
+            if isinstance(exc, ssl.SSLCertVerificationError):
+                return Sent(REFUSED, f"couldn't reach {host}: {CERT_REFUSED}")
             return Sent(REFUSED, f"couldn't reach {host}")
         try:
             conn.request("POST", target, body=data, headers={
@@ -369,6 +374,8 @@ def check_key(key: str) -> str | None:
         return "the key is empty"
     if any(ch.isspace() for ch in key):
         return "the key holds whitespace"
+    if not all("\x21" <= ch <= "\x7e" for ch in key):
+        return "the key holds a character outside printable ASCII"
     if len(key) > KEY_MAX_CHARS:
         return f"the key is over {KEY_MAX_CHARS} characters"
     return None
@@ -434,8 +441,8 @@ def mark_stale(identity: str, rung: Mapping, status: int, *, env=None,
     return bool(wrote)
 
 
-__all__ = ["ABORT", "ACCEPTED", "CLAUDE", "FILE", "HELD", "KEY_MAX_CHARS", "LOCK",
-           "MISMATCH_TEXT", "MISSING", "NO_KEY_TEXT", "READ", "REFUSED", "RING_TIMEOUT_S",
+__all__ = ["ABORT", "ACCEPTED", "CERT_REFUSED", "CLAUDE", "FILE", "HELD", "KEY_MAX_CHARS",
+           "LOCK", "MISMATCH_TEXT", "MISSING", "NO_KEY_TEXT", "READ", "REFUSED", "RING_TIMEOUT_S",
            "ROUTE_WEBHOOK", "Route", "SECRET_PREFIX", "STALE_STATUSES", "STALE_TEXT",
            "STOPPED", "Sent", "UNKNOWN", "UNREADABLE", "UNREADABLE_TEXT", "USER_AGENT",
            "Unreadable", "WEBHOOK", "Wakes", "check_key", "check_url", "host_of", "key_for",

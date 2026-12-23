@@ -1070,9 +1070,9 @@ moxi comms wake remove grok-bot
 
 `wake set` reads the app's key from a prompt that doesn't echo it, or from one line of
 stdin, never from the command line. It takes an `https://` URL with a DNS host and no
-user name, password or fragment, a key of at most 1,024 characters with no whitespace,
-and a name comms acts for. `grok-bot` here is an example name you list in `[connector]
-identities`; no name ships with a route. `wake set` and `wake remove` refuse to run
+user name, password or fragment, a key of at most 1,024 printable ASCII characters with
+no whitespace, and a name comms acts for. `grok-bot` here is an example name you list in
+`[connector] identities`; no name ships with a route. `wake set` and `wake remove` refuse to run
 inside an agent session's process tree, as `moxi connector code` does.
 
 - **One route per name.** A name with no route rings by `claude`, as above. A name with a
@@ -1083,8 +1083,10 @@ inside an agent session's process tree, as `moxi connector code` does.
 - **The webhook.** A ring is one HTTPS `POST` to the URL with the key as `Authorization:
   Bearer <key>` and `{"text": ...}`, the text a ring by `claude` would carry, under the
   same `ring_chat`, `ring_text` and one-ring-a-minute rules. It follows no redirect and
-  reads no proxy setting, so behind a proxy it answers "couldn't reach HOST". A 2xx is
-  accepted. 401, 403, 404 and 410 mark the route stale, and nothing rings until `wake
+  reads no proxy setting, so behind a proxy it answers "couldn't reach HOST". It checks
+  the host's certificate with Python's default check, which can refuse a host your system
+  trusts; then it answers "couldn't reach HOST: its certificate didn't pass the check on
+  this machine". A 2xx is accepted. 401, 403, 404 and 410 mark the route stale, and nothing rings until `wake
   set` writes it again. Any other answer is refused, and a timeout or a failure after
   sending began is unknown, as for `claude`.
 - **When it rings.** Only while a live sign-in of the connector can act as the name: one
