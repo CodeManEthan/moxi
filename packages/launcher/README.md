@@ -2430,8 +2430,10 @@ launcher never clears or compacts a session at a context limit.
   too, whatever its `warn_at`, `off` included. The limit is read at each launch, resume,
   relaunch and queued run, so a replay takes the value in force then, and a running
   session keeps its stamp. At 0, with a usage older than interface 21, or when the read
-  fails (the value is logged), nothing is stamped and the launch goes on. The name is
-  scrubbed from what a launch inherits, so a session no launch started gets nothing.
+  fails (the failure is logged), nothing is stamped and the launch goes on. The name is
+  scrubbed from what a launch inherits, so no launch takes another's stamp. A session with
+  no launch above it gets nothing; one started by hand from a launched session's shell
+  inherits that session's stamp.
   usage tells the session past n% (usage's README, "The warn-at mark"); the watch tells
   whoever leads it at n + 10 (see "The watch").
 

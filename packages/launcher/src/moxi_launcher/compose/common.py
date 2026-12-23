@@ -11,11 +11,11 @@ session carries none of that session's stamps. Then the launch's own
 stamps go in: `MOXI_LAUNCHER_REQUEST` always, `MOXI_TURNS_COMMANDS=exit` when turns is
 installed, the launch additions' environment, usage's warning mark and notes' directory
 when those rows are set, this machine's safety limit on context while it is on
-(`safety_stamp`, whatever the launch's `warn_at`), a memory snapshot seat's variables (`memory_seat`), and
-`MOXI_LAUNCHER_SCRATCH`, the launch's own scratch folder (`Context.launch_scratch_dir`),
-for every harness and target. `TMPDIR`, `TEMP` and `TMP` stay as the launch's environment
-has them. The stamps alone are what a launch records and `preview` shows; the whole
-environment goes to the child only.
+(`safety_stamp`, whatever the launch's `warn_at`), a memory snapshot seat's variables
+(`memory_seat`), and `MOXI_LAUNCHER_SCRATCH`, the launch's own scratch folder
+(`Context.launch_scratch_dir`), for every harness and target. `TMPDIR`, `TEMP` and `TMP`
+stay as the launch's environment has them. The stamps alone are what a launch records and
+`preview` shows; the whole environment goes to the child only.
 
 **A value is never cut to fit.** A command line past the system's limit (on Windows the
 whole line, elsewhere one word), or a brief, `values_json` or `argv_json` past the launch
@@ -952,9 +952,10 @@ def option_stamps(values: Mapping[str, object], *,
     variable, which makes the session the fleet lead. The usage_cli row's level, `off`
     included, is stamped under usage's `CLI_ENV` on every launch where the installed usage
     offers it, and so is this machine's safety limit on context while it is on
-    (`safety_stamp`), read at each launch and replay. With `after_update` (`relaunch.after_update`), a launch that may relaunch
-    itself (`relaunch_armed`) stamps the old-code line (`selfrecycle.OLD_CODE_LINE`) under
-    turns' `OLD_CODE_LINE_ENV`, where turns offers it."""
+    (`safety_stamp`), read at each launch and replay. With `after_update`
+    (`relaunch.after_update`), a launch that may relaunch itself (`relaunch_armed`) stamps
+    the old-code line (`selfrecycle.OLD_CODE_LINE`) under turns' `OLD_CODE_LINE_ENV`, where
+    turns offers it."""
     env: dict[str, str] = {}
     from .. import parent_refuse
 

@@ -1317,8 +1317,9 @@ def _tell_lead(comms: Comms | None, key: tuple[str, ...], body: str,
 
 def safety_text(row: Any, session_id: str, found: Any) -> str:
     """The tell of a launch whose session is past its safety limit plus 10, from usage's
-    reading of it (`session_safety`): how full it is, on which window (with usage's words for a borrowed or assumed one), and whether the
-    session itself was told in this rise."""
+    reading of it (`session_safety`): how full it is, on which window (with
+    usage's words for a borrowed or assumed one), and whether the session itself was told in
+    this rise."""
     slot = f" in slot {row.slot}" if row.slot else ""
     words = f" ({found.words})" if found.words else ""
     if found.told is True:
