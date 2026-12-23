@@ -5,6 +5,7 @@ session's cuts are in `test_check_cloud_moves_on.py`."""
 
 from __future__ import annotations
 
+import json
 import subprocess
 import time
 
@@ -250,7 +251,7 @@ def test_a_place_with_two_causes_is_told_of_each(ends, teller):  # noqa: F811
 
 def test_a_place_a_person_need_not_fix_is_told_to_nobody(ends, teller):  # noqa: F811
     """A lane that isn't ready, one the pick rules out and one behind in the order."""
-    ends.set('["first", "second", "here"]', first=f'preflight = ["{NOT_READY}"]',
+    ends.set('["first", "second", "here"]', first=f"preflight = [{json.dumps(NOT_READY)}]",
              second='not_packages = ["alpha"]', pick=packages("alpha"))
     found = check()
     assert found.passed and found.event["place"] == "here"

@@ -4,6 +4,8 @@ sent or read. The cloud and the lanes are stand-ins, and the clock is the tests'
 
 from __future__ import annotations
 
+import shlex
+
 import pytest
 from quiet_kit import is_free, update  # noqa: F401 -- a fixture
 from test_check import PY
@@ -59,7 +61,7 @@ from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused
 
 #: The check, ended with the code that says it did not get to its end.
-CUT_HERE = f'{PY} -c "raise SystemExit(75)"'
+CUT_HERE = shlex.join([PY, "-c", "raise SystemExit(75)"])
 NO_TOKEN = {"status": 401, "refused": "no such token"}
 
 
