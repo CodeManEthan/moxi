@@ -207,10 +207,11 @@ def test_person_only_names_the_backup_command_alone():
 def test_change_refuses_a_file_changed_since_the_preview():
     env = os.environ
     stamp = kinds.TABLE.preview("media.backup", "set", RCLONE, env)[4]
-    write_kinds("[media]\ncap_mib = 5\n")
+    written = write_kinds("[media]\ncap_mib = 5\n").read_bytes()
+    assert written.decode("utf-8").splitlines() == ["[media]", "cap_mib = 5"]
     with pytest.raises(ConfigChanged):
         kinds.TABLE.change("media.backup", "set", RCLONE, by="test", env=env, base=stamp)
-    assert file_bytes() == b"[media]\ncap_mib = 5\n"
+    assert file_bytes() == written
     stamp = kinds.TABLE.preview("media.backup", "set", RCLONE, env)[4]
     assert kinds.TABLE.change("media.backup", "set", RCLONE, by="test", env=env,
                               base=stamp)[0] is True

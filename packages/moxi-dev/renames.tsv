@@ -9618,3 +9618,5 @@ directories	packages/directories/tests/test_backup_fence.py	assert kinds.TABLE.c
 moxi	packages/moxi/tests/test_config_fence.py	got, out, err = run(capsys, "config", "set", "demo", "rows.backup", value)	keep	set	set
 moxi	packages/moxi/tests/test_config_fence.py	config.judged("demo", "rows.backup", "set", value)	keep	set	set
 moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "rows.backup", "locked")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	got, out, err = run(capsys, "config", "set", "demo", "rows.backup", "tar")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	config.judged("demo", "rows.backup", "set", "tar")	keep	set	set

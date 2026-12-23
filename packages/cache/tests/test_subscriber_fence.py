@@ -5,6 +5,7 @@ and a change of any other key go through. A stand-in takes the launcher's place.
 
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -111,7 +112,11 @@ def test_an_agents_add_of_a_program_with_an_every_is_held_with_nothing_written(
     assert command == ["moxi", "config", "set", "cache", "timer.subscriber",
                        f"--add={ENTRY}"]
     assert "needs the operator's approval. Nothing has changed." in err
-    assert "--request R1" in err
+    # The core quotes the command for PowerShell on Windows, where a word starting with -
+    # is quoted, and for sh elsewhere; each line shown after a yes ends with the request.
+    tail = "'--request' R1" if sys.platform == "win32" else "--request R1"
+    after = err.partition("After a yes, run:")[2].strip().splitlines()
+    assert after and all(line.endswith(tail) for line in after), err
 
 
 @pytest.mark.parametrize("argv", [

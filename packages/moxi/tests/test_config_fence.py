@@ -160,9 +160,26 @@ class _Plain(_Rows):
     preview = None
 
 
+class _FileRaises(_Rows):
+    def file(self, env):
+        how = env.get("DEMO_FILE_RAISES")
+        if how == "bad":
+            raise ConfigError(None, "backup", "has no file to name", "set DEMO_ROWS_FILE")
+        if how == "invalid":
+            raise ValueError("the rows file is not valid")
+        if how == "locked":
+            from moxi.files import LockTimeout
+
+            raise LockTimeout(Path(env["DEMO_ROWS_FILE"] + ".lock"), 4242)
+        if how == "crash":
+            raise RuntimeError("the file broke")
+        return super().file(env)
+
+
 NO_PREVIEW = _NoPreview()
 NO_BASE = _NoBase()
 PLAIN = _Plain()
+FILE_RAISES = _FileRaises()
 '''
 
 
@@ -653,6 +670,45 @@ def test_judged_answers_a_previews_lock_or_bad_file_as_the_files_refusal(demo, v
     with pytest.raises(config.ConfigError) as caught:
         config.judged("demo", "rows.backup", "set", value)
     assert said in str(caught.value) and not isinstance(caught.value, config.FenceBroken)
+
+
+@pytest.fixture
+def file_raises(demo, site, monkeypatch):
+    """`demo` with the table `rows` kept by a hook whose `file` raises as
+    `DEMO_FILE_RAISES` says."""
+    site.module("demo", SETTINGS="'settings.toml'", CONFIG_FENCE="'moxi_demo.fence:fence'",
+                CONFIG_TABLES="{'rows': 'moxi_demo.rows:FILE_RAISES'}")
+    modules.reset()
+    demo.raising = lambda how: monkeypatch.setenv("DEMO_FILE_RAISES", how)
+    return demo
+
+
+@pytest.mark.parametrize(("how", "code", "said"), [
+    ("bad", 2, "has no file to name"),
+    ("crash", 3, "can't name its file (the file broke)"),
+    ("locked", 75, "is locked by pid 4242"),
+])
+def test_a_table_hooks_file_that_raises_ends_as_a_refusal_not_a_traceback(
+        file_raises, capsys, how, code, said):
+    before = snapshot(file_raises)
+    file_raises.raising(how)
+    got, out, err = run(capsys, "config", "set", "demo", "rows.backup", "tar")
+    assert got == code and said in err and "Traceback" not in out + err
+    assert snapshot(file_raises) == before and file_raises.launcher.asked == []
+
+
+@pytest.mark.parametrize(("how", "said", "broken"), [
+    ("bad", "key 'rows.backup': has no file to name", False),
+    ("crash", "can't name its file (the file broke)", True),
+    ("invalid", "cannot be written as TOML (the rows file is not valid)", False),
+    ("locked", "is locked by pid 4242", False),
+])
+def test_judged_answers_a_table_hooks_file_that_raises(file_raises, how, said, broken):
+    file_raises.raising(how)
+    with pytest.raises(config.ConfigError) as caught:
+        config.judged("demo", "rows.backup", "set", "tar")
+    assert said in str(caught.value)
+    assert isinstance(caught.value, config.FenceBroken) is broken
 
 
 def test_a_held_lock_lets_the_persons_change_go_on_to_the_change(demo, capsys):
