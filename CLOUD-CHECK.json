@@ -1,0 +1,22 @@
+{
+  "tip": "c0772cbfce85c00b19392e0bf3623dc6762ebfcb",
+  "base": "07ec5070e18893bf9844e858806aecca01e81ef0",
+  "command": "uv run --locked moxi-dev check --base 07ec5070e18893bf9844e858806aecca01e81ef0",
+  "exit": 124,
+  "packages": {
+    "moxi-dev": "passed",
+    "launcher": "passed",
+    "notes": "passed",
+    "rounds": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi-dev": 16,
+    "launcher": 1,
+    "notes": 8
+  },
+  "duration_s": 1924,
+  "notes": "The first run (bound 3600) was killed by a container restart about 2400 s in, with no failures through rounds at about 97%. The rerun (bound 1924) was cut by its bound in rounds at about 74%, after one rounds test failed whose id was never printed, so it went unrerun. The check printed no summary line, and any packages after rounds never ran. git is 2.43.0 (PPA blocked), so repo is in fallback mode. Chromium 1248 was symlinked to the preinstalled 1243."
+}
