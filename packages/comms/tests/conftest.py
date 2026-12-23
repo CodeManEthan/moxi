@@ -698,6 +698,21 @@ def threads_end():
 
 
 @pytest.fixture(autouse=True)
+def stop_secrets_worker(threads_end):
+    """secrets' fallback worker, if a test started it, is stopped when the test comes
+    down, before `threads_end` looks.
+
+    Where google-re2 is not installed (its `re2` extra installs it only below Python
+    3.15), secrets scans in a child process with a thread kept for the life of the
+    process. secrets is an optional module, reached at call time: a test run where it is
+    absent, or never loaded, imports nothing of it here."""
+    yield
+    fallback = sys.modules.get("moxi_secrets.fallback")
+    if fallback is not None:
+        fallback.shutdown()
+
+
+@pytest.fixture(autouse=True)
 def no_daemon_outlives_its_test(env):
     """No comms daemon still serves the test's own address when the test comes down.
 

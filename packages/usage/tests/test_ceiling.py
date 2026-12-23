@@ -106,7 +106,8 @@ def test_the_guard_is_declared_as_turns_reads_it():
     assert isinstance(g, turns.Guard)
     assert (g.name, g.who, g.judge, g.switch, g.on_error) == (
         "ceiling", "agents", "moxi_usage.ceiling:judge", "ceiling.enabled", "allow")
-    assert g.calls == {"claude": ("*",), "codex": ("*",), "opencode": ("*",)}
+    assert g.calls == {"antigravity": ("*",), "claude": ("*",), "codex": ("*",),
+                       "opencode": ("*",)}
     assert g.problems() == []
 
 
@@ -1297,19 +1298,44 @@ def test_an_agent_no_rule_latched_still_raises_with_scopes_set_and_its_record_go
 
 # --- through turns' runner, as the user's machine has it -------------------------------------
 
-def test_through_turns_runner_a_raising_judge_lets_the_call_run_with_one_line(monkeypatch):
+def _through_runner(made, caplog):
+    """`made` asked of usage.ceiling through turns' own runner, with turns' log caught."""
     run = importlib.import_module("moxi_turns.guards.run")
-
-    write_config(THRESHOLDS + "enabled = true\n")
-    a = started()
-    monkeypatch.setattr(ceiling, "decide", lambda call, **kw: 1 / 0)
     runner = run.GuardRunner("claude", settings=lambda: ([], 3000),
                              record=lambda *a: None, clear=lambda *a: None)
     try:
         runner.reload()
-        got = runner.ask(a.call(turns_call=True), ["usage.ceiling"])
+        with caplog.at_level(logging.WARNING, logger="moxi.turns.guards"):
+            return runner.ask(made, ["usage.ceiling"])
     finally:
         runner.close()
-    assert got.deny is None
-    assert got.broken == (run.break_line("usage.ceiling",
-                                         "it raised ZeroDivisionError: division by zero"),)
+
+
+def test_through_turns_runner_a_raising_judge_lets_the_call_run_with_no_line(monkeypatch,
+                                                                             caplog):
+    write_config(THRESHOLDS + "enabled = true\n")
+    a = started()
+    monkeypatch.setattr(ceiling, "decide", lambda call, **kw: 1 / 0)
+    got = _through_runner(a.call(turns_call=True), caplog)
+    assert got.deny is None and got.lines == () and got.broken == ()
+    assert [(b.id, b.log_only) for b in got.breaks] == [("usage.ceiling", True)]
+    assert "usage.ceiling could not check a Grep call (it raised ZeroDivisionError" \
+        in caplog.text
+
+
+def test_through_turns_runner_a_scope_on_a_model_with_no_price_gives_no_line(tmp_path,
+                                                                             caplog):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config())
+    a = Agent(first_prompt=f"Brief for round example, stage N4, role build; round folder "
+                           f"{root}", model=NOBODY)
+    for _ in range(4):
+        a.child.user(a.first_prompt or "look")
+        a.first_prompt = None
+        a.child.assistant("found", usage=no_reads(40_000), model=NOBODY)
+    a.t.write()
+    got = _through_runner(a.call(turns_call=True), caplog)
+    assert got.deny is None and got.lines == () and got.broken == ()
+    assert "usage.ceiling could not check a Grep call" in caplog.text
+    assert "does not say its input tokens" in caplog.text

@@ -42,7 +42,8 @@ the `moxi` command.
   under turns, and a pulled Codex limits reading needs `codex` on PATH. The token index,
   the reports, the prices and the stored limits need no harness running.
 - `moxi usage prices update` fetches LiteLLM's price file from GitHub; nothing else in
-  usage fetches from the web unless turns pulls a Codex reading (see Commands).
+  usage fetches from the web unless turns pulls a Codex reading, or `prices.fetch_unknown`
+  is on (see Commands).
 
 ## Where its files live
 
@@ -781,8 +782,9 @@ mark says so, what it rests on and how the real numbers get in:
 `estimated from standing ratios; ...`. When the fetched price table is from today or
 yesterday and still lacks the model, the second half names the `[[model]]` row to add
 (`id`, `input`, `output`, `cache_read` and `window`) and the config file to add it to.
-Once a row for the model is in the table, the next reading gives its exact mark and says
-nothing more. An estimate needs calls that state their cache read; with none, there is
+With `prices.fetch_unknown` on and the launcher installed, both halves add `; Moxi also
+fetches the price table once a day`. Once a row for the model is in the table, the next
+reading gives its exact mark and says nothing more. An estimate needs calls that state their cache read; with none, there is
 no mark.
 
 `moxi usage restart-point SESSION` prints a session's restart point, or with `--agent ID`
@@ -827,6 +829,26 @@ assumed 200,000 tokens, and the line says it is an estimate: `(estimated from
 claude-opus-5-5; for the real numbers run moxi usage prices update)`, or `(estimated from
 an assumed 200,000-token window; ...)`. `moxi usage marks SESSION` shows the same words.
 A percent mark brings no early line of its own (below); the notice's words say it.
+
+The safety limit on context is one machine setting, `marks.safety_limit_percent`, a whole
+percent from 1 to 80, 0 (the default) for no limit; `moxi config set` and `moxi config
+check` refuse any other value. The listener doesn't read the setting itself but the stamp
+`MOXI_USAGE_SAFETY_AT=<n>%` in the session's environment, so a session without the stamp
+gets nothing and a change reaches a running session at its next relaunch. Past n% of its
+window, measured as a percent mark is, a stamped main session is told once per rise:
+`context 121k (60% of 200,000): past this machine's safety limit of 60%.` and what to do,
+by the launch's own stamps: a queued run
+writes its hand-off file and ends, a launch that may relaunch itself writes its handoff
+and relaunches, any other writes a handoff and ends. A borrowed or assumed window's words
+follow in brackets. The launch's own notice and the safety speak once between them when
+their thresholds are less than 10 points of the window apart: whichever comes first gives
+the one line, with the hand-off sentence (`context 110k: past the 55% mark for <model>,
+near this machine's safety limit of 60%. ...`), and they arm again together, below the
+lower of the two. Both reached on one reading give the safety's line. The session's marks
+file keeps `safety_armed_at`, the UTC time the safety was last armed, from the session's
+first tool call on: a compaction below the threshold, however shallow, starts a new rise.
+A subagent is never counted. `session_safety` reads the same file from outside the session
+and writes nothing. The limit only warns: nothing is stopped, cleared or compacted.
 
 On a model the table can't price, the notice, the crossing and an agent's notice fire at
 the estimated mark (see "Context and the restart point"), and the line says so:
@@ -1052,13 +1074,17 @@ launcher handoff dir` nor `moxi launcher relaunch --self`; the queue already sup
 the exact hand-off file and owns the way out. The self-relaunch mode and its configurable
 words are unchanged.
 
-When the stop can't check a call, its judge raises, and turns runs the call with one line
-to the model: `[turns] guard usage.stop could not check this call (it raised ...); it
-ran unchecked.`, the reason in the brackets. It raises when the session's record isn't
-found or doesn't read, when a mark can't be worked out (no price and no estimate, a
-price row that gives none, a request that doesn't say its input tokens), when a latch
-that is there can't be read, and on any other fault; the log says so once per kind and
-process. A fault that lasts lasts all session, so that line comes on every call. A latch
+When the stop can't check a call, its judge raises, and turns runs the call. The session
+reads nothing about it: usage's guards file names the stop in `LOG_ONLY_BREAKS`, so the
+reason goes to turns' log and to `moxi doctor turns`, which clears it once the stop checks
+a call again. (A turns older than this tells the model in one line.) A check that turns'
+plugin in Claude Code can't send, or gets no answer to in time, is only in Claude Code's
+debug log. The judge raises when the
+session's record isn't found or doesn't read, when a mark can't be worked out (no price
+and no estimate, a price row that gives none, a request that doesn't say its input
+tokens), when a latch that is there can't be read, and on any other fault; the log says
+so once per kind and process. A fault that lasts lasts all session, so every call runs
+unchecked. A latch
 already written keeps refusing with the record gone or usage's config unreadable (in its
 shipped words), and a session that passed its mark is refused even when its latch can't
 be written. A session whose launch set no stop mark, one not past its mark, a record
@@ -1114,7 +1140,14 @@ Markers live in `STATE/usage/ceiling/<session>/<agent>/`; `moxi usage marks` lis
 agents past the ceiling. The guard covers Claude and Codex subagents, but a Codex child's
 own prompt is encrypted, so it cannot match a scope and falls under the default fixed-token
 rule. On OpenCode the guard runs through turns' plugin for each call of a child session,
-and reads OpenCode's own tools as the stop does (below).
+and reads OpenCode's own tools as the stop does (below). On Antigravity it covers each
+call of a subagent, the child conversation sessions lists for it, and reads
+`run_command` as the shell tool (its `command`, else its `CommandLine`) and `write_file`
+and `edit_file` as the hand-off writes (their `file_path`, else their `Path`); a call whose
+two fields differ is refused. Antigravity's `read_file` is not read as a hand-off read, so a
+latched Antigravity agent can't read its hand-off file back. The ceiling doesn't cover
+Grok: sessions lists no Grok subagents, so the ceiling couldn't read a Grok subagent's
+context and every one of its calls would run unchecked.
 
 On Codex the same rules hold for its shell tool, and its file tool, `apply_patch`, is
 allowed when the patch only adds or updates `.md` files under `ceiling.handoff_roots`; a
@@ -1131,14 +1164,17 @@ repository outside its working directory and `ceiling.work_roots`. It still can'
 push or run another command that way. If a later Codex passes the directory, the guard
 holds it to the same rule.
 
-When the ceiling can't check a subagent's call, its judge raises, and turns runs the call
-with one line to the model: `[turns] guard usage.ceiling could not check this call (it
-raised ...); it ran unchecked.`, the reason in the brackets. It raises when usage's
+When the ceiling can't check a subagent's call, its judge raises, and turns runs the call.
+The agent reads nothing about it: usage's guards file names the ceiling in
+`LOG_ONLY_BREAKS`, so the reason goes to turns' log and to `moxi doctor turns`. (A turns
+older than this tells the model in one line.) As with the stop, a check that turns' plugin
+in Claude Code can't send, or gets no answer to in time, is only in Claude Code's debug
+log. The judge raises when usage's
 config doesn't read, when the session's or the agent's record can't be found or read,
 when a scope's mark can't be worked out (no price and no estimate, a price row that gives
 none or doesn't read), when a hard marker that is there can't be read, and on any other
 fault; the log says so once per kind and process. A fault that lasts lasts all session,
-so that line comes on every one of the agent's calls. An agent already refused stays
+so every one of the agent's calls runs unchecked. An agent already refused stays
 refused when its record can't be read: this process's memory shows it, or the marker of
 `ceiling.hard_tokens` on disk. A scope's marker is named by a mark that only the record
 gives, so a new process refuses by it once the record reads. An agent the record shows past
@@ -1151,7 +1187,7 @@ disk.
 
 The guard waits up to 2 seconds for a check. With `ceiling.scopes` a new process reads the
 agent's whole record, which takes about that long at 80 MB; past the limit the call runs
-unchecked, with turns' line. Without scopes only the end of the record is read, whatever its
+unchecked, with the reason in turns' log. Without scopes only the end of the record is read, whatever its
 size.
 
 ## Settings
@@ -1160,6 +1196,7 @@ size.
 |---|---:|---|
 | `limits.max_age_s` | `900` | How long a reading stays current for room, and for a notice row without `max_age_s` |
 | `notices.enabled` | `false` | Whether the core installs and runs the five-minute `notice` timer |
+| `prices.fetch_unknown` | `false` | Whether the launcher's watch has usage fetch the price table for a model it lacks, at most once a day per model |
 | `notice` | `[]` | The `[[notice]]` rows described above, and the notices doctor row |
 
 ## Skill loads
@@ -1308,8 +1345,8 @@ answer as one object and exits the same way. `--no-pull` answers from the store 
 is. The rule's fields are under Room.
 
 `prices` with a model prints its facts and where each came from; without one, it prints the
-layers in effect. `prices update` is the only thing in usage that fetches from the web, and
-only when you run it. (With turns installed, `limits` and the API's `limits()` may also ask
+layers in effect. `prices update` fetches from the web only when you run it, and nothing
+else in usage does unless `prices.fetch_unknown` is on. (With turns installed, `limits` and the API's `limits()` may also ask
 Codex for a new limits reading through its app-server, which asks OpenAI; `--no-pull` stops
 that.) `prices update` fetches LiteLLM's file from `prices.url`, converts it, refuses a
 result with under half the shipped table's rows, prints which models were added or repriced,
@@ -1319,6 +1356,17 @@ it left out because its model is gone from LiteLLM, and which of the models in y
 index it reprices, prices for the first time or leaves unpriced, and writes the snapshot
 layer. `--dry-run` prints and writes nothing. `--revert` removes the snapshot layer, so the
 shipped table rules again. A fetch that fails exits 75.
+
+With `prices.fetch_unknown` on (it ships off), the launcher's five-minute watch has usage
+make the same update for the models its live launches' sessions were told have estimated
+marks (`fetch_unknown_prices`, interface 22), at most once a day per model: each try is
+written to `STATE/usage/price-fetches.json`, under a lock, before the fetch, so two passes
+or a crash never try a model twice in a day, and one fetch counts for every model asked
+about. The fetch and its conversion end after 60 seconds in all and write nothing past it,
+and it leaves out the token index's models. A failed or refused fetch changes nothing and
+tells nobody; the next try is a day later. The fetch brings the whole price table, so other
+models' costs can change too. Where the launcher or its watch timer isn't installed, nothing
+is fetched.
 
 `index` runs a pass, prints what it did in one line, then the index's status: each lane's
 state, its files, the requests it holds and how many are copies counted once, the rollouts
@@ -1925,9 +1973,11 @@ firings `STATE/usage/notices.json` (kept 8 days).
   (each lane's reasons) or a last pass more than 7 days old.
 - `codex.imports`: a warning when the last pass couldn't read Codex's imports file, or
   counted rollouts whose only import mark is the desktop app's originator.
-- `marks`: deletes fired-mark files older than `marks.max_age_days` (7) and the worker
-  ceiling's agent markers older than `ceiling.max_age_days` (7), and counts them; a
-  warning when the worker ceiling is on but a threshold is 0, so it allows every call.
+- `marks`: deletes marks files older than `marks.max_age_days` (7) and the worker
+  ceiling's agent markers older than `ceiling.max_age_days` (7), and counts them; of the
+  kept files, counts the sessions with a safety limit stamped, those whose size can't be
+  read and those on an assumed window; a warning when the worker ceiling is on but a
+  threshold is 0, so it allows every call.
 - `turns`: off when turns is not installed, since Claude limits, Codex limits from the
   app-server, the warn-at mark and the worker ceiling need it; else the events usage
   registers with turns, and its worker-ceiling guard.
@@ -2050,9 +2100,12 @@ api.usage_point_jobs(work="check")             # work profiles by label and harn
 # interface 20: modules.load("usage", interface=20)
 api.is_mark("30%"), api.is_mark("2x")          # True, True
 api.is_mark("95%"), api.is_mark("3x")          # False, False
+
+# interface 22: modules.load("usage", interface=22)
+api.fetch_unknown_prices(["claude-opus-5-9"])  # PriceFetch: state, tried, priced, lacking
 ```
 
-usage offers interfaces 1 to 15 and 17 to 20. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 15 and 17 to 22. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -2097,6 +2150,13 @@ and nothing outside usage loaded them.
 Interface 20 adds `is_mark`, the one test of a warning mark: one of `MARKS` or a percent
 mark `<n>%` of the context window (see The warn-at mark). `MARKS` stays the three named
 marks.
+Interface 21 adds the safety limit on context: `SAFETY_AT_ENV`, the name of the launcher's
+stamp, `safety_limit_percent` and `session_safety` with its `SessionSafety` (see The
+warn-at mark).
+Interface 22 adds `fetch_unknown_prices` and its `PriceFetch`: with `prices.fetch_unknown`
+on, the price table fetched for models it lacks, at most once a day per model (see
+Commands). Its `state` is `off`, `nothing`, `not-due`, `busy`, `fetched`, `failed` or
+`refused`; `text()` says it in one line.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module

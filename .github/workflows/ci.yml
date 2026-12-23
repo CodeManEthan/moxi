@@ -100,7 +100,7 @@ jobs:
     needs: pick
     if: ${{ !github.event.deleted }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -120,6 +120,17 @@ jobs:
       - name: install the root's npm packages for the compare
         if: needs.pick.outputs.whole != 'true'
         run: npm ci
+      # memory's really sandboxed test runs under bubblewrap, which the runner image does
+      # not list. The step installs it, lets it make a user namespace, which Ubuntu's
+      # AppArmor refuses an unprivileged process by default, and sets MOXI_TEST_BUBBLEWRAP,
+      # with which a bubblewrap that is missing or can't start fails the test, not skips it.
+      - name: bubblewrap for memory's sandboxed test
+        run: |
+          "$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" retry-packages bubblewrap
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          echo MOXI_TEST_BUBBLEWRAP=1 >> "$GITHUB_ENV"
       - name: check everything
         if: needs.pick.outputs.whole == 'true'
         run: uv run --locked moxi-dev check --full
@@ -415,17 +426,24 @@ jobs:
           "$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" ensure-source
       # An apt fetch failure (Playwright's exit code 100) is tried again until 12 minutes
       # have passed since the first try, 30 s, then 60 s, then 120 s apart; any other
-      # failure ends the step at once.
+      # failure ends the step at once. A try that runs 5 minutes is ended with every
+      # process it started, sudo's apt-get and dpkg included, and counts as a fetch
+      # failure: two such tries and the pause between them take 5 + 0.5 + 5 = 10.5 of
+      # the 12 minutes, and a try that starts at the window's end ends by 12 + 5 = 17,
+      # inside the step's 18.
       - name: install the browser and the system libraries it needs
         working-directory: packages/${{ matrix.package }}
+        timeout-minutes: 18
         run: |
           "$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" retry -- uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }}
       # The browser tests run without the theme's first font, Adwaita Sans, in the face the
       # runner falls back to, DejaVu Sans, so a layout that holds only in Adwaita's widths
       # fails here. A runner image that gains Adwaita fails the job rather than hide that.
       # The step takes no apt step when DejaVu Sans and fc-match are already there, and
-      # otherwise runs apt under the browser install's 12-minute window.
+      # otherwise runs apt under the browser install's 12-minute window, its 5-minute
+      # tries and its step limit of 18 minutes.
       - name: the fallback fonts
+        timeout-minutes: 18
         run: |
           if command -v fc-match >/dev/null && command -v fc-list >/dev/null && fc-list : family | grep -q "DejaVu Sans"; then
             echo "DejaVu Sans and fc-match are installed: no apt step"
@@ -508,8 +526,11 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: uv sync --locked --all-packages --all-extras
+      # Playwright's install runs once here; a hung one ends the step at 10 minutes,
+      # not the job at its limit.
       - name: install the browser and the system libraries it needs
         working-directory: packages/${{ matrix.package }}
+        timeout-minutes: 10
         run: uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }}
       - name: the browser tests
         working-directory: packages/${{ matrix.package }}

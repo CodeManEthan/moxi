@@ -20,6 +20,9 @@ The checks:
   or fragment;
 - `triggers_check.tell`: each a comms name (no blank, no comma);
 - `triggers_check.fresh_s`: a positive whole number.
+
+`session_guards.enabled` takes any bool: whether `moxi cloud script` carries your guards
+into the session (`moxi_cloud.script`).
 """
 
 from __future__ import annotations
@@ -42,6 +45,8 @@ LOADOUT = "loadout"
 #: The trigger gate's two switches: its round half and its setup half.
 ROUND_SWITCH = "triggers_guard.round"
 SETUP_SWITCH = "triggers_guard.setup"
+#: The switch that carries the user's guards into cloud sessions through the script.
+SESSION_GUARDS_SWITCH = "session_guards.enabled"
 #: The trigger check's keys: who it tells, and how long the ledger stays fresh.
 CHECK_TELL = "triggers_check.tell"
 CHECK_FRESH = "triggers_check.fresh_s"
@@ -66,8 +71,8 @@ class Cloud:
     """cloud's module keys at one reading, checked. `triggers_round` and `triggers_setup`
     are the trigger gate's switches, `triggers_guard.round` and `triggers_guard.setup`;
     `check_tell` and `check_fresh_s` are `triggers_check.tell` and
-    `triggers_check.fresh_s`; `tasks` the scheduled tasks `moxi_cloud.fire` may start,
-    name to Fire URL."""
+    `triggers_check.fresh_s`; `session_guards` is `session_guards.enabled`; `tasks` the
+    scheduled tasks `moxi_cloud.fire` may start, name to Fire URL."""
 
     modules: tuple[str, ...]
     extras: Mapping[str, tuple[str, ...]]
@@ -80,6 +85,7 @@ class Cloud:
     triggers_setup: bool = False
     check_tell: tuple[str, ...] = ()
     check_fresh_s: int = 3600
+    session_guards: bool = False
     tasks: Mapping[str, str] = field(default_factory=dict)
     file: str | None = None
     sources: Mapping[str, str] = field(default_factory=dict)
@@ -206,11 +212,12 @@ def read(env: Mapping[str, str] | None = None) -> Cloud:
         triggers_setup=bool(settings[SETUP_SWITCH]),
         check_tell=tuple(settings[CHECK_TELL]),
         check_fresh_s=int(settings[CHECK_FRESH]),
+        session_guards=bool(settings[SESSION_GUARDS_SWITCH]),
         tasks=MappingProxyType(dict(settings["tasks"])),
         file=settings.file,
         sources=MappingProxyType({key: settings.source(key) for key in settings}),
     )
 
 
-__all__ = ["CHECK_FRESH", "CHECK_TELL", "LOADOUT", "MODULE", "ROUND_SWITCH", "SETUP_SWITCH",
-           "Cloud", "check", "fire_url_problem", "git_url_problem", "problem", "read", "schema"]
+__all__ = ["CHECK_FRESH", "CHECK_TELL", "LOADOUT", "MODULE", "ROUND_SWITCH",
+           "SESSION_GUARDS_SWITCH", "SETUP_SWITCH", "Cloud", "check", "fire_url_problem", "git_url_problem", "problem", "read", "schema"]

@@ -894,6 +894,13 @@ def a_tag() -> str:
     return uuid.uuid4().hex
 
 
+def wait_tag_shown(one, tag: str) -> None:
+    """Wait until `one`'s environment reads with `tag`: in the instant of its exec it
+    reads empty, and `run_alive` lets the pid and start time decide alone then."""
+    wait_for(lambda: (proc.process_env(one.pid) or {}).get(proc.RUN_TAG_ENV) == tag,
+             PROC_WAIT_S, what=f"process {one.pid}'s environment to show its tag")
+
+
 def record(one=None, *, tag=None, started_s=None) -> dict:
     found: dict = {"run_tag": tag}
     if one is not None:
@@ -939,7 +946,9 @@ def test_a_live_pid_with_another_start_time_is_not_the_run(started):
 
 @POSIX
 def test_a_first_pid_match_carrying_another_tag_is_not_the_run(started):
-    one = started([PY, "-c", SLEEP], tag=a_tag())
+    own = a_tag()
+    one = started([PY, "-c", SLEEP], tag=own)
+    wait_tag_shown(one, own)
     assert not check_line.run_alive(record(one, tag=a_tag()))
 
 

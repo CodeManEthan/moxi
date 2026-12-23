@@ -24,6 +24,22 @@
   `said` is the quote SAID stands for, for a correction and for the user's words on a
   question; a differing `words` is shown as the app's own wording, and `words` alone is
   quoted under a line saying it is no exact quote.
+- With `batches_at_once` above 1, the merge queue stacks the next batch on a batch whose
+  one rerun has started once every job still open in it was red or cancelled before,
+  instead of waiting for the rerun to end. A rerun that reads red, or one with a job open
+  that had no verdict yet, still keeps the stack off it, as does a red local run. If the
+  batch below then ends without landing, the batch on it ends and its builds wait again
+  at their places, as when a member leaves the batch below.
+- A batch may also stack on a survivors group, what is left of a batch a member left, by
+  the same rule; that group then counts against `batches_at_once`. The halves of a hunt,
+  a suspect, a confirmation and every other source group, and a survivors group of a
+  hunt, still run alone.
+- The operator's words under a ruling say where they came from: `said (typed): ...` for
+  words whoever recorded the ruling typed with `--said`, and `said: ...` for words copied
+  from a comms message or kept before rulings said which. The mark shows in what `rule`
+  prints, `show`, the round note, `rulings.md`, the commission block and `next`'s
+  `changed since your block` lines. `show --json`, `next --json` and `search --json`
+  carry `said_from` beside `said`.
 - A command rounds prints for recording the operator's words at a comms message holds no
   `--said SAID`, since `rule` copies the words from that message: the command in the
   message that tells an agent of an answer or a reply, the fix of a question marked
@@ -53,6 +69,20 @@
   line hasn't moved for six hours, exits 75.
 - A run's record in such a project names each place passed over with its reason
   (`passed_over`), and the record of a full check says so (`full`) in every project.
+- A project checked in a cloud session can name the cloud as one place among its machines:
+  `"cloud"` in `check_places`, with `check_by = "cloud"` and `cloud_check.start` set. A
+  build outside the cloud's `packages_max` and `not_packages` then goes to the next place
+  that fits, a lane included, where it always ran here. Machines named ahead of the cloud
+  are asked once, and a cloud with `at_once` sessions going is waited for. A cloud that
+  takes nothing is noted for the whole project: its checks wait for their machines
+  meanwhile, one at a time tries again, and the rest follow in their order.
+- In such a project a check starts no session beside a whole check on record at the tip, and
+  makes no more than three requests there; `--again` goes past both. A plain check never
+  sends: it reads once what a session left, or records the request. `--lane NAME` works for
+  a cloud-checked build, `--first` counts in the cloud's line too, and `--no-wait` is
+  refused beside `--wait` and `--if-due`, unless with `--local`, `--lane` or `--early`. A
+  check with only the cloud left exits 75 when it
+  took nothing for `cloud_check.wait_s`. A project without the list is checked as before.
 - A merge queue batch's local check (`ci.local`) runs in the background, in a thread of
   the lander and a worktree of its own (`.queue-local`), so a check that waits for its
   place in the machine's check line, or runs, no longer holds the lander's pass: the

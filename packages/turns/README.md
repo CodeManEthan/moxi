@@ -175,8 +175,13 @@ running after its host has gone. The doctor never stops that process.
 turns ships an ACP profile for Antigravity (`agy acp`, tested on 1.6.1). The host turns
 agy's self-update off, sets the model, thinking level and mode as session options, and sets
 them again after a load, a resume or a clear, which put them back to agy's defaults.
-Antigravity gets no Moxi start context, instructions or per-prompt context, since turns
-has no public channel for them; a launch that brings instructions is refused.
+Moxi's start context and a launch's instructions go in `_meta.antigravity.systemPrompt.append`,
+the field Google names for a client's instructions, on `session/new` and again on every
+resume, load and clear, and never in a prompt's text. agy says nothing back about the field,
+so the launch prints what it sent and its length, and the doctor's `ACP antigravity start
+context` row says where it goes and how long the start context can be; neither says agy read
+it. No per-prompt context rides an Antigravity prompt, since nothing agy returns names the
+sign-in method.
 
 While a call-step guard is on, turns guards Antigravity with a hook of its own. The host
 adds one folder to the session with `--add-dir`, made for that launch and removed when it
@@ -845,6 +850,16 @@ A judge that can't check a call raises; None means it looked and lets the call r
 `on_error = "allow"` the call still runs on your machine, and the agent reads a line that
 says it ran unchecked. A judge that answers None when something it needs is missing hides
 that, and in a cloud session (below) its None lets the call run with nobody asked.
+
+A module's guard file may name guards in `LOG_ONLY_BREAKS`, a tuple of their names beside
+`GUARDS`, for faults the agent can do nothing about. For a guard named there the agent
+reads no line when its check fails, on any harness and in a cloud session: the call runs,
+and the reason is in turns' log and in `moxi doctor turns`. `on_error = "deny"` still
+refuses, a cloud session still gets no allow from turns for that call, and a guard of
+your own file always keeps its line. The breaks Claude Code's runner and Pi's extension
+find themselves (a trip to the endpoint that fails or runs late, a `match` that doesn't
+compile in the harness's own engine) never reach turns' endpoint, so for such a guard
+their reason goes to the harness's own log: Claude Code's debug log, Pi's standard error.
 
 A guard's judge that needs to know where a call writes reads it with
 `touched_files(call)`: one `TouchedFile(path, kind, text)` per file the call touches, in

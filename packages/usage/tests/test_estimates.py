@@ -208,7 +208,7 @@ def test_which_files_import_estimates():
                          r"from moxi_usage import estimates\b)", re.MULTILINE)
     found = sorted(path.name for path in source.glob("*.py")
                    if path.name != "estimates.py" and pattern.search(path.read_text("utf-8")))
-    assert found == ["ceiling.py", "doctor.py", "mark.py", "stop.py"]
+    assert found == ["ceiling.py", "doctor.py", "mark.py", "safety.py", "stop.py"]
     # api.py names the module as a home of its names and imports it only when asked
     assert not pattern.search((source / "api.py").read_text("utf-8"))
     assert '"estimates"' in (source / "api.py").read_text("utf-8")
@@ -609,6 +609,29 @@ def test_the_remedy_for_several_models_asks_a_row_for_each():
     assert estimates.names_config(estimates.remedy(found, now=NOW))
     assert estimates.remedy(table(), now=NOW, count=3) == UPDATE
     assert not estimates.names_config(UPDATE)
+
+
+@pytest.mark.parametrize("launcher", [True, False], ids=["launcher", "no-launcher"])
+def test_with_the_fetch_on_the_words_add_that_moxi_fetches_once_a_day(launcher,
+                                                                      monkeypatch):
+    from moxi import modules
+
+    available = modules.available
+    monkeypatch.setattr(modules, "available",
+                        lambda name: launcher if name == "launcher" else available(name))
+    path = Layout("usage").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[prices]\nfetch_unknown = true\n", encoding="utf-8")
+    daily = f"; {estimates.DAILY}" if launcher else ""
+    assert estimates.fetches_daily() is launcher
+    assert estimates.remedy(table(), now=NOW) == UPDATE + daily
+    assert not estimates.names_config(UPDATE + daily)
+    fresh = estimates.remedy(table(snapshot=snapshot_on(TODAY)), now=NOW)
+    assert fresh.endswith(f"cache_read and window{daily}") and estimates.names_config(fresh)
+    assert estimates.words("claude-opus-5-6", "claude-opus-5-5", table=table(),
+                           now=NOW) == f"estimated from claude-opus-5-5; {UPDATE}{daily}"
+    path.write_text("[prices]\nfetch_unknown = false\n", encoding="utf-8")
+    assert estimates.remedy(table(), now=NOW) == UPDATE and not estimates.fetches_daily()
 
 
 # --- what a session was told ------------------------------------------------------------

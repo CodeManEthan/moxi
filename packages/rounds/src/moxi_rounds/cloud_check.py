@@ -596,11 +596,15 @@ def why_here(packages: Sequence[str], table: Mapping) -> str | None:
     return None
 
 
-def _refuse_kept(look, *, settings, say: Callable[[str], None] | None) -> None:
+def _refuse_kept(look, *, settings, say: Callable[[str], None] | None,
+                 limits: bool = True) -> None:
     """Run the pick of the build read in `look` and raise `KeptHere` when it keeps the
     build on this machine; say why nothing was read of it when a pick failed, or when a
-    key needs one and the project declares none."""
+    key needs one and the project declares none. With `limits` false the project's
+    `packages_max` and `not_packages` keep no build here."""
     table = own.cloud_check(settings, look.build.repo)
+    if not limits:
+        table = {**table, "packages_max": 0, "not_packages": []}
     packages, _pick_dir, why = checking.run_pick(look, settings=settings)
     if packages is not None:
         here = why_here(packages, table)
@@ -858,9 +862,14 @@ def _listed(value) -> list:
     return list(value) if isinstance(value, list) else []
 
 
-def refuse_elsewhere(*, urgent: bool, lane: str | None) -> None:
+def refuse_elsewhere(*, urgent: bool, lane: str | None, listed: bool = False) -> None:
     """Refuse `urgent` (the verb's `--here`, or `--urgent`) and `lane` for a check in the
-    cloud, which runs nowhere here."""
+    cloud, which runs nowhere here; with `listed` the cloud is one of the places its
+    project names (`check_places`)."""
+    if listed and urgent:
+        raise BadArgument("this build's check may run in a cloud session, so it takes no "
+                          "--here (or --urgent)", "leave it out, or give --local in its "
+                          "place, which runs the check on this machine")
     if urgent or lane is not None:
         raise BadArgument("this build's check runs in a cloud session, so it takes no "
                           "--here (or --urgent) or --lane", "leave them out, or give "

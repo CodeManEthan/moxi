@@ -1,5 +1,5 @@
-"""One driver at a time for a build's whole check, in a project that names the machines
-its check may run on (`check_places`).
+"""One driver at a time for a build's whole check, in a project that names the places its
+check may run (`check_places`).
 
 A check that names no place itself drives its build: it holds the build's lock
 (`build_lock`, one file for each round and stage) from before its first pre-check part
@@ -32,13 +32,14 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from pathlib import Path
 
 from moxi import files
 
 from . import builds, check_line, check_places, checking, log, paths, places, write
+from . import settings as own
 from . import state as states
 from .errors import Refused, RoundsError, Unmet
 
@@ -79,8 +80,14 @@ class Driver:
         self.where: write.Where | None = None
         self.drives = False
         self.full = False
+        #: The line of the checks that wait to be sent to the build's cloud, where that is
+        #: one of the places its project names.
+        self.cloud_line: Path | None = None
         #: The number of the round's last event as the command began.
         self.began = 0
+        #: Called with the round's state at each read of a wait's poll; it may raise to end
+        #: the wait. None for none.
+        self.watch: Callable[[states.State], None] | None = None
         self._carried: str | None = None
         self._next_poll_s = 0.0
         self._lock = ExitStack()
@@ -93,18 +100,24 @@ class Driver:
         self._lock.close()
 
     def begin(self, name: str, where: write.Where, settings, *, full: bool = False,
-              wait_s: float = write.WAIT_S) -> None:
+              wait_s: float = write.WAIT_S,
+              read: Callable[[], write.View] | None = None) -> None:
         """Read the round `name`, whose log is at `where`, and drive the stage's build
         when it is open and its project sets `check_places`; `full` says that the check is
-        the project's full one. Nothing is read where no project sets it."""
+        the project's full one. Nothing is read where no project sets it. `read` reads the
+        round in place of `write.look`."""
         self.name, self.where, self.full = name, where, full
         if not check_places.any_order(settings):
             return
-        view = write.look(where, wait_s=wait_s, env=self.env)
+        view = write.look(where, wait_s=wait_s, env=self.env) if read is None else read()
         build = builds.current(view.state, self.stage)
         self.drives = (build is not None and build.ended is None
                        and check_places.order(settings, build.repo) is not None)
         if self.drives:
+            if own.PLACE_CLOUD in check_places.order(settings, build.repo):
+                from . import cloud_send
+
+                self.cloud_line = cloud_send.turn_lock(build.repo, self.env)
             self.began = self._began_before()
             if self.began is None:
                 self.began = max((one["n"] for one in view.state.history), default=0)
@@ -138,6 +151,8 @@ class Driver:
         except (RoundsError, OSError):
             return
         self.look(state)
+        if self.watch is not None:
+            self.watch(state)
 
     def look(self, state: states.State) -> None:
         """Raise `checking._AlreadyChecked` where `state` holds a run of the build's whole
@@ -195,11 +210,18 @@ class Driver:
 
     def _raise_other(self, held: checking._Held) -> None:
         """Put the ticket of the build's other check ahead of every other of
-        its level and rank (`check_line.prioritize`), and say so, or say that it holds none."""
-        try:
-            check_line.prioritize(checking.lock_file(self.env), self.name, self.stage,
-                                  by=self.by)
-        except ValueError:
+        its level and rank (`check_line.prioritize`), and say so, or say that it holds none.
+        One that waits to be sent to the cloud goes ahead in that line too."""
+        raised = 0
+        for line in (checking.lock_file(self.env), self.cloud_line):
+            if line is None:
+                continue
+            try:
+                check_line.prioritize(line, self.name, self.stage, by=self.by)
+                raised += 1
+            except ValueError:
+                pass
+        if not raised:
             self._say(held, f"--first raised nothing: the other check of {self.name} "
                             f"{self.stage} waits in no line now; once it does, moxi rounds "
                             f"prioritize {self.name} {self.stage}")

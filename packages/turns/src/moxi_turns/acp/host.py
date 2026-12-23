@@ -954,7 +954,7 @@ class AcpHost(Harness):
                 held.append(self.instructions)
             if held:
                 self._first_prompt_context = "\n\n".join(held)
-        rules = None if resume else self._session_rules(start_context)
+        rules = self._session_rules(start_context, resume=resume)
         if not resume and rules is None:
             pieces = []
             if start_context and way == "session":
@@ -978,6 +978,7 @@ class AcpHost(Harness):
         meta.update(self._opening_meta(rules))
         if meta:
             params["_meta"] = meta
+        self._say_meta_rules(start_context, rules)
         if resume:
             assert self.resume is not None
             params["sessionId"] = self.resume
@@ -1584,25 +1585,48 @@ class AcpHost(Harness):
         raise ValueError(f"{self.profile.title} won't run in the {self.mode} mode with "
                          f"--needs-guards: {why}")
 
-    def _session_rules(self, start_context: str | None) -> str | None:
-        """The text a new session takes in its `_meta` under the profile's `rules_meta_key`:
-        the start context, then the instructions, joined as a first prompt joins them.
-        None where the profile takes none, or where the text is empty."""
+    def _session_rules(self, start_context: str | None, *, resume: bool) -> str | None:
+        """The text a session the host opens takes in its `_meta` under the profile's
+        `rules_meta_key`: the start context, then the instructions, joined as a first prompt
+        joins them. A reopened session takes only those the profile puts in `meta`. None
+        where the profile takes none, or where the text is empty."""
         if self.profile.rules_meta_key is None:
             return None
-        ways = ("first-prompt", "session")
+        ways = ("meta",) if resume else ("first-prompt", "meta", "session")
         pieces = [one for one, way in ((start_context, self.profile.start_context),
                                        (self.instructions, self.profile.instructions))
                   if one and way in ways]
         return "\n\n".join(pieces) or None
 
+    def _say_meta_rules(self, start_context: str | None, rules: str | None) -> None:
+        """One line on what went under the profile's `rules_meta_key` by `meta`: what was
+        sent and its length, since the agent never says whether it read it."""
+        sent = [name for name, one, way in (
+            ("start context", start_context, self.profile.start_context),
+            ("instructions", self.instructions, self.profile.instructions))
+            if one and way == "meta"]
+        key = self.profile.rules_meta_key
+        if rules is None or not sent or key is None:
+            return
+        path = ".".join((key,) if isinstance(key, str) else key)
+        print(f"moxi-turns-acp-host: sent Moxi's {' and '.join(sent)} to "
+              f"{self.profile.title} in _meta.{path}, {len(rules)} characters; "
+              f"{self.profile.title} doesn't say whether it reads them",
+              file=sys.stderr, flush=True)
+
     def _opening_meta(self, rules: str | None) -> dict[str, object]:
-        """What the host adds to the `_meta` of a session it opens: a new session's
-        `rules`, and the launch's mode where the profile sets it there (`modes_at_open`).
-        A mode's field is only ever sent true, and the default mode sends none."""
+        """What the host adds to the `_meta` of a session it opens: the `rules`, under the
+        profile's `rules_meta_key`, and the launch's mode where the profile sets it there
+        (`modes_at_open`). A mode's field is only ever sent true, and the default mode
+        sends none."""
         meta: dict[str, object] = {}
-        if rules is not None and self.profile.rules_meta_key is not None:
-            meta[self.profile.rules_meta_key] = rules
+        key = self.profile.rules_meta_key
+        if rules is not None and key is not None:
+            outer, *inner = (key,) if isinstance(key, str) else key
+            value: object = rules
+            for one in reversed(inner):
+                value = {one: value}
+            meta[outer] = value
         if self.profile.modes_at_open and self.mode is not None:
             name = self.profile.modes.get(self.mode)
             if isinstance(name, str) and name:

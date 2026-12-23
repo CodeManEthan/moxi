@@ -666,3 +666,111 @@ def test_the_doctor_says_which_waiters_are_not_for_this_machine(fenced):
     assert doctor._waiter(ticket(lane_only)).endswith(", not for this machine (lanes far now)")
     assert doctor._waiter(ticket(nowhere)).endswith(", not for this machine (no place now)")
     assert "not for" not in doctor._waiter(ticket(here))
+
+
+# --- the order after a cloud that took nothing ------------------------------------------
+
+def for_cloud(name: str, places: list[str] = (), **more) -> Path:
+    """The ticket of a check that takes the machines `places` while it waits for its
+    project's cloud to come back."""
+    return takes(name, list(places), **{check_line.FOR_CLOUD: True, **more})
+
+
+def test_a_check_that_waits_for_the_cloud_is_ahead_of_each_later_one(fenced):
+    first = for_cloud("p/one", ["far"])
+    second = for_cloud("p/two")
+    assert check_line.ahead_for_cloud(lock(), "p", first) is None
+    assert check_line.ahead_for_cloud(lock(), "p", second).path == first
+    assert check_line.ahead_for_cloud(lock(), "p").path == first
+    check_line.leave(lock(), first)
+    assert check_line.ahead_for_cloud(lock(), "p", second) is None
+    assert check_line.ahead_for_cloud(lock(), "p").path == second
+
+
+def test_only_a_live_ticket_of_the_project_that_says_so_is_ahead_for_the_cloud(fenced):
+    takes("p/machines-only", ["far"])
+    for_cloud("q/other-project")
+    for_cloud("p/left-it", **{check_line.FOR_CLOUD: False})
+    for_cloud("p/dead", pid=2 ** 22 + 1, created=1.0)
+    stopped = for_cloud("p/stopped")
+    long_ago = time.time() - check_line.TICKET_STALE_S - 1
+    os.utime(stopped, (long_ago, long_ago))
+    assert check_line.ahead_for_cloud(lock(), "p") is None
+    assert check_line.ahead_for_cloud(lock(), "q") is not None
+
+
+def test_a_raised_check_goes_to_the_cloud_ahead_of_an_older_one(fenced):
+    older = for_cloud("p/older")
+    raised = for_cloud("p/raised", priority=1)
+    assert check_line.ahead_for_cloud(lock(), "p", raised) is None
+    assert check_line.ahead_for_cloud(lock(), "p", older).path == raised
+    assert check_line.ahead_for_cloud(lock(), "p", standing={"priority": 2}) is None
+    assert check_line.ahead_for_cloud(lock(), "p", standing={"priority": 1}).path == raised
+
+
+def test_checks_go_back_to_the_cloud_by_level_and_rank_before_priority(fenced):
+    plain = for_cloud("p/plain", priority=5)
+    higher = for_cloud("p/higher", **check_line.ticket_level(-1, 0))
+    first = for_cloud("p/first", **check_line.ticket_level(-1, 2))
+    assert check_line.ahead_for_cloud(lock(), "p", plain).path == first
+    assert check_line.ahead_for_cloud(lock(), "p", higher).path == first
+    assert check_line.ahead_for_cloud(lock(), "p", first) is None
+    for level, rank, ahead in ((-1, 3, None), (-1, 2, first), (-2, 0, None), (1, 0, first)):
+        found = check_line.ahead_for_cloud(lock(), "p",
+                                           standing=check_line.ticket_level(level, rank))
+        assert (found and found.path) == ahead
+
+
+def test_a_ticket_keeps_its_place_for_the_cloud_through_a_try_and_a_lane_that_ran_nothing(
+        fenced):
+    first = for_cloud("p/one", ["far", "near"], lanes=("far", "near"))
+    second = for_cloud("p/two", ["far"])
+    before = ticket(first)
+    # It tries the cloud, and then waits for its machines again.
+    assert check_line.rewrite_takes(lock(), first, [])
+    assert ticket(first).fields == {**before.fields, check_line.TAKES: []}
+    assert check_line.ahead_for_cloud(lock(), "p", second).path == first
+    assert check_line.rewrite_takes(lock(), first, ["far", "near"])
+    assert ticket(first).fields == before.fields
+
+    restored = check_line.restore(lock(), away(first, "far"), "far")
+
+    assert ticket(restored).n > ticket(second).n
+    assert check_line.ahead_for_cloud(lock(), "p", second).path == restored
+    assert check_line.ahead_for_cloud(lock(), "p", restored) is None
+
+
+def test_a_check_on_a_lane_waits_for_the_cloud_no_more(fenced):
+    away(for_cloud("p/one", ["far"]), "far")
+    assert check_line.ahead_for_cloud(lock(), "p") is None
+
+
+def test_a_ticket_says_that_it_waits_for_the_cloud_without_a_change_of_its_machines(fenced):
+    mine = takes("p/one", ["far"])
+    before = ticket(mine)
+    assert check_line.rewrite_takes(lock(), mine, ["far"], for_cloud=True)
+    after = ticket(mine)
+    assert after.n == before.n
+    assert after.fields == {**before.fields, check_line.FOR_CLOUD: True}
+    assert check_line.own_lanes(lock(), mine) == ("far",)
+    assert check_line.rewrite_takes(lock(), mine, ["far"], for_cloud=False)
+    assert check_line.ahead_for_cloud(lock(), "p") is None
+
+
+@pytest.mark.parametrize("more, first", [
+    ({}, False), (PART, False), (HELD, False), ({"step": "land"}, True)],
+    ids=["check", "part", "held", "lander"])
+def test_nothing_here_waits_behind_a_check_that_has_the_cloud_alone(fenced, more, first):
+    for_cloud("p/cloud-only", lanes=())
+    for_cloud("p/raised", lanes=(), priority=9)
+    assert starts_at_once(more, first=first)
+    limits = check_line.Limits(at_once=2, need_mib=0, between_checks_s=600)
+    check_line.write_holder(lock(), fields("p/ran"))
+    check_line.remove_holder(lock(), between_checks_s=limits.between_checks_s)
+    assert check_line.window_now(lock(), 600) is None
+
+
+def test_the_doctor_says_which_waiters_wait_for_the_cloud(fenced):
+    assert doctor._waiter(ticket(for_cloud("p/one"))).endswith(
+        ", not for this machine (no place now), waits for its project's cloud to take checks "
+        "again")

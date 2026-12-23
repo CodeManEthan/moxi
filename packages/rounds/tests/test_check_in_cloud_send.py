@@ -2146,3 +2146,278 @@ def test_a_real_process_that_waits_holds_no_install_up_and_starts_itself_again(t
     assert len(list(two.shared.glob("began-a-*"))) == 2
     assert len(two.fired()) == len(events(two.path, cloud_check.REQUESTED)) == 1
     assert len(events(two.path, checking.RAN)) == 1
+
+
+# -- the cloud as one of a project's places ------------------------------------------------------
+
+@pytest.fixture
+def offers(waits):
+    """`offers.check(**options)`: a check whose cloud is one of its project's places, with
+    the request `ask` recorded read; and `offers.offer(**options)`, its one offer of it."""
+    waits.run(wait_for_result=False)
+
+    def check(**options):
+        read = settings.load()
+        one = cloud_send.Checked(
+            ROUND, "B1", repo="proj-a", by="coder", settings=read, at=None,
+            home=folders.home("proj-a", read), slug="a-round", say=waits.said.append,
+            stamp=quiet.record_stamp(), among_places=True, **options)
+        one.see()
+        return one
+
+    waits.check = check
+    waits.request = lambda: events(waits.path, cloud_check.REQUESTED)[-1]
+    waits.offer = lambda **options: check().offer(waits.request(), **options)
+    waits.branch = waits.request()["branch"]
+    return waits
+
+
+def the_note() -> dict | None:
+    file = cloud_send.sessions_file("proj-a")
+    return json.loads(file.read_text()).get(cloud_send.TAKES_NOTHING) if file.exists() else None
+
+
+def the_turn_is_free() -> bool:
+    lock_path = cloud_send.turn_lock("proj-a")
+    return check_line.holder(lock_path) is None and not check_line.tickets(lock_path)
+
+
+def a_run_here(one, **fields) -> None:
+    """A whole check of B1 here, recorded at the tip."""
+    log.append(one.path, checking.RAN, {
+        "stage": "B1", "step": checking.CHECK, "place": checking.HERE,
+        "commit": one.tree.rev(), "merge_base": one.request()["merge_base"],
+        "argv": ["check"], "exit_code": 1, "duration_s": 1.0, "output": "check.log",
+        **fields}, by="coder")
+
+
+def cut_push(_n, _run):
+    raise subprocess.TimeoutExpired(["git", "push"], checking.PUSH_TIMEOUT_S)
+
+
+def no_remote(monkeypatch) -> None:
+    """Have the remote give no answer to a push or a read."""
+    real = cloud_check._git
+
+    def git(argv, *args, **options):
+        if argv[1] == "ls-remote":
+            raise cloud_check.ReadFailed(argv, "no route to the remote")
+        return real(argv, *args, **options)
+
+    monkeypatch.setattr(cloud_check, "_git", git)
+    pushes(monkeypatch, lambda *_args, **_options: failed("no route to the remote"))
+
+
+@pytest.mark.parametrize("answers, left_s, why", [
+    ({"status": 429, "refused": "too many", "retry_after_s": 30}, 30, "too many"),
+    ({"status": 503, "refused": "away"}, 60, "away"),
+    ({"status": 429, "refused": "tomorrow", "retry_after_s": 86400}, WAIT_S, "tomorrow"),
+    ({"sent": False, "refused": "no connection"}, 60, "no connection"),
+])
+def test_a_cloud_that_puts_a_start_off_is_noted_for_the_project_and_the_turn_given_back(
+        offers, answers, left_s, why):
+    offers.cloud.answers = [answer(**answers)]
+
+    found = offers.offer()
+
+    assert (found.why, found.left_s) == (why, left_s)
+    assert the_note()["why"] == why and the_turn_is_free() and not offers.sleeps
+    assert offers.offer().left_s == left_s and len(offers.cloud.fires) == 1  # nothing tried
+    offers.passed[0] += left_s
+    assert offers.offer() is None and len(offers.cloud.fires) == 2
+    assert the_note() is None
+    assert cloud_send.Sessions("proj-a").others("", wait_s=WAIT_S) == 1
+
+
+@pytest.mark.parametrize("breaks, why", [
+    (lambda patch: pushes(patch, cut_push), "ran past"),
+    (no_remote, "no route to the remote"),
+])
+def test_a_push_that_is_cut_and_a_remote_that_gives_no_answer_are_noted_too(
+        offers, monkeypatch, breaks, why):
+    check = offers.check()
+    with monkeypatch.context() as patch:
+        breaks(patch)
+        found = check.offer(offers.request())
+
+    assert why in found.why and found.left_s == cloud_send.POLL_S
+    assert why in the_note()["why"] and the_turn_is_free() and not offers.cloud.fires
+    offers.passed[0] += found.left_s
+    assert offers.offer() is None and len(offers.cloud.fires) == 1
+
+
+def test_a_send_a_person_must_fix_is_no_word_of_the_project_s_cloud(offers):
+    offers.cloud.answers = [answer(status=401, refused="no token")]
+
+    with pytest.raises(Refused, match="no token"):
+        offers.offer()
+    assert the_note() is None and the_turn_is_free()
+
+
+def test_a_check_with_no_list_of_places_writes_no_note(waits):
+    waits.cloud.answers = [answer(status=429, refused="too many")]
+    noted = []
+    waits.on_sleep = lambda n: noted.append(the_note()) or (waits.answer() if n == 3 else None)
+
+    assert waits.run().state == "green" and set(noted) == {None}
+
+
+def test_the_note_stays_beside_the_sessions_and_counts_as_none(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(cloud_send, "_now", lambda: now[0])
+    counted = cloud_send.Sessions("proj-a")
+    counted.add("a", wait_s=500, at_once=9)
+    counted.note_nothing_taken("away", after_s=60, wait_s=500)
+
+    assert counted.others("", wait_s=500) == 1
+    # What a Moxi that knows no note counts: the rows whose value is a number above now.
+    assert [key for key, value in json.loads(counted.file.read_text()).items()
+            if isinstance(value, int | float) and value > now[0]] == ["a"]
+    counted.add("b", wait_s=500, at_once=2)
+    counted.others("", wait_s=100)  # writes the rows down to that
+    counted.remove("a")
+    assert counted.nothing_taken(wait_s=500) == cloud_send.TakesNothing("away", 60)
+    now[0] += 60
+    assert counted.nothing_taken(wait_s=500) is None
+    counted.remove("b")
+    assert json.loads(counted.file.read_text()) == {}
+
+
+def test_a_note_made_while_the_clock_was_ahead_holds_no_longer_than_the_wait(monkeypatch):
+    now = [1000.0 + 30 * 86400]
+    monkeypatch.setattr(cloud_send, "_now", lambda: now[0])
+    counted = cloud_send.Sessions("proj-a")
+    counted.note_nothing_taken("away", after_s=60, wait_s=100)
+    now[0] = 1000.0  # the clock is put right
+
+    assert counted.nothing_taken(wait_s=100).left_s == 100
+    now[0] += 60
+    assert counted.nothing_taken(wait_s=100).left_s == 40
+    now[0] += 40
+    assert counted.nothing_taken(wait_s=100) is None
+
+
+@pytest.mark.parametrize("held", ["not json", "[]", "3", '"why": "x"', "null"])
+def test_a_note_that_can_t_be_read_is_none(held):
+    counted = cloud_send.Sessions("proj-a")
+    counted.note_nothing_taken("away", after_s=60, wait_s=100)
+    counted.file.write_text(f'{{"{cloud_send.TAKES_NOTHING}": {held}}}')
+
+    assert counted.nothing_taken(wait_s=100) is None
+
+
+def test_a_note_that_can_t_be_written_is_said_and_still_given_to_its_check(
+        offers, monkeypatch):
+    offers.cloud.answers = [answer(status=503, refused="away")]
+    real = cloud_send.files.update
+
+    def update(path, change, *args, **options):
+        if cloud_send.SESSIONS_DIR in Path(path).parts and offers.cloud.fires:
+            raise OSError(errno.ENOSPC, "no space left", str(path))
+        return real(path, change, *args, **options)
+
+    monkeypatch.setattr(cloud_send.files, "update", update)
+
+    assert offers.offer() == cloud_send.TakesNothing("away", 60)
+    assert any("takes nothing now could not be written" in line for line in offers.said)
+
+
+def test_an_offer_that_does_not_wait_takes_only_a_turn_that_is_free(offers):
+    lock_path = cloud_send.turn_lock("proj-a")
+    before = offers.kinds()
+    with subprocess.Popen([sys.executable, "-c", HOLDER, str(lock_path)], text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as holder:
+        try:
+            assert holder.stdout.readline().strip() == "held"
+            with pytest.raises(cloud_send.TurnTaken):
+                offers.offer(wait=False)
+        finally:
+            holder.stdin.close()
+    ticket = check_line.take(lock_path, check_line.me())
+    with pytest.raises(cloud_send.TurnTaken):  # an earlier check waits for it
+        offers.offer(wait=False)
+    check_line.leave(lock_path, ticket)
+
+    assert offers.kinds() == before and not offers.cloud.fires
+    assert offers.offer(wait=False) is None and len(offers.cloud.fires) == 1
+
+
+@pytest.mark.parametrize("wait", [True, False])
+def test_an_offer_waits_in_its_turn_while_the_cloud_is_full(offers, wait):
+    counted = cloud_send.Sessions("proj-a")
+    counted.add("one", wait_s=5000, at_once=2)
+    counted.add("two", wait_s=150, at_once=2)
+    offers.on_sleep = lambda n: turns.append(the_turn_is_free())
+    turns = []
+
+    assert offers.offer(wait=wait) is None
+    assert turns == [False] * 3 and len(offers.cloud.fires) == 1
+
+
+def test_what_a_poll_raises_ends_the_wait_with_all_given_back(offers):
+    class Ended(Exception):
+        pass
+
+    def ends():
+        raise Ended
+
+    cloud_send.Sessions("proj-a").add("one", wait_s=5000, at_once=2)
+    cloud_send.Sessions("proj-a").add("two", wait_s=5000, at_once=2)
+    check = offers.check()
+    check.on_look = ends
+    with pytest.raises(Ended):
+        check.offer(offers.request())
+    assert the_turn_is_free() and not offers.cloud.fires
+
+    ahead = check_line.take(cloud_send.turn_lock("proj-a"), check_line.me())
+    with pytest.raises(Ended):
+        check.offer(offers.request())
+    check_line.leave(cloud_send.turn_lock("proj-a"), ahead)
+    assert the_turn_is_free() and offers.kinds() == ["check.requested"]
+
+
+def test_no_session_is_asked_for_or_started_beside_a_whole_check_on_record(offers):
+    check = offers.check()
+    a_run_here(offers)
+
+    assert check.offer(offers.request()) is None
+    assert offers.kinds() == ["check.requested", "check.ran"]
+    found, _state = check.see()
+    assert check.ask(found) is None and not offers.cloud.fires
+    assert cloud_send.Sessions("proj-a").others("", wait_s=WAIT_S) == 0
+
+
+def test_a_whole_check_recorded_after_the_push_keeps_the_session_from_starting(
+        offers, monkeypatch):
+    real = cloud_send.push
+
+    def pushed(*args, **options):
+        found = real(*args, **options)
+        a_run_here(offers)
+        return found
+
+    monkeypatch.setattr(cloud_send, "push", pushed)
+
+    check = offers.check()
+    assert check.offer(offers.request()) is None and not offers.cloud.fires
+    sent = events(offers.path, cloud_send.SENT)[-1]
+    assert (sent["outcome"], sent["retry"]) == (cloud_send.REFUSED, True)
+    assert check.see()[0].state == cloud_send.UNSENT  # nobody waits for a session
+    assert the_note() is None and the_turn_is_free()
+    assert cloud_send.Sessions("proj-a").others("", wait_s=WAIT_S) == 0
+
+
+def test_a_run_that_was_cut_keeps_no_session_from_starting(offers):
+    a_run_here(offers, exit_code=checking.TRY_AGAIN_EXIT)
+
+    assert offers.offer() is None and len(offers.cloud.fires) == 1
+
+
+def test_a_request_a_person_asked_for_again_is_sent_beside_a_whole_check_on_record(offers):
+    a_run_here(offers)
+    asked = offers.request()
+    log.append(offers.path, cloud_check.REQUESTED, {
+        **{key: asked[key] for key in ("stage", "commit", "merge_base")},
+        "branch": f"{asked['branch']}-again", "again": True}, by="coder")
+
+    assert offers.offer() is None and len(offers.cloud.fires) == 1

@@ -216,6 +216,27 @@ def test_prepare_failure_never_opens_the_run_session(tmp_path, monkeypatch):
         run.run(request)
 
 
+@pytest.mark.parametrize("answer", [
+    "/far/moxi-work/other-0badf00d",
+    "C:\\far\\moxi-work\\other-0badf00d",
+    "/far/mine-0badf00d/moxi-work/other-0badf00d",
+    "/far/moxi-work/mineral-0badf00d",
+], ids=["posix", "windows", "job-in-a-parent", "job-a-prefix"])
+def test_prepare_refuses_a_run_dir_named_for_another_job(tmp_path, monkeypatch, answer):
+    configured(tmp_path)
+    far_side = "import sys; sys.stdin.buffer.read(); print(sys.argv[1])"
+    monkeypatch.setattr(run, "_argv", lambda machine: [sys.executable, "-c", far_side, answer])
+    monkeypatch.setattr(run, "_session", lambda *args: pytest.fail("opened run session"))
+    request = run.Request(name="box", job="mine", from_dir=None, no_tree=True, env=(),
+                          system_temp=False, timeout_s=30, command=("true",), line=None,
+                          cwd=os.getcwd())
+    with pytest.raises(run.RemoteError) as raised:
+        run.run(request)
+    assert raised.value.reason == f"prepare returned a folder named for another job: {answer}"
+    assert raised.value.fix == "run it again; the sweep removes that folder after 1 h"
+    assert raised.value.exit_code == 125
+
+
 def test_remove_session_runs_from_the_near_side_finally(tmp_path, monkeypatch):
     configured(tmp_path)
     monkeypatch.setattr(run, "_prepare", lambda *args: "/made/moxi-work/job-12345678")

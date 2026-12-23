@@ -788,7 +788,8 @@ def _tell_asker(ruled, by: str, out) -> None:
 def _recorded(ruled) -> list[str]:
     """What is printed for a ruling just recorded: its id and its sentence, exactly as
     the log now holds it, or what it rules when it has no sentence; the operator's
-    words kept with it, a line break in them indented under its label; the sentence
+    words kept with it, marked when whoever recorded it typed them, a line break in
+    them indented under its label; the sentence
     of the question or decision it answers, and the option it chose; its tags, or
     `tags: none` for a ruling of substance that carries none; and what else the
     ruling changed."""
@@ -797,7 +798,8 @@ def _recorded(ruled) -> list[str]:
     lines = [f"Recorded as {ruled.id}: "
              f"{ruled.event['rules'] if ruled.text is None else ruled.text}"]
     lines += [line.replace("\n", "\n  ")
-               for line in answering.lines(ruled.said, ruled.answers)]
+               for line in answering.lines(ruled.said, ruled.answers,
+                                           said_from=ruled.said_from)]
     carried = tagging.of(ruled.event)
     if carried or ruled.event.get("kind") == ruling.SUBSTANCE:
         lines.append(f"tags: {tagging.shown(carried)}")
@@ -2443,7 +2445,9 @@ def _declare_check(verbs) -> None:
                              "lock can be taken now (every place held, a run waiting in "
                              "line, or too little memory), nor of a lane's, in place of "
                              "waiting in line; in a project that sets check_places, also "
-                             "while another check of the same build runs or waits")
+                             "while another check of the same build runs or waits; where "
+                             "the cloud is in that list it takes no --wait or --if-due, "
+                             "unless with --local, --lane or --early")
     where = parser.add_mutually_exclusive_group()
     parser.add_argument("--here", "--urgent", action="store_true", dest="urgent",
                         help="run the check on this machine, waiting in its line, and "
@@ -2455,7 +2459,8 @@ def _declare_check(verbs) -> None:
                             "[projects.<key>.lanes.NAME] names, waiting in that "
                             "machine's line; refused when it can't be reached or isn't "
                             "ready; the order and the limits of check_places don't hold "
-                            "it back")
+                            "it back; for a build checked in a cloud session, only where "
+                            "the project's check_places names the cloud")
     parser.add_argument("--again", action="store_true",
                         help="for a check in a cloud session: ask for a fresh run at the "
                              "same tip, on a branch of its own (-r<n>), after a result "
@@ -2464,7 +2469,10 @@ def _declare_check(verbs) -> None:
                              "is set it only records the request, once however often it "
                              "is run before the request is sent, --wait sends it, and the "
                              "two are never given together; it changes nothing for a "
-                             "build whose pick has it checked here")
+                             "build whose pick has it checked here, but where the "
+                             "project's check_places names the cloud it asks whatever "
+                             "the cloud's limits are, and --wait then goes to no other "
+                             "place")
     parser.add_argument("--wait", action="store_true",
                         help="for a check in a cloud session: read a pending result again "
                              "every 60 s until it is there or the project's "
@@ -2472,7 +2480,9 @@ def _declare_check(verbs) -> None:
                              "ask for the check if nothing has, send it to a cloud "
                              "session, wait and record the result, and exit 75 when it is "
                              "worth running again; it changes nothing for a build whose "
-                             "pick has it checked here")
+                             "pick has it checked here; where the project's check_places "
+                             "names the cloud, run the check at the first of its places "
+                             "that fits the build and can take it")
     parser.add_argument("--local", action="store_true",
                         help="for a build checked in a cloud session: run its scoped "
                              "check here, as a project checked here would, in place of "
@@ -2509,7 +2519,9 @@ def _declare_check(verbs) -> None:
                         help="put this run ahead of every other waiting check in this "
                              "machine's check line among tickets of its own level and "
                              "rank, its pre-check parts too, as moxi rounds line --first "
-                             "does; a running check is not changed")
+                             "does, and of those that wait to be sent to the cloud where "
+                             "the project's check_places names it; a running check is not "
+                             "changed")
     _writes(parser)
 
 

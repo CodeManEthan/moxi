@@ -1,4 +1,4 @@
-"""A project's `check_places`: which machines fit a build's whole check, in the project's
+"""A project's `check_places`: which places fit a build's whole check, in the project's
 order, and why each other one is passed over."""
 
 from __future__ import annotations
@@ -126,6 +126,80 @@ def test_a_project_that_sets_no_list_has_no_order(write_config):
     assert check_places.order(settings.load(), "proj-a") is None
 
 
+# -- the cloud among the places ------------------------------------------------------------
+
+
+#: The same three lanes in a project whose builds are checked in the cloud.
+CLOUD_PROJECT = PROJECT.replace(
+    "[projects.proj-a]\n",
+    '[projects.proj-a]\nland = "queue"\ncheck_by = "cloud"\n'
+    'cloud_check = { start = "the-task", packages_max = 3, not_packages = ["web"] }\n', 1)
+
+
+def fitting_cloud(write_config, packages, *, places: str = '["cloud", "any", "here"]',
+                  **more) -> check_places.Fitting:
+    write_config(CLOUD_PROJECT % places)
+    return check_places.fitting(settings.load(), "proj-a", packages, **more)
+
+
+@pytest.mark.parametrize("packages, places, why", [
+    (["a", "b", "c"], ("cloud", "any", "here"), None),
+    (["a", "b", "c", "d"], ("any", "here"), "cloud_check.packages_max, 3"),
+    (["web"], ("any", "here"), "holds web, which cloud_check.not_packages names"),
+    ([], ("any", "here"), "holds no package")])
+def test_the_clouds_own_limits_send_a_build_to_the_next_place(write_config, packages, places,
+                                                              why):
+    found = fitting_cloud(write_config, packages)
+    assert found.places == places
+    assert found.lanes == ("any",)
+    assert [one.place for one in found.passed_over] == ([] if why is None else ["cloud"])
+    if why is not None:
+        assert why in found.passed_over[0].why
+
+
+def test_the_cloud_keeps_its_position_in_the_order_and_is_named(write_config):
+    found = fitting_cloud(write_config, ["a"], places='["here", "cloud", "any"]')
+    assert found.places == ("here", "cloud", "any")
+    assert found.lines() == ["the places this check may run on, in order: this machine, "
+                             "the cloud, lane any"]
+
+
+@pytest.mark.parametrize("why", [None, "it exited 2"])
+def test_a_check_with_no_pick_to_read_fits_the_cloud_and_says_so(write_config, why):
+    found = fitting_cloud(write_config, None, pick_failed=why)
+    assert found.places == ("cloud", "any", "here")
+    assert (why or "package limits of the cloud") in found.note
+
+
+def test_a_pick_of_no_package_runs_here_where_the_list_names_no_machine(write_config):
+    found = fitting_cloud(write_config, [], places='["cloud"]')
+    assert found.places == ("here",)
+    assert [one.place for one in found.passed_over] == ["cloud"]
+
+
+def test_a_build_too_wide_for_a_list_of_the_cloud_alone_is_refused(write_config):
+    found = fitting_cloud(write_config, ["a", "b", "c", "d"], places='["cloud"]')
+    assert found.places == ()
+    unmet = check_places.none_fits(found, repo="proj-a", again="moxi rounds check p/r B1")
+    assert "the cloud: this build's pick holds 4 packages" in unmet.reason
+
+
+@pytest.mark.parametrize("places, takes", [
+    ('["cloud", "any", "here"]', ("any", "here")), ('["cloud", "small"]', ("here",)),
+    ('["cloud"]', ("here",))])
+def test_a_full_check_never_goes_to_the_cloud(write_config, places, takes):
+    found = fitting_cloud(write_config, None, places=places, full=True)
+    assert found.places == takes
+    assert "cloud" in [one.place for one in found.passed_over]
+
+
+def test_the_cloud_is_no_place_of_a_ticket_in_a_machines_line():
+    one = check_places.Choice(check_places.Fitting(("cloud", "a", "here")))
+    assert one.takes(0.0) == ("a",)
+    one.said("a", "busy")
+    assert one.takes(0.0) == ("a", "here")
+
+
 # -- a check's way through its places ------------------------------------------------------
 
 
@@ -173,6 +247,14 @@ def test_a_lane_whose_ask_ended_early_has_its_time_anew_and_one_that_was_heard_d
     heard.said("a", "busy")
     heard.asks_ended(50.0)
     assert heard.takes(50.0) == ("a", "here")
+
+
+def test_the_places_ahead_of_the_cloud_are_told_of_an_ask_that_ended():
+    one = choice("a", "here", "cloud")
+    ahead = one.before_cloud()
+    one.asked("a", 70.0)
+    one.asks_ended(50.0)
+    assert one.takes(80.0) == ahead.takes(80.0) == ("a",)
 
 
 def test_a_dropped_lane_is_a_place_no_more():

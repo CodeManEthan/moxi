@@ -32,7 +32,7 @@ BEFORE, AFTER = "quillabrent", "snorvelith"
 
 
 @pytest.fixture(autouse=True)
-def live_index():
+def live_index(short_home):
     """A live index whose first full read is done: what a cut asks before it copies."""
     with index.writer() as w:
         conn = w.connect()

@@ -221,8 +221,9 @@ def _prepare(machine, machine_settings: settings.MachineSettings, request: Reque
     `PREPARE_SILENCE_S` with no chunk sent and no line received, never at a fixed time.
     """
     names = {"names": tree.names} if tree.names else {}
+    job = _job(request, tree)
     payload = far.script(machine.os, "prepare", work_dir=machine_settings.work_dir,
-                         job=_job(request, tree), from_name=socket.gethostname(),
+                         job=job, from_name=socket.gethostname(),
                          age_hours=machine_settings.age_hours, tar_bytes=tree.size, **names)
     try:
         child = subprocess.Popen(_argv(machine), stdin=subprocess.PIPE,
@@ -272,7 +273,13 @@ def _prepare(machine, machine_settings: settings.MachineSettings, request: Reque
     if not lines or not lines[-1].strip():
         raise RemoteError("prepare returned no work directory", machines.unreached(machine).fix,
                           exit_code=125)
-    return lines[-1].strip()
+    run_dir = lines[-1].strip()
+    # The far folder is `<job>-<random>`, its last part after a / or a \.
+    if not re.split(r"[\\/]", run_dir)[-1].startswith(f"{job}-"):
+        raise RemoteError(f"prepare returned a folder named for another job: {run_dir}",
+                          f"run it again; the sweep removes that folder after "
+                          f"{machine_settings.age_hours} h", exit_code=125)
+    return run_dir
 
 
 def _run_payload(machine, machine_settings, request: Request, tree: Tree,

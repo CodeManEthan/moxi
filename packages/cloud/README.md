@@ -18,9 +18,9 @@ moxi cloud start --task "fix the failing test"
 
 | Command | Does |
 |---|---|
-| `moxi cloud script [--env]` | print the setup script for a cloud environment, the same for every project; `--env` prints the `NAME=value` lines for its Environment variables box instead |
+| `moxi cloud script [--env]` | print the setup script for a cloud environment, the same for every project; with `session_guards.enabled` on it carries your guards too (see [Your guards in a cloud session](#your-guards-in-a-cloud-session)); `--env` prints the `NAME=value` lines for its Environment variables box instead |
 | `moxi cloud start [KEY] [--task TEXT] [--open \| --cli]` | on your machine: get the project's data ready, then print the session link, or with `--cli` run `claude --cloud` |
-| `moxi cloud setup` | inside a cloud session: take the script's block out of `CLAUDE.md`, find the attached repos, place loadout, hand the export to memory; safe to run again after attaching a repo |
+| `moxi cloud setup` | inside a cloud session: take the script's block out of `CLAUDE.md`, find the attached repos, place loadout, hand the export to memory, say whether your guards decide there; safe to run again after attaching a repo |
 | `moxi cloud triggers check [--all]` | join the trigger ledger with the gate's admissions and tell each line once (see [The trigger ledger and its check](#the-trigger-ledger-and-its-check)); `--all` prints every line again |
 
 `start` checks your loadout folder is current on GitHub and names the fix when it isn't
@@ -112,6 +112,7 @@ knows no link and hands nothing over: record the session with
 | `tasks` | `{}` | the scheduled tasks `moxi_cloud.api.fire` may start, name to the Fire URL of the task's API trigger (see [Fire a task](#fire-a-task)) |
 | `triggers_guard.round` | `false` | the trigger gate's round half: a cloud build starts only from a commissioned stage of a round (needs turns and rounds) |
 | `triggers_guard.setup` | `false` | the trigger gate's setup half: a trigger's environment and sources must carry your loadout (needs turns) |
+| `session_guards.enabled` | `false` | carry your guards, their settings and your guard files into cloud sessions through `moxi cloud script`, where what they don't refuse runs without asking you (see [Your guards in a cloud session](#your-guards-in-a-cloud-session)); it takes effect when you print and paste the script |
 | `triggers_check.tell` | `[]` | the comms names `moxi cloud triggers check` tells of skipped rounds, non-builds, refusals, each list page that did not feed the ledger and a ledger no page fed recently; empty prints only |
 | `triggers_check.fresh_s` | `3600` | seconds the trigger ledger stays fresh after a `RemoteTrigger` list page feeds it; past them the check says it isn't fed |
 
@@ -270,6 +271,78 @@ What it can't see:
 - a repo whose `origin` is an SSH host alias: the stage's repo is read from the URL
   without resolving the alias, so the build is refused; use a `github.com` origin.
 
+## Your guards in a cloud session
+
+Your guards (turns' guards, those of other modules and your own guard files) can decide
+in Claude Code's cloud sessions as they do on your computer. Turn it on, then print the
+script again and paste it into the cloud environment's Setup script box:
+
+```sh
+moxi config set cloud session_guards.enabled true
+moxi cloud script
+```
+
+In cloud sessions your guards will decide, and what they don't refuse runs without asking
+you. That includes pushes to any branch of the attached repos, writes through your
+connectors (mail, calendar, chat), and everything in scheduled runs, where Claude's own
+safety check can be skipped. Two things differ from your computer. Writes to folders like
+.claude, .git and .vscode still ask, or are refused if you have a guard that refuses such
+questions. And a guard file of yours that needs a program the session doesn't have may
+let calls through, unless it is written to stop with an error. Change a guard later, and
+cloud sessions keep the old one until you print and paste the script again.
+
+The switch takes effect only when the script is printed and pasted; it says nothing in
+the session itself. Turning it off is the same: set it to `false`, then print and paste
+the script again.
+
+**What is carried.** On your machine the script asks turns (interface 11,
+`cloud_guards`) which guards are on for Claude Code and what each needs. It carries the
+modules those guards come from, installed as the session's other modules are (with
+`install_from`'s `--from` lines and the `extras` table's extras); each setting the
+guards name, set with `moxi config set` as it is here; each guard file of yours, written
+under turns' config folder in the session; turns' `guards.run`, set to those guards and
+files, so each runs there whatever its switch says (your own `guards.run` isn't
+carried); and the *expectations*, a digest of each of these. Its last step, `moxi turns
+cloud-hook enable --expect -`, places turns' hook in Claude Code's settings and writes the
+seal only where everything there matches. A step that fails prints its line and the
+script goes on: what a guard needs and didn't arrive means no call is allowed without
+asking, and a refusal still stands. `moxi cloud script` names each guard, setting
+(module and key) and file it carries, on stderr and in the script's first comments.
+Anyone who uses the environment can read the script, so these and their values, paths of
+your machine included.
+
+The script is refused, with nothing to paste, when turns isn't installed, doesn't load or
+is too old to carry guards; when a guard can't be carried whole (turns says why, one line
+each); and when the script passes the 64,000 bytes the Setup script box takes from a
+file, naming its size and what takes the most room. A user who asked for guards never
+gets a script without them.
+
+**What needs a new paste.** Any change to a guard, its settings or its file; turning
+this off; and a newer Moxi whose guard names other settings. A setting changed in the
+session and put back matches again.
+
+**What follows by itself.** With `install_from` empty or naming a branch, new sessions
+get the newest Moxi within about two days, so whoever can publish what it names runs code
+as root in them; released versions are the safer choice. With a commit id, sessions stay
+on that Moxi whatever is fixed later, and the doctor warns.
+
+This script is for Claude's hosted environments. Run on a computer of your own that
+serves cloud sessions (a self-hosted runner), it opens that computer: sessions there run
+what your guards don't refuse, without asking.
+
+In a session, `moxi cloud setup` says `guards: deciding here (N guards)`, or `refusing
+only` and why, or `not placed`. `moxi turns cloud-hook disable` takes the hook and the
+seal out of a session, and Claude Code asks as usual again.
+
+To be tighter than your guards alone:
+
+- leave connectors off a session that doesn't need them;
+- turn on branch protection on GitHub for the branches a session must not push;
+- write a guard file of your own that refuses what you don't want to run unasked;
+- start the session in plan mode;
+- add an `ask` or `deny` rule to the repo's own Claude settings. It holds with one repo
+  attached, not with several.
+
 ## The trigger ledger and its check
 
 With turns installed, cloud registers an after-tool row that names Claude Code's
@@ -332,7 +405,11 @@ doctor each say so.
 `moxi doctor cloud` checks the settings and the `repos` rows, the loadout folder's
 remote, loadout's push (a warning when it is off, naming the install line that turns it
 on), the notes line, each `memory_repo`'s export folder, what `start --cli` needs here
-(`claude` on `PATH` and signed in, and a private terminal), `install_from`, the trigger
+(`claude` on `PATH` and signed in, and a private terminal), `install_from`, your guards in
+cloud sessions (`off` with `session_guards.enabled` off; else how many guards the script
+would carry and that a change, or turning it off, needs a new print and paste; a warning
+when `install_from` ends in a commit id; an error with the reasons where the script would
+be refused), the trigger
 gate (an error when a switch is on and turns is missing, or the round half is on and
 rounds is missing or too old), the setup half's checks (a warning for each one left
 off by an empty `loadout_repo` or an `environment` that is not an `env_` id), the trigger

@@ -74,6 +74,11 @@ is not first, opens no window, moves no run behind it and holds no gate open. A 
 line is the tickets that take that lane (`lane_names`). A ticket without the field takes
 this machine and each of its `lanes`.
 
+**Waiting for the cloud to come back.** While a project's cloud takes no check, one that
+may go there says so on its ticket (`FOR_CLOUD`), whatever machines it takes meanwhile,
+none included. Those of one project go back to the cloud in the line's order, and a check
+with no such ticket ahead of it alone may go there (`ahead_for_cloud`).
+
 **The check lock is a counting lock** (`slot`): up to `check_lock.at_once` runs hold it
 at once, each holding one of its places, a lock file of its own, `check.lock` for the
 first and `check-<k>.lock` for the k-th (`slot_path`), each with its holder record beside
@@ -368,6 +373,9 @@ RANK = "rank"
 #: this machine has there; every other name is a lane's.
 TAKES = "takes"
 TAKES_HERE = "here"
+#: The field, true, of a ticket whose check waits for its project's cloud to take checks
+#: again.
+FOR_CLOUD = "for_cloud"
 #: This process's threads take the line's lock file one at a time behind this lock, and
 #: `_line_thread` is the thread that holds it, so a sampler waits for the run's own
 #: change instead of being refused as a second taker of the file.
@@ -728,19 +736,25 @@ def tickets_here(lock_path: Path) -> list[Ticket]:
     return [one for one in tickets(lock_path) if takes_here(one)]
 
 
-def rewrite_takes(lock_path: Path, own: Path, takes: Iterable[str]) -> bool:
+def rewrite_takes(lock_path: Path, own: Path, takes: Iterable[str], *,
+                  for_cloud: bool | None = None) -> bool:
     """Under the line's lock, write the places the waiter whose ticket is `own` would
     start at now, the ticket keeping its number and all else it holds, and end its
-    ownership of each lane left out. Written only when they change. Whether the ticket
-    says so now: False when it is gone or the write was refused."""
+    ownership of each lane left out. `for_cloud` says whether it waits for its project's
+    cloud to come back (`FOR_CLOUD`); None leaves that as it is. Written only when they
+    change. Whether the ticket says so now: False when it is gone or the write was
+    refused."""
     wanted = list(dict.fromkeys(takes))
     with changing(lock_path):
         current = ticket_at(own)
         if current is None or not current.fields:
             return False
-        if current.fields.get(TAKES) == wanted:
+        waits = current.fields.get(FOR_CLOUD) is True
+        if current.fields.get(TAKES) == wanted and for_cloud in (None, waits):
             return True
         fields = {**dict(current.fields), TAKES: wanted}
+        if for_cloud is not None:
+            fields[FOR_CLOUD] = for_cloud
         if not _retry_change(lambda: files.atomic_write(own, json.dumps(fields))):
             return False
         identity = _identity(fields)
@@ -751,6 +765,24 @@ def rewrite_takes(lock_path: Path, own: Path, takes: Iterable[str]) -> bool:
             if kept != owners:
                 write_lane_owners(lock_path, kept)
         return True
+
+
+def ahead_for_cloud(lock_path: Path, repo: str, own: Path | None = None, *,
+                    standing: Mapping | None = None) -> Ticket | None:
+    """The first ticket in the line's order (`order`) of a check of the project `repo` that
+    waits for its cloud to come back (`FOR_CLOUD`), live and fresh, and stands ahead of the
+    ticket `own`; None with none. A check with no ticket stands behind every one but those
+    that its `standing` goes before by level, rank and priority."""
+    now_s = time.time()
+    every = tickets(lock_path)
+    mine = next((one for one in every if one.path == own), None)
+    if mine is None:
+        last = 1 + max((max(order(one)[-2:]) for one in every), default=0)
+        mine = Ticket(last, line_dir(lock_path), dict(standing or {}), now_s)
+    ahead = [one for one in every
+             if one.fields.get(FOR_CLOUD) is True and one.fields.get("repo") == repo
+             and order(one) < order(mine) and not one.dead and not one.stale(now_s)]
+    return min(ahead, key=order, default=None)
 
 
 def take(lock_path: Path, fields: Mapping) -> Path:
@@ -3557,7 +3589,8 @@ def held_by(found: Mapping | None, pid: int | None) -> str:
 __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FILE", "LINE_POLL_S",
            "TICKET_STALE_S", "QUIET_S", "STALL_S", "REMOVE_RETRY_S", "SAMPLE_S", "PSS", "RSS",
            "PEAKS_FILE", "LAST_START_FILE", "WINDOW_FILE", "PRECHECK_STEP", "HOLD_STEP", "LAST_TICKET",
-           "TAKES", "TAKES_HERE", "takes_here", "tickets_here", "rewrite_takes", "share_a_place",
+           "FOR_CLOUD", "TAKES", "TAKES_HERE", "ahead_for_cloud", "takes_here", "tickets_here",
+           "rewrite_takes", "share_a_place",
            "PACKAGE_PEAKS_FILE", "Ticket", "line_dir",
            "lane_owners_file", "holder_file", "slot_path", "places", "order", "window_order",
            "line_order", "window_holds",
