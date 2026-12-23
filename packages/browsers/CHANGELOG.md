@@ -8,7 +8,8 @@
   browser's stale lock links. Holds are kept in the audit and a hold file read as one, so a
   crash or a lost file opens nothing; a clear names exactly the holds that stand. The
   audit's repair keeps the damaged file, starts a new history and holds every registered
-  profile; an unfinished repair keeps opens refused. It adds the built-in deny and
+  profile; an unfinished repair keeps opens refused. A damaged hold file keeps its profile
+  shut until the same repair keeps the file and holds the profile. It adds the built-in deny and
   challenge URL lists, checks `deny.urls` and `challenge.urls` as patterns, and its
   doctor rows show holds, opens and the audit.
 - browsers works out its config file, state and data folders from the OS account alone,

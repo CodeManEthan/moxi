@@ -199,7 +199,13 @@ def test_the_doctors_rows_read_the_audit_holds_and_locks(account_places, tmp_pat
     row = doctor.check_holds(account_places, policy)
     assert row.state == "warn" and "a captcha" in row.detail
     assert "moxi browsers clear work" in row.fix and "own terminal" in row.fix
-    holds.holds_path(account_places, "work").unlink()
+    path = holds.holds_path(account_places, "work")
+    path.write_text("[", encoding="utf-8")
+    for check in (doctor.check_holds, doctor.check_audit):
+        row = check(account_places, policy)
+        assert row.state == "fail" and "work's hold file" in row.detail
+        assert "moxi browsers repair-audit" in row.fix and "own terminal" in row.fix
+    path.unlink()
     assert doctor.check_audit(account_places, policy).state == "warn"
     with audit.audit_path(account_places).open("a", encoding="utf-8") as fh:
         fh.write("garbage\n")

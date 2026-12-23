@@ -249,16 +249,10 @@ def recover(places: Places, name: str, store_dir: str | os.PathLike, who, *,
     if not holding(name):
         with profile_mutex(places, name):
             return recover(places, name, store_dir, who, clean_display=clean_display)
-    try:
-        record = read_open(places, name)
-    except RecordError as exc:
-        raise Refused(UNCERTAIN, str(exc),
-                      f"look at {record_path(places, name)} and move it aside by hand "
-                      "once no browser of the profile runs") from None
-    ended: list[str] = []
-    if record is not None:
-        _busy(record)
-        ended = _end_recorded(record)
+    record, refused = examine(places, name)
+    if refused is not None:
+        raise refused
+    ended = [] if record is None else _end_recorded(record)
     store = Path(store_dir)
     removed = _free_store(store)
     if record is None and not removed:
@@ -277,6 +271,19 @@ def recover(places: Places, name: str, store_dir: str | os.PathLike, who, *,
                      ended=tuple(ended), removed=tuple(removed))
 
 
+def examine(places: Places, name: str) -> tuple[OpenRecord | None, Refused | None]:
+    """Profile `name`'s open record, None when it has none or a damaged one, and why
+    `recover` refuses it before it ends anything (step 1), None when it doesn't. Changes
+    nothing. Raises `OSError` for a record that can't be read."""
+    try:
+        record = read_open(places, name)
+    except RecordError as exc:
+        return None, Refused(UNCERTAIN, str(exc),
+                             f"look at {record_path(places, name)} and move it aside by "
+                             "hand once no browser of the profile runs")
+    return record, None if record is None else _in_use(record)
+
+
 def owner_alive(record: OpenRecord) -> bool:
     """Whether the open's owner is healthy: an agent's session and supervisor live, or
     the person's browser does."""
@@ -286,23 +293,24 @@ def owner_alive(record: OpenRecord) -> bool:
             and record.supervisor is not None and proc.alive(record.supervisor))
 
 
-def _busy(record: OpenRecord) -> None:
+def _in_use(record: OpenRecord) -> Refused | None:
     name = record.profile
     if record.phase in ("opening", "closing") and proc.alive(record.command):
-        raise Refused(BUSY, f"profile {name} is being {record.phase[:-3]}ed by pid "
-                      f"{record.command.pid}", "try again once that command ends")
+        return Refused(BUSY, f"profile {name} is being {record.phase[:-3]}ed by pid "
+                       f"{record.command.pid}", "try again once that command ends")
     if record.phase == "opening":
-        return
+        return None
     if owner_alive(record):
         owner = ("the person" if record.owner.kind == "person"
                  else record.owner.comms or f"session {record.owner.session}")
-        raise Refused(BUSY, f"profile {name} is open by {owner}",
-                      "it stays theirs until they close it")
+        return Refused(BUSY, f"profile {name} is open by {owner}",
+                       "it stays theirs until they close it")
     if (record.owner.kind == "agent" and record.browser is not None
             and proc.alive(record.browser)):
-        raise Refused(NEEDS_CLOSE, f"the session that opened profile {name} ended while "
-                      f"its browser, pid {record.browser.pid}, still runs",
-                      f"close it first: moxi browsers close {name}")
+        return Refused(NEEDS_CLOSE, f"the session that opened profile {name} ended while "
+                       f"its browser, pid {record.browser.pid}, still runs",
+                       f"close it first: moxi browsers close {name}")
+    return None
 
 
 def _end_recorded(record: OpenRecord) -> list[str]:
@@ -431,6 +439,7 @@ __all__ = [
     "UNCERTAIN",
     "WINDOWS_LOCKFILE",
     "audit_mutex",
+    "examine",
     "holding",
     "mutex_path",
     "new_generation",

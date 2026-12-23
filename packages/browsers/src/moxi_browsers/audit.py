@@ -10,11 +10,13 @@ returns, and the file never rolls. `line` builds one: the act, its result, who a
 profile's history is missing when an intact audit holds no `register` line of it.
 
 `repair(places, names, who)` is the person's repair of a missing or damaged audit, over
-the registered profiles `names`. Under every one's mutex, in name order, then the audit's:
+the registered profiles `names`, and of their damaged hold files. Under every one's
+mutex, in name order, then the audit's:
 
 1. It writes `repair.json`, which keeps every open refused until the repair is done.
-2. It moves a damaged file to `kept/` under a name no other kept file has; nothing kept
-   is overwritten or deleted. A missing file is recorded as missing.
+2. It moves a damaged audit, and each profile's damaged hold file, to `kept/` under a
+   name no other kept file has; nothing kept is overwritten or deleted. A missing audit is
+   recorded as missing.
 3. It writes the new audit whole: a `repair` line, then a `register` and a `hold` line
    for each profile, so each stays shut until it is cleared, one clear each.
 4. It writes each profile's hold file, then removes `repair.json`.
@@ -22,8 +24,10 @@ the registered profiles `names`. Under every one's mutex, in name order, then th
 A repair that stops partway leaves `repair.json`, and the next `repair` finishes it: an
 audit that starts with this repair's line is the new one, any other is kept first.
 `repair.json` is also written, as needed, when a hold's line can't be appended
-(`mark_needed`), so the profile's opens stay refused until a repair. `repair` with an
-intact audit, every profile's history and no `repair.json` does nothing.
+(`mark_needed`), so the profile's opens stay refused until a repair. With an intact
+audit, every profile's history and no `repair.json`, the audit stays: `repair` replaces
+each damaged hold file (`holds.repair_file`), which holds that profile alone, and with
+none it does nothing.
 """
 
 from __future__ import annotations
@@ -34,7 +38,7 @@ import platform
 import time
 import uuid
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from moxi import files
@@ -124,7 +128,7 @@ class RepairRecord:
 @dataclass(frozen=True)
 class Repaired:
     """What a repair did: nothing (`done` false), or the kept files, whether the audit
-    was missing, and the hold it set on each profile."""
+    was missing, and the hold it set on each profile it held."""
 
     done: bool
     kept: tuple[str, ...] = ()
@@ -231,13 +235,18 @@ def repair(places: Places, names: Iterable[str], who: Who) -> Repaired:
     keeps the person act's approval."""
     if who.approval is None:
         raise ValueError("a repair is a person act and keeps its approval")
+    from . import holds
+
     names = tuple(sorted(set(names)))
     with lock.profile_mutexes(places, names), lock.audit_mutex(places):
         record = read_repair(places)
         history = read_history(places)
         if (record is None and history.intact
                 and all(history.registered(name) for name in names)):
-            return Repaired(done=False)
+            fixed = {name: holds.repair_file(places, name, who) for name in names
+                     if holds.damage(places, name)}
+            return Repaired(done=bool(fixed), kept=tuple(kept for kept, _ in fixed.values()),
+                            holds={name: hold for name, (_, hold) in fixed.items()})
         if record is None or record.phase == NEEDED:
             reason = history.problem or (record.reason if record else "a profile's history "
                                          "is missing")
@@ -245,8 +254,12 @@ def repair(places: Places, names: Iterable[str], who: Who) -> Repaired:
                                   repair=uuid.uuid4().hex, missing=history.state == MISSING,
                                   digest=history.digest)
             _write_repair(places, record)
-        if not _is_new(places, record.repair):
-            record = _keep(places, record)
+        if audit_path(places).exists() and not _is_new(places, record.repair):
+            record = _keep(places, record, audit_path(places), "audit")
+        for name in names:
+            if holds.damage(places, name):
+                record = _keep(places, record, holds.holds_path(places, name),
+                               f"hold-{name}")
         lines = _new_lines(places, record, names, who)
         if lines:
             if audit_path(places).exists():
@@ -254,8 +267,6 @@ def repair(places: Places, names: Iterable[str], who: Who) -> Repaired:
             else:
                 files.atomic_write(audit_path(places),
                                    "".join(one.to_line() + "\n" for one in lines))
-        from . import holds
-
         held = {}
         for name in names:
             held[name] = holds.write_repair_hold(places, name, record.repair)
@@ -277,20 +288,21 @@ def _is_new(places: Places, repair_id: str) -> bool:
     return first.act == "repair" and first.detail.get("repair") == repair_id
 
 
-def _keep(places: Places, record: RepairRecord) -> RepairRecord:
-    """Move the audit there now, if any, under a new name in `kept/`, and say so in the
-    repair record."""
-    source = audit_path(places)
-    if not source.exists():
-        return record
+def kept_path(places: Places, stem: str, suffix: str) -> Path:
+    """A path in `kept/`, which it makes, that no kept file has."""
     kept_dir = files.private_dir(places.state_dir / KEPT_DIR)
     while True:
-        name = f"audit-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{uuid.uuid4().hex[:8]}.jsonl"  # noqa: MX7 -- a stored file name
-        if not (kept_dir / name).exists():
-            break
-    files.replace(source, kept_dir / name)
-    record = RepairRecord(record.phase, record.reason, record.at, record.repair,
-                          (*record.kept, name), record.missing, record.digest)
+        path = kept_dir / f"{stem}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{uuid.uuid4().hex[:8]}{suffix}"  # noqa: MX7 -- a stored file name
+        if not path.exists():
+            return path
+
+
+def _keep(places: Places, record: RepairRecord, source: Path, stem: str) -> RepairRecord:
+    """Move the file `source` under a new name in `kept/`, and say so in the repair
+    record."""
+    kept = kept_path(places, stem, source.suffix)
+    files.replace(source, kept)
+    record = replace(record, kept=(*record.kept, kept.name))
     _write_repair(places, record)
     return record
 
@@ -342,6 +354,7 @@ __all__ = [
     "append",
     "audit_path",
     "hold_id_of_repair",
+    "kept_path",
     "line",
     "machine_name",
     "mark_needed",

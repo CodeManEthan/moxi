@@ -93,7 +93,7 @@ record that doesn't hold to its shape is refused, never taken as a good one.
 ## State
 
 browsers' state folder holds the audit, each profile's hold file, mutex and open record,
-the audit files a repair kept, and the record of a repair owed or unfinished. Every change
+the damaged files a repair kept, and the record of a repair owed or unfinished. Every change
 to a profile's state happens under that profile's mutex, and the audit's mutex is taken
 after it. A mutex held past 10 seconds refuses, naming the process that holds it.
 
@@ -107,7 +107,9 @@ removed; what its links point to is not.
 A hold shuts a profile until the person clears it. It is kept twice, as a line of the
 audit and in the profile's hold file, and stands while either names it and no clear does,
 so a crash or a deleted file never opens a held profile. A clear names exactly the holds
-that stand.
+that stand. A hold file that can't be read keeps its profile shut, and nothing writes
+over it: `moxi browsers repair-audit` keeps it under a new name and holds that profile
+until the person clears it.
 
 The audit is one line per act: when, who, the session and harness, the profile, the URL,
 the act, what came of it and the computer, with a person act's approval. A missing or

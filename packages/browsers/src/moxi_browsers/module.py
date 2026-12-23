@@ -4,7 +4,7 @@ browsers keeps the person's config of the browser profiles agents may use: the g
 switch, the pace, the extra deny and challenge lists, the engines' binaries and one
 table per profile, read at each use and checked by `moxi_browsers.settings`. Its record
 types (`moxi_browsers.records`) are an open's record and the audit's lines. Its state
-(`STORES`) is the audit, the audit files a repair kept, each profile's hold file, its
+(`STORES`) is the audit, the damaged files a repair kept, each profile's hold file, its
 mutex and open record, and the record of a repair owed or unfinished; its doctor rows
 (`DOCTOR`) read them. It offers no interface, no API and no command. turns is its
 optional link.

@@ -11,7 +11,7 @@ import time
 import pytest
 from moxi import proc
 
-from moxi_browsers import audit, lock, places
+from moxi_browsers import audit, doctor, lock, places
 from moxi_browsers.records import Display, OpenRecord, Owner, stamp
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="the store's lock is a link")
@@ -61,35 +61,60 @@ def put(found, rec):
 
 
 @pytest.fixture
-def holder(account_places):
-    """Starts a process that holds profile work's mutex; ends it after the test."""
-    started = []
+def start():
+    """Starts Python on some code with arguments and `told` on its stdin, waits for the
+    line the code prints once it is ready, and returns the process that runs the code, by
+    the pid it prints itself: on Windows a venv's python.exe starts the real one as its
+    child, so the pid started here can be another. Ends every one and all below it after
+    the test."""
+    started, found = [], []
 
-    def start():
-        path = lock.mutex_path(account_places, "work")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        code = ("import sys, time\nfrom moxi import files\n"
-                "with files.lock(sys.argv[1]):\n    print('held', flush=True)\n"
-                "    time.sleep(60)\n")
-        child = subprocess.Popen([sys.executable, "-c", code, str(path)],
-                                 stdout=subprocess.PIPE, text=True)
-        started.append(child)
-        assert child.stdout.readline().strip() == "held"
-        return child
+    def run(code, *args, told=""):
+        child = subprocess.Popen([sys.executable, "-c", code, *map(str, args)],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        started.append((child, proc.identity(child.pid)))
+        child.stdin.write(f"{told}\n")
+        child.stdin.flush()
+        running = proc.identity(int(child.stdout.readline()))
+        found.append(running)
+        return running
 
-    yield start
-    for child in started:
-        child.kill()
+    yield run
+    for child, top in started:
+        if top is not None:
+            proc.end_tree(top, reap=False)
         child.wait(timeout=10)
+        child.stdin.close()
+        child.stdout.close()
+    for running in found:
+        proc.end_tree(running)
+        assert not proc.alive(running)
 
 
-def test_a_mutex_held_past_the_bound_names_its_holder(account_places, holder):
-    child = holder()
+SLEEPS = "import os, time\nprint(os.getpid(), flush=True)\ntime.sleep(60)\n"
+HOLDS_A_MUTEX = """import os, sys, time
+from moxi import files
+with files.lock(sys.argv[1]):
+    print(os.getpid(), flush=True)
+    time.sleep(60)
+"""
+#: Holds open the file its stdin names, which neither its arguments nor its working folder do.
+HOLDS_A_FILE = """import os, sys, time
+with open(sys.stdin.readline().strip()) as fh:
+    print(os.getpid(), flush=True)
+    time.sleep(60)
+"""
+
+
+def test_a_mutex_held_past_the_bound_names_its_holder(account_places, start):
+    path = lock.mutex_path(account_places, "work")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    child = start(HOLDS_A_MUTEX, path)
     began = time.monotonic()
     with pytest.raises(lock.Busy) as caught, lock.profile_mutex(account_places, "work",
                                                                 timeout_s=0.3):
         pass
-    assert f"pid {child.pid}" in str(caught.value)
+    assert f"pid {child.pid} " in str(caught.value)
     assert time.monotonic() - began < 5
 
 
@@ -137,6 +162,37 @@ def test_a_second_recovery_never_removes_the_first_ones_new_generation(account_p
     assert [(one.act, one.detail.get("generation")) for one in lines] == [("recover", "g1")]
 
 
+def test_the_doctors_locks_row_judges_an_open_as_a_recovery_does(account_places, store):
+    agent = Owner(kind="agent", session="s1", comms="agent-a", session_proc=me())
+
+    def row():
+        return doctor.check_locks(account_places, None)
+
+    for rec in (record(phase="opening", command=me()), record(phase="closing", command=me()),
+                record(owner=agent, supervisor=me()),
+                record(owner=Owner(kind="person"), browser=me())):
+        put(account_places, rec)
+        assert row().state == "ok" and f"work ({rec.phase}, " in row().detail
+        with pytest.raises(lock.Refused) as caught:
+            lock.recover(account_places, "work", store, AGENT)
+        assert caught.value.kind == lock.BUSY
+    put(account_places, record(supervisor=reused(), browser=me()))
+    with pytest.raises(lock.Refused) as caught:
+        lock.recover(account_places, "work", store, AGENT)
+    assert (row().state, row().detail, row().fix) == ("warn", caught.value.reason,
+                                                      caught.value.fix)
+    assert "moxi browsers close work" in row().fix and "recovers" not in row().fix
+    path = lock.record_path(account_places, "work")
+    path.write_text("{", encoding="utf-8")
+    assert row().state == "warn" and "by hand" in row().fix and "recovers" not in row().fix
+    for rec in (record(phase="opening"), record(browser=reused())):
+        put(account_places, rec)
+        assert row().state == "warn" and "left behind" in row().detail
+        assert "next open of work recovers it" in row().fix
+        assert lock.recover(account_places, "work", store, AGENT).generation == "g1"
+    assert row().state == "off"
+
+
 def test_a_reused_pid_is_never_taken_for_the_open_or_ended(account_places, store):
     put(account_places, record(supervisor=reused(), browser=reused(),
                                display=Display(provider="x", proc=reused())))
@@ -163,17 +219,12 @@ def test_a_healthy_owner_is_busy_and_a_dead_agent_with_a_live_browser_needs_a_cl
         lock.recover(account_places, "work", store, AGENT)
 
 
-def test_a_recorded_process_still_running_is_ended(account_places, store):
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    try:
-        found = proc.identity(child.pid)
-        put(account_places, record(supervisor=found))
-        got = lock.recover(account_places, "work", store, AGENT)
-        assert got.ended == (str(child.pid),)
-        assert child.wait(timeout=10) is not None
-    finally:
-        child.kill()
-        child.wait(timeout=10)
+def test_a_recorded_process_still_running_is_ended(account_places, store, start):
+    child = start(SLEEPS)
+    put(account_places, record(supervisor=child))
+    got = lock.recover(account_places, "work", store, AGENT)
+    assert got.ended == (str(child.pid),)
+    assert not proc.alive(child)
 
 
 def test_a_damaged_open_record_is_uncertain(account_places, store):
@@ -220,16 +271,60 @@ def test_a_lock_of_another_host_or_of_no_shape_is_uncertain(account_places, stor
     assert os.path.lexists(store / "SingletonLock")
 
 
-def test_a_process_using_the_store_outside_moxi_refuses(account_places, store):
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)",
-                              f"--user-data-dir={store}"])
-    try:
-        with pytest.raises(lock.Refused, match=f"pid {child.pid}") as caught:
-            lock.recover(account_places, "work", store, AGENT)
-        assert caught.value.kind == lock.BUSY
-    finally:
-        child.kill()
-        child.wait(timeout=10)
+@POSIX
+def test_a_lock_whose_live_owner_uses_the_store_is_busy(account_places, store, start):
+    (store / "Local State").write_text("{}", encoding="utf-8")
+    child = start(HOLDS_A_FILE, told=store / "Local State")
+    os.symlink(f"{socket.gethostname()}-{child.pid}", store / "SingletonLock")
+    with pytest.raises(lock.Refused, match=f"pid {child.pid} holds the lock") as caught:
+        lock.recover(account_places, "work", store, AGENT)
+    assert caught.value.kind == lock.BUSY
+    assert os.path.lexists(store / "SingletonLock") and proc.alive(child)
+
+
+def relink(store, monkeypatch, *, times):
+    """Has the store's lock change to another ended pid's each of the first `times` times
+    its owner is checked. Returns the locks checked, in order."""
+    path, checked = store / "SingletonLock", []
+    os.symlink(f"{socket.gethostname()}-{2**22 + 1}", path)
+    real = lock._lock_owner_ended
+
+    def check(place, target, inspect):
+        real(place, target, inspect)
+        checked.append(target)
+        if len(checked) <= times:
+            path.unlink()
+            os.symlink(f"{socket.gethostname()}-{2**22 + 1 + len(checked)}", path)
+
+    monkeypatch.setattr(lock, "_lock_owner_ended", check)
+    return checked
+
+
+@POSIX
+def test_a_lock_that_changes_while_it_is_read_is_read_again(account_places, store,
+                                                            monkeypatch):
+    checked = relink(store, monkeypatch, times=1)
+    found = lock.recover(account_places, "work", store, AGENT)
+    assert found.removed == ("SingletonLock",)
+    assert [one.rpartition("-")[2] for one in checked] == [str(2**22 + 1), str(2**22 + 2)]
+
+
+@POSIX
+def test_a_lock_that_keeps_changing_is_uncertain_and_stays(account_places, store,
+                                                           monkeypatch):
+    monkeypatch.setattr(lock, "CLEANUP_S", 0.0)
+    relink(store, monkeypatch, times=1000)
+    with pytest.raises(lock.Refused, match="kept changing") as caught:
+        lock.recover(account_places, "work", store, AGENT)
+    assert caught.value.kind == lock.UNCERTAIN
+    assert os.path.lexists(store / "SingletonLock")
+
+
+def test_a_process_using_the_store_outside_moxi_refuses(account_places, store, start):
+    start(SLEEPS, f"--user-data-dir={store}")
+    with pytest.raises(lock.Refused, match=r"in use outside Moxi: pid \d+ ") as caught:
+        lock.recover(account_places, "work", store, AGENT)
+    assert caught.value.kind == lock.BUSY
 
 
 def test_windows_lockfile_free_passes_and_busy_with_no_user_is_uncertain(

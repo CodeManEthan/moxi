@@ -122,10 +122,101 @@ def test_damaged_history_refuses_opens_and_clears(account_places):
     assert holds.read_file(account_places, "work")
 
 
-def test_a_hold_file_that_cant_be_read_refuses(account_places):
-    holds.hold(account_places, "work", "x", WATCH)
-    holds.holds_path(account_places, "work").write_text("[", encoding="utf-8")
-    assert "can't be read" in holds.refusal(account_places, "work")
+DAMAGED_FILES = ["[", "", "{}", '{"holds": [{"hold": "h-lost"}]}']
+
+
+@pytest.mark.parametrize("text", DAMAGED_FILES)
+def test_a_damaged_hold_file_refuses_opens_and_clears_and_names_the_repair(
+        account_places, text):
+    held = holds.hold(account_places, "work", "x", WATCH)
+    path = holds.holds_path(account_places, "work")
+    path.write_text(text, encoding="utf-8")
+    refusal = holds.refusal(account_places, "work")
+    assert "hold file" in refusal and "can't be read" in refusal
+    assert "moxi browsers repair-audit" in refusal and "Expecting" not in refusal
+    with pytest.raises(holds.HoldFileDamaged) as caught:
+        holds.clear(account_places, "work", [held.hold], person())
+    assert str(caught.value) == refusal
+    assert audit.read_history(account_places).lines[-1].act == "hold"
+    assert path.read_text(encoding="utf-8") == text
+
+
+def test_nothing_writes_over_a_damaged_hold_file(account_places, monkeypatch):
+    path = holds.holds_path(account_places, "work")
+    path.parent.mkdir(parents=True)
+    path.write_text("[", encoding="utf-8")
+    held = holds.hold(account_places, "work", "a captcha", WATCH)
+    assert audit.read_history(account_places).lines[-1].detail["hold"] == held.hold
+    with pytest.raises(holds.HoldFileDamaged):
+        holds.settle(account_places, "work")
+    with pytest.raises(holds.HoldFileDamaged):
+        holds.write_repair_hold(account_places, "work", "r1")
+
+    def broken(*args, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(audit.files, "append_record", broken)
+    with pytest.raises(holds.NotLogged):
+        holds.hold(account_places, "work", "an account changed", WATCH)
+    monkeypatch.undo()
+    assert "an account changed" in audit.read_repair(account_places).reason
+    assert path.read_text(encoding="utf-8") == "["
+
+
+def test_the_repair_keeps_a_damaged_hold_file_and_holds_that_profile_alone(account_places):
+    audit.append(account_places, audit.line("register", "done", person(), profile="other"))
+    first = holds.hold(account_places, "work", "a captcha", WATCH)
+    path = holds.holds_path(account_places, "work")
+    path.write_text("[", encoding="utf-8")
+    before = audit.audit_path(account_places).read_bytes()
+    done = audit.repair(account_places, ["work", "other"], person())
+    assert done.done and not done.missing and list(done.holds) == ["work"]
+    kept_dir = account_places.state_dir / audit.KEPT_DIR
+    assert [one.name for one in kept_dir.iterdir()] == list(done.kept)
+    assert (kept_dir / done.kept[0]).read_text(encoding="utf-8") == "["
+    assert audit.audit_path(account_places).read_bytes().startswith(before)
+    line = audit.read_history(account_places).lines[-1]
+    assert line.act == "hold" and line.detail["kept"] == done.kept and line.approval
+    assert ids(account_places) == [first.hold, done.holds["work"]]
+    assert {one.hold for one in holds.read_file(account_places, "work")} == {
+        first.hold, done.holds["work"]}
+    assert "moxi browsers clear work" in holds.refusal(account_places, "work")
+    assert holds.refusal(account_places, "other") == ""
+    assert not audit.repair(account_places, ["work", "other"], person()).done
+    holds.clear(account_places, "work", ids(account_places), person())
+    assert holds.refusal(account_places, "work") == ""
+
+
+@pytest.mark.parametrize("step", ["append_record", "replace", "atomic_write"])
+def test_a_hold_file_repair_that_stops_partway_opens_nothing(account_places, monkeypatch,
+                                                             step):
+    path = holds.holds_path(account_places, "work")
+    path.parent.mkdir(parents=True)
+    path.write_text("[", encoding="utf-8")
+
+    def stop(*args, **kw):
+        raise OSError("stopped")
+
+    monkeypatch.setattr(holds.files, step, stop)
+    with pytest.raises(OSError, match="stopped"):
+        audit.repair(account_places, ["work"], person())
+    monkeypatch.undo()
+    assert holds.refusal(account_places, "work")
+    audit.repair(account_places, ["work"], person())
+    assert ids(account_places) and "clear work" in holds.refusal(account_places, "work")
+
+
+def test_a_repair_of_the_audit_keeps_a_damaged_hold_file_too(account_places):
+    path = holds.holds_path(account_places, "work")
+    path.parent.mkdir(parents=True)
+    path.write_text("[", encoding="utf-8")
+    audit.audit_path(account_places).write_text("garbage\n", encoding="utf-8")
+    done = audit.repair(account_places, ["work"], person())
+    kept_dir = account_places.state_dir / audit.KEPT_DIR
+    assert [(kept_dir / name).read_text(encoding="utf-8") for name in done.kept] == [
+        "garbage\n", "["]
+    assert audit.read_history(account_places).lines[0].detail["kept"] == done.kept
+    assert ids(account_places) == [done.holds["work"]]
 
 
 def test_after_a_repair_every_profile_is_held_until_its_own_clear(account_places):

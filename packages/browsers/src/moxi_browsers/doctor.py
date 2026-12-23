@@ -5,15 +5,18 @@ policy; a check that raises gives a `fail` row of its own and hides no other. No
 opens a browser, takes a profile's mutex or writes a profile's state.
 
 - holds: `ok` with no hold waiting; `warn` naming each held profile and its reasons,
-  with the command the person runs at their own terminal, over SSH too.
-- locks: `ok` naming each live open; `warn` naming a record whose processes have ended
-  (the next open recovers it) or one that can't be read; `off` with no open.
+  with the command the person runs at their own terminal, over SSH too; `fail` naming a
+  hold file that can't be read, with `moxi browsers repair-audit`.
+- locks: judged as `lock.recover` judges a record (`lock.examine`). `ok` naming each open
+  in use; `warn` naming one left behind, which the next open recovers, one to close first
+  because its session ended and its browser runs, or a record that can't be read, each
+  with what to do; `off` with no open.
 - audit: `ok` when the audit reads whole, browsers' state folder is writable and each
   registered profile has its history and hold file in line with it; `fail` for a
   missing, damaged or unreadable audit, a repair owed or unfinished, a profile with no
-  history, or a state folder that can't be written, naming `moxi browsers repair-audit`
-  and, where access is the cause, that it must be restored first; `warn` for a hold file
-  out of line with the audit.
+  history, a hold file that can't be read, or a state folder that can't be written,
+  naming `moxi browsers repair-audit` and, where access is the cause, that it must be
+  restored first; `warn` for a hold file out of line with the audit.
 """
 
 from __future__ import annotations
@@ -25,7 +28,6 @@ from moxi.doctor import Row
 
 from . import audit, holds, lock
 from .places import Places, PlacesError, of_account
-from .records import RecordError
 
 MODULE = "browsers"
 PERSON_RUNS = "the person runs it at their own terminal, over SSH too"
@@ -58,42 +60,57 @@ def _names(policy) -> list[str]:
     return [profile.name for profile in policy.profiles]
 
 
+def _damaged(places: Places, names: list[str]) -> dict[str, holds.HoldFileDamaged]:
+    found = {name: holds.damage(places, name) for name in names}
+    return {name: one for name, one in found.items() if one is not None}
+
+
 def check_holds(places: Places, policy) -> Row:
     history = audit.read_history(places)
+    names = _names(policy)
+    damaged = _damaged(places, names)
     waiting = []
-    for name in _names(policy):
+    for name in names:
+        if name in damaged:
+            continue
         held = holds.standing(places, name, history)
         if held:
             reasons = "; ".join(one.reason or one.hold for one in held)
             waiting.append((name, reasons))
+    detail = "; ".join(f"{name}: {reasons}" for name, reasons in waiting)
+    if damaged:
+        found = "; ".join(one.found for one in damaged.values())
+        return Row(MODULE, "holds", "fail", f"{found}; held: {detail}" if detail else found,
+                   f"{next(iter(damaged.values())).fix}: {PERSON_RUNS}")
     if not waiting:
         return Row(MODULE, "holds", "ok", "no hold is waiting for the person")
-    detail = "; ".join(f"{name}: {reasons}" for name, reasons in waiting)
     fix = " or ".join(holds.CLEAR_COMMAND.format(name=name) for name, _ in waiting)
     return Row(MODULE, "holds", "warn", f"held: {detail}", f"{fix}: {PERSON_RUNS}")
 
 
 def check_locks(places: Places, policy) -> Row:
-    live, stale = [], []
+    live, found, fixes = [], [], []
     lock_dir = places.state_dir / lock.LOCKS_DIR
     names = sorted(path.stem for path in lock_dir.glob("*.json")) if lock_dir.is_dir() else []
     for name in names:
         try:
-            record = lock.read_open(places, name)
-        except (RecordError, OSError) as exc:
-            stale.append(f"{name}: its open record can't be read ({exc})")
+            record, refused = lock.examine(places, name)
+        except OSError as exc:
+            found.append(f"profile {name}'s open record can't be read ({exc})")
+            fixes.append(f"restore this account's access to {lock.record_path(places, name)}")
             continue
-        if record is None:
-            continue
-        if lock.owner_alive(record):
+        if refused is not None and refused.kind == lock.BUSY:
             owner = "the person" if record.owner.kind == "person" else (
                 record.owner.comms or f"session {record.owner.session}")
             live.append(f"{name} ({record.phase}, {owner})")
-        else:
-            stale.append(f"{name}: its {record.phase} open's processes have ended")
-    if stale:
-        return Row(MODULE, "locks", "warn", "; ".join(stale),
-                   "the next open of the profile recovers it")
+        elif refused is not None:
+            found.append(refused.reason)
+            fixes.append(refused.fix)
+        elif record is not None:
+            found.append(f"profile {name}'s {record.phase} open was left behind")
+            fixes.append(f"the next open of {name} recovers it")
+    if found:
+        return Row(MODULE, "locks", "warn", "; ".join(found), "; ".join(fixes))
     if not live:
         return Row(MODULE, "locks", "off", "no profile is open")
     return Row(MODULE, "locks", "ok", "open: " + ", ".join(live))
@@ -117,6 +134,10 @@ def check_audit(places: Places, policy) -> Row:
         return Row(MODULE, "audit", "fail", detail, repair_fix)
     if history.state == audit.MISSING:
         return Row(MODULE, "audit", "off", "no audit yet: no profile is registered")
+    damaged = _damaged(places, names)
+    if damaged:
+        first = next(iter(damaged.values()))
+        return Row(MODULE, "audit", "fail", first.found, f"{first.fix}: {PERSON_RUNS}")
     for name in names:
         listed = {one.hold for one in holds.read_file(places, name)}
         now = {one.hold for one in holds.standing(places, name, history)}

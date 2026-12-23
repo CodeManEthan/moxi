@@ -17,8 +17,13 @@ person approved; when those are not exactly the holds that stand now it raises `
 and changes nothing. Otherwise it appends one `clear` line naming each, then removes the
 hold file. A crash after that line leaves a file that the next `settle` removes.
 
+A hold file that can't be read as one (`HoldFileDamaged`) shuts its profile, and nothing
+writes over it: `hold` logs its hold in the audit and leaves the file, `clear` refuses.
+The person's `audit.repair` is the way out: `repair_file` keeps the file under a new name
+and holds the profile, for the person to clear.
+
 `refusal(places, name)` says why a profile may not open, or "": its history can't be
-trusted (`audit.problem`) or a hold stands.
+trusted (`audit.problem`), its hold file is damaged or a hold stands.
 """
 
 from __future__ import annotations
@@ -39,6 +44,9 @@ from .records import AuditLine, stamp
 
 HOLDS_DIR = "holds"
 CLEAR_COMMAND = "moxi browsers clear {name}"
+#: The reason of the hold that stands in for a damaged hold file's own.
+DAMAGED_REASON = ("its hold file was damaged and may have listed other holds; review the "
+                  "profile before agents use it again")
 
 
 class NotLogged(OSError):
@@ -48,6 +56,27 @@ class NotLogged(OSError):
         super().__init__(f"profile {hold.profile} is held, but its audit line couldn't be "
                          f"written ({exc}); {audit.REPAIR_COMMAND} restores the history")
         self.hold = hold
+
+
+class HoldFileDamaged(Exception):
+    """A profile's hold file that can't be read as one, so what it holds isn't known.
+    `found` says what is wrong and `fix` what to run."""
+
+    exit_code = 3
+
+    def __init__(self, places: Places, name: str, exc: OSError | ValueError):
+        path = holds_path(places, name)
+        self.fix = audit.REPAIR_COMMAND
+        if isinstance(exc, OSError):
+            why = exc.strerror or type(exc).__name__
+            self.fix = f"restore this account's access to {path}, then {self.fix}"
+        elif isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
+            why = "it isn't whole JSON"
+        else:
+            why = str(exc)
+        self.found = f"profile {name}'s hold file {path} can't be read: {why}"
+        super().__init__(f"{self.found}; the profile stays shut until the person acts: "
+                         f"{self.fix}, which keeps the file and holds the profile")
 
 
 class Untrusted(Exception):
@@ -90,19 +119,34 @@ def holds_path(places: Places, name: str) -> Path:
 
 def read_file(places: Places, name: str) -> list[Hold]:
     """The holds profile `name`'s hold file lists. A file that can't be read raises
-    `OSError` or `ValueError`: it is never taken as no hold."""
+    `HoldFileDamaged`: it is never taken as no hold."""
     try:
-        text = holds_path(places, name).read_text(encoding="utf-8")
+        return _parse(name, holds_path(places, name).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
+    except (OSError, ValueError) as exc:
+        raise HoldFileDamaged(places, name, exc) from None
+
+
+def damage(places: Places, name: str) -> HoldFileDamaged | None:
+    """What is wrong with profile `name`'s hold file, or None when it reads or there is
+    none."""
+    try:
+        read_file(places, name)
+    except HoldFileDamaged as exc:
+        return exc
+    return None
+
+
+def _parse(name: str, text: str) -> list[Hold]:
     value = json.loads(text)
     if not isinstance(value, dict) or not isinstance(value.get("holds"), list):
-        raise ValueError(f"{holds_path(places, name)} is no hold file")
+        raise ValueError("it is no hold file")
     out = []
     for entry in value["holds"]:
         if not isinstance(entry, dict) or not all(
                 isinstance(entry.get(k), str) and entry.get(k) for k in ("hold", "at")):
-            raise ValueError(f"{holds_path(places, name)} holds {entry!r}")
+            raise ValueError(f"it lists {entry!r}, which is no hold")
         out.append(Hold(hold=entry["hold"], profile=name, at=entry["at"],
                         reason=str(entry.get("reason", "")), logged=False))
     return out
@@ -111,8 +155,7 @@ def read_file(places: Places, name: str) -> list[Hold]:
 def standing(places: Places, name: str, history: audit.History | None = None
              ) -> tuple[Hold, ...]:
     """The holds that stand on profile `name`, the audit's first, in the order set; a
-    hold the audit doesn't log has `logged` false. Raises `OSError` or `ValueError` for a
-    hold file that can't be read."""
+    hold the audit doesn't log has `logged` false. Raises `HoldFileDamaged`."""
     history = audit.read_history(places) if history is None else history
     logged, cleared = _replay(history.lines, name)
     out = [hold for hold in logged.values() if hold.hold not in cleared]
@@ -131,8 +174,8 @@ def refusal(places: Places, name: str) -> str:
         return f"{found}; the person runs {audit.REPAIR_COMMAND}"
     try:
         held = standing(places, name, history)
-    except (OSError, ValueError) as exc:
-        return f"profile {name}'s hold file can't be read ({exc})"
+    except HoldFileDamaged as exc:
+        return str(exc)
     if held:
         reasons = "; ".join(hold.reason or hold.hold for hold in held)
         return (f"profile {name} is held: {reasons}; the person runs "
@@ -142,7 +185,7 @@ def refusal(places: Places, name: str) -> str:
 
 def hold(places: Places, name: str, reason: str, who: audit.Who, *, url: str = "") -> Hold:
     """Set a hold on profile `name` for `reason`, by the steps above. Raises
-    `NotLogged` when only the hold file holds it."""
+    `NotLogged` when its audit line couldn't be written."""
     with lock.profile_mutex(places, name), lock.audit_mutex(places):
         new = Hold(hold=uuid.uuid4().hex, profile=name, at=stamp(time.time()),  # noqa: MX7 -- a stored stamp
                    reason=reason)
@@ -152,22 +195,20 @@ def hold(places: Places, name: str, reason: str, who: audit.Who, *, url: str = "
                                             detail={"hold": new.hold, "reason": reason}))
         except OSError as exc:
             failed = exc
-        try:
-            kept = read_file(places, name)
-        except (OSError, ValueError):
-            kept = []
-        _write(places, name, [*kept, new])
+        # A damaged file is left as it is: it shuts the profile until its repair.
+        with contextlib.suppress(HoldFileDamaged):
+            _write(places, name, [*read_file(places, name), new])
         if failed is not None:
-            audit.mark_needed(places, f"the hold line of profile {name} couldn't be "
-                              f"written ({failed})")
+            audit.mark_needed(places, f"the hold line of profile {name} ({reason}) couldn't "
+                              f"be written ({failed})")
             raise NotLogged(new, failed)
         return new
 
 
 def clear(places: Places, name: str, named: Iterable[str], who: audit.Who) -> tuple[str, ...]:
     """Lift the holds `named` on profile `name`, the person act above. Returns the ids
-    cleared, none when no hold stands. Raises `Changed`, `Untrusted`, and `ValueError` with no
-    approval."""
+    cleared, none when no hold stands. Raises `Changed`, `Untrusted`,
+    `HoldFileDamaged`, and `ValueError` with no approval."""
     if who.approval is None:
         raise ValueError("a clear is a person act and keeps its approval")
     named = set(named)
@@ -191,7 +232,7 @@ def settle(places: Places, name: str) -> tuple[Hold, ...]:
     """Bring profile `name`'s hold file in line with an intact audit, under the
     profile's mutex: a hold the audit logs and the file lacks is written back, and one the
     audit cleared is dropped. Returns the holds that stand. With a history that can't be
-    trusted the file is left as it is."""
+    trusted the file is left as it is. Raises `HoldFileDamaged`."""
     with lock.profile_mutex(places, name) if not lock.holding(name) else contextlib.nullcontext():
         history = audit.read_history(places)
         now = standing(places, name, history)
@@ -207,15 +248,28 @@ def settle(places: Places, name: str) -> tuple[Hold, ...]:
 
 def write_repair_hold(places: Places, name: str, repair_id: str) -> str:
     """Add the hold repair `repair_id` sets on profile `name` to its hold file, under the
-    mutexes the repair holds; returns its id."""
+    mutexes the repair holds; returns its id. Raises `HoldFileDamaged`, and writes
+    nothing, for a damaged file: the repair moves that one to `kept/` first."""
     hold_id = audit.hold_id_of_repair(repair_id, name)
-    try:
-        kept = [one for one in read_file(places, name) if one.hold != hold_id]
-    except (OSError, ValueError):
-        kept = []
+    kept = [one for one in read_file(places, name) if one.hold != hold_id]
     _write(places, name, [*kept, Hold(hold=hold_id, profile=name, at=stamp(time.time()),  # noqa: MX7 -- a stored stamp
                                       reason=audit.REPAIR_REASON)])
     return hold_id
+
+
+def repair_file(places: Places, name: str, who: audit.Who) -> tuple[str, str]:
+    """Replace profile `name`'s damaged hold file while the audit is intact, under the
+    mutexes the repair holds: log a new hold on the profile, move the file to `kept/`
+    under a new name, and write a hold file of the holds the audit says stand. Returns the
+    kept file's name and the hold's id. The hold is logged first, so a stop at any step
+    leaves the profile shut."""
+    kept = audit.kept_path(places, f"hold-{name}", ".json")
+    hold_id = uuid.uuid4().hex
+    audit.append(places, audit.line("hold", "done", who, profile=name, detail={
+        "hold": hold_id, "reason": DAMAGED_REASON, "kept": [kept.name]}))
+    files.replace(holds_path(places, name), kept)
+    settle(places, name)
+    return kept.name, hold_id
 
 
 def _replay(lines: Iterable[AuditLine], name: str) -> tuple[dict[str, Hold], set[str]]:
@@ -243,15 +297,19 @@ def _write(places: Places, name: str, held: list[Hold]) -> None:
 __all__ = [
     "CLEAR_COMMAND",
     "Changed",
+    "DAMAGED_REASON",
     "HOLDS_DIR",
     "Hold",
+    "HoldFileDamaged",
     "NotLogged",
     "Untrusted",
     "clear",
+    "damage",
     "hold",
     "holds_path",
     "read_file",
     "refusal",
+    "repair_file",
     "settle",
     "standing",
     "write_repair_hold",
