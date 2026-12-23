@@ -17,7 +17,7 @@ from test_check_cloud_choice import (  # noqa: F401 -- place is a fixture
 from test_check_driver import build_lock, on_line
 from test_check_in_cloud import ROUND, configure  # noqa: F401 -- configure is a fixture
 from test_check_in_cloud_send import (  # noqa: F401 -- cloud, start_set and waits are fixtures
-    LINK, WAIT_S, a_run_here, at_sleep, cloud, no_remote, start_set, the_turn_is_free,
+    LINK, WAIT_S, a_run_here, at_sleep, cloud, no_remote, start_set, the_turn_is_free, toml,
     waits)
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 
@@ -423,7 +423,7 @@ def test_early_asks_no_place(place, holder):
 @pytest.mark.parametrize("option", ["wait_for_result", "ask_again"])
 def test_a_list_without_the_cloud_takes_no_option_of_the_clouds(place, write_config, option):
     write_config('[projects.proj-a]\nland = "queue"\ncheck_places = ["here"]\n'
-                 f'check = {{ command = "{PY}", scoped = "{PY}" }}\n')
+                 f"check = {toml({'command': PY, 'scoped': PY})}\n")
     with pytest.raises(BadArgument, match="--again and --wait read a check in a cloud"):
         place.run(**{"wait_for_result": False, option: True})
     assert place.kinds() == []
