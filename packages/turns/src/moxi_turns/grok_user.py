@@ -4,8 +4,8 @@ judged: one typed by hand, a headless `grok -p`, one over ACP and a subagent's c
 Where. Grok reads each JSON file in `hooks` under its own folder (`grok_dir`: the
 `GROK_HOME` variable when it is set, else `.grok` in the home folder). turns writes two
 files there and nothing else of Grok's: `HOOK_FILE`, which Grok reads, and beside it the
-script the hook runs, `SCRIPT_FILE` (`CMD_FILE` on Windows). An open Grok session reads
-the hook files anew at each call.
+script the hook runs, `SCRIPT_FILE` (`CMD_FILE` on Windows). Grok reads the hook files
+when a session starts and at `r` in its `/hooks`, and the script anew at each call.
 
 What. One `PreToolUse` group with one handler. On POSIX its `command` is `/bin/sh` and its
 `args` start a short `-c` text that runs the script with `/bin/sh` when the script can be
@@ -21,9 +21,12 @@ turned on or off counts at the next call; a guard added later is named from the 
 `moxi install turns`.
 
 The script. It holds the ping's path and the record's path (`guards.seen.record_path`),
-and runs `<ping> --guards-only --harness grok` on the call. When the ping ends with 0, its
-answer stands. When the ping is missing or ends badly: with the hook file beside the
-script gone, or `HOST_ENV` set, it exits 0 and says nothing; when the record says the
+and first looks for the hook file beside it: with that file gone it exits 0 and says
+nothing, so deleting it, as a refusal tells the person to, works at the next call in a
+session that is already open, whether or not the ping answers. Then it runs
+`<ping> --guards-only --harness grok` on the call. When the ping ends with 0, its
+answer stands. When the ping is missing or ends badly: with `HOST_ENV` set, it exits 0
+and says nothing; when the record says the
 removal or no-nested-agents guard is on, it prints one line and exits 2, a refusal; else
 it prints one line saying Moxi's guards can't run and the call goes on, and exits 1, which
 Grok reads as a hook that failed and runs the call. Grok shows only the first line, cut at
@@ -344,8 +347,8 @@ def posix_script(ping: str, seen: str) -> str:
         f"ping={shlex.quote(ping)}",
         f"seen={shlex.quote(seen)}",
         f'file="${{0%/*}}/{HOOK_FILE}"',
-        f'"$ping" {" ".join(PING_WORDS)} 2>/dev/null && exit 0',
         '[ -e "$file" ] || exit 0',
+        f'"$ping" {" ".join(PING_WORDS)} 2>/dev/null && exit 0',
         f'[ -n "${HOST_ENV}" ] && exit 0',
         "if grep -Eq '\"(removal|no_nested_agents)\": *true' \"$seen\" 2>/dev/null; then",
         f'  printf \'%s\\n\' "{_sh_text(refusal)}" >&2',
@@ -402,8 +405,8 @@ def cmd_script(ping: str, seen: str) -> bytes:
         f'set "ping={ping}"',
         f'set "seen={seen}"',
         f'set "file=%~dp0{HOOK_FILE}"',
-        f'"%ping%" {" ".join(PING_WORDS)} 2>nul && exit /b 0',
         'if not exist "%file%" exit /b 0',
+        f'"%ping%" {" ".join(PING_WORDS)} 2>nul && exit /b 0',
         f"if defined {HOST_ENV} exit /b 0",
         '(findstr /c:"\\"removal\\": true" <"%seen%" >nul) 2>nul && goto refuse',
         '(findstr /c:"\\"no_nested_agents\\": true" <"%seen%" >nul) 2>nul && goto refuse',

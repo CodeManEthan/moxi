@@ -1104,6 +1104,12 @@ restart; a guard added later is named from the next `moxi install turns`. Its ma
 names the Grok tools of every available guard, on or off. It doesn't touch Grok's
 borrowing of Claude Code's hooks.
 
+**Sessions already open.** Grok reads its hook files when a session starts. A session that
+was open when the hook was placed or its matcher changed isn't guarded by it until you
+restart the session or press `r` in Grok's `/hooks`. A hook you switch off in `/hooks`
+judges nothing, in that session and in new ones, and neither `moxi doctor turns` nor a
+launch shows it.
+
 It does this only where Grok is installed (`grok` on PATH, or in the `bin` folder under
 Grok's own) or a file of turns' is there already; it makes no Grok folder, so a Grok you
 haven't run yet gets the hook from the next `moxi install turns` after its first run.
@@ -1128,6 +1134,11 @@ gone or the script gone, the call runs. A guard of your own isn't in the record,
 doesn't hold while the ping can't run. A refusal the ping makes because turns itself is
 broken (a guard on that didn't load, a config that doesn't read, the ping's 8 s wall) names
 the same file first, then the reason.
+
+Deleting that file works at the next call, in a session that is already open too, and
+whether or not the ping answers: the script looks for it before it asks the ping. On
+Windows, letters of a profile path that aren't English can print as question marks in that
+line; the file is still `moxi-turns.json` in Grok's hooks folder.
 
 **What doesn't run there.** Question mode, tool lists, run limits and the kill guard don't
 run in Grok's terminal hook. Grok's other tool names, its Cursor preset's `Shell` and its

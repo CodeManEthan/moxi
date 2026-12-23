@@ -7,7 +7,8 @@
   hooks folder that runs the ping with `--harness grok`, naming the tools of every
   available guard, on or off. When the ping can't run, a call is refused only while the
   guards record says a refusing guard was on. Each refusal made because Moxi's guards
-  can't run names the one file to delete first. Grok's ACP
+  can't run names the one file to delete first, and deleting it works at the next call, in
+  an open session too. Grok's ACP
   host sets `MOXI_TURNS_GROK_HOST`, under which only a guard's own refusal stops a call.
   `moxi uninstall turns` takes the hook out, `turns.grok_points` answers the launcher, and
   doctor gains `Grok hook` and `Grok hook runs` rows.

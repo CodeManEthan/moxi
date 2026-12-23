@@ -234,6 +234,29 @@ def test_the_mark_or_a_hook_file_gone_lets_the_call_run_silently(tmp_path, broke
     assert (gone.returncode, gone.stderr) == (0, "")
 
 
+#: A refusal as the ping prints it, with nothing cmd reads as its own.
+REFUSED = '{"decision": "deny"}'
+
+
+@POSIX
+def test_a_hook_file_gone_lets_the_call_run_though_the_ping_would_refuse(tmp_path):
+    """An open Grok session keeps the hook it started with, so the script itself has to
+    see that the file a refusal names is gone."""
+    env = grok_env(tmp_path)
+    marker = tmp_path / "ran"
+    ping = program(tmp_path / "ping", f"#!/bin/sh\ncat >/dev/null\n: >'{marker}'\n"
+                                      f"echo '{REFUSED}'\n")
+    grok_user.place(env, ping=str(ping), windows=False)
+    record(removal_on=True, nested_on=True, env=env)
+    refused = run_hook(env)
+    assert (refused.returncode, refused.stdout.strip()) == (0, REFUSED)
+    marker.unlink()
+    grok_user.hook_path(env).unlink()
+    gone = run_script(env)
+    assert (gone.returncode, gone.stdout, gone.stderr) == (0, "", "")
+    assert not marker.exists()
+
+
 @POSIX
 @pytest.mark.parametrize("shell", ["sh", "dash", "bash"])
 def test_the_hook_command_with_its_script_deleted_lets_the_call_run(tmp_path, shell):
@@ -424,6 +447,7 @@ def test_the_cmd_script_is_ascii_with_crlf_and_quotes_every_path_it_echoes():
     assert text.startswith("@echo off\r\n")
     assert '"%ping%" --guards-only --harness grok 2>nul && exit /b 0' in text
     assert 'if not exist "%file%" exit /b 0' in text
+    assert text.index('if not exist "%file%"') < text.index('"%ping%" --guards-only')
     assert "if defined MOXI_TURNS_GROK_HOST exit /b 0" in text
     assert '(findstr /c:"\\"removal\\": true" <"%seen%" >nul) 2>nul' in text
     assert '(findstr /c:"\\"no_nested_agents\\": true" <"%seen%" >nul) 2>nul' in text
@@ -479,6 +503,31 @@ def test_the_cmd_script_runs_under_each_code_page(tmp_path, monkeypatch, page):
         seen.record_path(env).unlink()
         code, said = run()
         assert code == 1 and hook in said.splitlines()[0], said
+
+
+@WINDOWS
+def test_the_cmd_script_lets_the_call_run_once_the_hook_file_is_gone(tmp_path):
+    env = grok_env(tmp_path / "a b & 100%")
+    marker = tmp_path / "ran"
+    ping = program(tmp_path / "bin" / "ping.cmd",
+                   f'@echo off\r\nmore >nul\r\ntype nul > "{marker}"\r\n'
+                   f"echo {REFUSED}\r\nexit /b 0\r\n")
+    grok_user.place(env, ping=str(ping))
+    record(removal_on=True, nested_on=True, env=env)
+
+    def run() -> subprocess.CompletedProcess:
+        return subprocess.run(f'cmd /d /s /c ""{grok_user.script_path(env)}""',
+                              input=json.dumps(payload("run_terminal_command")),
+                              capture_output=True, text=True, timeout=60, env=env,
+                              check=False)
+
+    refused = run()
+    assert (refused.returncode, refused.stdout.strip()) == (0, REFUSED), refused.stderr
+    marker.unlink()
+    grok_user.hook_path(env).unlink()
+    gone = run()
+    assert (gone.returncode, gone.stdout, gone.stderr) == (0, "", "")
+    assert not marker.exists()
 
 
 # -- the ping on Grok's payload ------------------------------------------------------------
