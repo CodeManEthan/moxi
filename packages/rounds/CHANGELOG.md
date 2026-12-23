@@ -16,6 +16,16 @@
   `said` is the quote SAID stands for, for a correction and for the user's words on a
   question; a differing `words` is shown as the app's own wording, and `words` alone is
   quoted under a line saying it is no exact quote.
+- rounds prints a command for the operator's words only in a form `moxi rounds rule`
+  takes. Words on an item that is no question (a decision, a job, a switch), from rounds'
+  page or the connector's `answer` tool, get the command for a plain ruling at the act
+  that brought them, `moxi rounds rule ROUND --text TEXT --said SAID --record
+  page:<door>/<act id>@<time>`, whose TEXT names the item, which stays open; from the
+  page, only a request with ui's person mark gets it, as for a correction. Words on an
+  item of an ended round get no command, and say why. A correction of a ruling that no
+  second ruling replaces (each kind of `corrections.KINDS` whose `again` is False) gets
+  no command, and the message and the receipt give the reason and the way on; for a
+  taking back, the act's pointer to rule again what it took back.
 - With `batches_at_once` above 1, the merge queue stacks the next batch on a batch whose
   one rerun has started once every job still open in it was red or cancelled before,
   instead of waiting for the rerun to end. A rerun that reads red, or one with a job open

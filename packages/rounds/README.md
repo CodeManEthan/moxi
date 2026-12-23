@@ -5516,20 +5516,18 @@ Who records each answer:
   the question's asker, else the round's lead, else the project's; with nobody to tell,
   the mark stands with nobody told and the receipt says `recorded;
   nobody to tell`.
-- **The agent the message goes to**: words on any other item. The page records nothing
-  for them. The message quotes the
-  words as written, line by line, and gives the command that records the agent's wording
-  of them, `--text TEXT`, with that message as the pointer, from which `rule` copies the
-  words; the command holds no `--said`. The words never go into the
-  command, so it reads the same in any shell it is pasted into. The
-  row reads `not recorded yet` until the round or project holds the agent's ruling, then
-  `Recorded as C<n>` with the operator's words kept with it, the question it answers,
-  and who recorded it; a ruling recorded from
-  another pointer reads `Ruled as C<n> from <pointer>, not from this message`.
 - **The agent the message goes to, from a page signed in at the operator's own
-  terminal**: a correction of a ruling (`Not what I said…`). The page records nothing for
-  it. The message quotes the words and gives the command that records the agent's
-  wording of them at the page's own act, `moxi rounds rule ROUND [ITEM] --text TEXT --said
+  terminal**: words on an item that is no question (a decision, a job, a switch), and a
+  correction of a ruling (`Not what I said…`). The page records nothing for them. Words
+  on such an item get the command for a plain ruling, which names no item, `moxi rounds
+  rule ROUND --text TEXT --said SAID --record page:rounds/<act id>@<time>`: the message
+  says that TEXT names the item, that the item stays open until it is accepted or
+  rejected, answered, or marked done, and that a plain ruling applies to every stage
+  unless `--stages LIST` narrows it, so in a round with a design it holds up commissions
+  until a fold cites it. Words on an item of a round that has ended get no command, and
+  the message and the receipt say that such a round takes no new ruling. For a
+  correction, the message quotes the words and gives the command that records the
+  agent's wording of them at the page's own act, `moxi rounds rule ROUND [ITEM] --text TEXT --said
   SAID --supersedes C<n> --record page:rounds/<act id>@<time>`, SAID being the quoted
   words, copied unchanged; `rule` stores them as `typed`. The receipt holds the same
   command and pointer, and the row calls that act the pointer and reads `Recorded as
@@ -5539,7 +5537,13 @@ Who records each answer:
   of a command says that the page wasn't signed in at the operator's own terminal and
   how it can still count: said through the Claude app, or sent again from a page opened
   at the operator's own terminal. Its receipt and row say the same, with no command, and
-  the ruling's `Not what I said…` is offered again.
+  the ruling's `Not what I said…` is offered again. Words on an item that is no question
+  from such a page get the same way out. A correction of a ruling that no second ruling
+  replaces (a move, a taking back, a change of flow, a stage taken out, a wait taken off,
+  a credit: each kind whose `again` is False in `corrections.KINDS`) gets no command
+  either: the message and the receipt give the reason and the way on in words. For a
+  taking back, that is to rule again what the ruling it took back ruled, and they give
+  the act's pointer to record that ruling with.
 - **Nobody**: a request to explain. The question stays open; the reply comes by message.
 
 With comms installed, `Send` sends one message to each recipient, through comms under
@@ -5761,13 +5765,16 @@ the command that records it at the tool's own act, `--said SAID --supersedes C<n
 --record page:connector/<act>@<time>`, the same in the message and the receipt; the
 message says that the words came through the connector, whose sign-in shows that the
 user's app was connected and not who was speaking, and that the Claude app wrote them
-down. For a correction and for the user's words on a question, the quote above the
-command, the one SAID stands for, is `said`; a `words` that differs from it is shown
+down. The user's words on an item that is not a question go the same way, with the
+command for a plain ruling that `TEXT` makes name the item, `--text TEXT --said SAID
+--record page:connector/<act>@<time>`, and the item stays open; a correction of a
+ruling no second ruling replaces, and words on an item of an ended round, get no command
+but the reason, as on the page. For a correction and for the user's words on any item,
+the quote above the command, the one SAID stands for, is `said`; a `words` that differs from it is shown
 below as the app's own wording, which the lead may use for TEXT. Given only `words`,
 the quoted block begins with `[The Claude app gave its own wording of this, and no exact
-quote]`, so the words copied into SAID say they are no quote. An explain request, the
-user's words on an item that is not a question, and an `answered-by` are recorded by
-nobody here: each goes, quoted with the user's words, to the item's lead (its round's own, else
+quote]`, so the words copied into SAID say they are no quote. An explain request and
+an `answered-by` are recorded by nobody here: each goes, quoted with the user's words, to the item's lead (its round's own, else
 its project's, and the project's again when comms refuses the round's) with the command
 that records it, and the receipt says whether it was sent and never that it was
 recorded. An `answered-by` needs the user's words and is checked first as the page

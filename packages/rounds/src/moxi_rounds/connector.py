@@ -141,7 +141,7 @@ ANSWER_ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": False,
 ANSWER_MIN = 1
 ANSWER_MAX = 10
 SAID_MAX_CHARS = 500
-#: The line the quoted words of a correction, or of the user's own words on a question,
+#: The line the quoted words of a correction, or of the user's own words on an item,
 #: begin with when the app gave only its own wording (`words`) and no exact quote
 #: (`said`): copied unchanged into `SAID`, the words still say they are no quote.
 NO_QUOTE = "[The Claude app gave its own wording of this, and no exact quote]"
@@ -1992,7 +1992,7 @@ class Questions:
     def _quote(entry: Mapping[str, Any], *, quoted: bool) -> tuple[Any, Any, str | None]:
         """An entry's words as a draft takes them: `(text, said, wording)`. Where the
         lead is told to copy them into `SAID` (`quoted`: a correction, the user's own words
-        on a question), `said` is the quote and `words`, where it differs, the app's own
+        on any item), `said` is the quote and `words`, where it differs, the app's own
         wording; `words` alone is quoted under `NO_QUOTE`. Elsewhere `words` is the text
         and `said` goes beside it."""
         words, said = entry.get("words"), entry.get("said")
@@ -2138,8 +2138,8 @@ class Questions:
                     receipts.append({**base, "state": pageacts.REFUSED,
                                      "line": f"{holder} {item}: {prefix}", "reason": why})
                     continue
-            text, said, wording = self._quote(entry, quoted=kind == pageacts.CORRECT or (
-                kind == pageacts.WORDS and is_question))
+            text, said, wording = self._quote(
+                entry, quoted=kind in (pageacts.CORRECT, pageacts.WORDS))
             draft = pageacts.Draft(act, holder, item, kind,
                                    chose=entry.get("choice"), text=text,
                                    ruling=entry.get("ruling"), said=said, wording=wording)
