@@ -309,21 +309,22 @@ rulings: 3
     record: comms:12   kind: substance   by: planner   at: {shown(T2)}   stages: all
     reason: it is only a display
   C2: {RULED} Again.
-    said: the operator's words
+    said (typed): the operator's words
     record: https://example.test/said   kind: substance   by: planner   at: {shown(T3)}   stages: all
   C3: {RULED} Thrice.
     said: the operator's words
     record: comms:12   kind: substance   by: planner   at: {shown(T5)}   stages: all
 """ in printed(capsys, A)
     found = data(capsys)["rulings"]
-    assert [(one["id"], one["record"]) for one in found] == [
-        ("C1", "comms:12"), ("C2", "https://example.test/said"),
-        ("C3", "comms:12")]
+    assert [(one["id"], one["record"], one["said_from"]) for one in found] == [
+        ("C1", "comms:12", "message"), ("C2", "https://example.test/said", "typed"),
+        ("C3", "comms:12", "message")]
     assert found[0] == {
         "id": "C1", "text": RULED, "record": "comms:12",
         "reason": "it is only a display", "kind": "substance", "rules": None,
         "stages": "all", "chose": None, "by": "planner", "at": T2,
-        "said": "the operator's words", "answers": None, "supersedes": None,
+        "said": "the operator's words", "said_from": "message", "answers": None,
+        "supersedes": None,
         "revokes": None, "replaced_by": None, "revoked_by": None, "tags": []}
 
 

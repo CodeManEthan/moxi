@@ -26,6 +26,12 @@
   the same rule; that group then counts against `batches_at_once`. The halves of a hunt,
   a suspect, a confirmation and every other source group, and a survivors group of a
   hunt, still run alone.
+- The operator's words under a ruling say where they came from: `said (typed): ...` for
+  words whoever recorded the ruling typed with `--said`, and `said: ...` for words copied
+  from a comms message or kept before rulings said which. The mark shows in what `rule`
+  prints, `show`, the round note, `rulings.md`, the commission block and `next`'s
+  `changed since your block` lines. `show --json`, `next --json` and `search --json`
+  carry `said_from` beside `said`.
 - A command rounds prints for recording the operator's words at a comms message holds no
   `--said SAID`, since `rule` copies the words from that message: the command in the
   message that tells an agent of an answer or a reply, the fix of a question marked

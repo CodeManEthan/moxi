@@ -240,7 +240,8 @@ def _ruling_lines(one: tracing.Given, held: states.State) -> list[str]:
         f"{one.ruling.id} replaces {one.replaces}")
     pointer = "" if one.ruling.record is None else f" ({one.ruling.record})"
     return [f"  {named}  {_text(one.ruling)}{pointer}",
-            *_under(answering.lines(one.ruling.said, answering.of(one.ruling, held)))]
+            *_under(answering.lines(one.ruling.said, answering.of(one.ruling, held),
+                                    said_from=one.ruling.said_from))]
 
 
 def _under(said: Sequence[str]) -> list[str]:
@@ -370,7 +371,7 @@ class Change:
         return {"id": self.ruling.id, "text": self.ruling.text,
                 "record": self.ruling.record, "replaces": self.replaces,
                 "revokes": self.revokes, "was": self.was, "said": self.ruling.said,
-                "answers": self.answers}
+                "said_from": self.ruling.said_from, "answers": self.answers}
 
 
 def lines(change: Mapping) -> list[str]:
@@ -384,7 +385,8 @@ def lines(change: Mapping) -> list[str]:
         named = change["id"] if change["replaces"] is None else (
             f"{change['id']} replaces {change['replaces']}")
         head = f"changed since your block: {named}: {change['text']}"
-    return [head, *_under(answering.lines(change.get("said"), change.get("answers")))]
+    return [head, *_under(answering.lines(change.get("said"), change.get("answers"),
+                                          said_from=change.get("said_from")))]
 
 
 def _commissioned(state: states.State, stage: str) -> dict | None:

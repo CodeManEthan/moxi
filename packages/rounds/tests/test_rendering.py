@@ -368,6 +368,35 @@ def test_a_sentence_of_several_lines_stays_inside_its_item(rounds):
             "  - said: the operator's words\n  - record:") in text
 
 
+def test_words_typed_by_the_recorder_are_marked_in_the_note_and_the_register(rounds):
+    words = "Oui, « là » — d’accord"
+    rule(text=RULED, said=words, record="https://example.test/said", at=T2)
+    rule(text=RULED + " Again.", said="the operator's words", at=T3)
+    rule("proj-a", text=LASTING, said=words, record="https://example.test/said", at=T4)
+    rule("proj-a", text=NEWER, said="the operator's words", record="comms:15", at=T5)
+
+    text = note(rounds).read_text(encoding="utf-8")
+    assert f"- C1: {RULED}\n  - said (typed): {words}\n  - record:" in text
+    assert f"- C2: {RULED} Again.\n  - said: the operator's words\n  - record:" in text
+    register = (rounds / "rulings.md").read_text(encoding="utf-8")
+    assert f"## S1\n\n{LASTING}\n\n- said (typed): {words}\n- record:" in register
+    assert f"## S2\n\n{NEWER}\n\n- said: the operator's words\n- record:" in register
+
+
+def test_a_ruling_recorded_before_said_from_was_kept_renders_as_it_did(rounds):
+    for path, ruling_id in ((log.round_log(rounds / "a-round"), "C1"),
+                            (log.project_log(rounds), "S1")):
+        log.append(path, "ruling.recorded",
+                   {"id": ruling_id, "text": RULED, "record": "https://example.test/said",
+                    "kind": "substance", "stages": "all", "said": "old words"},
+                   by="planner")
+
+    text, register, _questions = from_the_logs(rounds)
+
+    assert f"- C1: {RULED}\n  - said: old words\n  - record:" in text
+    assert f"## S1\n\n{RULED}\n\n- said: old words\n- record:" in register
+
+
 # -- a project's register and its list ---------------------------------------------------
 
 def test_the_register_is_the_rulings_of_substance_with_the_replaced_ones_marked(rounds):
