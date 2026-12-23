@@ -95,6 +95,17 @@ group = "config"
 sub = "Roots"
 label = "Memory snapshot"
 
+[memory_snapshot_sandboxed]
+type = "bool"
+default = false
+requires = "memory"
+condition = "memory-snapshot-sandboxed"
+doc = "Run a memory snapshot seat's shell calls in its harness's own OS sandbox, on Linux and macOS, for Claude Code alone: they can't read or write anything live. Needs memory_snapshot, or a launch from inside a seat."
+fork = "copy"
+group = "config"
+sub = "Roots"
+label = "Memory snapshot sandboxed"
+
 [memory_snapshot_session]
 type = "string"
 default = ""

@@ -966,7 +966,8 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             targets.sweep(conn, env=env)
         except Exception as exc:  # noqa: BLE001  (the sweep never stops a launch)
             log.warning("the run-file sweep stopped: %s", exc)
-        seat_run, failed = memory_seat.start_run(composition, conn, rid, env=caller)
+        seat_run, failed = memory_seat.start_run(composition, conn, rid, env=caller,
+                                                  launch_env=launch_env)
         if failed is not None:
             return _result(composition, rid, session_id, failed, warnings)
         for line in warnings if warn is not None else ():

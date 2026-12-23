@@ -169,6 +169,8 @@ def context(values: Mapping[str, object], *, request_id: str,
                                 harness=str(harness),
                                 resume=bool((replay or {}).get("resume")),
                                 fork=bool((replay or {}).get("fork_of")))
+    if seat is not None and seat.sandboxed:
+        common.refuse_sandbox(str(harness), {**env, **launch_env})
     if seat is not None and seat.copy_of:
         session_id = seat.copy_id or seat.copy_of
         replay = {**(replay or {}), "resume": True}

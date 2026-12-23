@@ -1641,6 +1641,7 @@ launcher	packages/launcher/src/moxi_launcher/resume.py	liveness	name	error	exc
 launcher	packages/launcher/src/moxi_launcher/resume.py	result = launch(request, environ=environ, warn=warn)	use	environ=	env=
 launcher	packages/launcher/src/moxi_launcher/resume.py	resume	name	environ	caller_env
 launcher	packages/launcher/src/moxi_launcher/resume.py	resume	name	met	exc
+launcher	packages/launcher/src/moxi_launcher/seat_sandbox.py	home = env.get("HOME") or os.path.expanduser("~")	keep	HOME	HOME
 launcher	packages/launcher/src/moxi_launcher/seed.py	return done(REFUSED.format(why="changed"))	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/seed.py	return {"folder": self.root_dir, "file": self.file, "outcome": self.outcome}	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/seed.py	return {"folder": self.root_dir, "file": self.file, "verdict": self.verdict,	keep	folder	folder
@@ -1995,6 +1996,10 @@ launcher	packages/launcher/tests/test_running.py	-	name	test_the_name_is_the_row
 launcher	packages/launcher/tests/test_running.py	store.insert(conn, request_id="r-spawning", actor="alice", harness="claude",	use	actor=	by=
 launcher	packages/launcher/tests/test_running.py	store.insert(conn, request_id=request_id, actor="alice", harness="claude",	use	actor=	by=
 launcher	packages/launcher/tests/test_running.py	test_a_log_held_past_the_wait_raises_busy_and_writes_nothing	name	raw	raw_conn
+launcher	packages/launcher/tests/test_seat_sandbox.py	env = {"PATH": str(bin_dir), "HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude"),	keep	HOME	HOME
+launcher	packages/launcher/tests/test_seat_sandbox_live.py	config = Path(os.environ["HOME"]) / ".claude"	keep	HOME	HOME
+launcher	packages/launcher/tests/test_seat_sandbox_live.py	env = {"PATH": f"{copy.parent}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(home),	keep	HOME	HOME
+launcher	packages/launcher/tests/test_seat_sandbox_live.py	keep = ("HOME", "MOXI_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME",	keep	HOME	HOME
 launcher	packages/launcher/tests/test_seed.py	assert (screen.detail["folder"], screen.detail["file"]) == (str(repo),	keep	folder	folder
 launcher	packages/launcher/tests/test_seed.py	assert event.detail == {"folder": str(repo), "file": str(launch_config),	keep	folder	folder
 launcher	packages/launcher/tests/test_seed.py	assert seed.settings_file(env) == Path(env["HOME"]) / ".claude" / "settings.json"	keep	HOME	HOME
