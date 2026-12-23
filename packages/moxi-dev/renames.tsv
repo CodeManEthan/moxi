@@ -1880,10 +1880,12 @@ launcher	packages/launcher/tests/test_page.py	-	name	test_places_name_the_home_f
 launcher	packages/launcher/tests/test_page.py	NEVER_SENT = {"env", "env_json", "base_env", "base_env_json", "environ", "brief",	keep	environ	environ
 launcher	packages/launcher/tests/test_page.py	actor="planner")	use	actor=	by=
 launcher	packages/launcher/tests/test_page.py	args = {"request_id": request_id, "actor": first.actor(), "harness": "codex",	use	"actor"	"by"
+launcher	packages/launcher/tests/test_page.py	brief="the brief text", base_env={"HOME": "/users/ann-secret"}, at=at,	keep	HOME	HOME
 launcher	packages/launcher/tests/test_page.py	conn	name	connection	conn
 launcher	packages/launcher/tests/test_page.py	fake_slots	name	directory	slots_dir
 launcher	packages/launcher/tests/test_page.py	launched(log, "d", "2026-01-01T12:00:00.000000Z", cwd="/work/theirs", actor="alice")	use	actor=	by=
 launcher	packages/launcher/tests/test_page.py	log	name	connection	conn
+launcher	packages/launcher/tests/test_page.py	monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))	keep	HOME	HOME
 launcher	packages/launcher/tests/test_antigravity_paths.py	-	name	test_no_shipped_catalog_has_a_person_only_field	test_no_shipped_catalog_has_a_launched_by_field
 launcher	packages/launcher/tests/test_page_joiner.py	assert joiner.cache_fact("claude", clocked("cold", code="changed"), now) == {	keep	changed	changed
 launcher	packages/launcher/tests/test_page_keep_warm.py	assert code() == "changed"	keep	changed	changed

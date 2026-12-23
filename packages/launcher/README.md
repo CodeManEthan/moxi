@@ -326,7 +326,8 @@ headless Grok launch's run log holds Grok's stderr
 lines mixed in with its output, so with a JSON `--output-format` keep the lines that parse
 as JSON. A plain launch carries no comms name, seat instructions or start posture (each
 refused, `not-carried`; the refusal says to launch with `--target acp`, where all three are
-carried), mints no session id, and starts no turns host; resume, fork,
+carried), mints no session id, and starts no turns host, but for a named Grok or Muse
+launch in a terminal or a slot (below); resume, fork,
 relaunch, keep-warm and clear-expired refuse it (`plain-harness`: use the harness itself),
 and park leaves it alone. `moxi launcher show` and `exit-session` take the launch's
 request id; exit-session ends a plain launch's process tree at once. A first turn on the
@@ -334,6 +335,27 @@ command line of a command found as a Windows `.cmd` or `.bat` file is refused
 (`batch-prompt`). A harness with a headless mode may launch headless; one without needs a
 non-batch form of its command. `moxi launcher preview` prints a `removes:` line naming the
 environment names a launch takes out.
+
+A Grok or Muse launch with an `identity` in a terminal or a slot runs behind comms'
+terminal wrapper, `moxi comms terminal --harness grok|muse --name NAME [--scope S]
+[--director D]... [--no-policy-directors] --cwd DIR --instructions-file F -- grok ...`,
+so agents' messages reach the person's own Grok or Muse window; the tool's command line
+after `--` is the unnamed launch's, its brief, model and permission mode included. The
+instructions file holds the seat text: the identity block, the standing instructions and
+the `start posture:` line. Scope, directors, posture and instructions go only with a
+name: without one each is refused as before, and an unnamed launch has the words and
+environment it had. Both targets watch the wrapper's bind as for Codex, and an
+unanswered bind ends the launch `comms-no-answer`. The launch is refused before anything
+starts, in the words turns' terminal host would use after the bind, on a system the
+named terminal hasn't been tried on (Linux only so far; Muse never on Windows), for a
+Grok with `sandbox_profile` set, for a Grok older than 1.0.92 or a Muse older than 1.5.1
+(the catalog's command run with `--version`, as the host runs it), and for a comms without the terminal wrapper or a turns without its terminal
+host (interface 12). Each of the tool's own refusals (the system, the sandbox profile and
+the version) ends `or start it with --target acp`, where a named Grok or Muse launch also
+runs. A sandbox profile in Grok's own config files, or in
+`GROK_SANDBOX` (which the launch takes out), is the host's to refuse after the bind. A
+named headless launch, and a named Copilot launch in a terminal, are refused as before; a
+named headless Grok or Muse launch's refusal names the terminal, slot and acp targets.
 
 **Grok's guards and folder trust.** turns judges Grok's calls through a hook it places in
 Grok's own hooks folder (turns' README, "Grok's hook"), not through the launch, so a Grok
@@ -514,8 +536,9 @@ its daemon isn't running), one that exits 3 ends it `identity-taken`, and no fir
 sent. A comms that isn't installed, or that has no such wrapper (`ACP_WRAPPER_FLAGS` in its
 API), is refused before anything starts, and so is a launch that needs a host option the
 wrapper doesn't hand on, naming the row. This holds for every harness with an `acp` mode;
-for Antigravity, Grok and Muse the name, scope, directors, start posture and instructions
-are taken on this target only, and `skills` on none. A named Antigravity session in
+for Antigravity the name, scope, directors, start posture and instructions are taken on
+this target only, for Grok and Muse on this target and in a named launch in a terminal or
+a slot, and `skills` on none. A named Antigravity session in
 `default` or `accept-edits` waits at its first send until someone allows it on the
 Sessions page, since in those modes Antigravity asks before an MCP tool call, comms' own
 tools included; receiving needs no one. A session in `auto` (with `--off-posture`) sends
