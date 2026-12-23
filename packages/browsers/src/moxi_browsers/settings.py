@@ -11,7 +11,8 @@ check raises: no earlier read stands in for it.
 
 The profile checks refuse a profile with no site, an unknown engine, a store folder
 inside another profile's or shared with one, and an `extra_args` entry browsers never
-passes (`extra_arg_problem`). Every refusal is a `moxi.config.ConfigError` naming
+passes (`extra_arg_problem`); a `deny.urls` or `challenge.urls` entry must be a
+pattern `moxi_browsers.urls.parse` reads. Every refusal is a `moxi.config.ConfigError` naming
 the key, the problem and the fix.
 """
 
@@ -25,6 +26,8 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from moxi import config
+
+from . import urls
 
 if TYPE_CHECKING:
     from .places import Places
@@ -204,9 +207,12 @@ def _policy(settings, file) -> Policy:
         raise refuse("pace.navigations_max", f"is {navigations_max}", "give 1 or more")
     for key in ("deny.urls", "challenge.urls"):
         for pattern in settings[key]:
-            if not pattern or pattern != pattern.strip() or any(c.isspace() for c in pattern):
-                raise refuse(key, f"holds {pattern!r}, which is empty or has spaces",
-                             "write each pattern with no spaces")
+            try:
+                urls.parse(pattern)
+            except urls.PatternError as exc:
+                raise refuse(key, f"holds {pattern!r}: {exc}",
+                             "write each as [host][/path][?key], such as "
+                             "example.com/settings/security") from None
     for scan_dir in settings["doctor.scan_dirs"]:
         problem = _path_problem(scan_dir)
         if problem:

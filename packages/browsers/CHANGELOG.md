@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- browsers keeps each profile's state: a mutex taken before the audit's, a whole open
+  record, and the recovery of an open left behind, which ends its recorded processes,
+  refuses a store in use or a browser lock it can't explain, and removes a crashed
+  browser's stale lock links. Holds are kept in the audit and a hold file read as one, so a
+  crash or a lost file opens nothing; a clear names exactly the holds that stand. The
+  audit's repair keeps the damaged file, starts a new history and holds every registered
+  profile; an unfinished repair keeps opens refused. It adds the built-in deny and
+  challenge URL lists, checks `deny.urls` and `challenge.urls` as patterns, and its
+  doctor rows show holds, opens and the audit.
 - browsers works out its config file, state and data folders from the OS account alone,
   never from the environment, and refuses to act while the environment places one of them
   elsewhere, naming the folder, both places and the folder variables that are set. A

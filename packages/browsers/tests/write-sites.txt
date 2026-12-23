@@ -3,4 +3,4 @@
 # that no longer matches one, so this list only shrinks. One line per site:
 # <path> <enclosing scope> <call>.
 #
-# browsers has none: its settings are read and its records written through moxi.files.
+# browsers has none: its settings are read, and its state written, through moxi.files.
