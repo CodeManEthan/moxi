@@ -1069,7 +1069,14 @@ Markers live in `STATE/usage/ceiling/<session>/<agent>/`; `moxi usage marks` lis
 agents past the ceiling. The guard covers Claude and Codex subagents, but a Codex child's
 own prompt is encrypted, so it cannot match a scope and falls under the default fixed-token
 rule. On OpenCode the guard runs through turns' plugin for each call of a child session,
-and reads OpenCode's own tools as the stop does (below).
+and reads OpenCode's own tools as the stop does (below). On Antigravity it covers each
+call of a subagent, the child conversation sessions lists for it, and reads
+`run_command` as the shell tool (its `command`, else its `CommandLine`) and `write_file`
+and `edit_file` as the hand-off writes (their `file_path`, else their `Path`); a call whose
+two fields differ is refused. Antigravity's `read_file` is not read as a hand-off read, so a
+latched Antigravity agent can't read its hand-off file back. The ceiling doesn't cover
+Grok: sessions lists no Grok subagents, so the ceiling couldn't read a Grok subagent's
+context and every one of its calls would run unchecked.
 
 On Codex the same rules hold for its shell tool, and its file tool, `apply_patch`, is
 allowed when the patch only adds or updates `.md` files under `ceiling.handoff_roots`; a

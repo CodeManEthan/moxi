@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The worker ceiling covers Antigravity's subagents. Past the hard mark its allowlist
+  reads Antigravity's `run_command` as `Bash` and `write_file` and `edit_file` as `Write`
+  and `Edit`, by the fields turns adds or else Antigravity's own (`CommandLine`, `Path`),
+  refusing a call whose two differ; `read_file` and Antigravity tools spelled as another
+  harness's are refused. The ceiling doesn't cover Grok, whose subagents sessions doesn't
+  list.
 - `finish_job` runs no index pass for a run with no session id: it has nothing to join,
   and the pass could wait up to `index.wait_s` for another one to end. Its result is
   the same, and the next pass indexes what the run wrote.
