@@ -535,7 +535,7 @@ def _written(marks: Mapping[str, list[dict]], *, answered: bool, by: str, settin
         except UnfencedTest:
             raise
         except RoundsError as exc:
-            failed.append(f"{holder}: {exc.reason}. {answering.COPIED}")
+            failed.append(f"{holder}: {exc.reason}{answering.about_said(pointer)}")
             commands += [answering.wording(holder, one["id"], pointer) for one in listed]
             continue
         for event in done.events:

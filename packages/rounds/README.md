@@ -1783,7 +1783,9 @@ then the question carries a mark, and holds what it held:
   told. The question leaves the operator's count and is listed as agents' work,
   `answered, to word` (or `answered, nobody told`). The agent told records it with
   `moxi rounds rule ROUND Q<n> --text TEXT --said SAID --record <that pointer>`, which closes it; if
-  the answer missed the question, `mark ROUND Q<n> --reopen` takes the mark back.
+  the answer missed the question, `mark ROUND Q<n> --reopen` takes the mark back. When
+  that pointer is a comms message, `rule` copies the operator's words from it, so the
+  command rounds prints holds no `--said SAID`, and its message no line about SAID.
 - **replied**: the operator replied to a message that put several questions, so the
   reply may answer this one. The question stays in the operator's count, with the line
   `you replied (comms:<id>); not yet paired` under it, until an agent pairs each answer
@@ -5350,8 +5352,8 @@ Who records each answer:
 - **The agent the message goes to**: a correction of a ruling, and words on any other
   item. The page records nothing for them. The message quotes the
   words as written, line by line, and gives the command that records the agent's wording
-  of them, `--text TEXT`, and the words themselves, `--said SAID`, copied unchanged from
-  the quote, with that message as the pointer. The words never go into the
+  of them, `--text TEXT`, with that message as the pointer, from which `rule` copies the
+  words; the command holds no `--said`. The words never go into the
   command, so it reads the same in any shell it is pasted into. The
   row reads `not recorded yet` until the round or project holds the agent's ruling, then
   `Recorded as C<n>` with the operator's words kept with it, the question it answers,
@@ -5368,7 +5370,10 @@ stays in the tray and nothing is recorded for it. A record whose message comms r
 stays recorded, and its row offers `Send again`. Without comms nothing is sent: the
 button reads `Record <n> answers`, the page records its own kinds, and an own-words
 answer's row shows the command a lead would run to record it, `TEXT` standing for the
-lead's wording of the words shown above it.
+lead's wording of the words shown above it. That command, and the one the server keeps a
+correction with, read `--text TEXT [--said SAID unless PTR is comms:<digits>]`: SAID,
+the words copied unchanged, goes in only when the pointer the lead gives is no comms
+message.
 
 Each receipt says what happened: the record and its pointer, who was told and when, and
 what rounds now holds, such as `Recorded as C4:` with the ruling's sentence. `Sent` lists
