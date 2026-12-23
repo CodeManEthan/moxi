@@ -9,6 +9,14 @@
   two days give none, and leaves the floor off a window with no rate ever known.
   `moxi usage room` takes `--min-usage-points-left`, `--when-usage-points-unknown` and
   `--work`. A share above zero that rounds to 0.0 prints as `under 0.1`.
+- Interface 21 is interface 20 plus the safety limit on context: the setting
+  `marks.safety_limit_percent` (0, no limit, as shipped; 1 to 80, refused outside),
+  `safety_limit_percent`, the stamp's name `SAFETY_AT_ENV` (`MOXI_USAGE_SAFETY_AT`),
+  `session_safety` and `SessionSafety`. A stamped main session is told once per rise past
+  that percent of its window, in one line that says how it hands off; its launch's notice
+  and the safety speak once between them when less than 10 points apart. The marks file of
+  a stamped session holds `safety_armed_at` from its first tool call, and the doctor's
+  `marks` row counts stamped sessions whose size can't be read or whose window is assumed.
 - `finish_job` runs no index pass for a run with no session id: it has nothing to join,
   and the pass could wait up to `index.wait_s` for another one to end. Its result is
   the same, and the next pass indexes what the run wrote.

@@ -41,8 +41,9 @@ timer reads. `notices(settings)` checks and fills those rows. `check` runs every
 `bounds(settings)`, which `check` runs first, refuses the whole-number values that would
 destroy state or switch a feature off without a word: the day and minute keys below 1,
 `limits.codex_pull_after_s`, `limits.muse_pull_after_s`,
-`limits.antigravity_pull_after_s` and `limits.max_age_s` below 0, and a
-`ceiling.warn_tokens` at or above a set `ceiling.hard_tokens`.
+`limits.antigravity_pull_after_s` and `limits.max_age_s` below 0, a
+`ceiling.warn_tokens` at or above a set `ceiling.hard_tokens`, and a
+`marks.safety_limit_percent` outside 0 to 80 (`checked_safety_limit`).
 
 The worker ceiling's roots must be absolute paths and each `ceiling.allow_commands` entry
 a list of words; `moxi_usage.ceiling.rules_of` reads them, and `check` runs it too.
@@ -349,15 +350,16 @@ MINIMA: Mapping[str, tuple[int, str]] = {
 
 def bounds(settings: Settings, *, file: Any = None) -> None:
     """Refuse a value the schema takes but that would destroy state or switch a feature
-    off without saying so: a key of `MINIMA` below its least value, or a ceiling whose
-    `warn_tokens` is not below its `hard_tokens` when both are set. Raises `ConfigError`
-    naming the key and why."""
+    off without saying so: a key of `MINIMA` below its least value, a safety limit outside
+    0 to `SAFETY_MOST_PERCENT`, or a ceiling whose `warn_tokens` is not below its
+    `hard_tokens` when both are set. Raises `ConfigError` naming the key and why."""
     where = file if file is not None else settings.file
     for key, (least, why) in MINIMA.items():
         value = settings[key]
         if value < least:
             raise ConfigError(where, key, f"is {value}: {why}",
                               f"set {key} to {least} or more")
+    checked_safety_limit(settings, file=where)
     warn, hard = settings["ceiling.warn_tokens"], settings["ceiling.hard_tokens"]
     if warn > 0 and hard > 0 and warn >= hard:
         raise ConfigError(where, "ceiling.warn_tokens",
@@ -365,6 +367,28 @@ def bounds(settings: Settings, *, file: Any = None) -> None:
                           "would never be said",
                           "set warn_tokens below hard_tokens, or either to 0 to turn the "
                           "ceiling off")
+
+
+#: The safety limit's key, and the highest limit it takes: the lead is told 10 points
+#: above it, and a percent mark stops at 90.
+SAFETY_KEY = "marks.safety_limit_percent"
+SAFETY_MOST_PERCENT = 80
+
+
+def checked_safety_limit(settings: Settings, *, file: Any = None) -> int:
+    """`marks.safety_limit_percent` of `settings`, a whole percent; raises `ConfigError`
+    for one outside 0 to `SAFETY_MOST_PERCENT`, or that is no whole number."""
+    value = settings[SAFETY_KEY]
+    if isinstance(value, bool) or not isinstance(value, int) or not (
+            0 <= value <= SAFETY_MOST_PERCENT):
+        where = file if file is not None else settings.file
+        raise ConfigError(where, SAFETY_KEY,
+                          f"is {value!r}: a safety limit is a whole percent from 1 to "
+                          f"{SAFETY_MOST_PERCENT}, its lead told 10 points later, or 0 for "
+                          "no limit",
+                          f"set {SAFETY_KEY} to a whole number from 0 to "
+                          f"{SAFETY_MOST_PERCENT}")
+    return value
 
 
 # --- archive roots ----------------------------------------------------------------------
