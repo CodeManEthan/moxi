@@ -151,6 +151,23 @@ So a prompt sent through Claude Code's SDK, a command line typed at the prompt, 
 user messages in Codex, OpenCode, Grok Build and Antigravity read as unknown: the harness
 does not say who wrote them.
 
+A prompt the person typed while the agent worked is a message the person wrote, for every
+read. Claude Code writes one that joins the turn mid-way as an `attachment` line of type
+`queued_command`, and one that waits for the turn's end as a `user` line with
+`promptSource` `queued`. Where the attachment's own `origin` says `human`, the line is a
+user message with the attachment's prompt as its text, `injected` false, so its writer is
+`person`; a `queued_command` of another origin (a task's notification) or of none stays
+`other`.
+
+A user message also says when the person sent it, in `sent` (epoch seconds), beside
+`time`, when its line was written. A prompt that waited can be written when it joined
+the turn, so the two differ. For Claude Code, `sent` is the line's time for a prompt sent
+as typed (`promptSource` `typed`), `sentAtMs` for one that waited for the turn's end, and
+the attachment's own `timestamp` for one that joined mid-way, which is also that line's
+`time`, though the line is written where the prompt joined. It is None for any other user
+line, one that doesn't say how it was sent included, and `UNKNOWN` on other roles and
+harnesses.
+
 Grok Build's `updates.jsonl` is an append-only stream of session updates. Sessions maps
 each message or thought chunk to one `message`, a tool start to `tool_call`, a completed
 or failed tool update to `tool_result`, compaction updates to `marker`, and each
@@ -1106,7 +1123,15 @@ Codex. Copilot's Read (by its `path`), Grep, Glob and Bash are judged as Claude 
 Bash read as PowerShell too on Windows. Muse's `read_file` is judged by its `path`, its
 `search` by each of its `paths` (the working directory when it names none), and its
 `bash`, `monitor` and `bash_input` (read as sh) and `powershell` and `powershell_input`
-(read as PowerShell) by their command, in the folder `workdir` names. Pi's tools are judged too, once turns runs Pi's calls through its guards: `read`,
+(read as PowerShell) by their command, in the folder `workdir` names. Grok's `read_file`
+is judged by its `target_file`, its `grep` by its `path` and its `list_dir` by its
+`target_directory` (each by the working directory when it names none; a `grep`'s `glob`
+filters names and is not joined), and its `run_terminal_command` and `monitor` by their
+command. Antigravity's `read_file` is judged by its `Path` and its `run_command` by its
+command. Grok's and Antigravity's shell tools are read as sh, and as PowerShell too on
+Windows, since their names don't say which shell runs them. An Antigravity `read_file`
+with no `Path` that can be read can't be checked: the judge raises, and the call runs
+with the line below. Pi's tools are judged too, once turns runs Pi's calls through its guards: `read`,
 `grep`, `find` and `ls` by their `path` (`grep`, `find` and `ls` by the working directory
 when they name none), each path read as Pi reads it by the core's Pi path reader (a
 leading `@` dropped, a `file://` URL taken as its path and, on Windows, `/c/...` or
@@ -1154,7 +1179,8 @@ A call it can't judge runs, so one fault never refuses every read: the judge rai
 turns runs the call with one line to the model, `[turns] guard sessions.transcript-read
 could not check this call (it raised ...); it ran unchecked.`, the reason in the brackets.
 It raises when sessions' config or the core's list of accounts can't be read, when it
-can't reach turns' path reader or refusal, and on any other fault; the log says so once
+can't reach turns' path reader or refusal, for an Antigravity `read_file` with no `Path`,
+and on any other fault; the log says so once
 per kind and process, and a fault that lasts gives that line on every call it would judge.
 A call that isn't the guard's (another tool, or no input) passes with no line. `moxi
 doctor sessions` shows the fault in its `guard` row. The one exception is a configured
@@ -1220,8 +1246,8 @@ every file a write call touches counts: Claude Code's `Write`, `Edit`, `MultiEdi
 `NotebookEdit`, OpenCode's and Pi's `write` and `edit`, Copilot's `Write` and `Edit`,
 Muse's `write_file` and `edit_file`, and each file of a Codex `apply_patch`, both ends of
 a move. With `reach`, it also gives each root at or under a path the call searches
-below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, Muse's `search`, every
-shell word), and a
+below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, Muse's `search`, Grok's
+`grep` and `list_dir`, every shell word), and a
 shell command reaches its working folder too, so a search that starts above a root
 reaches it. Paths and roots are compared as written and by their real paths, and on
 Windows and macOS in any case, since their default volumes name a file in any case. A
@@ -1237,10 +1263,13 @@ can't place raises ValueError, so a guard that must fail closed can, and a call 
 turns' reader raises LookupError when turns can't be loaded or is too old to have it.
 
 `strict` is for a guard that must fail closed. Claude Code's and Copilot's `Read`, `Grep`
-and `Glob`, Pi's path tools, Muse's `read_file` and `search`, and each harness's write
-tools are read by their own fields. Copilot's `Read` takes `path`. Muse's `search` takes
-each of its `paths`, or the working folder when it names none. A Copilot `Bash` on Windows
-is read as `sh` and as PowerShell. Any other tool is read by its input: a `command` or
+and `Glob`, Pi's path tools, Muse's `read_file` and `search`, Grok's `read_file`, `grep`
+and `list_dir`, Antigravity's `read_file`, and each harness's write tools are read by
+their own fields. Copilot's `Read` takes `path`. Muse's `search` takes each of its
+`paths`, or the working folder when it names none, as Grok's `grep` (its `path`) and
+`list_dir` (its `target_directory`) do. Grok's `read_file` takes `target_file` and
+Antigravity's `Path`. A Copilot `Bash`, and Grok's and Antigravity's shell tools, are read
+on Windows as `sh` and as PowerShell. Any other tool is read by its input: a `command` or
 `cmd` as shell text (PowerShell's where the tool's name says so), a
 string under a key that names a path (each line of it, and each piece between blanks that
 starts as a path does, as well as the whole), and any other string that is wholly an
@@ -1250,8 +1279,8 @@ folded, and a shell word is one however it is spelled: a bare word, each word of
 list, a `file:` URL, the rest of a short option (`-f/<path>`), and each part that `:`,
 `,`, `;`, `=`, `|` or `@` sets off; on Windows Git Bash's `/c/<path>` is `C:\<path>`. A command that passes by `escapes` passes for its own
 arguments; its leading assignments and its redirects are judged. What can't be read raises
-ValueError: a command nested too deep, a relative path with no working folder, a `~` with
-no home, a `..` after a wildcard, a brace list too long to write out that goes up a
+ValueError: a command nested too deep, a relative path with no working folder, a file
+tool's call with no path (an Antigravity `read_file` with no `Path`), a `~` with no home, a `..` after a wildcard, a brace list too long to write out that goes up a
 folder, and a write call whose file can't be read. So does a call past the reader's bounds,
 which keep one call from holding up the guard: 10,000 files and folders looked up, 8 Mi
 characters of paths, 1 Mi characters of command, heredocs included, 64 Ki characters of
@@ -2023,6 +2052,10 @@ transcript are read by, and never raise; whether a task id is a subagent's is fo
 `subagents()`. Interface 19 also has `cut_list_holds` and `copy_cut_session` (see [A copy to
 resume](#a-copy-to-resume)). A module that calls them loads sessions with
 `interface=19`.
+
+Interface 20 is interface 19 plus a prompt typed while the agent worked, read as the
+person's message, and `Message.sent`, when a user message was sent (see [The
+records](#the-records)). A module that reads either loads sessions with `interface=20`.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

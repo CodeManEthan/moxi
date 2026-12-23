@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 21, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 22, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -63,6 +63,9 @@ Interface 21 is interface 20 plus the safety limit on context, marked below:
 `SAFETY_AT_ENV`, `safety_limit_percent`, `session_safety` and `SessionSafety`. A caller
 that stamps the safety limit or reads a session against it loads usage with
 `interface=21`.
+Interface 22 is interface 15 plus `fetch_unknown_prices` and its `PriceFetch`, marked
+below. A caller that has usage fetch the price table for models it lacks loads usage with
+`interface=22`.
 
 Model facts (`moxi_usage.models`):
 
@@ -305,6 +308,19 @@ Estimated marks (`moxi_usage.estimates`), under interface 18:
   numbers get in>` as they stand now. A model the table in effect prices now is left
   out. No file, or none told, is an empty list. It creates and changes nothing.
 
+The price fetch for unknown models (`moxi_usage.prices`), under interface 22:
+
+* `fetch_unknown_prices(model_ids, *, fetcher=None, now=None, env=None)`: with config
+  `prices.fetch_unknown` on (it ships off), fetch the price table as `moxi usage prices
+  update` does for those of `model_ids` the table in effect can't price, each at most
+  once a day: the try is kept in `STATE/usage/price-fetches.json`, under a lock, before
+  the fetch, and one fetch counts for every model asked about. The fetch and its
+  conversion end after 60 s in all, and write nothing past it. The answer is a
+  `PriceFetch`: `state` (`off`, `nothing`, `not-due`, `busy`, `fetched`, `failed` or
+  `refused`), `asked`, `tried`, `priced`, `lacking`, `reason`, `update`, and `text()`,
+  the fetch in one line. A failed or refused fetch changes nothing; it raises neither
+  for a failed fetch nor for an unreadable config.
+
 The stop's hand-in (`moxi_usage.stop`), under interface 11:
 
 * `hand_in(session_id, *, harness, stamps=None, cwd=None, record_path=None, env=None,
@@ -447,6 +463,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("signin_state", "signin_states", "SigninResult"), "signin"),
     **dict.fromkeys(("CLI_ALL", "CLI_ENV", "CLI_OFF", "CLI_OWN"), "access"),
     **dict.fromkeys(("session_estimates", "SessionEstimate"), "estimates"),
+    **dict.fromkeys(("fetch_unknown_prices", "PriceFetch"), "prices"),
     **dict.fromkeys(("SessionSafety", "safety_limit_percent", "session_safety"), "safety"),
     **dict.fromkeys((
         "HandIn",

@@ -109,6 +109,24 @@ waits for it, and it looks at the gate after each sleep. Once an update is pendi
 made it gives back all it holds (the turn, the request's lock, the queue's count), waits
 until the update is through, and starts again fresh with the same words. It then finds the
 newest request as the log and the branch have it, so nothing is asked or sent twice.
+
+**The cloud as one of the project's places** (`check_places`, `Checked` with
+`among_places`). The check goes to another place while the cloud takes nothing, so it
+waits for no second try here:
+
+- `Checked.offer` makes one try in the project's turn, or with `wait` false only where the
+  turn is free now (`TurnTaken`). A refusal worth trying again, whatever made it, and a
+  remote that can't be read are noted for the whole project in its count file: why, and
+  when to try again, after what the service said or `POLL_S`, never more than `wait_s`.
+  The turn is given back at once, and a check that takes it before that time reads the
+  note and tries nothing. A note whose time has come goes with the next change of the file.
+- The note's key, `TAKES_NOTHING`, is no branch's name and its value no number, so a Moxi
+  that knows no note counts the same sessions; it drops the note as it writes the file,
+  and the next check then tries once more.
+- Nothing is asked for or sent where a whole check that still counts is on record at the
+  tip (`check_places.on_record`), unless a person asked for the request with `--again`.
+  The log is read for one with each record and once more before the start; one that came
+  after the push has the send recorded as refused, since no session was started.
 """
 
 from __future__ import annotations
@@ -118,7 +136,7 @@ import shlex
 import subprocess
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -126,8 +144,8 @@ from moxi import exit as exits
 from moxi import files, modules, proc
 from moxi.config import ConfigError
 
-from . import (builds, check_line, checking, cloud_check, folders, gitreads, log, paths,
-               queue_count, quiet, write)
+from . import (builds, check_line, check_places, checking, cloud_check, folders, gitreads,
+               log, paths, queue_count, quiet, write)
 from . import settings as own
 from . import state as states
 from .errors import Locked, Refused, RoundsError, UnfencedTest, Unmet
@@ -153,6 +171,9 @@ CLOUD_INTERFACE = 3
 #: the folder, in rounds' state folder, of each project's count of its sessions.
 LOCKS_DIR = "cloud-sends"
 SESSIONS_DIR = "cloud-sessions"
+#: The key of the count file that says why the project's cloud takes nothing, and until
+#: when. Git takes no branch name with a space in it, so it is never a session's row.
+TAKES_NOTHING = "takes nothing"
 #: How long a try waits for the request's lock, in seconds.
 REQUEST_LOCK_S = 5.0
 #: How many times a check asks for the round's lock, while it is held, to record a session
@@ -303,6 +324,15 @@ def sessions_file(repo: str, env=None) -> Path:
     return paths.state_dir(env) / SESSIONS_DIR / f"{repo}.json"
 
 
+@dataclass(frozen=True)
+class TakesNothing:
+    """That the project's cloud takes no check now: `why`, and the seconds until it is to
+    be tried again (`left_s`)."""
+
+    why: str
+    left_s: float
+
+
 class Sessions:
     """The cloud sessions of the project `repo` this machine has going, one row for each
     branch: when its wait ends, in seconds since the epoch. A row past that time counts for
@@ -310,7 +340,11 @@ class Sessions:
     counted while the clock was ahead, or `wait_s` was longer, and is written down to that.
     A file that can't be read counts none: it is only the bound, and nothing else is
     decided by it. One that can't be written stops a send, with `NoResult`, and nothing
-    else: any other change it refuses is told to `say` and passed over."""
+    else: any other change it refuses is told to `say` and passed over.
+
+    Beside the rows the file keeps the project's note that its cloud takes nothing
+    (`TAKES_NOTHING`), which counts for nothing once its time has come and, as a row does,
+    never for longer than `wait_s` from now."""
 
     def __init__(self, repo: str, env=None,
                  say: Callable[[str], None] | None = None) -> None:
@@ -319,15 +353,33 @@ class Sessions:
         self.say = say or (lambda _line: None)
 
     @staticmethod
-    def _rows(raw: bytes | None) -> dict[str, float]:
+    def _loaded(raw: bytes | None) -> dict:
         try:
-            rows = json.loads(raw or b"{}")
+            found = json.loads(raw or b"{}")
         except ValueError:
             return {}
+        return found if isinstance(found, dict) else {}
+
+    @classmethod
+    def _rows(cls, raw: bytes | None) -> dict[str, float]:
         now_s = _now()
-        return {branch: until_s for branch, until_s in
-                (rows.items() if isinstance(rows, dict) else ())
+        return {branch: until_s for branch, until_s in cls._loaded(raw).items()
                 if isinstance(until_s, int | float) and until_s > now_s}
+
+    @classmethod
+    def _noted(cls, raw: bytes | None, wait_s: float = float("inf")) -> dict:
+        """The note of `raw`, `{}` with none or once its time has come, ending no more than
+        `wait_s` seconds from now."""
+        found = cls._loaded(raw).get(TAKES_NOTHING)
+        until_s = found.get("until_s") if isinstance(found, dict) else None
+        now_s = _now()
+        if not isinstance(until_s, int | float) or until_s <= now_s:
+            return {}
+        return {"why": str(found.get("why")), "until_s": min(until_s, now_s + wait_s)}
+
+    @staticmethod
+    def _written(rows: Mapping[str, float], noted: Mapping) -> bytes:
+        return json.dumps({**rows, **({TAKES_NOTHING: noted} if noted else {})}).encode()
 
     @classmethod
     def _bounded(cls, raw: bytes | None, wait_s: float) -> dict[str, float]:
@@ -345,8 +397,8 @@ class Sessions:
         latest_s = _now() + wait_s
         if any(until_s > latest_s for until_s in rows.values()):
             try:
-                files.update(self.file, lambda raw: json.dumps(
-                    self._bounded(raw, wait_s)).encode())
+                files.update(self.file, lambda raw: self._written(
+                    self._bounded(raw, wait_s), self._noted(raw, wait_s)))
             except OSError:
                 # Not written down, such a row would hold its place for good.
                 rows = {one: until_s for one, until_s in rows.items() if until_s <= latest_s}
@@ -365,7 +417,7 @@ class Sessions:
             added = len(rows) < at_once
             if added:
                 rows[branch] = _now() + wait_s
-            return json.dumps(rows).encode()
+            return self._written(rows, self._noted(raw, wait_s))
 
         try:
             files.update(self.file, change)
@@ -382,7 +434,7 @@ class Sessions:
         def change(raw: bytes | None) -> bytes:
             rows = self._rows(raw)
             rows.pop(branch, None)
-            return json.dumps(rows).encode()
+            return self._written(rows, self._noted(raw))
 
         try:
             if self.file.exists():
@@ -390,6 +442,39 @@ class Sessions:
         except OSError as exc:
             self.say(f"the count of {self.repo}'s cloud sessions could not be written: "
                      f"{exc}; {branch} counts there until its wait ends")
+
+    def nothing_taken(self, *, wait_s: float) -> TakesNothing | None:
+        """The project's note that its cloud takes nothing now, None with none in force. One
+        that ends more than `wait_s` seconds from now is written down to that, and where it
+        can't be, holds no longer."""
+        try:
+            raw = self.file.read_bytes()
+        except OSError:
+            return None
+        noted = self._noted(raw)
+        if not noted:
+            return None
+        bounded = self._noted(raw, wait_s)
+        if bounded["until_s"] < noted["until_s"]:
+            try:
+                files.update(self.file, lambda raw: self._written(
+                    self._bounded(raw, wait_s), self._noted(raw, wait_s)))
+            except OSError:
+                return None
+        return TakesNothing(bounded["why"], bounded["until_s"] - _now())
+
+    def note_nothing_taken(self, why: str, *, after_s: float, wait_s: float) -> TakesNothing:
+        """Note that the project's cloud takes nothing, and `why`, for `after_s` seconds and
+        no more than `wait_s`, and return the note. Never raises for the file: where it
+        can't be written, only the caller knows."""
+        found = TakesNothing(why, min(after_s, wait_s))
+        noted = {"why": why, "until_s": _now() + found.left_s}
+        try:
+            files.update(self.file, lambda raw: self._written(self._rows(raw), noted))
+        except OSError as exc:
+            self.say(f"that {self.repo}'s cloud takes nothing now could not be written for "
+                     f"its other checks: {exc}")
+        return found
 
 
 # -- one try ---------------------------------------------------------------------------------
@@ -529,6 +614,10 @@ class _Taken(_Moved):
     """Another process is sending the request too, and the start is left to it."""
 
 
+class TurnTaken(Exception):
+    """The project's turn to send isn't free now: another check has it, or waits for it."""
+
+
 class _Full(Exception):
     """As many of the project's sessions are going as it may have at once."""
 
@@ -537,14 +626,21 @@ class Checked:
     """A check of one build of the project `repo` in the cloud that sends it: the build's
     round `name` and `stage`, and what its steps share. The tip and merge-base it first
     reads are the ones it checks to its end, and `stamp` is the install's record as its
-    process started."""
+    process started. With `among_places` the cloud is one of the places the project names
+    (`check_places`): a whole check on record keeps it from asking or sending, and `offer`
+    is how it sends. `on_look` is called with no argument wherever it looks at the quiet
+    gate, so at each poll of every wait; what it raises ends the wait, all it held given
+    back. With `first` it goes ahead of every other check that waits for the turn."""
 
     def __init__(self, name: str, stage: str, *, repo: str, by: str, settings,
                  home: folders.Home, slug: str, stamp: quiet.RecordStamp | None,
                  wait_s: float = write.WAIT_S, at: str | None = None, env=None,
                  say: Callable[[str], None] | None = None,
-                 count: queue_count.Count | None = None) -> None:
+                 count: queue_count.Count | None = None, among_places: bool = False,
+                 on_look: Callable[[], None] | None = None, first: bool = False) -> None:
         self.name, self.stage, self.repo, self.by = name, stage, repo, by
+        self.first = first
+        self.among_places, self.on_look = among_places, on_look
         self.count, self.stamp = count, stamp
         self.settings, self.env, self.at = settings, env, at
         self.lock_wait_s = wait_s
@@ -574,7 +670,10 @@ class Checked:
         return at_work(self.name, self.stage, self.stamp, self.env)
 
     def _look_at_gate(self) -> None:
-        """Raise `quiet.Blocked` where an update of the install is pending or was made."""
+        """Raise `quiet.Blocked` where an update of the install is pending or was made, once
+        `on_look` was called."""
+        if self.on_look is not None:
+            self.on_look()
         quiet.look(self.stamp, env=self.env)
 
     # -- what is read ------------------------------------------------------------------
@@ -625,14 +724,19 @@ class Checked:
     def see(self) -> tuple[Standing, states.State]:
         """Where the newest request stands now, and the round's state it was read from:
         the log under the round's lock, then the request's branch with no lock held."""
+        state = self.read_log()
+        return self.stand(state, self.newest(state)), state
+
+    def read_log(self, *, if_due: bool = False) -> states.State:
+        """The round's state, read under its lock, and the build with it (`read_build`)."""
         view = write.look(self.where, wait_s=self.lock_wait_s, env=self.env)
-        self.read_build(view)
+        self.read_build(view, if_due=if_due)
         newest = self.newest(view.state)
         if self._joined is not None and (
                 newest is None or newest["n"] != self._joined.request["n"]):
             # What it waited on is replaced, also where the newer one can't be read now.
             self._joined = None
-        return self.stand(view.state, newest), view.state
+        return view.state
 
     def stand(self, state: states.State, request: Mapping | None) -> Standing:
         """Where `request` stands by `state` and its branch, read now."""
@@ -702,9 +806,20 @@ class Checked:
         if sends(state, self.stage, request) != made:
             raise _Taken
 
+    def _needs_none(self, state: states.State, request: Mapping | None) -> bool:
+        """Whether no session is to be started for `request`, a new one where it is None:
+        the cloud is one of the project's places, a whole check on record still counts at
+        the tip, and nobody asked for a fresh session."""
+        return (self.among_places
+                and (request is None or request.get(check_places.AGAIN) is not True)
+                and check_places.on_record(state, self.stage, name=self.name,
+                                           tip=self.look.tip,
+                                           settings=self.settings) is not None)
+
     def _record_sending(self, request: Mapping, before: list, commit: str) -> dict:
         """Append the `check.sending` of `request` and return it. Raises what `_still_mine`
-        does where its sends on record are not `before` any more."""
+        does where its sends on record are not `before` any more, and `_Moved` where it
+        needs no session."""
         fields = {"stage": self.stage, "commit": self.look.tip,
                   "merge_base": self.look.merge_base, "branch": request["branch"],
                   "push_commit": commit}
@@ -714,6 +829,8 @@ class Checked:
 
         def event(view, _result):
             self._still_mine(view.state, request, before)
+            if self._needs_none(view.state, request):
+                raise _Moved
             return write.Entry(SENDING, fields)
 
         return write.record(self.where, by=self.by, gates=[gate], event=event,
@@ -744,16 +861,17 @@ class Checked:
                     self.say(f"{exc.reason}; {words}")
                     said = exc.reason
 
-    def _look_before_start(self, request: Mapping, made: list, *, ends_s: float) -> None:
+    def _look_before_start(self, request: Mapping, made: list, *, ends_s: float) -> bool:
         """The last look before a session is started: raise what `_still_mine` does unless
-        this process's send, the last of `made`, is the newest on record. A round's lock
-        that is held is asked for until `ends_s`, then `NoResult`: nothing was started, and
-        no other process can know it."""
+        this process's send, the last of `made`, is the newest on record; else whether the
+        request still needs a session. A round's lock that is held is asked for until
+        `ends_s`, then `NoResult`: nothing was started, and no other process can know it."""
         view = self._once_unlocked(
             lambda: write.look(self.where, wait_s=self.lock_wait_s, env=self.env),
             words="the check is pushed and not started yet",
             nothing="the check was pushed and no session was started", ends_s=ends_s)
         self._still_mine(view.state, request, made)
+        return not self._needs_none(view.state, request)
 
     def _record_sent(self, sending: Mapping, answer: Answer, *, ends_s: float) -> None:
         """Append what became of the send `sending`. No gate holds it back, and a round's
@@ -810,7 +928,8 @@ class Checked:
         became of it. Raises `_Moved` where it is not there to send, `_Full` where the
         project has as many sessions going as it may, `NoResult` where nothing was started
         and the round's lock stayed held, and `quiet.Blocked`, with nothing done, for an
-        update of the install."""
+        update of the install. A request that turns out to need no session after its push
+        has its send recorded as refused, then raises `_Moved`."""
         with self._at_work(), self._request_held():
             found, state = self.see()
             if found.state != UNSENT or found.request["n"] != request["n"]:
@@ -833,7 +952,7 @@ class Checked:
             before = sends(state, self.stage, request)
             # Until the start is asked for, whatever ends this try leaves nothing going,
             # unless another process is sending the request too.
-            going = False
+            going = needs_none = False
             try:
                 sending = self._record_sending(request, before, commit)
                 self._sent_s = _monotonic()
@@ -844,15 +963,20 @@ class Checked:
                 answer = (None if found.read.head == commit else
                           push(self.look.worktree, remote=remote, commit=commit,
                                branch=branch, push_env=table["push_env"]))
+                if answer is None and not self._look_before_start(
+                        request, [*before, (sending, None)], ends_s=ends_s):
+                    needs_none = True
+                    answer = Answer(REFUSED, why="a whole check at the tip is on record, so "
+                                    "no session is needed", later=True)
                 if answer is None:
-                    self._look_before_start(request, [*before, (sending, None)],
-                                            ends_s=ends_s)
                     # Nothing slow may come between that look and the start.
                     going = True
                     self._mine.add(request["n"])
                     answer = self._start(api, task, branch)
                     going = answer.outcome != REFUSED
                 self._record_sent(sending, answer, ends_s=ends_s)
+                if needs_none:
+                    raise _Moved
             except _Taken:
                 going = True
                 raise
@@ -863,13 +987,15 @@ class Checked:
 
     # -- the requests ------------------------------------------------------------------
 
-    def begin(self, *, if_due: bool = False) -> None:
+    def begin(self, *, if_due: bool = False, limits: bool = True) -> None:
         """Read the build and its pick, before anything is asked. Raises what `read_build`
-        does and `cloud_check.KeptHere` for a build its pick keeps on this machine. With
+        does and `cloud_check.KeptHere` for a build its pick keeps on this machine, with
+        `limits` false only one that no check in the cloud can pass. With
         `if_due` it notes a newest request that is spent, which `_pass` asks anew."""
         view = write.look(self.where, wait_s=self.lock_wait_s, env=self.env)
         self.read_build(view, if_due=if_due)
-        cloud_check._refuse_kept(self.look, settings=self.settings, say=self.say)
+        cloud_check._refuse_kept(self.look, settings=self.settings, say=self.say,
+                                 limits=limits)
         newest = self.newest(view.state) if if_due else None
         if newest is not None and cloud_check.is_spent(
                 view.state, self.stage, newest, name=self.name, tip=self.look.tip,
@@ -880,11 +1006,14 @@ class Checked:
         return [one for one in cloud_check.requests(state, self.stage)
                 if one.get("commit") == self.look.tip]
 
-    def ask(self, found: Standing, *, most: int | None = None) -> dict | None:
+    def ask(self, found: Standing, *, most: int | None = None,
+            again: bool = False) -> dict | None:
         """Record a new request after `found`, the newest one's standing, and return it.
         None, with nothing recorded, where a newer request or a result of that one is there
-        by the hold of the round's lock that would record it. With `most`, `Refused` where
-        the build has that many requests at the tip."""
+        by the hold of the round's lock that would record it, or no session is needed
+        (`_needs_none`). With `most`, `Refused` where
+        the build has that many requests at the tip. `again` marks the request as one a
+        person asked for (`check_places.AGAIN`)."""
         seen = None if found.request is None else found.request["n"]
 
         def gate(view):
@@ -897,6 +1026,8 @@ class Checked:
             if (found.state != DONE and newest is not None
                     and cloud_check.result_of(view.state, self.stage, newest) is not None):
                 return None
+            if self._needs_none(view.state, None):
+                return None
             asked = self._at_tip(view.state)
             if most is not None and len(asked) >= most:
                 raise Refused([self._used_up(view.state, asked)])
@@ -905,7 +1036,8 @@ class Checked:
                 stage=self.stage, tip=self.look.tip, n=1 + len(asked))
             return write.Entry(cloud_check.REQUESTED, {
                 "stage": self.stage, "commit": self.look.tip,
-                "merge_base": self.look.merge_base, "branch": branch})
+                "merge_base": self.look.merge_base, "branch": branch,
+                **({check_places.AGAIN: True} if again else {})})
 
         with self._at_work():
             written = write.record(self.where, by=self.by, gates=[gate], event=event,
@@ -935,7 +1067,12 @@ class Checked:
         self._look_at_gate()
 
     def _leave_count(self) -> None:
-        if self.count is not None:
+        """Leave the launcher's command count, once; a check that may still run on a
+        machine keeps its count, to come back into."""
+        if self.count is not None and self.among_places:
+            if not self.count.left:
+                self.count.leave(WAITS_ON)
+        elif self.count is not None:
             self.count.leave(WAITS_ON)
             self.count = None
 
@@ -983,7 +1120,8 @@ class Checked:
             last_s = now_s
             mine = check_line.ticket_at(ticket_path)
             waiting = [one for one in check_line.tickets(lock_path)
-                       if mine is not None and not one.dead and one.n < mine.n]
+                       if mine is not None and not one.dead
+                       and check_line.order(one) < check_line.order(mine)]
             held = check_line.holder(lock_path) is not None
             self._say_waiting(str(request["branch"]), len(waiting) + held)
 
@@ -994,20 +1132,69 @@ class Checked:
         Returns once a session was started, or may have been, or the request is not there
         to send any more. Raises `Refused` for a send a person must fix, and `NoResult`
         where the line stalled or the refusals went on for `wait_s`."""
+        try:
+            with self._turn(request):
+                while (answer := self._try_in_turn(request)) is not None:
+                    self._wait_to_try(request, answer)
+        except _Moved:
+            return
+
+    def offer(self, request: Mapping, *, wait: bool = True) -> TakesNothing | None:
+        """Offer `request` to the cloud once, in the project's turn: what keeps the cloud
+        from taking any check now, noted for the project's other checks too, and the turn
+        given back; or None once a session was started, or may have been, or the request is
+        not there to send any more. A note in force is returned with nothing tried. With
+        `wait` false, `TurnTaken` where the turn isn't free now; with the turn, a check
+        waits until fewer than `cloud_check.at_once` sessions are going either way. Raises
+        `Refused` for a send a person must fix, `NoResult` where the line stalled or
+        nothing was started and the round's lock stayed held, and `Locked` where a lock was
+        held before anything was sent."""
+        counted = Sessions(self.repo, self.env, self.say)
+        try:
+            with self._turn(request, wait=wait):
+                found = counted.nothing_taken(wait_s=float(self.table()["wait_s"]))
+                if found is not None:
+                    return found
+                after_s = None
+                try:
+                    answer = self._try_in_turn(request)
+                    if answer is None:
+                        return None
+                    why, after_s = str(answer.why), answer.retry_after_s
+                except cloud_check.ReadFailed as exc:
+                    why = _line(f"{' '.join(exc.argv)}: {exc.why}")
+                return counted.note_nothing_taken(
+                    why, after_s=float(after_s or POLL_S),
+                    wait_s=float(self.table()["wait_s"]))
+        except _Moved:
+            return None
+
+    @contextmanager
+    def _turn(self, request: Mapping, *, wait: bool = True) -> Iterator[None]:
+        """Hold the project's turn to send for the block. `NoResult` where its line stalled,
+        and with `wait` false `TurnTaken` where the turn isn't free now."""
         lock_path = turn_lock(self.repo, self.env)
         fields = {**check_line.me(), "round": self.name, "stage": self.stage,
                   "step": "send", "repo": self.repo}
-        try:
-            with check_line.slot(lock_path, fields, on_poll=self._in_line(request, lock_path)):
-                self._send_in_turn(request)
-        except _Moved:
-            return
-        except check_line.NotFree:
-            raise NoResult(
-                f"the line of {self.repo}'s checks waiting to be sent has not moved for "
-                f"{check_line.STALL_S / 3600:g} hours", f"{self.command} --wait") from None
+        if self.first:
+            fields |= {"priority": check_line.above_all(lock_path), "priority_by": self.by}
+        with ExitStack() as held:
+            try:
+                held.enter_context(check_line.slot(
+                    lock_path, fields, wait=wait, on_poll=self._in_line(request, lock_path)))
+            except check_line.NotFree as exc:
+                if not exc.timed_out:
+                    raise TurnTaken from None
+                raise NoResult(
+                    f"the line of {self.repo}'s checks waiting to be sent has not moved for "
+                    f"{check_line.STALL_S / 3600:g} hours",
+                    f"{self.command} --wait") from None
+            yield
 
-    def _send_in_turn(self, request: Mapping) -> None:
+    def _try_in_turn(self, request: Mapping) -> Answer | None:
+        """Wait, with the turn held, until the project may have one more session, then try
+        once: the refusal that is worth trying again, None once there is nothing left to
+        send, and `Refused` for one a person must fix."""
         branch = str(request["branch"])
         while True:
             while self._at_limit(branch):
@@ -1019,11 +1206,11 @@ class Checked:
             except _Full:
                 continue
             if answer.outcome != REFUSED or answer.theirs:
-                return
+                return None
             if not answer.later:
                 raise Refused([Unmet(f"the check was not sent to the cloud: {answer.why}",
                                      f"{answer.fix}, then {self.command} --wait")])
-            self._wait_to_try(request, answer)
+            return answer
 
     def _row_began_s(self, request: Mapping, wait_s: float) -> float:
         """When the row of refusals `request` is in began, on the monotonic clock: at this
@@ -1100,10 +1287,7 @@ class Checked:
             self._pause(POLL_S)
         elif found.state in (NONE, DEAD):
             if found.state == DEAD and found.request["n"] in self._mine:
-                raise NoResult(
-                    f"no result on {found.request['branch']} in {found.passed_s:.0f} s"
-                    + (f" (session {found.session})" if found.session else ""),
-                    f"{self.command} --wait asks for a fresh session")
+                raise self.no_result_in_time(found)
             self.cloud()
             self.ask(found, most=REQUESTS_MAX if found.state == DEAD else None)
         elif found.state == UNSENT:
@@ -1117,6 +1301,12 @@ class Checked:
         else:
             return self._ended(found)
         return None
+
+    def no_result_in_time(self, found: Standing) -> NoResult:
+        """What a check ends with that waited for the session of a dead request in vain."""
+        return NoResult(f"no result on {found.request['branch']} in {found.passed_s:.0f} s"
+                        + (f" (session {found.session})" if found.session else ""),
+                        f"{self.command} --wait asks for a fresh session")
 
     def _join(self, found: Standing) -> None:
         self._joined = found
@@ -1158,21 +1348,33 @@ class Checked:
 
     # -- asking afresh -----------------------------------------------------------------
 
-    def again(self) -> cloud_check.CloudChecked:
+    def again(self, *, listed: bool = False) -> cloud_check.CloudChecked:
         """Record one new request and end, whatever the newest one came to, for a person
         who wants a fresh session. Records nothing where a request is there that a waiting
         check would send (`unsent`) or record (`answered`), nor where another check asked
-        or recorded a result meanwhile, and says so."""
-        self.begin()
+        or recorded a result meanwhile, and says so.
+
+        With `listed`, for a project that names the cloud among its places
+        (`check_places`), the request is marked as asked for by a person, and the cloud's
+        limits don't keep the build from it. An unsent request without the mark is only
+        weighed there, and may never be sent, so a new one is recorded over it."""
+        self.begin(limits=not listed)
+
+        def is_there(found: Standing) -> bool:
+            return found.state == ANSWERED or found.state == UNSENT and (
+                not listed or found.request.get(check_places.AGAIN) is True)
+
         try:
             found, _state = self.see()
-            if found.state not in (UNSENT, ANSWERED):
-                asked = self.ask(found)
+            while not is_there(found):
+                asked = self.ask(found, again=listed)
                 if asked is not None:
                     return cloud_check.CloudChecked(
                         **self._base(), branch=str(asked["branch"]), state=cloud_check.ASKED,
                         request={**asked, "repo": self.repo})
                 found, _state = self.see()
+                if not listed or found.state != UNSENT:
+                    break
         except cloud_check.ReadFailed as exc:
             raise Refused([Unmet(
                 f"the newest request's branch could not be read: {' '.join(exc.argv)}: "
@@ -1236,12 +1438,14 @@ def _repo_unlocked(where: write.Where, stage: str) -> str | None:
 
 def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.Home, slug: str,
           stamp: quiet.RecordStamp | None, wait: bool, again: bool = False,
-          if_due: bool = False, wait_s: float = write.WAIT_S, at: str | None = None,
-          env=None, say: Callable[[str], None] | None = None) -> cloud_check.CloudChecked:
+          if_due: bool = False, listed: bool = False, wait_s: float = write.WAIT_S,
+          at: str | None = None, env=None,
+          say: Callable[[str], None] | None = None) -> cloud_check.CloudChecked:
     """Check the build of `stage` in the round `name`, of the project `repo`, in a cloud
     session. With `wait`, send it and wait for the result, as the module's docstring says;
     `if_due` yields at the start to a run on record at the tip. Without it nothing is sent:
-    `again` asks for a fresh session and ends (`Checked.again`), and with neither the check
+    `again` asks for a fresh session and ends (`Checked.again`, which `listed` is for), and
+    with neither the check
     asks or reads once (`cloud_check.check`). `stamp` is the install's record as the
     process started (`quiet.record_stamp`), and `wait_s` is how long each write waits for
     the round's lock.
@@ -1259,7 +1463,7 @@ def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.
     try:
         if wait or again:
             one = Checked(name, stage, repo=repo, stamp=stamp, count=count, **options)
-            done = one.wait(if_due=if_due) if wait else one.again()
+            done = one.wait(if_due=if_due) if wait else one.again(listed=listed)
         else:
             with at_work(name, stage, stamp, env):
                 done = cloud_check.check(name, stage, **options)
@@ -1271,6 +1475,7 @@ def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.
 
 __all__ = ["ANSWERED", "Answer", "Checked", "CLOUD_INTERFACE", "Clock", "DEAD", "DONE",
            "NONE", "NoResult", "POLL_S", "REFUSED", "REQUESTS_MAX", "RUNNING", "SENDING",
-           "SENT", "STARTED", "Sessions", "Standing", "UNCLEAR", "UNSENT", "at_work", "check", "judge",
+           "SENT", "STARTED", "Sessions", "Standing", "TAKES_NOTHING", "TakesNothing",
+           "TurnTaken", "UNCLEAR", "UNSENT", "at_work", "check", "judge",
            "past_lock", "push", "refused_since", "remote_head", "request_lock", "sends",
            "sessions_file", "standing", "starts", "turn_lock"]

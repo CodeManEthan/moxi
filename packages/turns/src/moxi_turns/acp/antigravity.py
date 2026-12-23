@@ -10,8 +10,11 @@ it or not. Nothing is written into the person's or the project's settings. The h
 file edit into that folder, and before every prompt compares each file in it with what it
 wrote.
 
-Moxi gives Antigravity no start context and no per-prompt context: the one channel Google
-names for a client's instructions is a private field, which turns doesn't send.
+Moxi's start context and a launch's instructions go in `_meta.antigravity.systemPrompt.append`
+(`RULES_KEY`), the channel Google names for a client's instructions, on every session the
+host opens, new or reopened, and never in a prompt's text. agy says nothing back about it,
+so the launch and the doctor say what was sent, never that it was read. No per-prompt
+context rides an Antigravity prompt: nothing agy returns names the sign-in method.
 """
 
 from __future__ import annotations
@@ -51,6 +54,8 @@ DEFAULT_MODE = "default"
 #: The systems the hook folder is placed on. agy itself ran it on Linux; on macOS and
 #: Windows only Moxi's side, the program and the ping, is tested.
 SYSTEMS = ("darwin", "linux", "win32")
+#: Where in `session/new`'s and a reopen's `_meta` Moxi's start context and instructions go.
+RULES_KEY = ("antigravity", "systemPrompt", "append")
 #: The folder `--add-dir` names, under the launch's hook folder, before its token.
 HOOK_DIR_PREFIX = "antigravity-hook-"
 #: The tools whose `file_path` the host refuses inside that folder.
@@ -212,8 +217,7 @@ def render(event: str, reply: dict) -> str | None:
 
 
 NOTES = (
-    "gets no Moxi start context, instructions or per-prompt context: turns doesn't send "
-    "the private field Google names for them",
+    "gets no per-prompt context, since nothing agy returns names the sign-in method",
     "guards judge every call through a hook in a folder Moxi adds to the session; the "
     "agent can reach that folder, so a shell command can switch the hook off",
     "a version before 1.5.30 ignores your permission rules over ACP",
@@ -222,7 +226,19 @@ NOTES = (
 )
 
 
-def doctor_rows(_env: Mapping[str, str]) -> Iterable[tuple[str, str, str]]:
+def _start_row(env: Mapping[str, str]) -> str:
+    """What Moxi adds to an Antigravity session, and its size."""
+    from .. import listeners
+
+    # No listener is loaded: only the start list's settings bound the size.
+    most = listeners.start_total(listeners.load((), env=env), PROFILE.name)
+    return (f"Moxi's start context, at most {most} characters, and a launch's instructions "
+            f"file go in _meta.{'.'.join(RULES_KEY)} of every session it opens or reopens; "
+            "agy doesn't say whether it reads them, and the launch says how much it sent")
+
+
+def doctor_rows(env: Mapping[str, str]) -> Iterable[tuple[str, str, str]]:
+    yield "ACP antigravity start context", "ok", _start_row(env)
     yield "ACP antigravity notes", "ok", "; ".join(NOTES)
 
 
@@ -237,8 +253,9 @@ PROFILE = Profile(
     log_flag="--log-file",
     add_dir_flag="--add-dir",
     sign_in_with="run agy once in a terminal and sign in, then launch again",
-    instructions="none",
-    start_context="none",
+    rules_meta_key=RULES_KEY,
+    instructions="meta",
+    start_context="meta",
     prompt_context=lambda _sign_in: "off",
     self_start=True,
     steer_prompt=True,
@@ -268,6 +285,7 @@ __all__ = [
     "DEFAULT_MODE",
     "GUARD_NOTICE",
     "PROFILE",
+    "RULES_KEY",
     "SYSTEMS",
     "TOOLS",
     "call_agent",

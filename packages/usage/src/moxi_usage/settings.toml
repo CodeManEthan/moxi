@@ -36,6 +36,15 @@ read = "use"
 label = "Where the price file comes from"
 group = "Prices"
 
+[prices.fetch_unknown]
+type = "bool"
+default = false
+doc = "Fetch the price table when a session runs on a model it lacks, at most once a day per model. The launcher's five-minute watch does the fetch, as `moxi usage prices update` does it, for the models a session was told have estimated marks; where the launcher or its watch timer isn't installed, nothing is fetched. A fetch brings the whole price table, so other models' costs can change too."
+read = "use"
+label = "Fetch prices for a model the table lacks"
+line = "Once a day per model, through the launcher's watch. It brings the whole price table."
+group = "Prices"
+
 [prices.max_age_days]
 type = "int"
 default = 120

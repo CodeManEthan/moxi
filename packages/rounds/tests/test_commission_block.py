@@ -531,6 +531,32 @@ def test_with_no_design_the_block_and_next_give_the_rounds_rulings_for_the_stage
         "B1")] == [second]
 
 
+def test_words_typed_by_the_recorder_are_marked_in_the_block_and_in_what_changed(
+        fix_round, capsys):
+    words = "Oui, « là » — d’accord"
+    first = ruling.rule("proj-a/a-fix", text=SAID, said=words,
+                        record="https://example.test/said", by="planner").id
+
+    said = commission_fix(capsys)
+
+    assert (f"rulings this build follows:\n  {first}  {SAID} (https://example.test/said)\n"
+            f"      said (typed): {words}\n") in said
+
+    second = ruling.rule("proj-a/a-fix", text="Logs are JSON lines.", said=words,
+                         record="https://example.test/later", by="planner").id
+    copied = rule(target="proj-a/a-fix", text="Logs are kept a year.")
+
+    found = next_step.read("proj-a/a-fix")
+    [group] = [one for one in found["groups"] if one["stage"] == "B1"]
+    assert [(one["id"], one["said_from"]) for one in group["changed"]] == [
+        (second, "typed"), (copied, "message")]
+    said = next_step.as_text(found)
+    assert (f"changed since your block: {second}: Logs are JSON lines.\n"
+            f"      said (typed): {words}\n") in said
+    assert (f"changed since your block: {copied}: Logs are kept a year.\n"
+            "      said: the operator's words\n") in said
+
+
 def test_a_ruling_in_the_block_is_given_with_the_question_and_the_option_it_chose(
         fix_round, capsys):
     asking.ask("proj-a/a-fix", "Which zone are times shown in?", origin=PTR, by="scout",

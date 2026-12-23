@@ -94,12 +94,15 @@ class Count:
         self.pid: int = me["pid"]
         self.created: float | None = me["created"]
         self.asked = False
+        #: Whether the check left the count and has not come back, marked or not.
+        self.left = False
         self._declined: set[str] = set()
 
     def leave(self, waits_on: str = WAITS_ON) -> None:
         """Tell the queue this check waits on `waits_on`. A busy launch log is
         asked `LEAVE_TRIES` times, `BUSY_RETRY_S` apart; after that the check waits in
         the count with no mark."""
+        self.left = True
         for n in range(LEAVE_TRIES):
             answer = self._ask(self.api.leave_count, waits_on=waits_on)
             if answer.outcome != _BUSY:
@@ -114,6 +117,7 @@ class Count:
         until the queue lets it, saying the first refusal's words once. Asks nothing
         when no `leave` marked the job. `look` is called after each pause; what it raises
         ends the asking, and the caller lets the place go and calls `end`."""
+        self.left = False
         said = False
         while self.asked:
             answer = self._ask(self.api.rejoin_count, holding=True)
@@ -141,7 +145,7 @@ class Count:
                 self.say(f"lane {lane} placed it, but the queue's command count is full; "
                          f"the lane is asked again in {reconnect_s:g} s")
             return False
-        self.asked = False
+        self.asked = self.left = False
         self._say(answer)
         return True
 
