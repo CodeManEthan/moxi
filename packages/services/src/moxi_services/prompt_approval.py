@@ -19,7 +19,10 @@ approval of the row as it stands when:
   in sight, as turns' question mode does;
 - the call is the main loop's: a subagent's call records nothing;
 - the row's digest, read again under the core lock (`acts.between_acts`), is still the
-  digest the request was made for.
+  digest the request was made for;
+- a row behind a settings switch shows no change of it outside `moxi services` since the
+  request (`approvals.switched_since`), as for a yes by every other way. Where it does,
+  the request ends, nothing is recorded, and the turn-on asks again.
 
 The approval's pointer is `<session id>@<UTC start of the turn>` (now, when turns gives no
 start). The judge never refuses: it records, or not, and lets the call run, and services'
@@ -120,7 +123,8 @@ def judge(call: Any) -> None:
 
 def _record(row, waiting, *, pointer: str) -> None:
     """Record the approval of `row` when its digest, read under the core lock, is still the
-    one the waiting request `waiting` was made for."""
+    one the waiting request `waiting` was made for, and its settings switch, if it has
+    one, was changed by nothing else since that request; else that request ends."""
     from . import acts, approvals, store
 
     with acts.between_acts(LOCK_TIMEOUT_S):
@@ -131,6 +135,11 @@ def _record(row, waiting, *, pointer: str) -> None:
             return
         digest = approvals.read_digest(row, decline=ledger.decline(row.id))
         if digest.value is None or digest.value != now_waiting.digest:
+            return
+        if approvals.switched_since(row, now_waiting.asked):
+            # As for a yes by any other way: the request ends and the turn-on asks again.
+            store.write(lambda conn: store.end_request(conn, row.id,
+                                                       approvals.ENDED_SWITCHED))
             return
         approvals.record(row, digest.value, way="prompt", pointer=pointer, by=BY_PROMPT,
                          block=digest.block)

@@ -307,6 +307,24 @@ def test_a_written_timer_that_changed_is_turned_off_and_told(fake, site, clock, 
     assert f"Its code is {store.read_ledger().waiting(row.id).code}." in text
 
 
+def test_the_watchs_message_is_the_same_with_the_launcher_and_asks_nothing(
+        fake, site, clock, teller, launcher):
+    from test_asking import FakeLauncher
+
+    found = FakeLauncher()
+    launcher["api"] = found
+    row = a_timer(fake)
+    approve(row)
+    store.write(lambda c: c.execute("UPDATE services SET every = '5m' WHERE name = 'nightly'"))
+    a_pass()
+    request = store.read_ledger().waiting(row.id)
+    text = teller.records[teller.mails()[0]].text
+    assert f"Its code is {request.code}." in text
+    assert "moxi services approve nightly" in text
+    assert "plain yes" not in text and "moxi launcher answer" not in text
+    assert found.asked == [] and request.rid is None
+
+
 def test_a_written_timer_whose_unit_starts_another_program_is_turned_off(
         fake, site, clock, teller):
     row = a_timer(fake)

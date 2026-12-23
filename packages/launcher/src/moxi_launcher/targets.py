@@ -569,7 +569,10 @@ class Acp(Target):
     When a first turn is owed it is sent then through turns (`first.send`), as a slot
     launch's is; the session goes on after it. A host that is not ready in time, or with
     turns not loadable here, gets SIGTERM, which ends its session, and the row ends
-    `failed`."""
+    `failed`. A launch with a comms name runs comms' ACP wrapper, which binds the name
+    before it becomes the host: the bind is waited for first (`settle_bind`), and a
+    wrapper that ended before it ends the row `failed` with comms' cause, its exit status
+    read from the waiter's `ended` event, and no first turn is sent."""
 
     name = "acp"
 
@@ -596,6 +599,11 @@ class Acp(Target):
             return Started("failed", failed_exit(reason), reason=reason,
                            line=f"launch {rid} failed: {why}")
         here = f"launch {rid} started on turns' ACP host, pid {pid}; its output goes to {output}"
+        if _wrapped(launch.composition):
+            ended = settle_bind(conn, rid, pid=pid,
+                                status=lambda: _waiter_status(conn, rid))
+            if ended is not None:
+                return replace(ended, pid=pid)
         turns = first.turns_api(quiet=True)
         if turns is None:
             _end_process(pid)
@@ -1132,7 +1140,7 @@ def settle_bind(conn: sqlite3.Connection, request_id: str, *, pid: int | None = 
     if row is None or not row.identity:
         return None
     if where is None:
-        where = ("in its run log" if row.target == "headless"
+        where = ("in its run log" if row.target in ("headless", "acp")
                  else "in the terminal it ran in")
     pid = row.pid if pid is None else pid
     comms = _comms()
@@ -1181,12 +1189,46 @@ def ends_on_bind_timeout(comms: Any) -> frozenset[str]:
     return presets.comms_ends_on_bind_timeout(comms)
 
 
+def _ends_unbound(row: store.LaunchRow, comms: Any) -> bool:
+    """Whether the launch's wrapper ends the launch (exit 75) when its bind isn't answered
+    in its wait, so it never starts the harness without the name: comms' ACP wrapper, on
+    the `acp` target, for every harness; elsewhere the harnesses comms lists
+    (`ends_on_bind_timeout`)."""
+    return row.target == "acp" or row.harness in ends_on_bind_timeout(comms)
+
+
 def _wrapped(composition: Composition) -> bool:
-    """Whether the launch runs under comms' wrapper (`moxi comms <harness>`): it has a
-    comms identity."""
+    """Whether the launch runs under comms' wrapper (`moxi comms <harness>`, or on the
+    `acp` target `moxi comms acp`): it has a comms identity."""
     argv = composition.argv
+    wrapper = "acp" if getattr(composition, "target", None) == "acp" \
+        else getattr(composition, "harness", None)
     return bool(composition.values.get("identity")) and len(argv) > 2 and \
-        tuple(argv[1:3]) == ("comms", composition.harness)
+        tuple(argv[1:3]) == ("comms", wrapper)
+
+
+#: How long the `acp` target looks for the waiter's `ended` event of a wrapper it saw end.
+ENDED_WAIT_S = 2.0
+
+
+def _waiter_status(conn: sqlite3.Connection, request_id: str, *,
+                   wait_s: float = ENDED_WAIT_S, poll_s: float = BIND_POLL_S
+                   ) -> int | None:
+    """The exit status the waiter wrote in the launch's `ended` event, looked for up to
+    `wait_s`, since it writes it just after the process ends; None when it wrote none, or
+    the process ended by a signal."""
+    from . import waiter
+
+    deadline = time.monotonic() + wait_s
+    while True:
+        event = waiter.ended_event(conn, request_id)
+        if event is not None:
+            status = event.detail.get("status")
+            return status if isinstance(status, int) and not isinstance(status, bool) \
+                else None
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(poll_s)
 
 
 def _comms() -> Any:
@@ -1218,7 +1260,7 @@ def _ran_out(conn: sqlite3.Connection, row: store.LaunchRow, comms: Any, state: 
     """The bind wait ran out with the wrapper alive, and comms' last answer (`state`,
     None when it gave none) is not a bind of this launch: end the row `COMMS_FAILED` when
     the wrapper is one that never starts the harness without the name, else None."""
-    if state is None or row.harness not in ends_on_bind_timeout(comms):
+    if state is None or not _ends_unbound(row, comms):
         return None
     name = identity.shown(row.identity, row.scope)
     why = (f"comms' wrapper neither bound {name} nor ended in {wait_s:g} s: "
@@ -1244,7 +1286,7 @@ def _wrapper_ended(conn: sqlite3.Connection, row: store.LaunchRow, comms: Any,
         said = None if state is None else _comms_words(row, state)
     offline = state is not None and state.state == "offline"
     if status == exits.TEMPFAIL:
-        ends = row.harness in ends_on_bind_timeout(comms)
+        ends = _ends_unbound(row, comms)
         reason = COMMS_NO_ANSWER if ends and not offline else COMMS_OFFLINE
     elif status is not None:
         reason = WRAPPER_EXITS.get(status, COMMS_FAILED)

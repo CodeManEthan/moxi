@@ -74,8 +74,9 @@ test("the route is read with the button's default, its slot only when the defaul
   assert.equal(recentQuery("r1", { target: "slot", slot: 2, named: false }), "request=r1&target=slot&slot=2");
   assert.equal(recentQuery("r1", { target: "slot", slot: null, named: false }), "request=r1&target=slot");
   assert.equal(recentQuery("r 1", { target: "terminal" }), "request=r+1&target=terminal");
-  assert.deepEqual(againRun({ target: "slot", slot: 2, named: false }), { target: "slot", slot: 2, named: true });
-  assert.deepEqual(againRun({ target: "slot", slot: null, named: false }), { target: "slot", slot: null, named: false });
+  const { request } = answerOf();
+  assert.deepEqual(againRun({ target: "slot", slot: 2, named: false }, request), { target: "slot", slot: 2, named: true });
+  assert.deepEqual(againRun({ target: "slot", slot: null, named: false }, request), { target: "slot", slot: null, named: false });
   assert.ok(sameDefault({ target: "slot", slot: 2, named: false }, { target: "slot", slot: 2, named: true }));
   assert.ok(!sameDefault({ target: "slot", slot: 2, named: false }, { target: "slot", slot: 3, named: false }));
   assert.ok(!sameDefault({ target: "slot", slot: null, named: false }, { target: "terminal" }));
@@ -149,6 +150,15 @@ test("the card's last line for each default the button can have", () => {
                    { text: "Click to run again in a new slot", beside: "", runs: true });
   assert.deepEqual(cardAct(answer, { target: "terminal" }, inOne, null),
                    { text: "Click to copy its command", beside: "", runs: true });
+});
+
+test("a launch the answer places on the Sessions page says so and runs there, whatever the default", () => {
+  const answer = answerOf({ values: [["target", "acp"], ["identity", "agy-probe"]] });
+  for (const run of [SLOTS.default, { target: "slot", slot: null, named: false }, { target: "terminal" }, { target: "headless" }]) {
+    assert.deepEqual(cardAct(answer, run, { target: "acp", slot: null }, SLOTS),
+                     { text: "Click to run again on the Sessions page", beside: "", runs: true });
+    assert.deepEqual(againRun(run, answer.request), { target: "acp" });
+  }
 });
 
 test("a recent that can't run again says why and its click does nothing", () => {

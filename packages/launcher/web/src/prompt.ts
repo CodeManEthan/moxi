@@ -4290,7 +4290,7 @@ export class LauncherPrompt extends LitElement {
     this.#sentHandoff = null;
     this.menu = "";
     this.flight = PRESSED;
-    await this.#send(mine, recentBody(card.answer.request), againRun(card.run));
+    await this.#send(mine, recentBody(card.answer.request), againRun(card.run, card.answer.request));
   }
 
   /** `Run again` and the recents under the box; absent with none. */

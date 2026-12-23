@@ -2571,6 +2571,11 @@ def _check(args, out) -> int:
                 and ran.run.get("commit") == ran.commit):
             _proof_push(ran.name, ran.stage, ran.commit, ran.run.get("merge_base"), out)
         return code if isinstance(code, int) and 0 <= code <= 255 else codes.ERROR
+    if isinstance(ran, checking.Cut):
+        print(ran.line, file=out)
+        print(f"output: {ran.output}", file=out)
+        _warn_of(ran.failed, args.prog, args.verb)
+        return ran.exit_code
     code = ran.exit_code
     how = ("passed" if ran.passed else "was ended at its time limit" if code is None
            else f"failed: exit {code}")
@@ -3148,16 +3153,21 @@ def _cloud_checked(ran, args, out) -> int:
                   file=out)
     elif ran.state == cloud_check.UNFINISHED:
         how = "recorded before" if ran.already else "recorded"
+        cause = cloud_check.cut_cause(ran.ran)
         print(f"read: {cloud_check.RESULT_FILE} at "
               f"{str(ran.ran.get('result_commit'))[:12]}, exit "
-              f"{ran.ran.get('result_exit')}; {how} as a check that didn't run to its end",
-              file=out)
+              f"{ran.ran.get('result_exit')}; {how} as a check that didn't run to its end"
+              if cause == cloud_check.UNFINISHED else
+              f"read: no result that can be used; {how} as {cause}", file=out)
         for line in ran.why:
             print(f"  why: {line}", file=out)
-        print(f"  next: {again} --again, then {again} --wait, for a fresh session",
-              file=out)
-        print(f"  or: {again} --local runs the build's scoped check here, and its pass "
-              "meets the check", file=out)
+        if ran.left is not None and not ran.left.is_used_up:
+            print(f"  next: {ran.left.way_on(again)}", file=out)
+        else:
+            print(f"  next: {again} --again, then {again} --wait, for a fresh session",
+                  file=out)
+            print(f"  or: {again} --local runs the build's scoped check here, and its pass "
+                  "meets the check", file=out)
     else:
         recorded = ran.ran
         how = "recorded before" if ran.already else "recorded"

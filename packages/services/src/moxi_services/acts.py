@@ -82,7 +82,7 @@ import moxi.files
 import moxi.paths
 from moxi import units
 
-from . import approvals, projects_link, rows, state, store, verdict
+from . import approvals, asking, projects_link, rows, state, store, verdict
 from .errors import Busy, Refused, ServicesError, Usage
 from .rows import MODULE, ModuleRow, UserRow
 
@@ -711,11 +711,14 @@ def _clear_mark(row: Row) -> None:
         store.write(lambda c: store.clear_mark(c, row.id))
 
 
-def _other_on(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]):
+def _other_on(ident: str, caller: approvals.Caller, *, by: str, lines: list[str],
+              again: bool = True):
     """A turn-on by a caller that isn't the person. Under the core lock: the row and its
-    digest read again, the ends a read works out recorded, a message read as the
-    approval when `caller.message` names one, then the switch when an approval of that
-    digest stands. Without one: the decline's refusal, or a request and its refusal."""
+    digest read again, the ends a read works out recorded, the launcher's answer to the
+    request's ask weighed (`_weigh`), a message read as the approval when
+    `caller.message` names one, then the switch when an approval of that digest stands.
+    Without one: the decline's refusal, or a request, the launcher's ask added to it
+    (`asking.ask`), and its refusal. With `caller.request` nothing is asked."""
     message = connector = None
     if caller.message is not None:
         # Read before the lock: a comms read may take seconds.
@@ -727,6 +730,9 @@ def _other_on(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]
                       "They can approve in any of these ways:",
                       *approvals.ways(row, "")[:1]]
             return moxi.exit.REFUSED, None
+    # The launcher is read before the lock too: its read may ask comms.
+    api = asking.launcher()
+    answer = asking.heard(api, resolve(ident).id, caller.request)
     refused: str | None = None
     request = None
     with _locked():
@@ -749,12 +755,27 @@ def _other_on(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]
                 standing = store.read_ledger().standing(row.id)
         ledger = store.read_ledger()
         waiting = ledger.waiting(row.id)
-        if caller.message is not None:
+        if standing is None or standing.digest != digest.value:
+            weighed = _weigh(api, answer, row, digest, waiting, caller, message, connector)
+            if weighed is not None:
+                standing, decline, digest, waiting = weighed
+        if (caller.request is not None
+                and (standing is None or standing.digest != digest.value)):
+            # `--request` asks nothing: a yes found turned the row on above.
+            pass
+        elif caller.message is not None and (standing is None
+                                             or standing.digest != digest.value):
             refused = approvals.message_refusal(message, waiting, connector,
                                                 caller.message)
             if refused is None and waiting.digest != digest.value:
                 refused = "the row changed since the request"
-            if refused is None:
+            switched = refused is None and approvals.switched_since(row, waiting.asked)
+            if switched:
+                store.write(lambda conn: store.end_request(conn, row.id,
+                                                           approvals.ENDED_SWITCHED))
+                lines.append(f"{row.id}: comms:{caller.message} is not counted: "
+                             f"{approvals.ENDED_SWITCHED}. They are asked again.")
+            if refused is None and not switched:
                 approvals.record(row, digest.value, way="comms",
                                  pointer=f"comms:{caller.message}",
                                  by=str(message["author"].get("name")),
@@ -762,6 +783,8 @@ def _other_on(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]
                 standing = store.read_ledger().standing(row.id)
         if refused is None and standing is not None and standing.digest == digest.value:
             code, fix = _switch_row(row, enabled=True, by=by, lines=lines)
+        elif refused is None and caller.request is not None:
+            return _request_refused(row, caller.request, answer, waiting, lines)
         elif refused is None:
             if decline is not None and decline.live and decline.digest == digest.value:
                 raise Refused(approvals.declined_text(row, decline), None)
@@ -777,14 +800,101 @@ def _other_on(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]
                   approvals.ways(row, "")[:1])
         return moxi.exit.REFUSED, None
     if request is not None:
-        lines += approvals.refusal(row, request.block.split("\n"),
-                                   approvals.ways(row, request.code))
-        return moxi.exit.REFUSED, None
+        return _asked(api, row, request, caller, by=by, lines=lines, again=again,
+                      ident=ident)
     if code == moxi.exit.OK:
         with _locked():
             approvals.mark_used(row, by=caller.name or approvals.NO_SESSION)
             _release(row, lines)
     return code, fix
+
+
+def _weigh(api, answer, row: Row, digest: approvals.Digest, waiting, caller, message,
+           connector):
+    """Under the core lock: the launcher's answer to the open request's ask. A yes for
+    the row as it is now is taken and recorded; a no is recorded as a decline and ends
+    the request, unless a message's yes for it is later. None where nothing changed,
+    else the standing approval, the decline, the digest and the open request after it.
+    A row behind a settings switch changed outside `moxi services` since the request has
+    its request ended instead, and is asked again."""
+    if api is None or answer is None or not asking.fits(waiting, answer):
+        return None
+    if answer.state in asking.YES_STATES and waiting.digest == digest.value:
+        if approvals.switched_since(row, waiting.asked):
+            store.write(lambda conn: store.end_request(conn, row.id,
+                                                       approvals.ENDED_SWITCHED))
+            return None, store.read_ledger().decline(row.id), digest, None
+        if not asking.take(api, answer):
+            return None
+        approvals.record(row, digest.value, way="launcher",
+                         pointer=f"launcher:{answer.id}",
+                         by=answer.by or asking.BY_LAUNCHER, block=digest.block)
+        ledger = store.read_ledger()
+        return ledger.standing(row.id), ledger.decline(row.id), digest, None
+    if answer.state != "refused":
+        return None
+    if caller.message is not None and approvals.message_refusal(
+            message, waiting, connector, caller.message) is None:
+        said, no = (approvals.instant((message or {}).get("timestamp")),
+                    approvals.instant(answer.at))
+        if said is not None and no is not None and said > no:
+            return None
+    at, by = asking.stamp_of(answer.at), answer.by or asking.BY_LAUNCHER
+
+    def change(conn):
+        store.set_decline(conn, row.id, waiting.digest, by=by, at=at)
+        store.end_request(conn, row.id, approvals.ENDED_DECLINED)
+    store.write(change)
+    decline = store.read_ledger().decline(row.id)
+    if waiting.digest == digest.value:
+        raise Refused(approvals.declined_text(row, decline), None)
+    return None, decline, approvals.read_digest(row, decline=decline), None
+
+
+def _request_refused(row: Row, rid: str, answer, waiting, lines: list[str]):
+    """`--request RID` with no yes found: 3 for an id that fits no open request, 75 while
+    its ask still waits, else 3."""
+    if answer is None and asking.launcher() is None:
+        lines.append(f"{row.id}: --request {rid} is read through the launcher, which isn't "
+                     "installed here; nothing is turned on. Run it without --request.")
+        return moxi.exit.REFUSED, None
+    if not asking.fits(waiting, answer):
+        lines += asking.not_fit(row, rid)
+        return moxi.exit.REFUSED, None
+    lines.append(f"{row.id}: request {rid} holds no yes that turns it on ({answer.state}); "
+                 "nothing is turned on.")
+    if answer.state == "asked":
+        lines.append("Run it again once the operator has answered.")
+        return moxi.exit.TEMPFAIL, None
+    lines.append("Run it without --request to ask again.")
+    return moxi.exit.REFUSED, None
+
+
+def _asked(api, row: Row, request: store.Request, caller, *, by: str, lines: list[str],
+           again: bool, ident: str):
+    """The refusal of a turn-on with a request, the launcher's ask added to it where the
+    launcher is installed: 75 while that ask waits at a door, else 3. An ask the launcher
+    gives back with a yes in it is used at once."""
+    if api is None:
+        lines += approvals.refusal(row, request.block.split("\n"),
+                                   approvals.ways(row, request.code))
+        return moxi.exit.REFUSED, None
+    found = asking.ask(api, row, request, locked=_locked)
+    approval = found.approval
+    if approval is not None and approval.state in asking.YES_STATES and again:
+        return _other_on(ident, caller, by=by, lines=lines, again=False)
+    if found.busy:
+        lines.append(f"{row.id}: {found.why}; nothing was sent. Run this command again "
+                     "in a minute.")
+        return moxi.exit.TEMPFAIL, None
+    if approval is None:
+        lines += approvals.refusal(row, request.block.split("\n"),
+                                   approvals.ways(row, request.code))
+        lines += asking.unasked_line(found.why)
+        return moxi.exit.REFUSED, None
+    kind = caller.asker if caller.name else approvals.asker()[1]
+    lines += asking.refusal(api, row, request, approval, asker_kind=kind)
+    return (moxi.exit.TEMPFAIL if approval.state == "asked" else moxi.exit.REFUSED), None
 
 
 def _switch_module(row: ModuleRow, *, enabled: bool, by: str, lines: list[str]):
