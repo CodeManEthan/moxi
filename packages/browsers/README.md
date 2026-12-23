@@ -5,8 +5,9 @@ Browser profiles your agents may use: register them, open them, and have your ru
 This version registers the module with Moxi, declares its settings and checks them,
 defines the records the module keeps, works out the account's folders, finds the agent
 session above the process that asks, keeps each profile's state (its mutex and open
-record, its holds and the audit), and has the gate a person act will go through. It has
-no command yet, and nothing opens a browser.
+record, its holds and the audit), has the gate a person act will go through, and makes
+the separate display an agent's browser will run on. It has no command yet, and nothing
+opens a browser.
 
 ## Folders
 
@@ -118,7 +119,8 @@ record that doesn't hold to its shape is refused, never taken as a good one.
 ## State
 
 browsers' state folder holds the audit, each profile's hold file, mutex and open record,
-the damaged files a repair kept, and the record of a repair owed or unfinished. Every change
+the damaged files a repair kept, the record of a repair owed or unfinished, and a private
+folder for each separate display. Every change
 to a profile's state happens under that profile's mutex, and the audit's mutex is taken
 after it. A mutex held past 10 seconds refuses, naming the process that holds it.
 
@@ -149,8 +151,29 @@ never open; the challenge list holds captchas and verify-it's-you pages, which h
 profile. A pattern is `[host][/path][?key]`: a host covers its subdomains and a path is a
 prefix. `deny.urls` and `challenge.urls` add to the built-in lists.
 
-`moxi doctor browsers` shows the holds waiting for the person, live and stale opens, and
-whether the audit reads whole and in line with the holds, naming the command to run.
+## Displays
+
+An agent's browser runs headed, never headless, and never on your own screen: it gets a
+display of its own, made for one open and ended with it. If this system can't make one,
+an agent's open is refused, saying what is missing; nothing falls back to headless, to a
+minimized or moved window, or to your screen.
+
+- Linux: an X virtual framebuffer (Xvfb) of the open's own, found at one of its usual
+  places (`/usr/bin/Xvfb` first), never on the PATH. Only a program holding the display's
+  private key, kept in the open's folder under browsers' state folder, may use it, and
+  the display your own session names (`DISPLAY`, `WAYLAND_DISPLAY`) is never read. With
+  no Xvfb, install it from your system's packages.
+- Windows: a desktop of the open's own in your session, which is never switched to, so
+  its windows never show on your screen.
+- macOS: none in this version. An agent's open is refused: "agent open refused: no
+  separate headed display provider is available on macOS".
+
+A display and what runs on it end when the process that made it ends, however it ends.
+A display left behind by a crash is ended by its recorded process, never by its name.
+
+`moxi doctor browsers` shows the holds waiting for the person, live and stale opens,
+whether the audit reads whole and in line with the holds, naming the command to run, and
+whether a separate display can be made here, with each one in use.
 
 What these checks are for: they run under your own account, guide agents that aren't
 trying to get around them, and catch mistakes and crashes. They don't stop a program set

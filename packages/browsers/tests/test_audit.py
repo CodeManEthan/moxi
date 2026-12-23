@@ -211,4 +211,4 @@ def test_the_doctors_rows_read_the_audit_holds_and_locks(account_places, tmp_pat
         fh.write("garbage\n")
     row = doctor.check_audit(account_places, policy)
     assert row.state == "fail" and "line" in row.detail
-    assert [name for name, _ in doctor.CHECKS] == ["holds", "locks", "audit"]
+    assert [name for name, _ in doctor.CHECKS] == ["holds", "locks", "audit", "display"]
