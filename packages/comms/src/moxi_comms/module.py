@@ -133,6 +133,11 @@ STORES = {
                        "lazy": True},
     "ring": {"root": "state", "path": "ring", "kind": "dir", "private": False,
              "retention": "keep", "rebuildable": True, "lazy": True},
+    "wakes": {"root": "state", "path": "wakes.json", "kind": "file", "private": True,
+              "retention": "keep", "rebuildable": False, "lazy": True},
+    "wakes-lock": {"root": "state", "path": "wakes.json.lock", "kind": "file",
+                   "private": True, "retention": "keep", "rebuildable": True,
+                   "lazy": True},
 }
 #: The delivery daemon, which `moxi install comms` writes as a unit through the core's
 #: writer.

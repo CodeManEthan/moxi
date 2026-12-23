@@ -1094,6 +1094,154 @@ def cmd_send_only(args, ctx: Context) -> int:
     return moxi_exit.REFUSED if result.unreadable else moxi_exit.OK
 
 
+def _wake_key(ctx: Context) -> str:
+    """The wake key: from a no-echo prompt on a terminal, else one line of stdin."""
+    import getpass
+
+    if sys.stdin.isatty():
+        return getpass.getpass("wake key (not shown): ")
+    return sys.stdin.readline().rstrip("\r\n")
+
+
+def _wake_gate(ctx: Context, verb: str) -> str | None:
+    """The gate of `wake set` and `wake remove` on this process: the shell check, then
+    the walk of its ancestry against every live session (`connector.gate`)."""
+    from types import SimpleNamespace
+
+    from moxi import proc as moxi_proc
+
+    from . import gate
+
+    words = f"moxi comms wake {verb}"
+    refused = gate.shell(ctx.env, verb=words)
+    if refused is not None:
+        return refused
+    me = os.getpid()
+    return gate.peer(SimpleNamespace(pid=me, proc=moxi_proc.identity(me)),
+                     refusal=gate.PEER_REFUSED_FOR.format(by="comms", verb=words),
+                     what=f"wake {verb}")
+
+
+def cmd_wake(args, ctx: Context) -> int:
+    """`moxi comms wake set|list|remove`: the wake route of each connector name
+    (`wakes`). `set` and `remove` run only outside every agent session's process tree."""
+    from . import secrets, wakes
+
+    try:
+        cfg = config.load(env=ctx.env)
+    except config.ConfigError as exc:
+        ctx.say(f"comms' config can't be read: {exc}")
+        return moxi_exit.ERROR
+    names = cfg.connector.name_set
+    if args.action == "list":
+        return _wake_list(args, ctx, cfg, names)
+    identity = args.identity
+    if identity not in names:
+        ctx.say(f"{identity} isn't a name comms' connector acts for (" +
+                ", ".join(names) + "); nothing was changed")
+        return moxi_exit.USAGE
+    if args.action == "set":
+        why = wakes.check_url(args.webhook)
+        if why is not None:
+            ctx.say(f"{why}: a webhook is https:// with a DNS host, no user name, "
+                    "password or fragment; nothing was changed")
+            return moxi_exit.USAGE
+    refused = _wake_gate(ctx, args.action)
+    if refused is not None:
+        ctx.say(refused)
+        return moxi_exit.REFUSED
+    try:
+        chain = secrets.from_config(cfg, env=ctx.env)
+        if args.action == "set":
+            key = _wake_key(ctx)
+            why = wakes.check_key(key)
+            if why is not None:
+                ctx.say(f"{why}; nothing was changed")
+                return moxi_exit.USAGE
+            step = wakes.set_route(identity, args.webhook, key, chain=chain, env=ctx.env)
+            ctx.say(f"{identity} rings by webhook to {wakes.host_of(args.webhook)}; its "
+                    f"key is in the {step} step of the credential chain")
+            return moxi_exit.OK
+        had, steps = wakes.remove_route(identity, chain=chain, env=ctx.env)
+    except wakes.Unreadable as exc:
+        ctx.say(str(exc))
+        return moxi_exit.ERROR
+    except secrets.SecretError as exc:
+        ctx.say(f"the credential chain refused: {exc}")
+        return moxi_exit.ERROR
+    if not had and not steps:
+        ctx.say(f"{identity} has no wake route; nothing was changed")
+        return moxi_exit.OK
+    ctx.say(f"{identity}'s wake route is removed" + (
+        f"; its key was taken out of the {', '.join(steps)} step(s)" if steps else
+        "; no chain step held its key"))
+    return moxi_exit.OK
+
+
+def _wake_list(args, ctx: Context, cfg, names) -> int:
+    """Each wake route, and each key with no route: identity, route, host, whether the
+    chain holds a key and whether it matches the URL, whether it is stale, the last
+    attempt. Reads the chain; never shows a key or a full URL."""
+    from . import chat_address, secrets, wakes
+
+    found = wakes.read(ctx.env)
+    if found.state == wakes.UNREADABLE:
+        ctx.say(found.why())
+        return moxi_exit.ERROR
+    try:
+        chain = secrets.from_config(cfg, env=ctx.env)
+    except secrets.SecretError as exc:
+        ctx.say(f"the credential chain can't be read: {exc}")
+        return moxi_exit.ERROR
+    rows = []
+    for name in names:
+        entry = found.entries.get(name)
+        try:
+            value = chain.get(wakes.secret_id(name), owner=wakes.owner())["value"]
+            key_state = "held"
+        except secrets.SecretNotFound:
+            value, key_state = None, "none"
+        except secrets.SecretError as exc:
+            value, key_state = None, f"unknown ({exc})"
+        if entry is None and value is None:
+            continue
+        doc = chat_address.read(name=name, names=names, env=ctx.env) or {}
+        rows.append({
+            "identity": name,
+            "route": entry["route"] if entry else None,
+            "host": wakes.host_of(entry["url"]) if entry else None,
+            "key": key_state,
+            "matches": (bool(entry and value and wakes.key_for(value, entry["url"]))
+                        if value is not None else None),
+            "stale": wakes.stale_text(name, entry) if entry else None,
+            "last_attempt": doc.get("webhook_last"),
+        })
+    if args.json:
+        ctx.say(json.dumps({"routes": rows}, indent=2))
+        return moxi_exit.OK
+    if not rows:
+        ctx.say("no wake routes: every name rings by the claude route")
+        return moxi_exit.OK
+    for row in rows:
+        bits = [row["identity"], row["route"] or "no route (a key with no entry)"]
+        if row["host"]:
+            bits.append(row["host"])
+        bits.append(f"key {row['key']}" + ("" if row["matches"] is None else
+                                           ", matches" if row["matches"] else
+                                           ", doesn't match"))
+        if row["stale"]:
+            bits.append(row["stale"])
+        last = row["last_attempt"]
+        if isinstance(last, dict):
+            from .ring import parse_stamp
+
+            bits.append(f"last attempt {last.get('seq')} at "
+                        f"{times.moment(parse_stamp(last.get('at')) or 0)}: "
+                        f"{last.get('cls')}")
+        ctx.say(" · ".join(bits))
+    return moxi_exit.OK
+
+
 def cmd_reserved(args, ctx: Context) -> int:
     """`moxi comms reserved renew NAME`: a fresh token for a reserved name, minted into
     the first writable step of this process's credential chain, its hash committed. The
@@ -1655,6 +1803,19 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     sx = so_sub.add_parser("remove", help="free NAME: it is an ordinary name again")
     sx.add_argument("name")
     so.set_defaults(func=cmd_send_only)
+
+    wk = sub.add_parser("wake", help="the wake route each connector name rings by")
+    wk_sub = wk.add_subparsers(dest="action", required=True)
+    wks = wk_sub.add_parser("set", help="ring IDENTITY by a webhook: the key is read "
+                                        "from a prompt, or one line of stdin")
+    wks.add_argument("identity")
+    wks.add_argument("--webhook", required=True, metavar="URL",
+                     help="the https:// URL the ring posts to")
+    wkl = wk_sub.add_parser("list", help="each wake route, its host, key and last attempt")
+    wkl.add_argument("--json", action="store_true", help="one JSON object: routes")
+    wkr = wk_sub.add_parser("remove", help="take IDENTITY's wake route and its key away")
+    wkr.add_argument("identity")
+    wk.set_defaults(func=cmd_wake)
 
     wh = sub.add_parser("whoami", help="what comms identity this session holds")
     wh.set_defaults(func=cmd_whoami)
