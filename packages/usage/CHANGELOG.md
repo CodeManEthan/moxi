@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A limit rule may set `min_usage_points_left` and `when_usage_points_unknown`:
+  `room(..., work=LABEL)` refuses a job whose predicted share would leave a window under
+  the floor (`usage-points`), waits where it can't be told (`usage-points-unknown`) and
+  says what clears it, uses a window's last known rate in the plan epoch when the last
+  two days give none, and leaves the floor off a window with no rate ever known.
+  `moxi usage room` takes `--min-usage-points-left`, `--when-usage-points-unknown` and
+  `--work`. A share above zero that rounds to 0.0 prints as `under 0.1`.
 - `finish_job` runs no index pass for a run with no session id: it has nothing to join,
   and the pass could wait up to `index.wait_s` for another one to end. Its result is
   the same, and the next pass indexes what the run wrote.
