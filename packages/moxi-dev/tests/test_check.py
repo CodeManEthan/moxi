@@ -1533,6 +1533,78 @@ def test_a_scoped_check_lets_a_release_commit_change_the_version(repo):
     assert result.code == 0 and result.release == "pass"
 
 
+LOG = "packages/sessions/CHANGELOG.md"
+
+
+@pytest.fixture
+def released_since(repo):
+    """`repo` with a CHANGELOG line on `work` and, on `main`, a release cut since `work`
+    left it; the commit `work` left it at and main's tip."""
+    commit_file(repo, ".gitattributes", "packages/*/CHANGELOG.md merge=union\n")
+    commit_file(repo, LOG, (repo / LOG).read_text().replace(
+        "## Unreleased\n", "## Unreleased\n\n- built\n"))
+    fork = git(repo, "merge-base", "main", "HEAD").strip()
+    git(repo, "switch", "-q", "main")
+    commit_file(repo, LOG, (repo / LOG).read_text().replace(
+        "## Unreleased\n", "## Unreleased\n\n## 0.1.1 (2026-02-01)\n\n- landed\n"))
+    target = git(repo, "rev-parse", "HEAD").strip()
+    git(repo, "switch", "-q", "work")
+    return fork, target
+
+
+def lands(target: str) -> str:
+    return ("moxi-dev check: packages/sessions: CHANGELOG.md: the line '- built' lands under "
+            f"## 0.1.1 (2026-02-01) once merged with the target {target[:12]}, which released "
+            "that version; the line belongs under ## Unreleased of the target")
+
+
+def test_a_scoped_check_refuses_a_changelog_line_a_release_on_the_base_would_take(
+        repo, released_since, capsys):
+    result = run_check(repo, Runs())
+    assert result.code == 1 and result.release == "fail"
+    assert lands(released_since[1]) in capsys.readouterr().out
+
+
+def test_a_check_based_on_the_merge_base_reads_the_release_on_its_target(
+        repo, released_since, capsys):
+    fork, target = released_since
+    assert run_check(repo, Runs(), base=fork).release == "pass"
+    capsys.readouterr()
+    result = run_check(repo, Runs(), base=fork, target="main")
+    assert result.code == 1 and result.release == "fail"
+    assert lands(target) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("target", ["no-such-branch", "apart"])
+def test_a_target_that_cant_be_read_is_said_and_the_base_is_used(
+        repo, released_since, capsys, target):
+    # `apart` shares no history with HEAD, as a shallow clone's branches may not.
+    made = git(repo, "commit-tree", "-m", "apart", "HEAD^{tree}").strip()
+    git(repo, "branch", "apart", made)
+    fork, _ = released_since
+    assert run_check(repo, Runs(), base=fork, target=target).release == "pass"
+    why = {"no-such-branch": "names no commit here",
+           "apart": "shares no history with HEAD here"}[target]
+    assert (f"moxi-dev check: --target {target} {why}, so CHANGELOG lines are compared with "
+            f"--base {fork} instead") in capsys.readouterr().out
+
+
+def test_a_copy_of_the_target_older_than_the_base_is_said_and_not_used(
+        repo, released_since, capsys):
+    fork, _ = released_since
+    git(repo, "branch", "behind", fork)
+    # A line another change put under a version `behind` dates: the base has it.
+    git(repo, "switch", "-q", "main")
+    commit_file(repo, LOG, (repo / LOG).read_text().replace(
+        "## 0.1.0 (2026-01-01)\n", "## 0.1.0 (2026-01-01)\n\n- theirs\n"))
+    git(repo, "switch", "-q", "work")
+    git(repo, "merge", "-q", "--no-edit", "main")
+    run_check(repo, Runs(), base="main", target="behind")
+    out = capsys.readouterr().out
+    assert "moxi-dev check: --target behind is older here than --base, so" in out
+    assert " lands under " not in out
+
+
 @pytest.mark.parametrize("mode", [{"full": True}, {"static": True}])
 def test_full_and_static_compare_nothing_with_a_fork(repo, mode):
     bump_sessions(repo)
@@ -2288,7 +2360,9 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
         "moxi_dev.tags", "moxi_dev.refs", "moxi_dev.naming", "moxi_dev.ruff_check",
         "moxi_dev.release", "moxi_dev.pronouns", "moxi_dev.machine_text", "moxi_dev.times",
         "moxi_dev.reads"]
-    assert ("moxi_dev.release", {"fork": None}) in scanned, "no fork is compared"
+    assert ("moxi_dev.release", {"fork": None, "target": None,
+                                  "target_fork": None}) in scanned, \
+        "no fork or target is compared"
     assert check.STATIC_STEPS == ("tags", "refs", "names", "ruff", "renames",
                                   "release", "pronouns", "machine", "times", "reads")
     line = result.line()
@@ -2511,7 +2585,9 @@ def test_a_name_naming_no_package_stops_the_check_before_any_step(repo, monkeypa
                                   ["--package", "cache", "--pick"],
                                   ["--leave-out", "cache", "--static"],
                                   ["--leave-out", "cache", "--only", "refs"],
-                                  ["--leave-out", "cache", "--pick"]])
+                                  ["--leave-out", "cache", "--pick"],
+                                  *(["--target", "main", mode] for mode in
+                                    ("--full", "--static", "--pick", "--only=refs"))])
 def test_a_selection_takes_no_other_selection_or_mode(repo, monkeypatch, capsys, args):
     monkeypatch.setattr(check, "check", lambda *a, **kw: pytest.fail("the check ran"))
     monkeypatch.chdir(repo)
@@ -2535,7 +2611,8 @@ def test_main_reads_each_selection_with_full_base_and_finding(repo, monkeypatch)
     monkeypatch.chdir(repo)
     check.main(["--full", "--base", "HEAD", "--finding", "L1",
                 "--package", "cache", "--package", "moxi-turns"])
-    check.main(["--leave-out", "rounds", "--leave-out", "cache"])
+    check.main(["--leave-out", "rounds", "--leave-out", "cache", "--target", "main"])
+    assert [one["target"] for one in seen] == [None, "main"]
     assert (seen[0]["named"], seen[0]["left_out"]) == (["cache", "moxi-turns"], [])
     assert seen[0]["full"] and seen[0]["base"] == "HEAD" and seen[0]["finding"] == ["L1"]
     assert (seen[1]["named"], seen[1]["left_out"]) == ([], ["rounds", "cache"])

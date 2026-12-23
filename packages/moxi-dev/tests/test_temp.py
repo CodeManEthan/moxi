@@ -178,6 +178,83 @@ def test_a_shared_pytest_user_container_is_refused(machine, monkeypatch):
         "leave --basetemp off, or give it a fresh directory belonging only to this run")
 
 
+@pytest.fixture
+def held_process():
+    """A process of the test's own, not this one's ancestor, that runs until the test
+    ends."""
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+    try:
+        yield child.pid
+    finally:
+        child.kill()
+        child.wait()
+
+
+def numbered_run_dir(machine, monkeypatch, pid: int) -> Path:
+    """A numbered pytest basetemp in the system temp's container, whose `.lock` names
+    `pid`."""
+    monkeypatch.setattr(temp, "_user", lambda: "tester")
+    run_dir = machine.system / "pytest-of-tester" / "pytest-7"
+    run_dir.mkdir(parents=True)
+    (run_dir / ".lock").write_text(str(pid), encoding="ascii")
+    return run_dir
+
+
+def test_a_live_runs_dir_is_refused(machine, monkeypatch, held_process):
+    run_dir = numbered_run_dir(machine, monkeypatch, held_process)
+    with pytest.raises(temp.TempError) as caught:
+        temp.choose({}, basetemp=str(run_dir), where=machine.places())
+    assert str(caught.value) == (
+        f"--basetemp {run_dir} is the folder of the pytest run in progress as process "
+        f"{held_process}; leave --basetemp off, or give it a fresh directory belonging only "
+        "to this run")
+    assert (run_dir / ".lock").exists()
+
+
+def test_a_dir_inside_a_live_runs_dir_is_refused(machine, monkeypatch, held_process):
+    run_dir = numbered_run_dir(machine, monkeypatch, held_process)
+    inside = run_dir / "test_x0" / "bt"
+    with pytest.raises(temp.TempError) as caught:
+        temp.choose({}, basetemp=str(inside), where=machine.places())
+    assert str(caught.value) == (
+        f"--basetemp {inside} is inside {run_dir}, the folder of the pytest run in progress "
+        f"as process {held_process}; leave --basetemp off, or give it a fresh directory "
+        "belonging only to this run")
+
+
+def test_a_live_runs_dir_under_another_root_is_refused(tmp_path, machine, held_process):
+    run_dir = tmp_path / "elsewhere" / "pytest-of-someone" / "pytest-3"
+    run_dir.mkdir(parents=True)
+    (run_dir / ".lock").write_text(str(held_process), encoding="ascii")
+    with pytest.raises(temp.TempError, match="the folder of the pytest run in progress"):
+        temp.choose({}, basetemp=str(run_dir), where=machine.places())
+
+
+def test_a_symlink_to_a_live_runs_dir_is_refused(machine, monkeypatch, tmp_path,
+                                                 held_process, needs_symlinks):
+    run_dir = numbered_run_dir(machine, monkeypatch, held_process)
+    link = tmp_path / "run-link"
+    link.symlink_to(run_dir, target_is_directory=True)
+    with pytest.raises(temp.TempError, match="the folder of the pytest run in progress"):
+        temp.choose({}, basetemp=str(link), where=machine.places())
+
+
+def test_an_ended_runs_dir_is_accepted(machine, monkeypatch):
+    ended = subprocess.Popen([sys.executable, "-c", "pass"])
+    ended.wait()
+    run_dir = numbered_run_dir(machine, monkeypatch, ended.pid)
+    chosen = temp.choose({}, basetemp=str(run_dir), where=machine.places())
+    assert chosen.source == temp.BY_BASETEMP and chosen.basetemp == str(run_dir)
+
+
+def test_a_run_started_inside_the_dir_of_the_run_it_descends_from_is_accepted(
+        machine, monkeypatch):
+    run_dir = numbered_run_dir(machine, monkeypatch, os.getppid())
+    inside = run_dir / "test_x0" / "bt"
+    chosen = temp.choose({}, basetemp=str(inside), where=machine.places())
+    assert chosen.basetemp == str(inside)
+
+
 def test_a_configured_pytest_root_is_shared(machine, tmp_path):
     configured = tmp_path / "configured-root"
     with pytest.raises(temp.TempError, match="is the shared temp root"):

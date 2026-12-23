@@ -250,10 +250,24 @@ def _tick_lines(name: str, tick: dict[str, Any] | None) -> list[str]:
     return [text]
 
 
+#: The lines a traceback puts between two exceptions of a chain, as Python and pytest
+#: write them: `raise ... from ...`, and an error raised while handling another.
+_CHAIN_LINES = frozenset({
+    "The above exception was the direct cause of the following exception:",
+    "During handling of the above exception, another exception occurred:",
+})
+
+
 def _cause(row: dict[str, Any]) -> str | None:
+    """A row's cause, as `show` prints it after "no reading": a failure's error and its
+    location, both of the last exception of a chain, the one that failed the test; else
+    the failure's last line, or the skip's or xfail's reason."""
     failure = row.get("failure")
     if failure:
         lines = [line.strip() for line in str(failure).splitlines() if line.strip()]
+        last = max((index for index, line in enumerate(lines) if line in _CHAIN_LINES),
+                   default=-1)
+        lines = lines[last + 1:] or lines
         error = next((match.group(1) for line in lines
                       if (match := re.match(r"^E\s+(.*)$", line))), None)
         if error is not None:

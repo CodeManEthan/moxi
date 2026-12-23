@@ -43,6 +43,18 @@ the fork with the work tree: outside a release no change alters a member's
 dates its version in its CHANGELOG, is exempt, and so is a member new since the fork.
 The release sets both (`moxi publishing bump`).
 
+Given the target as well (`audit(root, fork=..., target=...)`, the commit at the tip the
+change lands on: `moxi-dev check`'s `--target`, else its base), the step merges each
+member's CHANGELOG as the landing will: the work tree's file into the target's, from the
+fork's, by git's own merge with the driver the file's attributes name (`union` here). A
+line the change adds that stands under a version heading the target's CHANGELOG dates is
+refused: a release cut on the target since the fork would take it, and the union merge
+leaves no conflict to say so. A line it corrects or removes there passes, and so does one
+that could be either (`_added`). A release commit dates a heading the target hasn't, and a
+member new on the target has nothing released there, so neither is refused. Where the
+target or the fork can't be read, the merge has a conflict or the driver is not one of
+git's own, the step says nothing of where lines land.
+
 Each problem names the member, the field and the fix. `scan` returns them all.
 """
 
@@ -58,6 +70,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from moxi_publishing import tags
+from moxi_publishing.content import ScanError, read_blobs
 
 from .prose import prose_lines
 
@@ -113,11 +126,14 @@ def scan(root: Path) -> list[Problem]:
     return problems
 
 
-def audit(root: Path, *, fork: str | None = None
-          ) -> tuple[list[Problem], list[ClassifierException]]:
+def audit(root: Path, *, fork: str | None = None, target: str | None = None,
+          target_fork: str | None = None) -> tuple[list[Problem], list[ClassifierException]]:
     """Release problems and the valid operating-system classifier exceptions. Given
     `fork`, the commit a change left its base at, also each version changed and floor
-    raised since then (`raise_problems`)."""
+    raised since then (`raise_problems`); given `target` too, the commit at the tip the
+    change lands on, each CHANGELOG line that would land under a version the target
+    released (`placement_problems`). `target_fork` is where the change left the target,
+    when that isn't `fork`."""
     try:
         data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
         names = data["tool"]["uv"]["workspace"]["members"]
@@ -142,6 +158,8 @@ def audit(root: Path, *, fork: str | None = None
     problems += readiness_problems(root)
     if fork is not None:
         problems += raise_problems(root, fork)
+        if target is not None:
+            problems += placement_problems(root, target_fork or fork, target)
     return problems, exceptions
 
 
@@ -676,3 +694,187 @@ def _floor_order(floor: tags.Floor) -> tuple[int, Version]:
     if floor.version is None:
         return (0, Version("0"))
     return (1, Version(floor.version))
+
+
+# --- 6. where a CHANGELOG's lines land ----------------------------------------------------------
+
+#: The merge drivers built into git that `placement_problems` runs itself, by the
+#: `git merge-file` option each takes.
+_DRIVERS = {"text": (), "union": ("--union",)}
+_HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_BULLET = re.compile(r"\s*(?:[-*+]|\d{1,9}[.)])\s")
+
+
+def placement_problems(root: Path, fork: str, target: str) -> list[Problem]:
+    """Each line a build adds to a member's CHANGELOG that stands under a version the
+    target has released once the build is merged with it. The merge is git's, of the
+    work-tree file into the target's (`target` as the current side, `fork` as the base),
+    with the merge driver the file's attributes name; the build's lines are those the
+    merged file has and the target's hasn't, of the ones it adds to the fork's file and
+    not the ones it corrects there (`_added`). A released version is one the target's
+    CHANGELOG dates. Says nothing where the target or the
+    fork can't be read, the target has no CHANGELOG there, the merge has a conflict, or
+    the driver is not one of git's own `text` and `union`."""
+    git = tags.repo_git(str(root))
+    for rev in (fork, target):
+        if git("cat-file", "-e", f"{rev}^{{commit}}").returncode != 0:
+            return []
+    try:
+        here = tags.work_tree_workspace(str(root))
+    except tags.ReleaseError:
+        return []
+    files = {member.path: member.file(CHANGELOG) for member in here.members.values()}
+    specs = [f"{rev}:{path}" for path in files.values() for rev in (fork, target)]
+    try:
+        blobs = read_blobs(git, specs)
+    except (ScanError, tags.ReleaseError):
+        return []
+    drivers = _merge_drivers(git, list(files.values()))
+    problems = []
+    for member_path, path in sorted(files.items()):
+        try:
+            tree = _lf((root / path).read_bytes())
+            at_fork = _lf(blobs[f"{fork}:{path}"] or b"")
+            at_target = blobs[f"{target}:{path}"]
+            at_target = None if at_target is None else _lf(at_target)
+        except (OSError, UnicodeDecodeError):
+            continue
+        if at_target is None or tree == at_fork:
+            continue
+        driver = drivers.get(path)
+        if driver is None:
+            continue
+        merged = _merge(git, driver, at_target, at_fork, tree)
+        if merged is None:
+            continue
+        problems += _landed(member_path, target, at_target, merged,
+                            _added(git, at_fork, tree), git)
+    return problems
+
+
+def _lf(data: bytes) -> str:
+    """A CHANGELOG's text with LF line endings and a final newline, so that the merge and
+    the diff see the same lines whatever endings each copy was written with."""
+    text = data.decode("utf-8").replace("\r\n", "\n")
+    return text if not text or text.endswith("\n") else text + "\n"
+
+
+def _merge_drivers(git, paths: list[str]) -> dict[str, tuple[str, ...]]:
+    """{path: the `git merge-file` options of its merge driver} for each of `paths` whose
+    driver is git's `text` or `union`, as its `merge` attribute (or `merge.default`, where
+    the attribute is unspecified) names it and no `merge.<name>.driver` replaces it."""
+    done = git("check-attr", "-z", "merge", "--", *paths)
+    if done.returncode != 0:
+        return {}
+    fields = done.stdout.decode("utf-8", "surrogateescape").split("\0")
+    default = git("config", "--get", "merge.default").stdout.decode().strip() or "text"
+    own = {name for name in _DRIVERS
+           if git("config", "--get", f"merge.{name}.driver").returncode == 0}
+    found = {}
+    for path, _attr, value in zip(fields[0::3], fields[1::3], fields[2::3], strict=False):
+        name = {"set": "text", "unspecified": default}.get(value, value)
+        if name in _DRIVERS and name not in own:
+            found[path] = _DRIVERS[name]
+    return found
+
+
+def _merge(git, driver: tuple[str, ...], target: str, fork: str, tree: str) -> str | None:
+    """The text git's merge makes of the work tree's `tree` into the target's `target`
+    from the fork's `fork`, or None when it has a conflict or fails."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as merge_dir:
+        names = []
+        for name, text in (("target", target), ("fork", fork), ("tree", tree)):
+            path = Path(merge_dir) / name
+            path.write_bytes(text.encode("utf-8"))
+            names.append(str(path))
+        done = git("merge-file", "-p", *driver, *names)
+    if done.returncode != 0:
+        return None
+    return done.stdout.decode("utf-8")
+
+
+def _hunks(git, before: str, after: str) -> list[tuple[range, range]]:
+    """The line numbers, from 1, each change from `before` to `after` takes out of
+    `before` and puts into `after`."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as diff_dir:
+        old, new = Path(diff_dir) / "before", Path(diff_dir) / "after"
+        old.write_bytes(before.encode("utf-8"))
+        new.write_bytes(after.encode("utf-8"))
+        done = git("diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv",
+                   "-U0", str(old), str(new))
+    found = []
+    for line in done.stdout.splitlines():
+        match = _HUNK.match(line)
+        if match:
+            first, count, new_first, new_count = (
+                1 if group is None else int(group) for group in match.groups())
+            found.append((range(first, first + count),
+                          range(new_first, new_first + new_count)))
+    return found
+
+
+def _added(git, fork: str, tree: str) -> set[str]:
+    """The lines a build adds to a CHANGELOG, `fork` its text at the fork and `tree` the
+    build's, without those it may only correct. A change that takes a line of text out
+    where it puts some in corrects it, as does one that starts no entry (a bullet, or a
+    paragraph after a blank line or a heading) and so goes on with one already there. A
+    line it takes out elsewhere is moved. A line that is both added in one place and
+    corrected or moved in another counts as corrected."""
+    old, new = fork.splitlines(), tree.splitlines()
+    added: set[str] = set()
+    corrected: set[str] = set()
+    for gone, put in _hunks(git, fork, tree):
+        taken = {old[number - 1] for number in gone if old[number - 1].strip()}
+        corrected |= taken
+        lines = {new[number - 1] for number in put}
+        if taken or not any(_starts_entry(new, number) for number in put):
+            corrected |= lines
+        else:
+            added |= lines
+    return added - corrected
+
+
+def _starts_entry(lines: list[str], number: int) -> bool:
+    """Whether line `number`, from 1, of a CHANGELOG starts an entry: a bullet, or text at
+    the margin after a blank line, a heading or nothing."""
+    line = lines[number - 1]
+    if not line.strip():
+        return False
+    before = lines[number - 2].strip() if number > 1 else ""
+    return bool(_BULLET.match(line)) or (
+        not line[0].isspace() and (not before or before.startswith("#")))
+
+
+def _landed(member: str, target: str, at_target: str, merged: str, added: set[str],
+            git) -> list[Problem]:
+    """Each line of `added` that `merged` puts into the target's CHANGELOG under a version
+    the target's CHANGELOG dates."""
+    from moxi_publishing.release import UNRELEASED
+
+    released = tags.read_changelog(at_target)
+    log = tags.read_changelog(merged)
+    starts = sorted([(h.number, h) for h in log.headings]
+                    + [(number, None) for number in log.unreleased], key=lambda pair: pair[0])
+    lines = merged.splitlines()
+    problems = []
+    for number in (one for _, put in _hunks(git, at_target, merged) for one in put):
+        if lines[number - 1] not in added:
+            continue
+        text = lines[number - 1].strip()
+        above = [heading for start, heading in starts if start <= number]
+        if not text or not above or above[-1] is None:
+            continue
+        heading = above[-1]
+        if heading.number == number or released.dated(heading.version) is None:
+            continue
+        problems.append(Problem(
+            member, CHANGELOG,
+            f"the line {text!r} lands under {heading.line.strip()} once merged with the "
+            f"target {target[:12]}, which released that version",
+            f"the line belongs under {UNRELEASED} of the target: merge the target in and "
+            f"move the line up under its {UNRELEASED}"))
+    return problems

@@ -1528,9 +1528,13 @@ def _check_index(env: Mapping[str, str] | None) -> None:
 
     if version > store.INDEX_VERSION:
         raise moxi.store.StoreTooNew(str(path), version, store.INDEX_VERSION)
-    raise ValueError(
-        f"the token index is at version {version}; run `moxi usage index` to "
-        f"bring it to {store.INDEX_VERSION}")
+    from . import access
+
+    raise ValueError(f"the token index is at version {version}; " + access.wording(
+        "moxi usage index", env=env,
+        run=f"run `moxi usage index` to bring it to {store.INDEX_VERSION}",
+        person=f"the user brings it to {store.INDEX_VERSION} with moxi usage "
+               "index at their own terminal"))
 
 
 def _table(env: Mapping[str, str] | None) -> Any:
