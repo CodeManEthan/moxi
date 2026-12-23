@@ -64,26 +64,27 @@ takes any object with the same methods, so a test gives it a stand-in.
 - `failures(place, commit, read)` lists the failures of a red read's runs at `commit`
   (`failures.of_run`): each run's failed jobs by the setting's `jobs` command, of the
   jobs the setting names where every workflow is read by its jobs, and the tests their
-  logs name (`LOG_FAILED`), each failure of a job the read's workflows give a
-  `stands_for` holding the job it stands for. Raises `ci.ReadFailed` when either
-  command fails, and, running nothing, for a read with a run still running; `RanOut`, a
-  `ci.ReadFailed`, when a failure log gave no answer within its bound.
+  logs name (`failed_tests`), each failure of a job the read's workflows give a
+  `stands_for` holding the job it stands for. Raises `ci.ReadFailed` when a read
+  fails, and, running nothing, for a read with a run still running; `RanOut`, a
+  `ci.ReadFailed`, when a run's failure logs gave no answer within their bound.
 
-The three `gh` commands the setting does not give, cancellation, the rerun and
-`LOG_FAILED`, take the
-repository the setting's own commands name (`ci.gh_repo`: the first `--repo` or `-R`
-of `status`, `ids` or `jobs`), so they read the runs those commands read.
+The `gh` commands the setting does not give, cancellation, the rerun and the failure
+logs' reads, take the repository the setting's own commands name (`ci.gh_repo`: the
+first `--repo` or `-R` of `status`, `ids` or `jobs`), so they read the runs those
+commands read.
 - `remove(place, ref)` deletes `ref` on the remote; what git said is not read, since the
   sweep removes a ref left behind.
 
-A rerun, a failure log and a removal each take `timeout_s`, their bound in seconds,
-`PUSH_TIMEOUT_S` when None: the lander gives them `ci.status_timeout_s` while a carry's
-check runs.
+A rerun, the failure logs of one run together, and a removal each take `timeout_s`,
+their bound in seconds, `PUSH_TIMEOUT_S` when None: the lander gives them
+`ci.status_timeout_s` while a carry's check runs.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import subprocess
 import sys
@@ -109,8 +110,11 @@ LOCAL_TIMEOUT_S = 4 * 3600.0
 CARRY_STEP = "queue.carry"
 #: The reading of a run or gating job that was cancelled.
 CANCELLED = ci.CANCELLED
-#: The command that prints the logs of a run's failed jobs, `{run}` its id.
+#: The command that prints the logs of a run's failed jobs, `{run}` its id, read for a
+#: run whose failed jobs don't all have an id (`failed_tests`).
 LOG_FAILED = ("gh", "run", "view", ci.RUN, "--log-failed")
+#: What gh prints for an answer of HTTP 404: a job log the host doesn't have.
+_NOT_FOUND = re.compile(r"\bHTTP 404\b")
 #: How long `Background.end` tries to end a run, in seconds.
 END_S = 60.0
 #: The repository reads used only by a configured queued-job move.
@@ -398,6 +402,62 @@ def _said(argv: Sequence[str], *, cwd, timeout_s: float | None) -> Said:
     return Said(done.returncode, said)
 
 
+def _log_failed(argv: Sequence[str], log: Said) -> ci.ReadFailed:
+    """The failed read of a log by `argv` that exited with an error, naming its last
+    line."""
+    lines = log.said.splitlines()
+    tail = f": {lines[-1]}" if lines else ""
+    return ci.ReadFailed(argv, f"exited {log.code}{tail}", said=log.said)
+
+
+def failed_tests(found: ci.Declared, run: str, jobs: Sequence[Mapping], *, cwd,
+                 timeout_s: float,
+                 clock: Callable[[], float] = time.monotonic) -> dict[str, list[str]]:
+    """The tests the logs of the run `run`'s failed `jobs` name, by job name, read one
+    after another within `timeout_s` seconds for them all, as `clock` counts them, from
+    the repository the setting's own commands name (`gh_repo`).
+
+    Each job's own log is read by its `databaseId` (`ci.PICK_LOG`), and the tests its
+    `FAILED` lines name in any step are filed under the job's name
+    (`failures.tests_of_job_log`); jobs of one name share their entry. A job concluded
+    `startup_failure` whose log the host doesn't have (HTTP 404) names no test. Where a
+    job has no `databaseId`, the run's failed logs are read in one by `LOG_FAILED`
+    (`failures.tests_of_log`). Raises `RanOut` when the logs gave no answer within the
+    bound, and `ci.ReadFailed`, with the command's own error text, for any other failed
+    read.
+    """
+    named = gh_repo(found)
+    if not jobs:
+        return {}
+    if any(one.get("databaseId") is None for one in jobs):
+        argv = [*(word.replace(ci.RUN, run) for word in LOG_FAILED), *named]
+        log = _said(argv, cwd=cwd, timeout_s=timeout_s)
+        if log.ran_out:
+            raise RanOut(argv, log.said)
+        if log.code != 0:
+            raise _log_failed(argv, log)
+        return failing.tests_of_log(log.said)
+    by_job: dict[str, list[str]] = {}
+    deadline = clock() + timeout_s
+    for job in jobs:
+        argv = [word.replace(ci.JOB, str(job["databaseId"]))
+                for word in ci.gh_api_argv(ci.PICK_LOG, named[1] if named else None)]
+        left_s = deadline - clock()
+        log = _said(argv, cwd=cwd, timeout_s=left_s) if left_s > 0 else None
+        if log is None or log.ran_out:
+            raise RanOut(argv, f"{shlex.join(argv)} gave no answer within the "
+                               f"{timeout_s:g} seconds the run's failed logs may take")
+        tests = by_job.setdefault(str(job.get("name")), [])
+        if log.code != 0:
+            if job.get("conclusion") == "startup_failure" and _NOT_FOUND.search(log.said):
+                continue
+            raise _log_failed(argv, log)
+        for test in failing.tests_of_job_log(log.said):
+            if test not in tests:
+                tests.append(test)
+    return by_job
+
+
 class QueueCi:
     """A queue project's candidate CI from its `ci` setting `found`, whose `local` output
     goes to `local_log`. Its `local` run takes the machine's check lock, in rounds'
@@ -653,17 +713,12 @@ class QueueCi:
         found: list[dict] = []
         for run in read.runs:
             _argv, jobs = ci.run_jobs(self.found, run, values={"tip": commit}, cwd=place)
-            failed = failing.failed_jobs(jobs, names)
+            failed = failing.failed_of(jobs, names)
             if not failed:
                 continue
-            argv = [*(word.replace(ci.RUN, run) for word in LOG_FAILED),
-                    *gh_repo(self.found)]
-            log = _said(argv, cwd=place, timeout_s=timeout_s or PUSH_TIMEOUT_S)
-            if log.ran_out:
-                raise RanOut(argv, log.said)
-            if log.code != 0:
-                raise ci.ReadFailed(argv, f"exited {log.code}", said=log.said)
-            found.extend(failing.of_run(failed, failing.tests_of_log(log.said),
+            tests = failed_tests(self.found, run, failed, cwd=place,
+                                 timeout_s=timeout_s or PUSH_TIMEOUT_S)
+            found.extend(failing.of_run([str(one.get("name")) for one in failed], tests,
                                         stands_for))
         return found
 
@@ -912,6 +967,7 @@ __all__ = [
     "Read",
     "RetestRun",
     "Said",
+    "failed_tests",
     "gh_repo",
     "is_attempt",
     "without_cancelled",
