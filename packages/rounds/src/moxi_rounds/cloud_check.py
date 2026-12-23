@@ -58,8 +58,8 @@ path, the round's lock held only to read and to append:
    `exit` of 0 or 1 with nothing named that failed. Under the lock again, with the tip
    still `T` and the worktree still clean, it appends a `check.unfinished`
    (`UNFINISHED_EVENT`: `T`, `B`, the `branch`, the `result_commit`, the file's own
-   `exit` and why in a line) for an unfinished one, which ends the request and is no run
-   of the check; for a green or red one it appends a `check.ran` under the step `check` with
+   `exit`, why in a line, and the `place` and `cause`) for an unfinished one, which ends
+   the request and is no run of the check; for a green or red one it appends a `check.ran` under the step `check` with
    `by = "cloud"` (`checking.BY_CLOUD`): `T`, `B`, the exit code (0 green, 1 not), the
    `branch`, the `result_commit`, the file's own `exit` (`result_exit`), its
    `failed_ids`, `flaky` and `environment_failures`. A result already recorded is not
@@ -85,7 +85,8 @@ path, the round's lock held only to read and to append:
 **The gate** is the one rule of the project's whole check (`checking.why_not`): the
 newest whole check at the tip decides, wherever it ran, so a green recorded `by = "cloud"`
 meets the check step, finish and join under either `check_by`, and a later red here ends
-it. A `check.unfinished` meets nothing and takes nothing away. Where the check is not met,
+it. A `check.unfinished` meets nothing and takes nothing away. One of a machine
+(`cut_place`) is no part of any request: it ends none and is no session's result. Where the check is not met,
 `why_not` says what the cloud's part of it owes: the newest request at the tip that ended
 so, a result that is not green, or one not there yet.
 
@@ -117,7 +118,8 @@ from .gitreads import Git, GitError
 
 #: The record of a request for a check in the cloud.
 REQUESTED = "check.requested"
-#: The record of a result that says the check didn't run to its end.
+#: The record of a check that a place started and that gave no result there: a cloud
+#: session's, or in a project that names its check places a machine's too.
 UNFINISHED_EVENT = "check.unfinished"
 #: The option of `moxi rounds check` that asks for a fresh session.
 AGAIN = "--again"
@@ -149,6 +151,18 @@ ASKED = "asked"
 GREEN = "green"
 RED = "red"
 UNFINISHED = "unfinished"
+#: The causes a `check.unfinished` names beside `UNFINISHED` and `UNUSABLE`, which are a
+#: session's: its session gave no result in time (`DEAD`); a machine's run was ended for
+#: memory, at its time limit or by a signal, or its command asked for another try
+#: (`checking.TRY_AGAIN_EXIT`); a lane gave a place and then no result (`LOST`).
+COMMAND = "command"
+DEAD = "dead"
+KILLED = "killed"
+LOST = "lost"
+MEMORY = "memory"
+TIME = "time"
+#: The causes that say nothing sure of the build, so another try there may end well.
+MAY_BE_CHANCE = (DEAD, KILLED, LOST)
 #: The clock and the sleep `check` waits with; a test that fakes them patches these.
 _monotonic = time.monotonic
 _sleep = time.sleep
@@ -191,16 +205,36 @@ def asked_at(state: states.State, stage: str, *, tip: str, base: str) -> dict | 
     return found[-1] if found else None
 
 
-def recorded(state: states.State, stage: str) -> list[dict]:
-    """Every result of the stage's current build on record, oldest first: each
-    `check.ran` by the cloud (`results`) and each `check.unfinished`."""
+def cuts(state: states.State, stage: str) -> list[dict]:
+    """Every `check.unfinished` of the stage's current build, of any place (`cut_place`),
+    oldest first."""
     build = builds.current(state, stage)
     if build is None:
         return []
+    return [event for event in state.history
+            if event["n"] > build.n and event["type"] == UNFINISHED_EVENT
+            and event.get("stage") == stage]
+
+
+def cut_place(cut: Mapping) -> str:
+    """The place a `check.unfinished` is of; one that names none is a cloud session's."""
+    place = cut.get("place")
+    return place if isinstance(place, str) else checking.BY_CLOUD
+
+
+def cut_cause(cut: Mapping) -> str:
+    """The cause a `check.unfinished` names, `UNFINISHED` for one that names none."""
+    cause = cut.get("cause")
+    return cause if isinstance(cause, str) else UNFINISHED
+
+
+def recorded(state: states.State, stage: str) -> list[dict]:
+    """Every end of a cloud request of the stage's current build on record, oldest first:
+    each `check.ran` by the cloud (`results`) and each `check.unfinished` of a cloud
+    session. One of a machine is none: it ended no request."""
     return sorted([*results(state, stage),
-                   *(event for event in state.history
-                     if event["n"] > build.n and event["type"] == UNFINISHED_EVENT
-                     and event.get("stage") == stage)], key=lambda one: one["n"])
+                   *(one for one in cuts(state, stage)
+                     if cut_place(one) == checking.BY_CLOUD)], key=lambda one: one["n"])
 
 
 def result_of(state: states.State, stage: str, request: Mapping) -> dict | None:
@@ -301,15 +335,19 @@ def why_not(state: states.State, stage: str, *, tip: str) -> str | None:
     """Why the stage's check is not met in the cloud at `tip`, in words; None only when
     the run that decides there (`checking.deciding`) is a green in the cloud. A run that
     decides and ran elsewhere is read by `checking.why_not`. A check that didn't run to
-    its end is said while no run that did is newer."""
+    its end, or gave no result for another cause, is said while no run that did is newer.
+    Where the project names its check places and no run decides, the check step says what
+    is left of them in its place (`check_places.places_left`)."""
     decides = checking.deciding(state, stage, tip=tip)
     if decides is not None and decides.get("exit_code") == 0 \
             and decides.get("by") == checking.BY_CLOUD:
         return None
     cut = unfinished(state, stage, tip=tip)
     if cut is not None and (decides is None or decides["n"] < cut["n"]):
-        return (f"the check asked at {tip[:12]} on {cut.get('branch')} didn't run to its "
-                f"end ({cut.get('why')}); moxi rounds check --again and then --wait asks "
+        cause = cut_cause(cut)
+        how = "didn't run to its end" if cause == UNFINISHED else f"gave no result, {cause}"
+        return (f"the check asked at {tip[:12]} on {cut.get('branch')} {how} "
+                f"({cut.get('why')}); moxi rounds check --again and then --wait asks "
                 "for a fresh session, and moxi rounds check --local runs the scoped check "
                 "here")
     if decides is not None:
@@ -539,7 +577,9 @@ class CloudChecked:
     cloud or the `check.unfinished` for it (recorded now, or before when `already`),
     `read` what the branch held, `why` what keeps it from green or makes it pending, `waited_s` how long a `wait` read for,
     `failed` the after-append callbacks that raised, and `sends` whether rounds itself
-    sends the project's checks (`cloud_check.start`), so `--wait` sends a request."""
+    sends the project's checks (`cloud_check.start`), so `--wait` sends a request. `left` is
+    what the check has left of the places its project names, after a cut
+    (`check_places.places_left`)."""
 
     name: str
     stage: str
@@ -555,6 +595,7 @@ class CloudChecked:
     waited_s: float = 0.0
     failed: tuple = ()
     sends: bool = False
+    left: object = None
 
     @property
     def passed(self) -> bool:
@@ -712,12 +753,17 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
 def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug: str,
           again: bool, wait_s: float, at: str | None, env, say,
           picked: set[tuple[str, str]], if_due: bool,
-          pinned: tuple[str, str] | None = None) -> CloudChecked:
+          pinned: tuple[str, str] | None = None,
+          cut: Callable[[states.State, Mapping, Read], tuple[str, str] | None] | None = None,
+          pick: Mapping | None = None) -> CloudChecked:
     """One pass of `check`: ask, or read once. `picked` holds each tip and merge-base
     whose pick was read and sends the build to the cloud; this pass adds its own. With
     `if_due` it raises `checking._AlreadyChecked` for a run on record at the tip. With
     `pinned`, a tip and its merge-base, it asks for nothing: it reads the newest request
-    there, and refuses a build that is no longer there or has none."""
+    there, and refuses a build that is no longer there or has none. `cut` says of a read
+    with no result, by the round's state and the request, with which cause and why the
+    request ended with none; it is then recorded so, by the read it was judged by. `pick`
+    is what a cut's record says of the check's pick (`checking._pick_fields`)."""
     where = write.Where(home.project, home.rounds_dir, slug)
     command = f"moxi rounds check {name} {stage}"
     found = _Found()
@@ -788,9 +834,21 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
             branch = branch_of(str(table["branch"]), name=name, stage=stage, tip=look.tip,
                                n=n)
             return write.Entry(REQUESTED, {**fields, "branch": branch})
-        if read is None or read.state != RESULT:
+        if read is None:
             return None
         branch = found.request.get("branch")
+        if read.state != RESULT:
+            ended = None if cut is None else cut(view.state, found.request, read)
+            if ended is None:
+                return None
+            # Another check may have recorded the end since this one read the round.
+            found.recorded = result_of(view.state, stage, found.request)
+            if found.recorded is not None:
+                return None
+            return write.Entry(UNFINISHED_EVENT, {
+                **fields, "place": checking.BY_CLOUD, "cause": ended[0], "branch": branch,
+                "result_commit": read.head if read.state == UNUSABLE else None,
+                "result_exit": None, "why": ended[1], **(pick or {})})
         found.recorded = next((one for one in recorded(view.state, stage)
                                if one.get("result_commit") == read.head
                                and one.get("branch") == branch), None)
@@ -799,8 +857,10 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         data = read.data or {}
         if is_unfinished(data):
             return write.Entry(UNFINISHED_EVENT, {
-                **fields, "branch": branch, "result_commit": read.head,
-                "result_exit": data.get("exit"), "why": why_unfinished(data)})
+                **fields, "place": checking.BY_CLOUD, "cause": UNFINISHED,
+                "branch": branch, "result_commit": read.head,
+                "result_exit": data.get("exit"), "why": why_unfinished(data),
+                **(pick or {})})
         return write.Entry(checking.RAN, {
             **fields, "step": checking.CHECK, "by": checking.BY_CLOUD,
             "place": checking.BY_CLOUD,
@@ -833,11 +893,11 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         return CloudChecked(**base, branch=branch, state=PENDING, request=request,
                             why=(f"{branch} was asked for by another check meanwhile and "
                                  "is not read yet",))
-    if read.state != RESULT:
+    ran = next((one for one in written.events
+                if one["type"] in (checking.RAN, UNFINISHED_EVENT)), None)
+    if ran is None:
         return CloudChecked(**base, branch=branch, state=read.state, request=request,
                             read=read, why=read.why)
-    ran = next(one for one in written.events
-               if one["type"] in (checking.RAN, UNFINISHED_EVENT))
     return _from_ran(base, branch, request, ran, read=read)
 
 
@@ -878,7 +938,8 @@ def refuse_elsewhere(*, urgent: bool, lane: str | None, listed: bool = False) ->
 
 __all__ = ["REQUESTED", "UNFINISHED_EVENT", "AGAIN", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
            "FETCH_TIMEOUT_S", "POLL_S", "PENDING", "UNUSABLE", "RESULT", "ASKED", "GREEN",
-           "RED", "UNFINISHED", "branch_of", "requests", "results", "asked_at",
+           "RED", "UNFINISHED", "COMMAND", "DEAD", "KILLED", "LOST", "MAY_BE_CHANCE", "MEMORY", "TIME",
+           "cuts", "cut_cause", "cut_place", "branch_of", "requests", "results", "asked_at",
            "recorded", "result_of", "is_spent", "unfinished",
            "open_request", "open_requests", "every_open_request", "why_not", "Read",
            "ReadFailed", "read_result", "not_green", "is_unfinished", "why_unfinished",

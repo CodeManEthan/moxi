@@ -78,7 +78,9 @@ other, so its row says when the stage reads as skipped.
   (`system_check.owed`), whatever `Seen.check_by` is; until then `Step.owes` names
   each system's problem and the read that meets it. A report that leaves a finding
   open after a run makes the check wait for its settlement. Where neither check form is
-  met in a repo with `ci`, `Step.owes` says what each still owes. Until then it waits for
+  met in a repo with `ci`, `Step.owes` says what each still owes. In a project that names
+  its check places, `Step.owes` names instead each place that cut the check at the tip and
+  why, and what goes on, or that every place that fits is used up. Until then it waits for
   the build to have work and for its worktree to be clean. It is read from what
   `Asked.seen` says of the stage's build; where that is not given the step waits on a
   read of git. A stage whose repo declares no check has no `check` step, where
@@ -187,7 +189,7 @@ from . import state as states
 from .errors import Unmet
 
 if TYPE_CHECKING:
-    from . import system_check
+    from . import check_places, system_check
 
 NOT_DUE = "not-due"
 WAITING = "waiting"
@@ -259,7 +261,9 @@ class Seen:
     render step's owed rule reads of the build at `head` (`render_step.Owed`), None where
     the round's flow has no such step or it was not read; `systems`, what the gate of a
     stage's target systems reads of the repo's settings now (`system_check.Now`), None
-    where it was not read. What was read for
+    where it was not read; `places_left`, what the check has left at `head` of the places
+    its project names, once one of them cut it there and no whole check there counts
+    (`check_places.places_left`), else None. What was read for
     the round's own steps is kept under no stage (`None`),
     with `ratify` and `design` alone filled, so it is there with no build open."""
 
@@ -294,6 +298,7 @@ class Seen:
     problem: Unmet | None = None
     render: render_step.Owed | None = None
     systems: system_check.Now | None = None
+    places_left: check_places.PlacesLeft | None = None
 
 
 @dataclass(frozen=True)
@@ -579,6 +584,9 @@ def _check(state: states.State, about: Asked) -> Step:
         full = checking.why_not(state, stage, CHECK, tip=seen.head, argv=seen.check,
                                 declared=seen.declared)
         owes = (f"by the full check: {full}", f"by CI: {by_ci}")
+    if seen.places_left is not None:
+        owes = (f"{seen.places_left.why}; "
+                f"{seen.places_left.way_on('moxi rounds check')}",)
     waits = _before_a_run(stage, seen, "check")
     return Step(CHECK, WAITING if waits else READY, stage=stage, waits=waits, owes=owes)
 
