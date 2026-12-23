@@ -1592,9 +1592,25 @@ def test_every_group_and_rounds_leg_bound_fits_inside_its_job_limit():
 
 
 def test_the_linux_job_has_room_for_a_whole_run():
-    # A whole run's check takes the linux job 56 to 58 minutes on GitHub's runner, and a
-    # slow runner has cut it at 60.
-    assert int(setting(jobs("ci.yml")["linux"], "timeout-minutes")) >= 90
+    # On a slow GitHub runner a whole run's check took the linux job 80 minutes with
+    # rounds' tests cut at 71 %; with all of them it needs about 87.
+    assert int(setting(jobs("ci.yml")["linux"], "timeout-minutes")) >= 120
+
+
+def test_the_jobs_that_check_rounds_on_linux_give_its_tests_longer_than_the_default():
+    linux = [step for step in steps(jobs("ci.yml")["linux"])
+             if check_args(step) is not None]
+    assert len(linux) == 2
+    for step in linux:
+        assert f'          {check.SUITE_BOUND_ENV}: "1800"\n' in step
+
+    for name in ("check.yml", "queue.yml"):
+        scoped = [step for step in steps(jobs(name)["scoped"])
+                  if "moxi-dev check" in step and "--package" in step]
+        assert scoped, name
+        for step in scoped:
+            assert (f"          {check.SUITE_BOUND_ENV}: "
+                    "${{ matrix.package == 'rounds' && '1800' || '' }}\n") in step, name
 
 
 def test_every_group_and_rounds_job_uploads_a_cut_run_s_evidence():

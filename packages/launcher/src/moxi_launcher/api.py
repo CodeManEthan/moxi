@@ -2443,23 +2443,67 @@ def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
     `moxi.store.StoreTooNew` when a newer launcher wrote it, and other read errors as
     they come.
     """
-    wanted = "ended_since must be an ISO 8601 time with Z or a numeric UTC offset"
+    ended_since = _utc_stamp(ended_since, "ended_since")
+    read = _queue_read(env, timeout_s, lambda conn: (
+        tuple(queue_store.stage_jobs(conn, ended_since)),
+        queue_store.jobs(conn, ("waiting", "held", "launching", "running", "continuing"))))
+    return _with_levels(*read) if read is not None else ()
+
+
+#: The `needs` that `queue_notices` filters by.
+NOTICE_NEEDS = ("lead", "nothing", "tender")
+
+
+def queue_notices(since: str, *, needs: str | None = None, timeout_s: float = 1.0,
+                  env: Mapping[str, str] | None = None) -> tuple[dict[str, Any], ...]:
+    """Interface 13: every queue notice written after `since`, oldest first.
+
+    `since` is ISO 8601 text with `Z` or a numeric UTC offset, as for `stage_jobs`.
+    `needs` keeps only the notices that need that: `"lead"`, `"tender"` or `"nothing"`
+    (`NOTICE_NEEDS`); None keeps every one, those written before notices were classed
+    included, which read `"unclassed"`. Any other value raises `ValueError`.
+
+    Each dictionary holds `id`, `at`, `job_id`, `round`, `stage`, `step`, `needs`, `to`,
+    `text` and `told`. `round`, `stage` and `step` are the round step the notice's job
+    records, None where it records none or the notice has no job. `needs` is `"lead"`,
+    `"tender"`, `"nothing"` or `"unclassed"`; a notice once told to the queue owner alone
+    reads `"tender"`. `told` is the notice's told record (`state`, and `why`, `owner` and
+    `copies` where written), None while it is untold.
+
+    Read-only, as `stage_jobs`: an empty tuple with no launch log or a schema before the
+    queue; `Busy`, `moxi.store.StoreTooNew` and other read errors as there.
+    """
+    if needs is not None and needs not in NOTICE_NEEDS:
+        raise ValueError(f"needs must be one of {', '.join(NOTICE_NEEDS)}, or None")
+    since = _utc_stamp(since, "since")
+    found = _queue_read(env, timeout_s, lambda conn: queue_store.notices_since(conn, since))
+    return tuple(one for one in found or () if needs is None or one["needs"] == needs)
+
+
+def _utc_stamp(text: str, name: str) -> str:
+    """`text`, an ISO 8601 time with an offset, as the queue stamps times."""
+    wanted = f"{name} must be an ISO 8601 time with Z or a numeric UTC offset"
     try:
-        cutoff = datetime.fromisoformat(ended_since)
+        moment = datetime.fromisoformat(text)
     except (TypeError, ValueError) as exc:
         raise ValueError(wanted) from exc
-    if cutoff.tzinfo is None or cutoff.utcoffset() is None:
+    if moment.tzinfo is None or moment.utcoffset() is None:
         raise ValueError(wanted)
-    ended_since = store.stamp(cutoff)
+    return store.stamp(moment)
 
+
+def _queue_read(env: Mapping[str, str] | None, timeout_s: float,
+                read: Callable[[sqlite3.Connection], Any]) -> Any:
+    """`read` of the launch log opened read-only, without migrating it or taking a lock a
+    queue writer waits for; None with no launch log or a schema before the queue."""
     db = store.path(env)
     if not db.exists():
-        return ()
+        return None
     try:
         conn = core_store.connect_read_only(db, timeout_s=timeout_s)
     except core_store.StoreError:
         if not db.exists():
-            return ()
+            return None
         raise
     try:
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -2469,17 +2513,14 @@ def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
             "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'queue_jobs'"
         ).fetchone()
         if has_queue is None:
-            return ()
-        found = tuple(queue_store.stage_jobs(conn, ended_since))
-        open_jobs = queue_store.jobs(conn, ("waiting", "held", "launching", "running",
-                                            "continuing"))
+            return None
+        return read(conn)
     except sqlite3.OperationalError as exc:
         if store._busy(exc):
             raise Busy(f"the launch log is busy: {exc}") from exc
         raise
     finally:
         conn.close()
-    return _with_levels(found, open_jobs)
 
 
 def _with_levels(rows: tuple[dict[str, Any], ...],
@@ -2730,6 +2771,7 @@ __all__ = [
     "LaunchRequest",
     "LaunchResult",
     "MODEL_PIN",
+    "NOTICE_NEEDS",
     "NoDirectory",
     "NotACallerChild",
     "PASSED_WORDS_LEFT_OUT",
@@ -2777,6 +2819,7 @@ __all__ = [
     "own_sessions",
     "prepare",
     "preview",
+    "queue_notices",
     "read_approval",
     "rejoin_count",
     "release_hold",

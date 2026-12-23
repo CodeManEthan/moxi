@@ -331,16 +331,32 @@ def test_windows_lockfile_free_passes_and_busy_with_no_user_is_uncertain(
         account_places, store, monkeypatch):
     monkeypatch.setattr(lock, "_WINDOWS", True)
     (store / lock.WINDOWS_LOCKFILE).write_text("", encoding="utf-8")
+    monkeypatch.setattr(lock, "_open_exclusive", lambda path: 0)
     assert lock.recover(account_places, "work", store, AGENT).did_nothing
     assert (store / lock.WINDOWS_LOCKFILE).exists()
-    real_open = os.open
-
-    def sharing_violation(path, flags, *args):
-        if str(path).endswith(lock.WINDOWS_LOCKFILE):
-            raise PermissionError(13, "sharing violation")
-        return real_open(path, flags, *args)
-
-    monkeypatch.setattr(lock.os, "open", sharing_violation)
+    monkeypatch.setattr(lock, "_open_exclusive", lambda path: lock.ERROR_SHARING_VIOLATION)
     with pytest.raises(lock.Refused, match="no process found") as caught:
         lock.recover(account_places, "work", store, AGENT)
     assert caught.value.kind == lock.UNCERTAIN
+
+
+def test_windows_lockfile_probe_reads_its_errors(account_places, store, monkeypatch):
+    monkeypatch.setattr(lock, "_WINDOWS", True)
+    monkeypatch.setattr(lock, "_open_exclusive", lambda path: lock.ERROR_FILE_NOT_FOUND)
+    assert lock.recover(account_places, "work", store, AGENT).did_nothing
+    monkeypatch.setattr(lock, "_open_exclusive", lambda path: 1450)
+    with pytest.raises(lock.Refused, match="Windows error 1450") as caught:
+        lock.recover(account_places, "work", store, AGENT)
+    assert caught.value.kind == lock.UNCERTAIN
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the exclusive open is Windows' own")
+def test_the_exclusive_open_finds_a_held_lockfile(store):
+    path = store / lock.WINDOWS_LOCKFILE
+    assert lock._open_exclusive(path) == lock.ERROR_FILE_NOT_FOUND
+    with open(path, "w") as held_fh:
+        held_fh.write("x")
+        held_fh.flush()
+        assert lock._open_exclusive(path) == lock.ERROR_SHARING_VIOLATION
+    assert lock._open_exclusive(path) == 0
+    assert path.exists()

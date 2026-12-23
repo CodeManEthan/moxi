@@ -51,6 +51,9 @@ either. When no load works, importing this package raises `ImportError` with the
   listed name. The names, and which one's file is `chat-address.json`, are the ones
   `start` read, for the process's life: a config change takes effect at the next start.
 * `gate` is comms' mint gate (`gate`).
+* A name with a wake route (`wakes`) rings by its webhook only while a live sign-in can
+  act as it (`is_live`, by `on_identities`' last set), and never by `claude`. A set that
+  changed wakes the configured names' ringers.
 
 **Sign-ins that name an identity (interface 11).** On a host offering interface 11 the
 provider declares `identity = "caller"`, and acts for one more kind of name: the app names
@@ -83,6 +86,7 @@ serves its tools only to sign-ins that name no identity, and a status row says s
 
 from __future__ import annotations
 
+import functools
 import logging
 from collections.abc import Mapping
 
@@ -250,7 +254,8 @@ class Comms:
         # An app name's chat is told its own wake line: the host's reply line is the
         # configured identity's.
         self.apps = (Apps(cfg, self.env, make_link=self.make_link, rings=rings,
-                          make_tools=lambda link: make_tools(link, tells_wake=True))
+                          make_tools=lambda link: make_tools(link, tells_wake=True),
+                          live_for=self.is_live)
                      if self.declares else None)
         if self.apps is not None:
             await self.apps.start()
@@ -267,7 +272,7 @@ class Comms:
                 tools.ringer = Ringer(
                     tools, identity=name, names=conf.name_set,
                     carries_text=conf.ring_text, claude=conf.claude, account=conf.account,
-                    env=self.env)
+                    env=self.env, live=functools.partial(self.is_live, name))
                 tools.ringer.start()
 
     async def stop(self) -> None:
@@ -447,12 +452,28 @@ class Comms:
             return None
         return NOT_ONE_OF_OURS.format(name=name)
 
+    def is_live(self, name: str) -> bool:
+        """Whether a live sign-in can act as `name` now, by `on_identities`' last set: one
+        names it, or `name` is a configured name and one names none. Before the first
+        push the set is empty, so none can."""
+        ids = self.identities
+        names = self.config.names if self.config is not None else ()
+        return name in ids or (None in ids and name in names)
+
     def on_identities(self, ids) -> None:
         """The identity of every live grant, None for grants that name none: kept as the
-        last set, and handed to the app names' bindings, which join and leave by it."""
-        self.identities = frozenset(ids)
+        last set, and handed to the app names' bindings, which join and leave by it. A set
+        that changed wakes the configured names' ringers, so mail already waiting for a
+        name a sign-in can now act as rings at once (`is_live`)."""
+        ids = frozenset(ids)
+        changed = ids != self.identities
+        self.identities = ids
         if self.apps is not None:
             self.apps.push(self.identities)
+        if changed:
+            for tools in list(self.named.values()):
+                if tools.ringer is not None:
+                    tools.ringer.wake()
 
     def read_mail(self):
         """The `mail` section's read: a `Reading` of the link's pending mail, or, while

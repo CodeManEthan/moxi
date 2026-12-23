@@ -272,7 +272,8 @@ def test_a_session_with_no_xdg_runtime_dir_is_found_by_the_real_turns(no_runtime
     assert turns_runtime_dir().is_relative_to(no_runtime_dir)
     endpoint = endpoints("n")
     assert endpoint.endpoint_dir.is_relative_to(no_runtime_dir)
-    assert caller.find() == caller.AgentSession(session="n-session", harness="fake")
+    assert caller.find() == caller.AgentSession(session="n-session", harness="fake",
+                                                pid=os.getpid())
 
 
 def test_no_endpoint_is_no_session_with_the_real_turns(no_runtime_dir, real_turns):
@@ -299,7 +300,8 @@ DETACHED = textwrap.dedent("""\
 def test_a_detached_process_whose_parents_no_longer_lead_to_a_session_is_unplaced(
         endpoints, tmp_path):
     endpoints("d")
-    assert caller.find() == caller.AgentSession(session="d-session", harness="fake")
+    assert caller.find() == caller.AgentSession(session="d-session", harness="fake",
+                                                pid=os.getpid())
     script = tmp_path / "detached.py"
     script.write_text(DETACHED, encoding="utf-8")
     done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,

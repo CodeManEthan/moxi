@@ -46,7 +46,7 @@ OPTIONAL = {
              "every agent reads as having no cache, gets its mail at once, and each "
              "send reports it unchecked.",
     "ui": "The comms panel, its roster of agents and its row on Home, in the browser UI shell.",
-    "connector": "comms' tools in the Claude apps, text chat and voice mode, through the "
+    "connector": "comms' tools in a chat app, text chat and voice mode, through the "
                  "public MCP host, and the mail waiting for them in its startup tool; it "
                  "brings the secrets extra with it, and while secrets can't redact that "
                  "line is off",
@@ -133,6 +133,11 @@ STORES = {
                        "lazy": True},
     "ring": {"root": "state", "path": "ring", "kind": "dir", "private": False,
              "retention": "keep", "rebuildable": True, "lazy": True},
+    "wakes": {"root": "state", "path": "wakes.json", "kind": "file", "private": True,
+              "retention": "keep", "rebuildable": False, "lazy": True},
+    "wakes-lock": {"root": "state", "path": "wakes.json.lock", "kind": "file",
+                   "private": True, "retention": "keep", "rebuildable": True,
+                   "lazy": True},
 }
 #: The delivery daemon, which `moxi install comms` writes as a unit through the core's
 #: writer.

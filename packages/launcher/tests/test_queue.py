@@ -867,7 +867,7 @@ def test_removing_a_waiting_job_keeps_its_end_and_chain_notices(brief, capsys):
     notices = [event for event in events if event.kind == "notice"]
     assert len(removed) == 1 and len(notices) == 1
     assert [event.detail for event in notices] == [
-        {"to": ["lead"], "text": "queue: j: j ended removed."},
+        {"to": ["lead"], "text": "queue: j: j ended removed.", "needs": None},
     ]
     assert removed[0].id < notices[0].id
 

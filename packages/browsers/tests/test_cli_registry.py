@@ -194,10 +194,8 @@ def test_list_show_and_audit_read_and_write_nothing(run, account_places, store):
     assert run("show", "nobody")[0] == 3
 
 
-def test_open_reports_unavailable_and_close_with_no_open_does_nothing(run, store):
+def test_close_with_no_open_does_nothing(run, store):
     add(run, store)
-    code, _, err = run("open", "work", "https://example.com")
-    assert code == 3 and "isn't built" in err
     assert run("close", "work", agent=True)[1].strip() == "profile work isn't open"
 
 

@@ -609,6 +609,85 @@ def test_a_slot_whose_wrapper_bound_the_name_is_started(tmp_path, monkeypatch, r
     assert got.state == "started" and got.reason == targets.READY_UNKNOWN
 
 
+# -- a named Grok or Muse launch behind comms' terminal wrapper ----------------------------
+
+
+def terminal_wrapper_comms(*answers, **kw):
+    """`comms(*answers, **kw)` that offers its terminal wrapper (`TERMINAL_WRAPPER`)."""
+    api_ = comms(*answers, **kw)
+    api_.TERMINAL_WRAPPER = True
+    return api_
+
+
+def named_terminal_launch(tmp_path, monkeypatch, harness, target, ask):
+    """Launch a named `harness` (Grok or Muse) on `target` through `api.launch`, behind
+    comms' terminal wrapper, with `ask` as the comms the bind is judged by, and the tool's
+    version, turns' terminal host and the system stood in for."""
+    from moxi_launcher import named_terminal
+
+    if not modules.available("comms"):
+        pytest.skip("comms is not installed")
+    monkeypatch.setattr(api, "_comms_api", lambda: comms("free"))
+    monkeypatch.setattr(presets, "comms_api", lambda: ask)
+    monkeypatch.setattr(targets, "_comms", lambda: ask)
+    monkeypatch.setattr(targets, "find", lambda command, env: command)
+    monkeypatch.setattr(named_terminal, "run_version", lambda argv, env: (0, "9.9.9"))
+    monkeypatch.setattr(named_terminal, "turns_reason", lambda: None)
+    monkeypatch.setattr(named_terminal.sys, "platform", "linux")
+    return api.launch(LaunchRequest(typed={"identity": "coder", "scope": "moxi",
+                                           "target": target, "harness": harness},
+                                    cwd=str(tmp_path), request_id="r1", actor="ann"))
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows: comms' wrapper forks its adapter, so no wrapped launch "
+                           "runs there and the terminal starts no deliverer for one")
+@pytest.mark.parametrize("harness", ["grok", "muse"])
+def test_a_named_grok_or_muse_terminal_launch_watches_the_wrappers_bind(
+        tmp_path, monkeypatch, conn, harness):
+    # The terminal execs into the wrapper and starts the deliverer on its pid, which
+    # settles the bind: here the wrapper ended while comms' daemon is down.
+    execs, settled = [], []
+    monkeypatch.setattr(targets, "_execve", lambda command, argv, env: execs.append(argv))
+    gone = ended_pid()
+    out = SimpleNamespace(write=lambda text: None, flush=lambda: None)
+    monkeypatch.setattr(first, "send", lambda *a, **k: pytest.fail("sent"))
+    monkeypatch.setattr(first, "start_deliverer", lambda rid, pid=None, env=None: (
+        settled.append((rid, pid, first.deliver(rid, pid=gone, out=out))) or 1))
+    got = named_terminal_launch(tmp_path, monkeypatch, harness, "terminal",
+                                terminal_wrapper_comms(state("offline")))
+    assert got.state == "started" and execs and tuple(execs[0][1:3]) == (
+        "comms", "terminal")
+    assert settled == [("r1", os.getpid(), exits.TEMPFAIL)]
+    assert row(conn).reason == targets.COMMS_OFFLINE
+
+
+@pytest.mark.slot_target
+@pytest.mark.parametrize("harness", ["grok", "muse"])
+def test_a_named_grok_or_muse_slot_whose_wrapper_had_no_answer_fails_no_answer(
+        tmp_path, monkeypatch, rig, harness):
+    # comms doesn't list the tool, but its terminal wrapper always ends on an unanswered
+    # bind, so a 75 while comms answers is no answer, not an offline daemon.
+    rig.plan(placed=4, pane_pid=ended_pid(), exec="started", dead_status=75)
+    got = named_terminal_launch(
+        tmp_path, monkeypatch, harness, "slot",
+        terminal_wrapper_comms("free", ends=frozenset({"codex"}), bind_wait=15.0))
+    assert (got.reason, got.exit_code) == (targets.COMMS_NO_ANSWER, exits.TEMPFAIL)
+    assert f"{harness} did not start (exit 75)" in got.line and got.slot == "4"
+
+
+@pytest.mark.slot_target
+@pytest.mark.parametrize("harness", ["grok", "muse"])
+def test_a_named_grok_or_muse_slot_whose_wrapper_refused_the_name_fails_identity_taken(
+        tmp_path, monkeypatch, rig, harness):
+    rig.plan(placed=4, pane_pid=ended_pid(), exec="started", dead_status=3)
+    got = named_terminal_launch(
+        tmp_path, monkeypatch, harness, "slot",
+        terminal_wrapper_comms(state("held", holder=Holder("other"))))
+    assert (got.state, got.reason) == ("failed", targets.IDENTITY_TAKEN)
+    assert "on slot 4's pane" in got.line
+
+
 # -- the composed line against comms' wrapper as built --------------------------------------
 
 

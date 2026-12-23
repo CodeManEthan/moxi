@@ -381,7 +381,13 @@ def wake_line(identity: str, *, names: Sequence[str], env=None,
     """The one line an answer to `identity`'s chat ends with while mail can't wake it, and
     how to turn that on again, or None. Never the id. Without the `claude` command there is
     none: the chat can't repair that. A line over `max_chars` shows the start of the
-    identity and `…`, so a long name never costs the words."""
+    identity and `…`, so a long name never costs the words. A name with a wake route
+    (`wakes`) gets none: it doesn't ring by its address, and the chat can't repair its
+    route."""
+    from . import wakes
+
+    if identity in wakes.read(env).entries:
+        return None
     said = {
         FAILING: "Mail can't wake this chat: the last ring to it failed.",
         FELL_BACK: "Mail may wake another chat, not this one: the session id last given "
@@ -434,10 +440,18 @@ def status_rows(identity: str, *, names: Sequence[str],
                 env=None) -> list[tuple[str, str, str]]:
     """The address row for `identity`, one of `names`: whether one is recorded for it,
     when, when it last changed, whether it is stale, and what else keeps mail from
-    waking the chat. Never the id. The first name's row is `chat address`; every other
+    waking the chat; for a name with a wake route, only that it rings by that route.
+    Never the id. The first name's row is `chat address`; every other
     name's row carries its name."""
     label = "chat address" if identity == names[0] else f"chat address: {identity}"
     doc = read(name=identity, names=names, env=env)
+    from . import wakes
+
+    if identity in wakes.read(env).entries:
+        recorded = bool(doc and doc.get("identity") == identity and doc.get("session"))
+        return [(label, "ok", f"{'one is' if recorded else 'none is'} recorded for "
+                 f"{identity}, which rings by its wake route instead (moxi comms wake "
+                 "list)")]
     if doc is None or doc.get("identity") != identity or not doc.get("session"):
         return [(label, "ok",
                  f"none recorded for {identity}: no chat has given startup its session "

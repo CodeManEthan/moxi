@@ -15,8 +15,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_launcher import (module, queue, queue_store, queued_check, round_step,
-                           step_result, store, tick)
+from moxi_launcher import (module, notice_needs, queue, queue_store, queued_check,
+                           round_step, step_result, store, tick)
 from test_round_step import Refused, Rounds
 from test_tick import Launcher, Teller, Usage, end_row, write_rotation
 
@@ -60,6 +60,24 @@ def started(monkeypatch) -> list[str]:
 
     monkeypatch.setattr(tick._Tick, "_start_command", start_command)
     return seen
+
+
+class Line:
+    """rounds' `next_line`: what `said` holds, for every stage asked."""
+
+    def __init__(self) -> None:
+        self.said = {"needs": "lead", "line": None, "step": None}
+
+    def next_line(self, name, stage=None):
+        return dict(self.said)
+
+
+@pytest.fixture(autouse=True)
+def line(monkeypatch) -> Line:
+    """The next line a round job's done end reads: a lead's, with no line, unless set."""
+    found = Line()
+    monkeypatch.setattr(notice_needs, "rounds_api", lambda: (found, None))
+    return found
 
 
 @pytest.fixture
@@ -375,7 +393,8 @@ def test_the_builds_chain_end_is_told_as_without_a_queued_check(brief, tmp_path,
     run_tick(rounds, check, teller=teller)
     [added] = checks_added()
     [notice] = events("b", "notice")
-    assert notice.detail == {"to": [LEAD], "text": "queue: b: b ended done."}
+    assert notice.detail == {"to": [LEAD], "text": "queue: b: b ended done.",
+                             "needs": "lead"}
     assert notice.once_key.startswith(f"done:{job.seq}:")
     assert [(to, text) for _, to, text in teller.sent] == [
         (["owner"], "queue: b: b ended done."), ([LEAD], "queue: b: b ended done.")]
@@ -451,14 +470,16 @@ def settle_check(job: queue_store.Job, status: int, teller: Teller) -> queue_sto
     return ended
 
 
-@pytest.mark.parametrize(("status", "owner", "told"), [
-    (0, "owner", [["owner"]]),
-    (1, "owner", [["owner"], [LEAD]]),
-    (0, "", [[LEAD]]),
-    (1, "", [[LEAD]]),
+@pytest.mark.parametrize(("status", "owner", "needs", "told"), [
+    (0, "owner", "lead", [["owner"], [LEAD]]),
+    (0, "owner", "none", []),
+    (1, "owner", "none", [["owner"], [LEAD]]),
+    (0, "", "lead", [[LEAD]]),
+    (1, "", "lead", [[LEAD]]),
 ])
-def test_the_queued_checks_end_is_told_by_notify_on(brief, tmp_path, rounds, check, status,
-                                                    owner, told):
+def test_the_queued_checks_end_is_told_by_its_class(brief, tmp_path, rounds, check, line,
+                                                    status, owner, needs, told):
+    line.said = {"needs": needs, "line": None, "step": "finish"}
     added = queued_check_job(brief, tmp_path, rounds, check)
     teller = Teller()
     teller.owner = owner
@@ -1150,7 +1171,7 @@ def test_order_a_check_job_finds_the_tip_moved_past_the_verdict_and_the_lead_is_
     assert moved.detail == {"to": [LEAD], "text": (
         f"p/r B2: its check job {checking.job_id} found no counting verdict at "
         f"{stage.tip[:12]} (check-waits-verdict); the verification at this tip comes "
-        "first: moxi rounds next")}
+        "first: moxi rounds next"), "needs": "lead"}
     assert len(early_jobs()) == 1 and len(check_jobs()) == 1
     world.verify()
     world.tick()
@@ -1851,6 +1872,6 @@ def test_a_failed_run_at_the_tip_read_at_the_check_jobs_own_end_names_the_job(wo
               if e.once_key.startswith("notice:check-failed-at-tip:")]
     assert told.detail == {"to": [LEAD], "text": (
         f"p/r B2: {checking.job_id} ended, but the check at its tip {stage.tip[:12]} "
-        f"failed (exit 1): /logs/{stage.tip[:6]}.log")}
+        f"failed (exit 1): /logs/{stage.tip[:6]}.log"), "needs": "lead"}
     assert len(check_jobs()) == 1
     assert_quiet(world)

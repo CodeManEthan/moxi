@@ -321,7 +321,7 @@ module that has one.
 Comms API interface 7 adds the operator tell. A module that has to tell the operator
 directly uses `moxi_comms.api.tell_operator(module, name, key, text, ring_line)`: it
 tells `text` through the teller, once per key, to the connector identity (`claude-app` by
-default), whose mail the Claude apps read, and, only when that copy is new, rings the chat
+default), whose mail a chat app reads, and, only when that copy is new, rings the chat
 once with `ring_line` (at most 120 characters). A ring that is too soon by 65 seconds or less is
 waited out and tried once more; `off` and `failed` are returned and not tried again. It
 answers the copy's state and the ring's answer, so two callers that tell one key ring the
@@ -595,7 +595,7 @@ bottom:
 
 **An agent row.** Line one is the name, where it works, and at the right the row's fact.
 Where it works is, in this order: comms' words for the connector's binding, with the
-connector module installed (`Claude's apps, through the connector`); launcher's where
+connector module installed (`a chat app, through the connector`); launcher's where
 for a session launcher runs (`slot 3 · atlas-api`); with sessions, the session's folder,
 when it started and its harness as sessions has them (`atlas-api · started today 12:45 ·
 claude`); else nothing. Line two says what kind of waiting it is:
@@ -720,7 +720,7 @@ reads adds to it when installed:
   that link is absent. Without launcher, or while its read fails: none of these, the
   cache fact from comms alone, and the empty state gives the command instead of
   `Launch one from Home`.
-- **connector**: the words `Claude's apps, through the connector` as the where of the
+- **connector**: the words `a chat app, through the connector` as the where of the
   name the connector's binding holds. Without it, that row has no where.
 - **cache**: the cache fact, `Deliver`, the `held until its next turn` words and the
   `Cache` link. Without it, unread mail reads `not read yet`.
@@ -780,9 +780,9 @@ Its report to Home (ui's `docs/home.md`, "Items and figures") also carries one c
 figure while mail waits: `label` `waiting`, `value` the number of messages. It sends no
 items: the line itself is what needs you.
 
-## In the Claude apps
+## In chat apps
 
-With its `connector` extra, comms serves four tools to the Claude apps
+With its `connector` extra, comms serves four tools to chat apps
 through the connector, Moxi's public MCP host: `agents`, `send`, `check_messages` and
 `send_and_wait`, sending and reading as one name of their own, `[connector] identity`
 (`claude-app` by default), or as one of several ("Several names" below).
@@ -893,8 +893,8 @@ per chat app the connector's sign-in admits: `chatgpt-app`, `gemini-app`, `grok-
 `other-app`. A sign-in through an app's own callback list acts as that app's name, and a
 code or key minted with `--identity NAME` acts as NAME. So ChatGPT, Gemini or Grok signed
 in to the connector reads and sends as its own name, with its own mailbox, `Mail for you`
-line, chat address (`chat-addresses/<name>.json`) and ring, and never reads the Claude
-chat's mail. A Claude sign-in whose code names no identity picks its name by identifier,
+line, chat address (`chat-addresses/<name>.json`) and ring, and never reads the default
+name's mail. A Claude sign-in whose code names no identity picks its name by identifier,
 as above; the app names are not in that choice.
 
 comms acts only for the names of one set: `[connector] identity`, the names in
@@ -1056,6 +1056,58 @@ attempt's row goes to the logger `moxi.connector.comms`: in the connector's proc
 is the connector's log, and in any other process it is dropped unless that process's
 logging takes that logger. The `comms ring` row of `moxi connector status` still counts
 the attempt.
+
+### Wake routes
+
+A ring by `claude` reaches only a Claude chat. A name whose app can be woken another way
+gets a wake route instead, set at your own terminal:
+
+```text
+moxi comms wake set grok-bot --webhook https://example.com/your-routine-webhook
+moxi comms wake list
+moxi comms wake remove grok-bot
+```
+
+`wake set` reads the app's key from a prompt that doesn't echo it, or from one line of
+stdin, never from the command line. It takes an `https://` URL with a DNS host and no
+user name, password or fragment, a key of at most 1,024 printable ASCII characters with
+no whitespace, and a name comms acts for. `grok-bot` here is an example name you list in
+`[connector] identities`; no name ships with a route. `wake set` and `wake remove` refuse to run
+inside an agent session's process tree, as `moxi connector code` does.
+
+- **One route per name.** A name with no route rings by `claude`, as above. A name with a
+  route rings only by it, even when a chat has also passed `startup` a session id for it,
+  and never falls back to `claude`; a machine with no `claude` still rings it. Its ring
+  state (the clock, the backoff, each message's state) is kept in its address file as for
+  any ring.
+- **The webhook.** A ring is one HTTPS `POST` to the URL with the key as `Authorization:
+  Bearer <key>` and `{"text": ...}`, the text a ring by `claude` would carry, under the
+  same `ring_chat`, `ring_text` and one-ring-a-minute rules. It follows no redirect and
+  reads no proxy setting, so behind a proxy it answers "couldn't reach HOST". It checks
+  the host's certificate with Python's default check, which can refuse a host your system
+  trusts; then it answers "couldn't reach HOST: its certificate didn't pass the check on
+  this machine". A 2xx is accepted. 401, 403, 404 and 410 mark the route stale, and nothing rings until `wake
+  set` writes it again. Any other answer is refused, and a timeout or a failure after
+  sending began is unknown, as for `claude`.
+- **When it rings.** Only while a live sign-in of the connector can act as the name: one
+  names it, or the name is `[connector] identity` or listed in `identities` and a
+  sign-in names no identity. Revoking every sign-in stops its rings; the route and its key
+  stay until `wake remove`.
+- **What it costs.** Each ring starts a run in the app and spends that app's usage. Grok
+  Bot's routines allow 200 runs an hour, above comms' one a minute; a run there likely
+  opens as a task under the Bot rather than as a turn of the chat you have open.
+- **Other modules' rings.** `ring_chat` from another module's process rings nothing for
+  a name with a route and answers `off`: only the connector's process knows whether a
+  sign-in acts as the name, so that module's line waits for `check_messages` there.
+- **Which apps have one.** Grok Bot, by its routine's webhook. ChatGPT's MCP Events, a
+  draft spec, isn't built. The Gemini app, Muse and the Grok apps can start a task from
+  mail to their own address, which comms doesn't send; they read their mail with
+  `check_messages`.
+
+`wake list` shows each route's name, host, whether the credential chain holds its key and
+whether that key was stored for the route's URL, whether the route is stale, and its last
+ring; a key with no route is listed too. While `wakes.json` in comms' state folder can't be
+read, no name rings, by either route, and the ring row says so.
 
 ## Security
 

@@ -866,12 +866,72 @@ def test_a_hand_in_that_raises_then_a_bind_puts_it_in(rig, turns):
     assert wait_until(lambda: turns.carried() == 1, LIVE_S), "it went in"
 
 
-@pytest.mark.parametrize("raises", [False, True], ids=["hand-over", "hand-over-raises"])
-def test_a_bind_between_the_digest_and_the_hand_over(rig, turns, raises):
+class BrokenHandIn:
+    """Steps into the adapter's report of a hand-in that broke (`report_turn_end`
+    marked `hand_in_failed`) for `mid`. With `until` given, the report first waits for
+    it (at most `LIVE_S`), and `waited` is what it read then. `done` is set once the
+    report is sent."""
+
+    def __init__(self, monkeypatch, adapter, mid, until=None):
+        self.done = threading.Event()
+        self.waited: bool | None = None
+        report = adapter.report_turn_end
+
+        def report_turn_end(handled=(), unhandled=(), *, hand_in_failed=False):
+            ours = hand_in_failed and mid in {str(m) for m in unhandled}
+            if ours and until is not None and self.waited is None:
+                self.waited = bool(wait_until(until, LIVE_S))
+            report(handled, unhandled, hand_in_failed=hand_in_failed)
+            if ours:
+                self.done.set()
+
+        monkeypatch.setattr(adapter, "report_turn_end", report_turn_end)
+
+
+def _reopen_after(monkeypatch, adapter, mid, report: BrokenHandIn) -> list:
+    """Hold the adapter's `reopen` while the copy of `mid` is in hand, until `report`
+    is sent (at most `LIVE_S`). The list it returns gets, at each `reopen` that finds
+    the copy, whether the report was sent by then."""
+    reopen = adapter.reopen
+    seen: list[bool] = []
+
+    def held_reopen():
+        if mid in adapter.in_hand.copies:
+            seen.append(report.done.wait(LIVE_S))
+        reopen()
+
+    monkeypatch.setattr(adapter, "reopen", held_reopen)
+    return seen
+
+
+def _wake_backoff(rig) -> None:
+    """Have the daemon's back-off releases read the rig's clock now: they read it at
+    each wake, and moving the clock wakes nothing."""
+    with rig.daemon._backoff_cond:
+        rig.daemon._backoff_cond.notify_all()
+
+
+@pytest.mark.parametrize("order", [None, "report-first", "reopen-first"],
+                         ids=["hand-over", "raises-report-first", "raises-reopen-first"])
+def test_a_bind_between_the_digest_and_the_hand_over(rig, turns, monkeypatch, order):
     """The digest is opened and the hand-over waits; the daemon restarts, and the new
     binding's hand-over of the row comes in that gap, as a copy. Handed over, the
-    message goes in once and is acked; the hand-over raising, the copy goes in as new
-    mail."""
+    message goes in once and is acked.
+
+    The hand-over can raise instead. Then two threads go at once: one reports the
+    broken hand-in to the daemon, and the flush loop's `reopen` settles the copy. Each
+    order is forced as a case of its own, for both ports.
+
+    The report first: the message is no longer held when `reopen` reads the copy, so
+    the copy goes in at once as new mail, once, and its answer acks it.
+
+    `reopen` first: the message still reads held, so `reopen` takes the copy into a
+    digest of the new binding, and the report then names that digest unhandled. A hand-in
+    that broke releases no mail, its own row included: the text may have gone in
+    already, and handing it again at once could repeat it without end. So the row waits
+    on the daemon's books, past the back-off too, and nothing goes into the session. The
+    next release point brings it in: the person's own turn ends, and the message goes in
+    once and is acked."""
     adapter, session = turns.adapter, turns.session
     go = threading.Event()
     waiting = threading.Event()
@@ -881,7 +941,7 @@ def test_a_bind_between_the_digest_and_the_hand_over(rig, turns, raises):
         if MARK in text and not waiting.is_set():
             waiting.set()
             go.wait(LIVE_S)
-            if raises:
+            if order is not None:
                 raise RuntimeError("the hand-over broke")
         return session_deliver(text, **kw)
 
@@ -891,18 +951,44 @@ def test_a_bind_between_the_digest_and_the_hand_over(rig, turns, raises):
     mid = turns.send(rig)
     assert waiting.wait(LIVE_S)
     assert mid in adapter.in_hand.held
+    if order == "report-first":
+        report = BrokenHandIn(monkeypatch, adapter, mid)
+        seen = _reopen_after(monkeypatch, adapter, mid, report)
+    elif order == "reopen-first":
+        report = BrokenHandIn(monkeypatch, adapter, mid,
+                              until=lambda: _reopened(turns, mid))
     _restart(rig)
     assert wait_until(lambda: turns.bound(rig) and mid in adapter.in_hand.copies, LIVE_S)
     go.set()
-    if raises:
-        assert wait_until(lambda: turns.carried() == 1, LIVE_S), "it went in as new mail"
-        assert wait_until(lambda: session.open_turn, LIVE_S)
-        session.end_turn("answer")
-        _once(rig, turns, mid)
-    else:
+    if order is None:
         assert wait_until(lambda: session.open_turn and _reopened(turns, mid), LIVE_S)
         session.end_turn("answer")
         _once(rig, turns, mid)
+        return
+    assert report.done.wait(LIVE_S), "the broken hand-in was reported"
+    if order == "report-first":
+        assert wait_until(lambda: turns.carried() == 1, LIVE_S), "it went in as new mail"
+        assert seen and all(seen), "the report was sent before reopen read the copy"
+        assert wait_until(lambda: session.open_turn, LIVE_S)
+        session.end_turn("answer")
+        _once(rig, turns, mid)
+        return
+    assert report.waited, "reopen settled the copy before the report was sent"
+    assert wait_until(lambda: mid in _rows(rig, turns.qualified)
+                      and not turns.handed_again(rig, mid), LIVE_S), \
+        "the daemon put its row back to waiting"
+    assert mid not in adapter.in_hand.copies and mid not in adapter.held_ids, \
+        "the launch has nothing of it left to put in"
+    rig.clock.advance(daemon_mod.UNHANDLED_BACKOFF_START_S + 1)
+    _wake_backoff(rig)
+    assert not wait_until(lambda: turns.carried() or turns.handed_again(rig, mid),
+                          timeout=0.5), "it waits for a release point"
+    assert mid in _rows(rig, turns.qualified), "its row is still on the daemon's books"
+    _release_point(rig, turns)
+    assert wait_until(lambda: turns.carried() == 1, LIVE_S), "the turn's end put it in"
+    assert wait_until(lambda: session.open_turn, LIVE_S)
+    session.end_turn("answer")
+    _once(rig, turns, mid)
 
 
 @pytest.mark.parametrize("asked", ["old-connection", "after-the-install"])
