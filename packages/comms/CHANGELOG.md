@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- With a connector that offers provider interface 11, each other chat app signed in to
+  the connector acts as a comms name of its own: `chatgpt-app`, `gemini-app`,
+  `grok-app` or `other-app`, or the name its code or key gives with `--identity`. Such a
+  sign-in reads, sends, is rung and gets its `Mail for you` line as that name only,
+  whatever identifier it passes; its address is `chat-addresses/<name>.json`. comms acts
+  only for its configured names and the four app names: a sign-in naming another is
+  refused `identity-refused`, and its mint is refused. An app name is bound while a live
+  sign-in names it, and while the connector module is installed no other kind of binding
+  can take one. A sign-in that names no identity, as every Claude sign-in and every
+  one made before does, acts as it did, and `chat-address.json` is kept as it is.
+  `moxi connector status` has rows for each bound app name, each app name left out and
+  each refused sign-in identity; `moxi comms status` a line for each bound app name
+  (`app_identities` in `--json`). With an older connector, comms acts only for sign-ins
+  that name no identity, and a status row says to upgrade it.
 - A module or program may mark one message it sends under a send-only name as taking
   replies until a time (`api.send_as`, `send_under` and `tell` take `replies_until`; API
   interface 13). A reply to it from the operator's own lane, or from a name it was sent

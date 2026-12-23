@@ -113,7 +113,12 @@ class Link:
         self._thread = threading.Thread(target=self._supervise, daemon=True,
                                         name="comms-connector-link")
         self._thread.start()
-        self._first.wait(wait)
+        self.wait_first(wait)
+
+    def wait_first(self, wait: float = FIRST_WAIT) -> bool:
+        """Wait up to `wait` seconds for the first bind's answer, whatever it is. True
+        once there is one."""
+        return self._first.wait(wait)
 
     def wait_unbound(self) -> None:
         """Provision the name and leave it unbound (`WAITING`), in place of `start`, on a

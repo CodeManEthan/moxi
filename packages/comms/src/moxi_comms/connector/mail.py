@@ -22,6 +22,10 @@ gets `NO_NAME` instead (`read_fixed`). On an older host, while `[connector] iden
 lists names, the section can't tell which name the chat chose, so it shows `NAMELESS`
 (`read_fixed` again): it names no name, counts no mail and reads no link, the same line
 for every chat.
+
+On a host offering interface 11, the read gets the sign-in's identity as well. A sign-in
+that names one reads that name's line, whatever its identifier, or `NOT_OURS` for an
+identity that isn't one of comms' names; one that names none reads as above.
 """
 
 from __future__ import annotations
@@ -53,6 +57,8 @@ NAMELESS = ("comms acts for several names here; check_messages with your Moxi id
             "reads your own mail.")
 #: The line for a chat whose identifier comms refuses.
 NO_NAME = "This chat's Moxi identifier names no comms identity here."
+#: The line for a sign-in whose identity isn't one of comms' names.
+NOT_OURS = "This sign-in's identity isn't one of comms' names here."
 #: What follows the identity when the mail couldn't be counted and none was pushed.
 UNCOUNTED = "Your mail couldn't be counted now; check_messages reads it."
 #: Seconds the section's two reads of the daemon may take together.

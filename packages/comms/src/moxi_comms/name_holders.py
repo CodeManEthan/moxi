@@ -1,11 +1,12 @@
 """The names that belong to a holder: the connector's, and each seat's.
 
-**The connector's names**: `[connector] identity` and `identities`
-(`ConnectorConfig.names`), global names that only a binding of adapter kind `connector`
-binds while the connector module is installed. The daemon reads the names at each bind
-(`Daemon._register`); `api.identity_state` reads them at each question. Nothing is held
-without the connector module, and a question this module can't answer holds nothing:
-the caller treats a failure here as no held names.
+**The connector's names**: `[connector] identity` and `identities`, and the app names
+(`ConnectorConfig.name_set`), global names that only a binding of adapter kind
+`connector` binds while the connector module is installed, an app name also before its
+app signs in, since the asks gate counts a message from any of them as a person's. The
+daemon reads the names at each bind (`Daemon._register`); `api.identity_state` reads
+them at each question. Nothing is held without the connector module, and a question this
+module can't answer holds nothing: the caller treats a failure here as no held names.
 
 **A seat's name**: the `identity` of a seat preset in the launcher's presets. At a bind
 that names one, the launcher says which name the bind's launch took (`seat_name`, read
@@ -34,8 +35,8 @@ log = logging.getLogger("comms.name_holders")
 CONNECTOR_MODULE = "connector"
 
 #: The words of a refused bind, formatted with the qualified name.
-HELD_BIND = ("{q} is held for the connector ([connector] in comms' config): only the "
-             "connector binds it. Pick another name.")
+HELD_BIND = ("{q} is held for the connector ([connector] in comms' config, or a chat "
+             "app's name): only the connector binds it. Pick another name.")
 
 
 def connector_installed() -> bool:
@@ -47,11 +48,11 @@ def connector_installed() -> bool:
 
 def held_names(settings, *, installed: bool) -> frozenset:
     """The qualified names held for the connector under comms' settings `settings` (a
-    `config.CommsConfig`): its connector names, as global names, while `installed`; none
-    otherwise."""
+    `config.CommsConfig`): every name comms acts for, as global names, while `installed`;
+    none otherwise."""
     if not installed:
         return frozenset()
-    return frozenset(qualify(name, GLOBAL) for name in settings.connector.names)
+    return frozenset(qualify(name, GLOBAL) for name in settings.connector.name_set)
 
 
 def is_held(qualified: str, held: frozenset) -> bool:

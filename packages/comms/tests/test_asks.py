@@ -18,6 +18,7 @@ from conftest import wait_until, write_config
 from moxi import modules
 from moxi_comms import api, asks, sending
 from moxi_comms.claimhold import ClaimServer
+from moxi_comms.config import APP_NAMES
 from moxi_comms.mcp import tools as mcp_tools
 
 PLANNER = dict(name="planner")
@@ -174,13 +175,13 @@ def test_a_connector_kind_binding_is_the_chat(rig, stub, planner):
 
 @pytest.mark.parametrize("listed", [True, False])
 def test_every_name_the_connector_acts_for_sends_as_the_chat(rig, stub, planner, listed):
-    """A name of `[connector] identities` is one of the chat's, as `identity` is: its
-    sends count as a person's, so its question to the user isn't gated."""
+    """A name of `[connector] identities` is one of the chat's, as `identity` and the app
+    names are: its sends count as a person's, so its question to the user isn't gated."""
     rig.shim(name="claude-call", global_=True)      # bound before the config names it
     if listed:
         write_config(None, '[connector]\nidentities = ["claude-call"]\n')
     assert sending._chat_names(SimpleNamespace(env=dict(os.environ))) == (
-        {"claude-app", "claude-call"} if listed else {"claude-app"})
+        {"claude-app", "claude-call"} if listed else {"claude-app"}) | set(APP_NAMES)
     code, out = rig.cli(["send", "--posture", "once", "operator",
                          "Which branch should I take?"], name="claude-call",
                         env={"MOXI_COMMS_GLOBAL": "1"})
