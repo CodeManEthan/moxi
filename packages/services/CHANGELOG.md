@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The schedule guard refuses `moxi launcher answer` handed on by another program
+  (`script -c`, `ssh`, `setsid`, `sudo`, `systemd-run`, `tmux`, `screen` and the like),
+  `--said` or not, as it refuses `moxi services approve`. An approval aim typed into a
+  terminal is now refused without a request's code too, by `xdotool`, `wtype`, `wezterm`
+  and `kitty`'s `send-text`, PowerShell's `SendKeys` and osascript's `keystroke` as by
+  `tmux send-keys`, and so is one with quotes inside its words. An agent's own `moxi
+  launcher answer ID yes --said WORDS` runs as before.
 - A plain yes approves a timer or a daemon. With the launcher installed (the new
   `launcher` extra), an agent's refused turn-on also asks the operator through the
   launcher, and the request keeps that ask's id beside its code; `moxi services enable ID
