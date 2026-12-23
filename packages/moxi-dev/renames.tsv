@@ -1,4 +1,11 @@
 # package<TAB>path<TAB>scope<TAB>kind<TAB>old<TAB>new
+browsers	packages/browsers/src/moxi_browsers/places.py	POSIX_DIR_VARIABLES = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")	keep	HOME	HOME
+browsers	packages/browsers/src/moxi_browsers/places.py	return {"HOME": facts.home}	keep	HOME	HOME
+browsers	packages/browsers/tests/test_places.py	@pytest.mark.parametrize("variable", ["MOXI_HOME", "MOXI_BROWSERS_HOME", "HOME"])	keep	HOME	HOME
+browsers	packages/browsers/tests/test_places.py	assert caught.value.variables == ("HOME", "MOXI_BROWSERS_CACHE_HOME", "XDG_STATE_HOME")	keep	HOME	HOME
+browsers	packages/browsers/tests/test_places.py	assert places.dir_variables() == ("HOME", "XDG_DATA_HOME")	keep	HOME	HOME
+browsers	packages/browsers/tests/test_places.py	monkeypatch.setenv("HOME", facts.home)	keep	HOME	HOME
+browsers	packages/browsers/tests/test_places.py	monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))	keep	HOME	HOME
 cache	packages/cache/src/moxi_cache/api.py	_read	name	e	exc
 cache	packages/cache/src/moxi_cache/api.py	`environ`: the sorted names of the subscriptions the timer's own check (`timer.load`)	use	`environ`	`env`
 cache	packages/cache/src/moxi_cache/api.py	`moxi cache timers` reads them, whose `requires_env` `environ` meets (`timer.env_met`).	use	`environ`	`env`
