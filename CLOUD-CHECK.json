@@ -1,0 +1,24 @@
+{
+  "tip": "c1777436ca08970085bdf542f5dbbf3229fbe4bf",
+  "base": "9d93acdc606f27279f0780107da40695e95cdb55",
+  "command": "uv run --locked moxi-dev check --base 9d93acdc606f27279f0780107da40695e95cdb55",
+  "exit": 1,
+  "packages": {
+    "comms": "passed",
+    "moxi-dev": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/comms/tests/test_mcp_tools.py::test_history_shows_each_messages_state"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "comms": 56,
+    "moxi-dev": 16
+  },
+  "duration_s": 1030,
+  "failure_text": {
+    "packages/comms/tests/test_mcp_tools.py::test_history_shows_each_messages_state": "        assert not deleted.is_error, text_of(deleted)\n        assert deleted.structured_content == {\"message_id\": withdrawn,\n                                              \"withdrawn\": [\"later-two\"], \"delivered\": [],\n                                              \"expired\": []}\n        got = call(tools, \"history\", identity=None, limit=20)\n        rows = {m[\"id\"]: m for m in got.structured_content[\"messages\"]}\n        assert rows[sent][\"from\"] == PLANNER and rows[sent][\"to\"] == [\"reviewer\"]\n        assert rows[sent][\"attribution\"] == \"verified\" and rows[sent][\"text\"] == \"first\"\n>       assert rows[waits][\"state\"] == \"waiting\"\nE       AssertionError: assert 'delivered' == 'waiting'\nE         \nE         - waiting\nE         + delivered\n"
+  },
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248 and launched fine. Only failure was test_history_shows_each_messages_state (state 'delivered' instead of 'waiting'), which passed when rerun alone."
+}
