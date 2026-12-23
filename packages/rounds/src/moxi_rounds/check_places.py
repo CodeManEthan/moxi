@@ -93,10 +93,12 @@ CHANCES = 2
 
 @dataclass(frozen=True)
 class PassedOver:
-    """A `place` a check did not go to, and `why`, in words."""
+    """A `place` a check did not go to, and `why`, in words; `fix` is what a person does
+    about one that can't be used until then, None for any other."""
 
     place: str
     why: str
+    fix: str | None = None
 
     def field(self) -> dict:
         """What a run's record keeps of it, in its `passed_over`."""
@@ -179,7 +181,7 @@ def fitting(settings, repo: str, packages: Sequence[str] | None, *, full: bool =
     fits: list[str] = []
     passed_over: list[PassedOver] = []
     for place in listed:
-        why = None
+        why = fix = None
         table = tables.get(place, {})
         if place == own.PLACE_CLOUD:
             if full:
@@ -189,7 +191,7 @@ def fitting(settings, repo: str, packages: Sequence[str] | None, *, full: bool =
         elif place != own.PLACE_HERE:
             absent = own.lane_absent(settings, place)
             if absent is not None:
-                why = "; ".join(one for one in absent if one)
+                why, fix = "; ".join(one for one in absent if one), absent[1]
             elif full and _limited(table):
                 why = (f"a full check picks no packages, and the lane sets "
                        f"{' and '.join(_limited(table))}")
@@ -198,7 +200,7 @@ def fitting(settings, repo: str, packages: Sequence[str] | None, *, full: bool =
         if why is None:
             fits.append(place)
         else:
-            passed_over.append(PassedOver(place, why))
+            passed_over.append(PassedOver(place, why, fix))
     if full:
         return Fitting(tuple(fits) or (own.PLACE_HERE,), tuple(passed_over))
     if packages is not None and not packages and listed == (own.PLACE_CLOUD,):
@@ -510,6 +512,12 @@ class Choice:
         return (*self.fitting.passed_over,
                 *(PassedOver(one, why[one]) for one in self.fitting.places
                   if one in why and one != chosen))
+
+    def for_a_person(self) -> tuple[PassedOver, ...]:
+        """The places that are out until a person fixes something, each with its `fix`."""
+        return (*(one for one in self.fitting.passed_over if one.fix is not None),
+                *(PassedOver(place, self._why[place], self._fix.get(place))
+                  for place, cause in self._dropped.items() if cause == NEEDS_PERSON))
 
     def words(self) -> str:
         """Each place passed over with its reason, in one line."""

@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 
 from moxi import accounts, modules, times
 
-from . import (builds, ending, flows, folders, gitreads, landed, leads, log, needs,
+from . import (builds, cut_notices, ending, flows, folders, gitreads, landed, leads, log, needs,
                next_step, notices, on_hold, open_builds, places, queue_file, showing,
                small_fixes, stages, starting, steps, switches, telling, versions, write)
 from .gitreads import Snapshots
@@ -194,6 +194,7 @@ def _retry_stalls(comms, *, env=None, now: float | None = None,
         comms.retry_told(telling.MODULE, prefix=("stalls",))
         comms.retry_told(telling.MODULE, prefix=("lander-handover",))
         landed.retry(comms)
+        cut_notices.retry(comms)
     except UnfencedTest:
         raise
     except Exception:  # a later timer pass retries the same durable teller keys

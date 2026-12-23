@@ -36,6 +36,7 @@ from test_check_in_cloud_send import (  # noqa: F401 -- fixtures
     start_set,
     waits,
 )
+from test_cut_notices import LEAD, OWNER, Teller, kinds
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 
 from moxi_rounds import (
@@ -46,10 +47,12 @@ from moxi_rounds import (
     checking,
     cloud_check,
     cloud_send,
+    leads,
     log,
     precheck_owed,
     quiet,
     sending,
+    telling,
     write,
 )
 from moxi_rounds.cli import main
@@ -447,3 +450,62 @@ def test_a_process_that_ends_after_a_record_leaves_the_rest_to_the_next_run(
     assert place.run(wait_for_result=False, if_due=True).state == "green"
     assert (asked, len(events(place.path, cloud_check.REQUESTED))) == (fires, 2)
     assert len(place.cloud.fires) == 2 and len(cuts(place)) == 1
+
+
+# -- who is told -------------------------------------------------------------------------------
+
+@pytest.fixture
+def teller(place, monkeypatch):  # noqa: F811 -- the fixture's value
+    """comms, for a round with a lead, each send made with nothing held."""
+    leads.mark(ROUND, LEAD, by="planner")
+
+    def holds_nothing() -> None:
+        assert nothing_held() and is_free(build_lock()), "a notice was sent with something held"
+
+    found = Teller()
+    found.at_send = holds_nothing
+    monkeypatch.setattr(telling, "comms_at", lambda: (found, telling.HEADS_UP_INTERFACE))
+    return found
+
+
+@pytest.mark.parametrize("ends, cause", ENDS)
+def test_a_green_after_a_sessions_cut_is_told_by_its_cause(place, teller, ends, cause):  # noqa: F811
+    """The lead hears of a check that didn't get to its end, the owner of the other two."""
+    place.set(CLOUD_FIRST)
+    place.on_sleep = at_sleep(1, lambda: ends(place))
+    assert place.run().passed
+    branch = place.cloud.branches[0]
+    if cause == cloud_check.UNFINISHED:
+        [text] = teller.to(LEAD)
+        assert "the cloud: unfinished" in text and kinds(teller) == []
+    else:
+        [text] = teller.to(OWNER)
+        assert kinds(teller) == [("cloud", cause)] and teller.to(LEAD) == []
+        assert "[projects.proj-a.cloud_check]" in text
+    assert branch in text
+
+
+def test_a_plain_check_tells_the_owner_of_the_cut_it_records(place, teller):  # noqa: F811
+    place.set(CLOUD_FIRST)
+    a_session_goes(place)
+    unusable(place)
+    assert place.run(wait_for_result=False).state == "unfinished"
+    assert kinds(teller) == [("cloud", "unusable")] and teller.to(LEAD) == []
+
+
+def test_the_owner_is_told_once_a_day_of_a_cloud_a_person_must_fix(place, teller, capsys):  # noqa: F811
+    place.set('["cloud"]')
+    place.cloud.answers = [answer(**NO_TOKEN), answer(**NO_TOKEN)]
+    for _again in range(2):
+        assert main(["check", ROUND, "B1", "--wait"]) == 3
+    [text] = teller.to(OWNER)
+    assert "the cloud" in text and "no such token" in text and "To fix it: " in text
+    assert kinds(teller) == [("cloud", "needs-person")] and teller.to(LEAD) == []
+    assert "no such token" in capsys.readouterr().err
+
+
+def test_a_cloud_that_takes_nothing_now_is_told_to_nobody(place, teller):  # noqa: F811
+    place.set(CLOUD_FIRST)
+    place.cloud.answers = [answer(**AWAY)] * 99
+    assert place.run().passed and the_run(place)["place"] == "here"
+    assert teller.calls == []

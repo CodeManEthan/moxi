@@ -272,7 +272,7 @@ from .errors import BadArgument, Refused, RoundsError, Unmet
 from .gitreads import Git, GitError, Snapshots
 
 if TYPE_CHECKING:
-    from . import check_driver, cloud_check, precheck_owed
+    from . import check_driver, cloud_check, cut_notices, precheck_owed
 
 #: The step name a run of the repo's declared check is recorded under.
 CHECK = "check"
@@ -1519,25 +1519,39 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     with no `step` whose pass at the tip it ran, read or yielded to, run the stage's
     `done-when` step (`done_when_after`). `on_done_when` gets that run's `Ran`, or the
     `Refused` that kept it from running. The result is the check's own, whatever the
-    `done-when` run gives. An update of the install that comes before that run starts
+    `done-when` run gives. Last, in a project that names its check places, it tells who is
+    told of a run a place cut (`cut_notices`). An update of the install that comes before that run starts
     this process again only where the check isn't run twice for it."""
-    from . import check_driver
+    from . import check_driver, cut_notices
 
     settings = own.load() if settings is None else settings
-    with check_driver.Driver(name, stage, by=by, env=env) as driver:
-        try:
-            found = _check_run(
-                name, stage, by=by, step=step, full=full, timeout_s=timeout_s,
-                settings=settings, wait_s=wait_s, at=at, env=env, wait=wait, say=say,
-                urgent=urgent, lane=lane, if_due=if_due, ask_again=ask_again,
-                wait_for_result=wait_for_result, local=local, early=early, first=first,
-                driver=driver)
-        except quiet.Blocked as exc:
-            exc.env.update(driver.carried())
-            raise
+    told = cut_notices.Notices(name, stage, settings=settings, wait_s=wait_s, env=env,
+                               say=say)
+    try:
+        with check_driver.Driver(name, stage, by=by, env=env) as driver:
+            try:
+                found = _check_run(
+                    name, stage, by=by, step=step, full=full, timeout_s=timeout_s,
+                    settings=settings, wait_s=wait_s, at=at, env=env, wait=wait, say=say,
+                    urgent=urgent, lane=lane, if_due=if_due, ask_again=ask_again,
+                    wait_for_result=wait_for_result, local=local, early=early, first=first,
+                    driver=driver, told=told)
+            except quiet.Blocked as exc:
+                exc.env.update(driver.carried())
+                raise
+            if step is None:
+                done_when_after(found, by=by, settings=settings, wait_s=wait_s, at=at,
+                                env=env, wait=wait, say=say, on_done_when=on_done_when,
+                                if_due=if_due)
+    except quiet.Blocked:
+        raise  # started again, the check reads what it left and tells of it then
+    except RoundsError:
         if step is None:
-            done_when_after(found, by=by, settings=settings, wait_s=wait_s, at=at, env=env,
-                            wait=wait, say=say, on_done_when=on_done_when, if_due=if_due)
+            told.send()
+        raise
+    # The build's lock is let go: nothing is held while a notice is sent.
+    if step is None:
+        told.send()
     return found
 
 
@@ -1618,7 +1632,8 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
                env=None, wait: bool = True, say=None, urgent: bool = False,
                lane: str | None = None, if_due: bool = False, ask_again: bool = False,
                wait_for_result: bool = False, local: bool = False, early: bool = False,
-               first: bool = False, driver: check_driver.Driver | None = None
+               first: bool = False, driver: check_driver.Driver | None = None,
+               told: cut_notices.Notices | None = None
                ) -> (Ran | Cut | CiChecked | NotRun | cloud_check.CloudChecked
                      | precheck_owed.Stopped):
     """Run the repo's check for the build of `stage` in the round `name` at its tip,
@@ -1985,6 +2000,8 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
                 listed.go_by(check_places.cuts_at(view.state, stage, tip=found.tip,
                                                   full=found.full))
                 choice = listed if cloud is None else cloud.among(listed, view.state)
+                if told is not None:
+                    told.choices = listed, choice
                 if not choice.fitting.places:
                     raise Refused([check_places.none_fits(
                         choice.fitting, repo=found.build.repo, again=again)])
@@ -2100,6 +2117,8 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
             say("the check goes on with the places left")
         gate.leave()
         driver.give_back()
+        if told is not None:
+            told.send()
         kept = {key: value for key, value in held.standing.items() if key != "line_n"}
         held = dataclasses.replace(held, standing=kept, on_poll=alert())
         if cloud is not None:
