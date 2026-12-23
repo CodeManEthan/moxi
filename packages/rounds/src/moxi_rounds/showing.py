@@ -77,7 +77,7 @@ from pathlib import Path
 from moxi import store, times
 
 from . import (answering, builds, checking, checklist, ci, closing, decisions,
-               done_when, drift, findings, finish_actions, folders,
+               done_when, drift, findings, finish_actions, folders, hand_in,
                index, leads, log, numbers, on_hold,
                open_builds, places, queue_log, questions, sizing, skips, small_fixes,
                step_workers,
@@ -530,9 +530,10 @@ def _builds(found: Shown) -> list:
     """Each build of the round in the order commissioned: what its commission
     recorded, where it was started and its workers (`workers`), how it ended when it
     did, and for an open build its state as read from git now, whether it is idle and
-    the builds it shares commits with, or the problem that kept it from being read; for
-    the stage's current build, its standing in its queue (`queue`) and who marked it
-    urgent while the mark holds (`urgent_by`)."""
+    the builds it shares commits with, or the problem that kept it from being read; its
+    newest hand-in (`hand_in`, None for none); for the stage's current build, its
+    standing in its queue (`queue`) and who marked it urgent while the mark holds
+    (`urgent_by`)."""
     every = builds.builds(found.state)
     if not every:
         return []
@@ -571,7 +572,8 @@ def _builds(found: Shown) -> list:
                "slices": sizing.slices_of(found.state, one),
                "briefs": sizing.verifications_of(found.state, one),
                "drift": None, "finish": [], "kept": kept_of(found.state, one),
-               "queue": None, "urgent_by": None}
+               "queue": None, "urgent_by": None,
+               "hand_in": (hand_in.of_build(found.state, one) or [None])[-1]}
         if builds.current(found.state, one.stage) == one:
             standing = queue_log.standing(found.state, one.stage)
             row["queue"] = None if standing is None else standing.line()
@@ -873,6 +875,8 @@ def _build_lines(listed: list) -> list[str]:
             lines += [f"      {flow['path']}: {flow['reading']}"
                       + ("" if flow.get("url") is None else f"   {flow['url']}")
                       for flow in one["ci"]["workflows"] or ()]
+        if one.get("hand_in") is not None:
+            lines.append(f"    hand-in: {hand_in.line(one['hand_in'])}")
         if one.get("verdict") is not None:
             lines.append(f"    {build_verdict_line(one['verdict'])}")
             lines.append(f"      report: {one['verdict']['report']}")

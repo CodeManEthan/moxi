@@ -256,6 +256,18 @@ TYPES = _types(
               ("stage", "build", "kind", "level", "as_set", "rank", "unblocks", "reason",
                "record", "agreed", "by"),
               required=("stage", "level", "as_set", "rank", "by")),
+    # A build or fix pass handed in: the `stage`, the queued `job` and its `run` when one
+    # was named, the `state` as the block wrote it (`done`, `left`, `blocked: <why>`), what
+    # it `left` and what is `owed` (each its text, empty for `none`), `files`, the count at
+    # the tip (`{count, generated, one_line, binary, total}`, None when git can't be read,
+    # with `uncounted` the reason), `files_typed`, a `files:` line the block held, which
+    # is not the count, `block`, where the block was read (`hand-off`, `report`, or
+    # `none`), the `base` it was counted from (the merge-base with the target), the `tip`
+    # and the `file` read.
+    EventType("build.handed_in",
+              ("stage", "job", "run", "state", "left", "owed", "files", "files_typed",
+               "block", "base", "tip", "file", "uncounted"),
+              required=("stage", "state", "block")),
     # A worker claimed a round's own step: the `step`, the `role` it works in, the
     # `harness` and `session` turns found above the command (both None where it found
     # none), the act's id (`act`), the agents gate's answer (`sole`) and the launcher's

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `moxi rounds hand-in ROUND B<n> FILE [--job ID [--run N]]` records a build or fix
+  pass's hand-in (`build.handed_in`): the block of a hand-off file or of a report's last
+  `## Hand-in` section (`state:`, then optional `left:` and `owed:`), and the count of
+  the files the build changed, read from git at the tip against the merge-base with the
+  target, less generated files and one-line edits, binaries counted. A typed `files:`
+  line is kept apart, not read as the count. `next`'s `verify-build` group, `show` and
+  the check brief print the newest hand-in; `next` names the command while none is at
+  the tip. The build, fix and merge briefs' stop lines name the hand-off's keys in one
+  sentence, and the build and fix briefs ask for the `## Hand-in` section.
 - `rule` flags a `--text` sentence that holds an entry of the new
   `defaults.widening_words` setting (scope and time words such as `standing` and
   `from now on`) that neither the operator's words nor the ask hold: the ruling is
