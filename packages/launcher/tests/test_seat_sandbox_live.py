@@ -14,6 +14,7 @@ snapshot's moment.
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import json
 import os
 import shutil
@@ -26,6 +27,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import modules
 
 from moxi_launcher import seat_sandbox
 from moxi_launcher.compose import common
@@ -193,10 +195,12 @@ def snapshot(tmp_path):
     """A live repo, a Claude Code session with a word before the moment and one after,
     read into the live index, and the snapshot `s1` cut between them."""
     from moxi.paths import Layout
-    from moxi_memory import index, ingest, links
-    from moxi_memory import snapshot as snapshot_mod
-    from moxi_sessions import api as sessions
 
+    index = importlib.import_module("moxi_memory.index")
+    ingest = importlib.import_module("moxi_memory.ingest")
+    links = importlib.import_module("moxi_memory.links")
+    snapshot_mod = importlib.import_module("moxi_memory.snapshot")
+    sessions = modules.load("sessions", interface=2).api
     with index.writer() as w:
         conn = w.connect()
         index.meta_set(conn, "first_read", 1)
@@ -227,7 +231,8 @@ def snapshot(tmp_path):
 def _tokens(run_dir: Path, tag: str) -> dict[str, str]:
     """A token planted in each protected folder of the run that its sandbox hides, and
     each hidden file's own first line, by path: what a refused read never shows."""
-    from moxi_memory import snapshot_sandbox, snapshot_seat
+    snapshot_sandbox = importlib.import_module("moxi_memory.snapshot_sandbox")
+    snapshot_seat = importlib.import_module("moxi_memory.snapshot_seat")
 
     out: dict[str, str] = {}
     entries = [e.path for e in snapshot_seat.load_protected(run_dir).entries
@@ -246,7 +251,7 @@ def _tokens(run_dir: Path, tag: str) -> dict[str, str]:
 
 
 def _env(made, model: _Model | None, config: Path) -> dict[str, str]:
-    from moxi_memory import snapshot_sandbox
+    snapshot_sandbox = importlib.import_module("moxi_memory.snapshot_sandbox")
 
     moxi_bin = Path(sys.executable).parent
     claude_dir = Path(shutil.which("claude")).parent
@@ -270,8 +275,8 @@ def seat(snapshot, tmp_path):
     """The seat of a sandboxed run of `s1`: its run, memory's real API, the throwaway Claude
     Code home that trusts its folder, the launch's settings run file, the child's
     environment, and the scripted model."""
-    from moxi_memory import api as memory
-    from moxi_memory import snapshot_seat
+    memory = modules.load("memory").api
+    snapshot_seat = importlib.import_module("moxi_memory.snapshot_seat")
 
     config = Path(os.environ["HOME"]) / ".claude"
     config.mkdir(parents=True, exist_ok=True)
@@ -353,7 +358,7 @@ def _refused_every_read(results: str, tokens: dict[str, str]) -> None:
 # -- the cases --------------------------------------------------------------------------
 
 def test_a_real_run_passes_the_checks_and_each_agents_shell_reads_nothing_protected(seat):
-    from moxi_memory import snapshot_sandbox
+    snapshot_sandbox = importlib.import_module("moxi_memory.snapshot_sandbox")
 
     version = _check(seat)
     assert seat.recorded == [version]
@@ -385,7 +390,7 @@ def test_a_real_run_passes_the_checks_and_each_agents_shell_reads_nothing_protec
 
 
 def test_a_fork_childs_own_run_passes_its_own_checks_and_its_shell_is_fenced(seat):
-    from moxi_memory import snapshot_seat
+    snapshot_seat = importlib.import_module("moxi_memory.snapshot_seat")
 
     _check(seat)
     caller_env = {**os.environ, **seat.made.env}
@@ -407,7 +412,8 @@ def test_a_fork_childs_own_run_passes_its_own_checks_and_its_shell_is_fenced(sea
 
 def test_the_hooks_write_live_files_the_sandbox_hides(seat):
     from moxi.paths import Layout
-    from moxi_memory import snapshot
+
+    snapshot = importlib.import_module("moxi_memory.snapshot")
 
     comms_state = Layout("comms").state_dir()
     hook = seat.tmp / "hook.py"
