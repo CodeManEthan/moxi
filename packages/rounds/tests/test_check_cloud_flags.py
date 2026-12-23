@@ -279,9 +279,11 @@ def test_options_that_contradict_a_cloud_in_the_list_are_refused(place, options,
 
 
 @pytest.mark.parametrize("cut", [False, True])
-def test_a_local_run_beside_a_check_that_waits_on_the_cloud(place, cut):
+def test_a_local_run_beside_a_check_that_waits_on_the_cloud(place, monkeypatch, cut):
     """It runs at once, and the waiting check ends with its result; a run that was cut
     is none, and the wait goes on."""
+    # A process started from an ssh session may ignore SIGINT.
+    monkeypatch.setattr(checking, "GRACE_S", 0.5)
     place.set(CLOUD_FIRST, runs=SLOW if cut else shlex.join([PY, "-c", "raise SystemExit(1)"]))
     ran = []
 

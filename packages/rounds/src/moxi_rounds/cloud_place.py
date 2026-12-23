@@ -334,12 +334,12 @@ class CloudPlace:
         self._not_now(choice, f"it takes nothing now: {found.why}",
                       f"; to be tried again in {found.left_s:.0f} s")
 
-    def _not_now(self, choice: check_places.Choice, why: str, when: str = "") -> None:
+    def _not_now(self, choice: check_places.Choice, why: str, more: str = "") -> None:
         choice.said(own.PLACE_CLOUD, why)
         if why not in self._said:
             self._said.add(why)
             self.checked.say(f"passed over {check_places.named(own.PLACE_CLOUD)} for now: "
-                             f"{why}{when}")
+                             f"{why}{more}")
 
 
 __all__ = [

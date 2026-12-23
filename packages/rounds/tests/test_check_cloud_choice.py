@@ -367,7 +367,7 @@ def test_six_checks_try_one_at_a_time_and_go_back_in_the_order_they_came(
         found.step = check_places.CloudStep(check_places.WEIGHS, {"n": n})
         choice = check_places.Choice(check_places.Fitting(("cloud", "here")))
         ticket = check_line.take(lock_path, {
-            **check_line.me(), "round": f"proj-a/r{n}", "repo": "proj-a",
+            **check_line.me(), write.ROUND: f"proj-a/r{n}", "repo": "proj-a",
             check_line.TAKES: [], check_line.FOR_CLOUD: False})
         return found, choice, ticket
 
