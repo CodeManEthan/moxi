@@ -332,7 +332,7 @@ delivered, so it lets the name go (the daemon unbinds it and its claim file goes
 ends, before it delivers anything; an adapter whose wrapper has already ended when it
 starts never binds. A launcher reads which harnesses' wrappers end this way, and the
 longest of their waits, from comms' API: `ENDS_ON_BIND_TIMEOUT` (`{"claude", "codex",
-"opencode"}`) and `BIND_WAIT` (15 seconds).
+"opencode", "pi"}`) and `BIND_WAIT` (15 seconds).
 
 A Claude Code session's adapter that dies while `claude` runs is replaced at once, with
 no relaunch and no prompt. Its claim file stays, with a socket that answers no one under a
@@ -863,6 +863,24 @@ harness turns has an ACP profile for. The person in the Sessions page's chat cou
 person sitting in the session. The wrapper is `adapters/acp_wrapper.py` and the adapter,
 on the hosted body, `adapters/acp.py`.
 
+- **The host's options.** `--resume`, `--mode`, `--keep-stricter`, `--needs-guards`,
+  `--model`, `--effort`, `--add-dir` (repeatable), `--off-posture` and `--agent-arg`
+  (repeatable) go to the host as given, the repeated ones in the order given; `--dry-run`
+  prints them on the launch line. comms checks only that the profile has the mode asked
+  for: a model, an effort or a folder the host or the harness doesn't take is refused by
+  the host in its own words. Each `--agent-arg` reaches the host as one word,
+  `--agent-arg=WORD`, so a word that starts with a dash is the agent's. comms' API lists
+  these options as `ACP_WRAPPER_FLAGS` (interface 12). Like the other wrappers, this one
+  ends the launch with exit 75 when the name isn't bound in its 15 s wait, and never
+  starts the harness without it.
+- **Antigravity in `auto`.** That mode runs shell commands in Antigravity's OS sandbox,
+  and comms doesn't count on a command there reaching it. A launch with `--harness
+  antigravity --mode auto` that carries comms' tools is stamped
+  `MOXI_COMMS_SHELL_REACH=off` and taught the tools only, in its layer one and its later
+  texts; its plan prints a `shell` line. It goes by the mode the launch asks for: a mode
+  picked later in the session isn't followed. Such a launch without comms' tools isn't
+  stamped and is taught the command line, and every other mode and harness keeps its
+  text.
 - **Delivery and stops.** Plain mail goes through turns' `deliver` at turn boundaries.
   Interrupt mail goes through `steer` where the session offers it, and otherwise waits for
   the turn's end. The adapter is the stop handler where the session offers `stop-handler`.
@@ -901,7 +919,8 @@ Everything after `--` is the tool's own command line, passed to the host untouch
 launch with nothing after `--` is refused as a usage error. The options are `--harness`,
 `--name`, `--scope` or `--global`, `--project`, `--director`, `--no-policy-directors`,
 `--cwd`, `--instructions-file` and `--dry-run`. `--resume`, `--mode`, `--keep-stricter`,
-`--needs-guards` and `--agent-arg` aren't offered here. The wrapper is
+`--needs-guards`, `--model`, `--effort`, `--add-dir`, `--off-posture` and `--agent-arg`
+aren't offered here: a model or a folder goes in the tool's own command line. The wrapper is
 `adapters/acp_wrapper.py`, with the terminal host as its host, and the adapter
 `adapters/terminal_session.py`.
 

@@ -132,10 +132,8 @@
    "build",
    "--keep-stricter",
    "--needs-guards",
-   "--agent-arg",
-   "--flag",
-   "--agent-arg",
-   "x",
+   "--agent-arg=--flag",
+   "--agent-arg=x",
    "--instructions-file",
    "<RUNTIME>/comms/comms-sessions/acp-0123456789ab/instructions.md"
   ],
@@ -165,7 +163,7 @@
    "  claim      <RUNTIME>/comms/claim-acp-0123456789ab.sock",
    "  adapter    log <HOME>/state/comms/logs/acp-0123456789ab.log",
    "  instructions  caller file (24 chars)",
-   "  launch     moxi-turns-acp-host --harness opencode --cwd <TMP> --resume ses-9 --mode build --keep-stricter --needs-guards --agent-arg --flag --agent-arg x --instructions-file <RUNTIME>/comms/comms-sessions/acp-0123456789ab/instructions.md"
+   "  launch     moxi-turns-acp-host --harness opencode --cwd <TMP> --resume ses-9 --mode build --keep-stricter --needs-guards --agent-arg=--flag --agent-arg=x --instructions-file <RUNTIME>/comms/comms-sessions/acp-0123456789ab/instructions.md"
   ],
   "spec": {
    "agent": {
@@ -232,10 +230,8 @@
       "build",
       "--keep-stricter",
       "--needs-guards",
-      "--agent-arg",
-      "--flag",
-      "--agent-arg",
-      "x",
+      "--agent-arg=--flag",
+      "--agent-arg=x",
       "--instructions-file",
       "<RUNTIME>/comms/comms-sessions/acp-0123456789ab/instructions.md"
      ],
