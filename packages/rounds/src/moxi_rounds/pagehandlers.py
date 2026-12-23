@@ -757,6 +757,8 @@ def person() -> bool:
     try:
         found = modules.load("ui", interface=4)
         return bool(found.ok) and found.api.person() is True
+    except UnfencedTest:
+        raise
     except Exception as exc:  # noqa: BLE001 - a mark that can't be read is no mark
         _log_once(exc, "reading the page's person mark failed")
         return False
