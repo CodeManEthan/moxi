@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi config set` and `unset` of a table's row now refuse it as the table's file, not
+  with a traceback, when the hook's `preview` or `file()` meets a held lock or a file that
+  isn't valid. A lock held while the change is judged refuses an agent's change at once
+  (exit 75); the person's goes on to the change, as before.
 - `moxi.proc.run` with `end_leftovers` no longer returns while a leftover it killed still
   runs. A process found by the run's tag stays among those it waits for until it has
   ended; before, one being killed dropped out as soon as its environment read empty
