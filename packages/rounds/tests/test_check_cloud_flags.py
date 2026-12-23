@@ -297,8 +297,9 @@ def test_a_local_run_beside_a_check_that_waits_on_the_cloud(place, monkeypatch, 
     done = place.run()
     assert not ran[0].passed
     if cut:
-        assert ran[0].exit_code is None and done.state == "green"
-        assert [one["place"] for one in place.runs()] == ["here", "cloud"]
+        assert isinstance(ran[0], checking.Cut) and done.state == "green"
+        assert (ran[0].place, ran[0].cause) == ("here", "time")
+        assert [one["place"] for one in place.runs()] == ["cloud"]
     else:
         assert isinstance(done, checking.NotRun) and done.while_waiting
         assert done.exit_code == 1 and len(place.runs()) == 1

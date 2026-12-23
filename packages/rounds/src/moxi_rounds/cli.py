@@ -2562,6 +2562,11 @@ def _check(args, out) -> int:
                 and ran.run.get("commit") == ran.commit):
             _proof_push(ran.name, ran.stage, ran.commit, ran.run.get("merge_base"), out)
         return code if isinstance(code, int) and 0 <= code <= 255 else codes.ERROR
+    if isinstance(ran, checking.Cut):
+        print(ran.line, file=out)
+        print(f"output: {ran.output}", file=out)
+        _warn_of(ran.failed, args.prog, args.verb)
+        return ran.exit_code
     code = ran.exit_code
     how = ("passed" if ran.passed else "was ended at its time limit" if code is None
            else f"failed: exit {code}")
