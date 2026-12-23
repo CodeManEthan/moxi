@@ -513,10 +513,7 @@ def test_a_snapshot_cut_under_an_index_schema_this_memory_cant_read_is_refused(t
         snapshot_seat.snapshot_plan("p5", launch_id="l", work_dir=project())
 
 
-def test_a_snapshot_of_format_1_gives_a_plan_and_a_run_with_the_sandbox_off(
-        monkeypatch, capsys):
-    from moxi_sessions import cli as sessions_cli
-
+def test_a_snapshot_of_format_1_gives_a_plan_and_a_run_with_the_sandbox_off():
     plant()
     added = cut()
     old = make_format_one(added.path)
@@ -526,12 +523,11 @@ def test_a_snapshot_of_format_1_gives_a_plan_and_a_run_with_the_sandbox_off(
         transcripts = {e.path for e in snapshot_seat.load_protected(run.run_dir).entries
                        if e.kind == "transcripts"}
         assert str(sessions.root("claude")) in transcripts
-        for name, value in run.env.items():
-            monkeypatch.setenv(name, value)
-        capsys.readouterr()
-        assert sessions_cli.main(["read", SESSION]) == 0
-        out = capsys.readouterr().out
-        assert BEFORE in out and AFTER not in out
+        done = subprocess.run([sys.executable, "-m", "moxi", "sessions", "read", SESSION],
+                              env=seat_env(run), capture_output=True, text=True,
+                              timeout=120, check=False)
+        assert done.returncode == 0, done.stderr
+        assert BEFORE in done.stdout and AFTER not in done.stdout
     assert sorted(os.listdir(added.path / snapshot.RUNS_DIR)) == ["l"]
     assert "cut-list.jsonl" in os.listdir(added.path)
     assert "sessions.jsonl" not in os.listdir(added.path)
