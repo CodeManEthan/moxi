@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A verdict recorded inside a launch carries the launch's request id, and the read API's
+  `launch_results` says, for each launch that claimed a step recording its own result or
+  was queued for one, whether that result is recorded.
 - A command rounds prints for recording the operator's words at a comms message holds no
   `--said SAID`, since `rule` copies the words from that message: the command in the
   message that tells an agent of an answer or a reply, the fix of a question marked
