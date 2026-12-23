@@ -4,16 +4,19 @@ browsers keeps the person's config of the browser profiles agents may use: the g
 switch, the pace, the extra deny and challenge lists, the engines' binaries and one
 table per profile, read at each use and checked by `moxi_browsers.settings`. Its record
 types (`moxi_browsers.records`) are an open's record and the audit's lines. Its state
-(`STORES`) is the audit, the damaged files a repair kept, each profile's hold file, its
-mutex and open record, the record of a repair owed or unfinished, and the private
-folder of each separate display an agent's browser runs on; its doctor rows (`DOCTOR`)
-read them. It offers no interface, no API and no command. turns is its
-optional link.
+(`STORES`) is the audit, the accounts the person accepted as signed in by hand, the
+damaged files a repair kept, each profile's hold file, its mutex and open record, the
+record of a repair owed or unfinished, and the private folder of each separate display
+an agent's browser runs on; its doctor rows (`DOCTOR`)
+read them, with rows of the registered profiles, unregistered signed-in stores and
+moved folders. Its command, `moxi browsers` (`CLI`), registers, lists, shows, retires and
+clears profiles and reads and repairs the audit. It offers no interface and no API.
+turns is its optional link.
 """
 
 INTERFACES = frozenset()
 API = None
-CLI = None
+CLI = "moxi_browsers.cli:main"
 SUMMARY = ("Browser profiles your agents may use: register them, open them, and have your "
            "rules checked")
 OPTIONAL = {
@@ -29,16 +32,20 @@ SETTINGS = "settings.toml"
 CONFIG_CHECK = "moxi_browsers.settings:check_text"
 SETUP = None
 SEGMENT = None
-#: `moxi doctor browsers`' rows: holds waiting for the person, live and stale opens, the
-#: audit's state and whether a separate display can be made. None opens a browser or a
-#: display or changes a profile.
+#: `moxi doctor browsers`' rows: the registered profiles' stores, binaries and copy
+#: checks, signed-in stores no profile registers, holds waiting for the person, live and
+#: stale opens, the audit's state, whether a separate display can be made, and moved
+#: folders. None opens a browser or a display or changes a profile.
 DOCTOR = "moxi_browsers.doctor:rows"
-#: The audit is the one history of every profile and is never rebuilt; the files a repair
+#: The accounts folder holds, per profile, the accounts the person accepted as signed in
+#: by hand. The audit is the one history of every profile and is never rebuilt; the files a repair
 #: kept are history too. A hold file stands beside the audit and may hold what the audit
 #: lost. The locks folder holds each profile's mutex and open record. The repair record
 #: keeps opens refused until a repair is done. The displays folder holds one private
 #: folder per separate display, with its access key, removed when the display ends.
 STORES = {
+    "accounts": {"root": "state", "path": "accounts", "kind": "dir", "private": True,
+                 "retention": "keep", "rebuildable": False, "lazy": True},
     "audit": {"root": "state", "path": "audit.jsonl", "kind": "jsonl", "private": True,
               "retention": "keep", "rebuildable": False, "lazy": True},
     "displays": {"root": "state", "path": "displays", "kind": "dir", "private": True,

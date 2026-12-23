@@ -38,3 +38,45 @@ def store_root(tmp_path):
     root = tmp_path / "stores"
     root.mkdir()
     return root
+
+
+@pytest.fixture
+def make_store():
+    """The function `lay_out_store`."""
+    return lay_out_store
+
+
+def lay_out_store(store_dir, profiles=None, *, info=None, local_state=True):
+    """Lays out a made-up browser store at `store_dir`: each user folder `profiles` names,
+    with a `Preferences` listing the gaia ids it maps to, and a `Local State` whose
+    `profile.info_cache` names `info` (the folders themselves by default). No real
+    store's files are copied; returns the folder."""
+    import json
+    from pathlib import Path
+
+    store_dir = Path(store_dir)
+    store_dir.mkdir(parents=True, exist_ok=True)
+    profiles = {"Default": []} if profiles is None else profiles
+    for name, gaias in profiles.items():
+        (store_dir / name).mkdir(parents=True, exist_ok=True)
+        accounts = [{"gaia": gaia, "email": f"{gaia}@example.test"} for gaia in gaias]
+        (store_dir / name / "Preferences").write_text(json.dumps({"account_info": accounts}),
+                                                   encoding="utf-8")
+    if local_state:
+        names = list(profiles) if info is None else info
+        (store_dir / "Local State").write_text(json.dumps({"profile": {"info_cache": {
+            name: {} for name in names}}}), encoding="utf-8")
+    return store_dir
+
+
+@pytest.fixture
+def account_places(tmp_path):
+    """browsers' places for a made-up account whose home is under the test's folder."""
+    from moxi_browsers import places
+
+    home = tmp_path / "account"
+    for name in ("Roaming", "Local"):
+        (home / "AppData" / name).mkdir(parents=True)
+    return places.of_account(places.Account(home=str(home),
+                                            roaming=str(home / "AppData" / "Roaming"),
+                                            local=str(home / "AppData" / "Local")))
