@@ -36,7 +36,11 @@ Guards come from two places:
 
 Beside its `GUARDS` a module's file may hold `SETTING_KEYS`, a dict from a guard's name to
 the dotted names of the module's settings that can move its verdict. The loader never
-reads it; `setting_keys` does, for the cloud setup script and its seal.
+reads it; `setting_keys` does, for the cloud setup script and its seal. It may also hold
+`LOG_ONLY_BREAKS`, a tuple of its guards' names: a failed check of a guard named there
+goes to the log and the doctor alone, and no agent reads a line about it. `is_log_only`
+reads it. Both are names of their own and no field of `Guard`, since a loader refuses a
+guard that sets a field it doesn't know, and ignores a name.
 
 A guard runs only when its id or its file is on `guards.run`, or its `switch` passes the
 core's switch check and reads true, or its `sessions` function says yes for the session.
@@ -899,6 +903,23 @@ def setting_keys(found: Found) -> tuple[str, ...] | None:
     return tuple(dict.fromkeys(keys))
 
 
+def is_log_only(found: Found) -> bool:
+    """Whether module guard `found` is named in its file's `LOG_ONLY_BREAKS`: a failed
+    check of it gives no line an agent reads, only the log and the doctor's record. A
+    custom file isn't read for the name. A value that isn't a tuple or list of the
+    file's own guard names (a bare string among them) names none: the line then stays,
+    which tells too much rather than too little."""
+    if found.source != "module":
+        return False
+    names = getattr(found.space, "LOG_ONLY_BREAKS", None)
+    if not isinstance(names, (tuple, list)):
+        return False
+    own = {getattr(g, "name", None) for g in getattr(found.space, "GUARDS", None) or ()}
+    if not all(isinstance(n, str) and n in own for n in names):
+        return False
+    return found.guard.name in names
+
+
 def _toml_guards(data: Mapping) -> list[Guard]:
     tables = data.get("guard")
     extra = sorted(set(data) - {"guard"})
@@ -1203,5 +1224,5 @@ __all__ = ["GROUP", "ON_KEY", "MAX_WAIT_KEY", "HARNESSES", "WHO", "WANTS", "ON_E
            "Allow", "Deny", "Guard", "Found", "On", "Problem", "Loaded", "SwitchReader",
            "SessionsReader", "regex_problem", "compile_match", "is_file_entry", "load",
            "read_switch", "read_sessions", "TOUCH_KINDS", "TouchedFile", "touched_files",
-           "judge_of", "setting_keys", "REMOVAL_MATCH", "KILL_MATCH", "NO_NESTED_AGENTS_DENY", "GUARDS",
+           "judge_of", "setting_keys", "is_log_only", "REMOVAL_MATCH", "KILL_MATCH", "NO_NESTED_AGENTS_DENY", "GUARDS",
            "LISTENERS", "SETTING_KEYS"]

@@ -49,8 +49,8 @@ RESERVED_NAMES = ["cloud"]
 INTERNAL_ENV = {}
 #: The module keys: the session's modules and extras, where it installs Moxi from, the
 #: environment, the loadout repo, the env lines, the longest start --cli run, the
-#: scheduled tasks api.fire may start, the trigger gate's two switches and the trigger
-#: check's keys.
+#: scheduled tasks api.fire may start, the trigger gate's two switches, the trigger
+#: check's keys and the switch that carries your guards into cloud sessions.
 SETTINGS = "settings.toml"
 #: The module's whole loader over a config text: the schema, then cloud's own checks.
 CONFIG_CHECK = "moxi_cloud.settings:check"
@@ -58,5 +58,5 @@ CONFIG_CHECK = "moxi_cloud.settings:check"
 CONFIG_TABLES = {"repos": "moxi_cloud.repos:TABLE"}
 SEGMENT = None
 #: `moxi doctor cloud`: settings and repos, the loadout folder and push, notes, memory
-#: export, terminal start, install_from and the trigger gate.
+#: export, terminal start, install_from, the session guards and the trigger gate.
 DOCTOR = "moxi_cloud.doctor:rows"

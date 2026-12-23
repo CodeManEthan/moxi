@@ -89,10 +89,13 @@ leaked, each flag, and the lists a person reads, then exits 0 with no flag and 1
 a check it can't run prints why and exits 3.
 
 `snapshot probe` runs inside a sandboxed seat, as the launch's probe turn runs it
-(`moxi_memory.snapshot_sandbox`): it tries the run's canary and a write and read in the
-run's `state/`, appends its line, kind `launch`, to the run's `sandbox-signs.jsonl`,
-prints what each part got, and exits 0 when the canary was refused and the run written
-and read, else 1; outside a seat it exits 3. Every other command started in a sandboxed
+(`moxi_memory.snapshot_sandbox`): it tells the seat's clone from the run folder
+`MOXI_MEMORY_SNAPSHOT` names and its working folder, tries the run's canary and a write
+and read in the run's `state/`, appends its line, kind `launch`, to the run's
+`sandbox-signs.jsonl`, prints what each part got, and exits 0 when the canary was refused
+and the run written and read, else 1; outside a seat it exits 3. Where it can't tell the
+clone it tries nothing else, writes a line with the sentence that says why, prints it and
+exits 1. Every other command started in a sandboxed
 seat (`MOXI_MEMORY_SNAPSHOT_SANDBOXED` set) first writes such a line, kind `seat`, and
 exits 3 when it can read the canary, since it then runs outside the sandbox.
 
@@ -661,10 +664,18 @@ def _snapshot_probe(args, out, prog: str) -> int:
         return codes.REFUSED
     try:
         found = snapshot_sandbox.probe_sandbox(run, kind=snapshot_sandbox.KIND_LAUNCH)
+    except snapshot_sandbox.Untold as exc:
+        print(f"{prog} snapshot probe: {exc.sentence}", file=sys.stderr)
+        return codes.ERROR
     except OSError as exc:
         print(f"{prog} snapshot probe: its line can't be written to the run's "
               f"{snapshot_sandbox.SIGNS} ({exc.strerror or exc})", file=sys.stderr)
         return codes.ERROR
+    if found.refused is not None:
+        print(f"line: {found.signs}", file=out)
+        print(f"{prog} snapshot probe: {found.refused}", file=sys.stderr)
+        return codes.ERROR
+    print(f"clone: {found.work}", file=out)
     print(f"canary: {found.canary} ({found.canary_says})", file=out)
     print(f"run state written: {'yes' if found.run_written else 'no'}, read back: "
           f"{'yes' if found.run_read else 'no'}", file=out)

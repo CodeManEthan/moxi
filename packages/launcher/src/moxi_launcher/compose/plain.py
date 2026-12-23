@@ -46,10 +46,15 @@ pass on (`passthrough`) and the environment names taken out of the child's
    (`CompactionKey`), since the harness would refuse the run for the clash. A mode with
    no control launches as before, and `compose()` adds its warning.
 8. **Environment.** The request stamp and the option rows' stamps (`common.stamps`, with
-   no turns), then the control's names. `Composition.unset_env` holds the file's
+   no turns), then the control's names, then in a slot the catalog's `trust_env`, which
+   trusts the folder for that launch alone and goes in the launch record's `trust` with a
+   line for `preview`. `Composition.unset_env` holds the file's
    `env_remove`, which `common.child_env` drops after the scrub, less the API key a run
    keeps (`Context.own_key`): such a launch warns that it bills the key and records it.
 9. **Sizes.** `common.check_sizes`, as every composer.
+10. **Guards.** A launch whose context carries turns' answer on its Grok hook
+    (`Context.grok_points`) warns when no guard runs there, or when the hook misses a
+    guard that is on (`guard_warnings`). It is never refused for it.
 
     <command> [args] ["<first turn>"] [rows] [control] [extra flags]          prompt = argv
     <command> [args] [<prompt_flag> "<first turn>"] [rows] [control] [extra flags]
@@ -271,6 +276,34 @@ def _git_permissions(cat: catalog.Catalog, ctx: Context, trust_row: str) -> dict
     return merged
 
 
+#: The warning of a Grok launch where no guard of Moxi's runs, `{reason}` turns' own.
+NO_GUARDS = "No Moxi guards run in this Grok launch: {reason}. Run moxi install turns."
+#: The warning for a guard that is on and that turns' Grok hook doesn't name.
+MISSED_GUARD = ("The {name} guard doesn't run in this Grok launch: turns' Grok hook doesn't "
+                "name its tools. Run moxi install turns.")
+
+
+def guard_warnings(points: Mapping[str, object] | None) -> tuple[str, ...]:
+    """The warnings for turns' answer on its Grok hook (`Context.grok_points`): none
+    without an answer; `NO_GUARDS` when `pre` is false; else one `MISSED_GUARD` per guard
+    id its `reason` lists, `", "` between them."""
+    if points is None:
+        return ()
+    reason = str(points.get("reason") or "").strip()
+    if not points.get("pre"):
+        return (NO_GUARDS.format(reason=reason.rstrip(".") or "turns gave no reason"),)
+    return tuple(MISSED_GUARD.format(name=name.strip())
+                 for name in reason.split(", ") if name.strip())
+
+
+def trust_env_line(cat: catalog.Catalog) -> str:
+    """The launch record's and `preview`'s line for a slot launch's `trust_env`."""
+    words = ", ".join(f"{name}={value}" for name, value in cat.trust_env.items())
+    return (f"{words} for this launch: {cat.command} trusts the folder without asking and "
+            f"nothing is written; any {cat.command} started from the session's shell "
+            "inherits it, and trusts its folder's project hooks and MCP servers too")
+
+
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     """Compose one launch of a plain harness. Pure: reads only `values`, `ctx` and the
     harness's catalog."""
@@ -412,6 +445,14 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                                    if ctx.git_dirs is not None
                                    else {"line": ctx.git_line})
         recorded["trust"] = trust_record
+    if target == "slot" and cat.trust_env:
+        env.update(cat.trust_env)
+        trust_record = dict(recorded.get("trust") or {})
+        line = trust_env_line(cat)
+        trust_record["env"] = dict(cat.trust_env)
+        trust_record["line"] = f"{trust_record['line']}; {line}" \
+            if trust_record.get("line") else line
+        recorded["trust"] = trust_record
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=prompt,
                        is_windows=ctx.windows)
     return Composition(harness=harness, mode=mode.name, target=target, argv=tuple(argv),
@@ -419,14 +460,17 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        brief_file=brief_file, not_applied=fit.not_applied,
                        unset_env=tuple(name for name in cat.env_remove
                                        if name != ctx.own_key),
-                       warnings=() if ctx.own_key is None else (own_key.LINE,),
+                       warnings=(*(() if ctx.own_key is None else (own_key.LINE,)),
+                                 *guard_warnings(ctx.grok_points)),
                        compaction_controlled=control is not None)
 
 
 __all__ = [
     "BRIEF_SUFFIX",
     "CONFIG",
+    "MISSED_GUARD",
     "NOT_CARRIED",
+    "NO_GUARDS",
     "CompactionKey",
     "FixedTargetValue",
     "NoFirstTurn",
@@ -435,9 +479,11 @@ __all__ = [
     "brief_path",
     "compose",
     "config_items",
+    "guard_warnings",
     "launch_values",
     "mode_of",
     "not_carried",
     "refuse_compaction_keys",
     "refuse_not_carried",
+    "trust_env_line",
 ]

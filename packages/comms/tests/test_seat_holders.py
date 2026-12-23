@@ -34,6 +34,7 @@ from moxi_comms.adapters.acp import AcpAdapter, AcpAgent
 from moxi_comms.adapters.codex import CodexAdapter
 from moxi_comms.adapters.codex_roster import CodexAgent
 from moxi_comms.adapters.pi_adapter import PiAdapter, PiAgent
+from moxi_comms.adapters.terminal_session import TerminalAdapter
 from moxi_comms.claimhold import CLAIM_SOCKET_ENV, ClaimServer
 from moxi_comms.client import DaemonClient, DaemonError, LauncherRequest
 from moxi_comms.constants import NAME_ENV
@@ -127,7 +128,17 @@ def acp(rig, tmp_path):
                       autoreconnect=False, clock=rig.clock)
 
 
-HARNESSES = {"codex": codex, "opencode": opencode, "pi": pi, "acp": acp}
+def terminal(rig, tmp_path):
+    session = FakeSession("grok-ses-1", capabilities={"put-in"})
+    session.harness = "grok"
+    agent = AcpAgent(qualified="worker@proj-a", name="worker", scope="proj-a",
+                     cwd=str(tmp_path), harness="grok", directors=[])
+    return TerminalAdapter(agent, find=fake_find(session), harness_pid=os.getpid(),
+                           autoreconnect=False, clock=rig.clock)
+
+
+HARNESSES = {"codex": codex, "opencode": opencode, "pi": pi, "acp": acp,
+             "terminal": terminal}
 
 
 def start_harness(rig, tmp_path, kind):

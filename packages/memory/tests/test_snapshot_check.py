@@ -663,6 +663,66 @@ def test_a_settings_file_that_differs_from_the_clone_at_the_moment_is_listed(
         "launch found" for name in ("settings.json", "settings.local.json"))
 
 
+def _sign(run, line):
+    """A line written to the run's signs file as a command in the seat could write it."""
+    signs = run.seat.run_dir / "state" / snapshot_sandbox.SIGNS
+    with open(signs, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(line) + "\n")
+
+
+def _other_clone(run, tmp_path) -> dict:
+    """A launch line naming a clone that isn't the run's, with a good line's settings."""
+    good = probe(run, "launch").line()
+    os.unlink(run.seat.run_dir / "state" / snapshot_sandbox.SIGNS)
+    return {**good, "work": str(tmp_path / "another-run" / "work")}
+
+
+def _settings_changed(run):
+    (run.work / ".claude" / "settings.json").write_text('{"sandbox": {"enabled": false}}')
+
+
+def test_a_launch_line_naming_another_clone_after_a_good_one_is_listed(sandboxed_run,
+                                                                       tmp_path):
+    run = sandboxed_run
+    wrong = _other_clone(run, tmp_path)
+    good = probe(run, "launch")
+    assert good.work == str(run.seat.run_dir / "work")
+    _sign(run, wrong)
+    run.t.user("Look.")
+    _settings_changed(run)
+    lines = run.check().sandbox
+    assert (f"run l1: a launch probe line names the clone {wrong['work']}, not the run's "
+            f"own {good.work}, so its settings files can't be compared") in lines
+    assert (f"run l1: settings file {run.work / '.claude' / 'settings.json'} differs from "
+            "the one the launch found") in lines
+
+
+def test_a_first_launch_line_naming_another_clone_is_not_compared(sandboxed_run, tmp_path):
+    run = sandboxed_run
+    wrong = _other_clone(run, tmp_path)
+    _sign(run, wrong)
+    probe(run, "launch")
+    _sign(run, {key: value for key, value in wrong.items() if key != "work"})
+    run.t.user("Look.")
+    _settings_changed(run)
+    lines = run.check().sandbox
+    assert any(f"names the clone {wrong['work']}, not the run's own" in x for x in lines)
+    assert any("names the clone None, not the run's own" in x for x in lines)
+    assert not [x for x in lines if "differs from the one the launch found" in x]
+
+
+def test_a_refused_launch_line_is_no_launch_line(sandboxed_run, tmp_path):
+    run = sandboxed_run
+    run_dir = run.seat.run_dir
+    found = snapshot_sandbox.probe_sandbox(run_dir, kind="launch", cwd=str(tmp_path))
+    assert found.refused is not None
+    run.t.user("Look.")
+    lines = run.check().sandbox
+    assert f"run l1: a launch probe told no clone: {found.refused}" in lines
+    assert ("run l1: no launch probe line, so its settings files can't be compared"
+            in lines)
+
+
 def test_an_unsandboxed_run_computes_no_sandbox_flag_or_list(run):
     run.call("Bash", {"command": "cat x", "dangerouslyDisableSandbox": True}, "text")
     checked = run.check()

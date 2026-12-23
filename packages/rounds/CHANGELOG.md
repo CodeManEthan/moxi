@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- A verdict recorded inside a launch carries the launch's request id, and the read API's
+  `launch_results` says, for each launch that claimed a step recording its own result or
+  was queued for one, whether that result is recorded.
+- A correction sent from rounds' page (`Not what I said…`) by a page signed in at the
+  operator's own terminal, which ui's person mark (ui interface 4) shows, and one sent
+  through the connector's `answer` tool go to the lead with a command that records at the
+  act that brought them, `--said SAID --supersedes C<n> --record
+  page:rounds/<act id>@<time>` (or `page:connector/...`), the same in the message and the
+  receipt, so it records as printed once TEXT and SAID are filled in. A correction from
+  a page without the mark gets no command: the message, the receipt and the row say how it
+  can still count, and the page offers `Not what I said…` again. Through the connector,
+  `said` is the quote SAID stands for, for a correction and for the user's words on a
+  question; a differing `words` is shown as the app's own wording, and `words` alone is
+  quoted under a line saying it is no exact quote.
+- With `batches_at_once` above 1, the merge queue stacks the next batch on a batch whose
+  one rerun has started once every job still open in it was red or cancelled before,
+  instead of waiting for the rerun to end. A rerun that reads red, or one with a job open
+  that had no verdict yet, still keeps the stack off it, as does a red local run. If the
+  batch below then ends without landing, the batch on it ends and its builds wait again
+  at their places, as when a member leaves the batch below.
+- A batch may also stack on a survivors group, what is left of a batch a member left, by
+  the same rule; that group then counts against `batches_at_once`. The halves of a hunt,
+  a suspect, a confirmation and every other source group, and a survivors group of a
+  hunt, still run alone.
 - A command rounds prints for recording the operator's words at a comms message holds no
   `--said SAID`, since `rule` copies the words from that message: the command in the
   message that tells an agent of an answer or a reply, the fix of a question marked

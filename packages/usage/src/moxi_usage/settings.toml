@@ -208,6 +208,16 @@ label = "Keep a fired mark for"
 group = "Marks"
 unit = "days"
 
+[marks.safety_limit_percent]
+type = "int"
+default = 0
+doc = "The percent of its context window past which every session Moxi starts is told to hand off, and 10 points later whoever leads it; from 1 to 80, 0 is no limit."
+read = "use"
+label = "Safety limit on context"
+line = "Every launched session is told past this share of its window, and its lead 10 points later. 0 is no limit. A change reaches a session at its next relaunch."
+group = "Marks"
+unit = "percent"
+
 [marks.handler_wait_ms]
 type = "int"
 default = 200

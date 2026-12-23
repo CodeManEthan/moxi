@@ -141,6 +141,10 @@ ANSWER_ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": False,
 ANSWER_MIN = 1
 ANSWER_MAX = 10
 SAID_MAX_CHARS = 500
+#: The line the quoted words of a correction, or of the user's own words on a question,
+#: begin with when the app gave only its own wording (`words`) and no exact quote
+#: (`said`): copied unchanged into `SAID`, the words still say they are no quote.
+NO_QUOTE = "[The Claude app gave its own wording of this, and no exact quote]"
 ANSWER_INPUT = {
     "type": "object",
     "properties": {
@@ -1984,6 +1988,22 @@ class Questions:
             return f"{kind} for {item} says nothing in the user's words"
         return None
 
+    @staticmethod
+    def _quote(entry: Mapping[str, Any], *, quoted: bool) -> tuple[Any, Any, str | None]:
+        """An entry's words as a draft takes them: `(text, said, wording)`. Where the
+        lead is told to copy them into `SAID` (`quoted`: a correction, the user's own words
+        on a question), `said` is the quote and `words`, where it differs, the app's own
+        wording; `words` alone is quoted under `NO_QUOTE`. Elsewhere `words` is the text
+        and `said` goes beside it."""
+        words, said = entry.get("words"), entry.get("said")
+        if not quoted:
+            return words or said, said, None
+        if str(said or "").strip():
+            return said, None, words if str(words or "").strip() and words != said else None
+        if str(words or "").strip():
+            return f"{NO_QUOTE}\n{words}", None, None
+        return words or said, None, None
+
     def _recorded_line(self, holder: str, item: str, kind: str, receipt: Mapping) -> str:
         where = f"{holder} {item}"
         state = receipt.get("state")
@@ -2118,10 +2138,11 @@ class Questions:
                     receipts.append({**base, "state": pageacts.REFUSED,
                                      "line": f"{holder} {item}: {prefix}", "reason": why})
                     continue
+            text, said, wording = self._quote(entry, quoted=kind == pageacts.CORRECT or (
+                kind == pageacts.WORDS and is_question))
             draft = pageacts.Draft(act, holder, item, kind,
-                                   chose=entry.get("choice"),
-                                   text=entry.get("words") or entry.get("said"),
-                                   ruling=entry.get("ruling"), said=entry.get("said"))
+                                   chose=entry.get("choice"), text=text,
+                                   ruling=entry.get("ruling"), said=said, wording=wording)
             drafts.append(draft)
             try:
                 _name, state, project_lead = answering.read(holder, self._settings())
@@ -2136,7 +2157,7 @@ class Questions:
             try:
                 sent = pageacts.send(
                     drafts, pageacts.EACH, receipts=self.receipts, comms=comms,
-                    settings=self._settings(), at=at, page="connector",
+                    settings=self._settings(), at=at, page=pageacts.CONNECTOR,
                     recorded_kinds=pageacts.CONNECTOR_KINDS,
                     recipient_chains=chains, can_start=can_start,
                     message_heading="The user answered through the connector.")
@@ -2230,6 +2251,7 @@ __all__ = [
     "LIST_TOOL",
     "MODULE",
     "NO_CUT",
+    "NO_QUOTE",
     "NO_SECRETS",
     "Off",
     "PARTS",

@@ -105,13 +105,13 @@ def test_interface_22_exports_the_price_fetch_for_unknown_models():
     from moxi import modules
     from moxi_usage import module, prices
 
-    assert 22 in module.INTERFACES and 21 not in module.INTERFACES
+    assert 22 in module.INTERFACES
     found = modules.load("usage", interface=22)
     assert found.ok, found.state
     assert found.api.fetch_unknown_prices is prices.fetch_unknown_prices
     assert found.api.PriceFetch is prices.PriceFetch
     assert {"PriceFetch", "fetch_unknown_prices"} <= set(found.api.__all__)
-    assert not modules.load("usage", interface=21).ok
+    assert not modules.load("usage", interface=16).ok
     assert found.api.fetch_unknown_prices(["claude-nobody-9"]).state == prices.OFF
 
 

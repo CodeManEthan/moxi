@@ -334,6 +334,22 @@ command line of a command found as a Windows `.cmd` or `.bat` file is refused
 non-batch form of its command. `moxi launcher preview` prints a `removes:` line naming the
 environment names a launch takes out.
 
+**Grok's guards and folder trust.** turns judges Grok's calls through a hook it places in
+Grok's own hooks folder (turns' README, "Grok's hook"), not through the launch, so a Grok
+launch in a terminal, a slot or headless asks turns whether that hook is in place, with
+the environment the launch gives Grok (its `GROK_HOME` counts). The launch and its preview
+warn, and still start, when no guard runs there ("No Moxi guards run in this Grok launch:
+<reason>. Run moxi install turns."), when turns isn't installed or is too old to say, and
+when a guard that is on isn't named by the hook ("The <name> guard doesn't run in this
+Grok launch: ..."). A launch over ACP isn't asked and never warns: turns' ACP host judges
+its calls. With turns' hook in place Grok asks once in each new folder whether you trust
+it, and a slot has nobody to answer, so a slot launch sets `GROK_FOLDER_TRUST=0` (the
+catalog's `trust_env`), over a value of your own too: Grok trusts that folder for this
+launch alone and writes nothing. The launch record's `trust` and the preview's
+`folder trust:` line say so, and that any Grok started from the session's shell inherits
+it, trusting its folder's project hooks and MCP servers too. A terminal, headless or ACP
+launch never sets it. Where an administrator locks folder trust on, Grok still asks.
+
 **Muse.** Muse is a plain harness too. `moxi launcher run --harness muse --model
 muse-wonder-1.0` starts it in this terminal, its first turn (from `--brief`) the first
 word after `muse`; `moxi launcher run --harness muse --target headless --brief-file
@@ -3061,6 +3077,15 @@ a different limit, and Moxi cannot inspect OpenCode's sign-in. `presets check` w
 instead of refusing the entry. The room check selects the plan harness's compatible
 account; the launch still uses the entry's `usage_account`.
 
+The table may also set `min_usage_points_left`, the usage points of each window's 100
+that must be left after the job, and `when_usage_points_unknown = "wait" | "go"`. An
+entry with the floor passes the job's work label to usage, which predicts the job's share
+from that label's profile and decides; the queue does no point math. usage's README
+("A floor of usage points") says what makes such an entry wait and what clears it: among
+them, an idle Claude account waits over its stale reading until a session runs there.
+The floor doesn't apply to an `unlisted` launch, which has no readings: with no marks the
+entry has room there, reason `no-rate`.
+
 The settings, each a flag of `queue add`:
 
 | flag | default | what |
@@ -4002,6 +4027,18 @@ The setting
 `queue.wall_clock_cutoffs` (1 to 20, default 3) caps the cut-offs in a row: the one that
 reaches it ends the job `failed`, `wall-clock-loop`, told. `queue show` prints each run's
 bound, where it came from (`job` or `entry`) and when it ends by.
+
+**A run of a rounds step that records its own result.** A run that claims a rounds step
+which records its own result (a design or build re-check, a drift re-check, a retro, a
+step report) is read at each tick through rounds' `launch_results` (interface 10): a run
+whose claimed rounds step has its result recorded is ended and its job is done
+(`result-recorded`), its session ended as `queue remove --end` ends it and its tree a tick
+later if its harness still lives; a job `--keep-open` is marked and left open. Such a job
+is never run again, after a wall-clock cut or any other end. A run of such a step that
+ends where the queue would read it done without its result ends no-result: `failed`
+(`no-result`), told, its waiters held `after-failed`, and queued again only by hand
+(`queue add --again`). A job queued with `--round`/`--step` for such a step counts even
+when its run never claimed it; a job queued by hand that never claimed ends as before.
 
 **The tick.** The launcher's timer `queue`, whose command
 `moxi-launcher-queue` runs one tick every minute while the switch `queue.enabled` is on

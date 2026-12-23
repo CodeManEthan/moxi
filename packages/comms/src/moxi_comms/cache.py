@@ -372,6 +372,9 @@ class Target:
     #: None when the daemon or the adapter reports no such state.
     endpoint: bool | None = None
     endpoint_for: float | None = None
+    #: Whether the binding asks the daemon before each text it puts into its terminal
+    #: (the daemon's `asks`); False when the daemon doesn't say.
+    asks: bool = False
 
 
 @dataclass
@@ -419,7 +422,8 @@ def target_for_name(qualified: str, reply: dict | None = None, *,
     base = dict(label=qualified, adapter=adapter, bound=True, session_id=session_id,
                 bound_at=reply.get("bound_at"), bound_for=reply.get("bound_for"),
                 endpoint=endpoint if isinstance(endpoint, bool) else None,
-                endpoint_for=float(endpoint_for) if _number(endpoint_for) else None)
+                endpoint_for=float(endpoint_for) if _number(endpoint_for) else None,
+                asks=reply.get("asks") is True)
     kind = reply.get("cache_kind")
     if kind not in (WARM, COLD, FRESH, NO_CACHE, UNKNOWN):
         kind = UNKNOWN

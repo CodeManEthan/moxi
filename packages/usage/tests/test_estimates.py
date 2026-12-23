@@ -208,7 +208,7 @@ def test_which_files_import_estimates():
                          r"from moxi_usage import estimates\b)", re.MULTILINE)
     found = sorted(path.name for path in source.glob("*.py")
                    if path.name != "estimates.py" and pattern.search(path.read_text("utf-8")))
-    assert found == ["ceiling.py", "doctor.py", "mark.py", "stop.py"]
+    assert found == ["ceiling.py", "doctor.py", "mark.py", "safety.py", "stop.py"]
     # api.py names the module as a home of its names and imports it only when asked
     assert not pattern.search((source / "api.py").read_text("utf-8"))
     assert '"estimates"' in (source / "api.py").read_text("utf-8")

@@ -2738,22 +2738,29 @@ sends the landing notices once.
 `batches_at_once` lets a project run more than one batch by stacking each new one on the
 newest running candidate. The default, 1, keeps one batch at a time. With a higher cap,
 the lander takes waiting members eagerly once the newest batch has been pushed and has
-no red, cancelled or absent reading. The stacked batch's branch and id name that
+no red, cancelled or absent reading, or has one and its one rerun has started with no
+job open but those that were red or cancelled before it. A red local run still keeps a
+stack off it, as does a rerun that reads red, or one with a job open that had no verdict
+yet, such as one skipped before. The stacked batch's branch and id name that
 candidate as their base, and its queue event names the lower batch as `on`. It cannot
 land while an older batch runs. If the lower batch lands by fast-forward, the stacked
 candidate lands by fast-forward with no new run. If the lower batch lands carried, the
 stacked batch is carried or rebuilt by the same rule, with the lower batch's carry
 read as main's change. If a lower batch ends
 without landing, every batch above it ends too and its members return to their places.
-The next lander pass completes a cascade interrupted by a killed lander.
+So a batch stacked on one whose rerun then reads red ends when that batch ends on its
+red path, and lands after it when it lands excused. The next lander pass completes a
+cascade interrupted by a killed lander.
 
 Source groups (survivors of a departure, a red batch's rest, suspect, halves and
 confirmation groups, a released hold, and each-alone groups and role-less join-order
 halves recorded by an older lander) run beside other
-batches, do not count against `batches_at_once`, and run alone. Nothing stacks while a
-source group runs or an unbuilt one remains. Stacking is eager, so the first member to
-join while one slot is open may run as a one-member batch. While the queue is paused, a
-group with no urgent member is not built, and it keeps no urgent member waiting.
+batches, are built whatever `batches_at_once` says, and run alone. Nothing stacks while
+a source group runs or an unbuilt one remains, except a survivors group outside a hunt:
+a batch stacks on it by the same rule as on any batch, and it then counts against
+`batches_at_once`, so with the default of 1 nothing stacks on it. Stacking is eager,
+so the first member to join while one slot is open may run as a one-member batch.
+While the queue is paused, a group with no urgent member is not built, and it keeps no urgent member waiting.
 
 **Beside a hunt.** A red batch that is halved starts a hunt: its first batch's tree (the
 batches its groups, and their groups, were built from) runs until the failing build is
@@ -2770,9 +2777,9 @@ Urgent members that wait while the beside batch runs are built at once as one ba
 stacked on it (or on the newest batch stacked on it), in a pass that built no source
 group, when exactly one hunt runs, every other running batch belongs to the beside tree,
 and that tree runs fewer than `batches_at_once` batches. The newest batch must be no
-source group and must have been pushed with no red, cancelled or absent reading and no
-red local run, and only members of its target are taken. So with the default of 1
-nothing stacks beside a hunt, and with 2 the lander runs the hunt's batches, the beside
+source group and must have been pushed with no red local run and no red, cancelled
+or absent reading but one its going rerun allows, as above, and only members of its
+target are taken. So with the default of 1 nothing stacks beside a hunt, and with 2 the lander runs the hunt's batches, the beside
 batch and one batch on it: one more CI run during a halving. A member that is not urgent
 waits until the beside tree or the hunt ends. The stacked batch belongs to the beside
 tree and lands after the beside batch; a beside batch that ends without landing ends it
@@ -4237,7 +4244,8 @@ ticket; the full command runs no pick.
 much CI a running batch may have left and still finish under the critical hold: a whole
 number from 0 to 240, 10 by default.
 `defaults.batches_at_once` (and a project's `batches_at_once`) sets the merge queue's
-stack cap. It must be a whole
+stack cap: the running batches a new one may stack beside, a survivors group among them
+counting. It must be a whole
 number of at least 1, and defaults to 1. `defaults.director` (and a project's `director`)
 is a comms name told about a queue project's queue as a
 whole and about a red main whose owner has no running session. An open install step is
@@ -5503,8 +5511,8 @@ Who records each answer:
   the question's asker, else the round's lead, else the project's; with nobody to tell,
   the mark stands with nobody told and the receipt says `recorded;
   nobody to tell`.
-- **The agent the message goes to**: a correction of a ruling, and words on any other
-  item. The page records nothing for them. The message quotes the
+- **The agent the message goes to**: words on any other item. The page records nothing
+  for them. The message quotes the
   words as written, line by line, and gives the command that records the agent's wording
   of them, `--text TEXT`, with that message as the pointer, from which `rule` copies the
   words; the command holds no `--said`. The words never go into the
@@ -5512,8 +5520,21 @@ Who records each answer:
   row reads `not recorded yet` until the round or project holds the agent's ruling, then
   `Recorded as C<n>` with the operator's words kept with it, the question it answers,
   and who recorded it; a ruling recorded from
-  another pointer reads `Ruled as C<n> from <pointer>, not from this message`. For a
-  correction, that ruling is the newest one that replaces the corrected ruling.
+  another pointer reads `Ruled as C<n> from <pointer>, not from this message`.
+- **The agent the message goes to, from a page signed in at the operator's own
+  terminal**: a correction of a ruling (`Not what I said…`). The page records nothing for
+  it. The message quotes the words and gives the command that records the agent's
+  wording of them at the page's own act, `moxi rounds rule ROUND [ITEM] --text TEXT --said
+  SAID --supersedes C<n> --record page:rounds/<act id>@<time>`, SAID being the quoted
+  words, copied unchanged; `rule` stores them as `typed`. The receipt holds the same
+  command and pointer, and the row calls that act the pointer and reads `Recorded as
+  C<n>` once the newest ruling that replaces the corrected one has that pointer. The page
+  reads ui's person mark (ui interface 4) to tell. From a page without the mark, or with
+  a ui that has no such interface, the message still quotes the correction, but in place
+  of a command says that the page wasn't signed in at the operator's own terminal and
+  how it can still count: said through the Claude app, or sent again from a page opened
+  at the operator's own terminal. Its receipt and row say the same, with no command, and
+  the ruling's `Not what I said…` is offered again.
 - **Nobody**: a request to explain. The question stays open; the reply comes by message.
 
 With comms installed, `Send` sends one message to each recipient, through comms under
@@ -5632,19 +5653,29 @@ Interface 9 adds `reading()`, a context manager: the calls made inside one
 `with api.reading():` block share their reads of other rounds, each round's log read
 once while it is unchanged and again once it changes. Each call opens a block of its
 own, which joins the caller's. The launcher's queue tick runs its whole pass in one.
+Interface 10 adds `launch_results(launches, since=None, steps=None)` for the launcher's
+queue. A verdict recorded inside a launch carries the launch's request id (`launch` on
+`verdict.recorded`, read as a claim reads it). For each asked request id whose launch
+claimed a step that records its own result (verify-design, verify-build, ratify,
+retro, or a report step of the round's flow), it gives the round, the step and stage,
+the claim's `n` and time, and the first verdict recorded from inside that launch for
+that step, or None while there is none. It reads every open round and every round that
+ended at or after `since`. `steps` maps a request id to the `round_step` mark its job
+was queued with, so a launch that never claimed is answered, with no claim and no
+result, when its mark's step records its own result. A builder's claim gets no answer.
+Unlike the other calls, it skips a round whose log can't be read.
 
-Interface 11 adds two reads for whoever orders work by urgency level (10 is not
-offered). `levels()` gives the configured levels in order, each `{"name", "order",
-"runs", "plain", "asks", "doc"}`. `build_levels(stages)` takes a list of `(round,
-stage)` and gives one answer for each, in order: for an open build with a level on
-record, `{"level", "as_set", "order", "rank", "configured", "old_urgent": false}`,
-`as_set` being what the level declared when it was set; for an open build marked urgent
-(`finish --urgent`) and with no level on record, the plain level at rank 0 with
-`old_urgent: true`; else None, for a stage with no open build or whose build has
-neither. A build is open from its commission until it lands or ends, in a round that
-is open; a level and an urgent mark are read from the same open build. Once a build has
-a level on record, the level is all that is read, whatever urgent mark it also carries.
-A round that can't be read raises.
+Interface 11 adds two reads for whoever orders work by urgency level. `levels()` gives
+the configured levels in order, each `{"name", "order", "runs", "plain", "asks",
+"doc"}`. `build_levels(stages)` takes a list of `(round, stage)` and gives one answer
+for each, in order: for an open build with a level on record, `{"level", "as_set",
+"order", "rank", "configured", "old_urgent": false}`, `as_set` being what the level
+declared when it was set; for an open build marked urgent (`finish --urgent`) and with
+no level on record, the plain level at rank 0 with `old_urgent: true`; else None, for a
+stage with no open build or whose build has neither. A build is open from its commission
+until it lands or ends, in a round that is open; a level and an urgent mark are read
+from the same open build. Once a build has a level on record, the level is all that is
+read, whatever urgent mark it also carries. A round that can't be read raises.
 
 Interface 12 adds to interface 4's `check_due` for a queue that waits for a build's
 verdict: `check_due` may answer `check-waits-verdict`, and every answer carries `early`.
@@ -5720,9 +5751,18 @@ engine the Rounds page uses. It takes one entry per item, at most ten, each with
 user's own words in `said`: a pick, accept, reject, park, unpark or done, and an `on` or
 `off` for a switch (the ruling `N<n>=on|off`), is recorded at once with a
 `page:connector/` pointer, and the user's words on a question mark it
-answered and go to the agent who words it. A correction, an explain request, the user's
-words on an item that is not a question, and an `answered-by` are recorded by nobody
-here: each goes, quoted with the user's words, to the item's lead (its round's own, else
+answered and go to the agent who words it. A correction goes to the item's lead with
+the command that records it at the tool's own act, `--said SAID --supersedes C<n>
+--record page:connector/<act>@<time>`, the same in the message and the receipt; the
+message says that the words came through the connector, whose sign-in shows that the
+user's app was connected and not who was speaking, and that the Claude app wrote them
+down. For a correction and for the user's words on a question, the quote above the
+command, the one SAID stands for, is `said`; a `words` that differs from it is shown
+below as the app's own wording, which the lead may use for TEXT. Given only `words`,
+the quoted block begins with `[The Claude app gave its own wording of this, and no exact
+quote]`, so the words copied into SAID say they are no quote. An explain request, the
+user's words on an item that is not a question, and an `answered-by` are recorded by
+nobody here: each goes, quoted with the user's words, to the item's lead (its round's own, else
 its project's, and the project's again when comms refuses the round's) with the command
 that records it, and the receipt says whether it was sent and never that it was
 recorded. An `answered-by` needs the user's words and is checked first as the page

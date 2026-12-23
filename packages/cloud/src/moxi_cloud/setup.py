@@ -21,7 +21,10 @@ session's VM). Then, one line per piece, each `done` or `skipped` with the reaso
    only when that file was placed;
 5. `notes`: a session gets no notes;
 6. `memory`: hands the clone of the project's `memory_repo` to `moxi memory import`;
-7. `cloud`: the installed modules with their versions, the script's made time, the
+7. `guards`: whether your guards decide in this session, from turns' `cloud_hook`
+   (interface 11): `deciding here` with how many guards, `refusing only` with why, or `not
+   placed` where no hook is or no turns can say (`guards_line`); it never fails the run;
+8. `cloud`: the installed modules with their versions, the script's made time, the
    project and how many repos are still to attach.
 
 It exits 0 whatever is skipped, and is safe to run again: the block is gone, the project
@@ -283,6 +286,37 @@ def _memory(say, project: Project, memory_repo: str, clone: clones.Clone | None)
         say(f"memory: skipped ({line})")
 
 
+#: turns' interface that says whether the guards decide in this session.
+TURNS_INTERFACE = 11
+#: The guards line where no hook is placed, or no turns can say.
+GUARDS_NOT_PLACED = "guards: not placed; Claude Code asks as usual"
+
+
+def guards_line(state) -> str:
+    """The guards line for turns' `CloudHook` `state`, or for None where turns can't say."""
+    if state is None or not state.is_placed:
+        return GUARDS_NOT_PLACED
+    if state.is_deciding:
+        return (f"guards: deciding here ({state.guards} "
+                f"{'guard' if state.guards == 1 else 'guards'})")
+    why = " ".join(str(state.why).split()) or "the seal doesn't hold"
+    return (f"guards: refusing only ({why}). Claude Code asks as usual. Put the setting "
+            "back, or print and paste the script again.")
+
+
+def _hook_state(env: Mapping[str, str] | None):
+    """turns' `cloud_hook` for this session, or None where turns can't say."""
+    from moxi import modules
+
+    try:
+        found = modules.load("turns", interface=TURNS_INTERFACE)
+        if not found.ok or found.api is None:
+            return None
+        return found.api.cloud_hook(env=env)
+    except Exception:  # noqa: BLE001 - the line never fails setup
+        return None
+
+
 def _versions() -> str:
     from importlib import metadata
 
@@ -409,6 +443,7 @@ def run(*, env: Mapping[str, str] | None = None, cwd: str | None = None,
     except (ConfigError, OSError, ValueError) as exc:
         say(f"project: skipped (cloud's config in this session can't be read: {exc})")
         say(NOTES_LINE)
+        say(guards_line(_hook_state(env)))
         say(f"cloud: {_versions()}; setup stopped at cloud's config")
         return 0
     try:
@@ -432,11 +467,13 @@ def run(*, env: Mapping[str, str] | None = None, cwd: str | None = None,
     _notes(say, project, record, env, cwd or os.getcwd(), no_own_notes=no_own_notes)
     _memory(say, project, memory_repo,
             clones.by_repo(found, memory_repo) if memory_repo else None)
+    say(guards_line(_hook_state(env)))
     say(f"cloud: {_versions()}; script made {_script_made(record)}; project "
         f"{project.repo or 'unknown'}; {len(missing)} "
         f"{'repo' if len(missing) == 1 else 'repos'} to attach")
     return 0
 
 
-__all__ = ["ATTACH_THEN", "BY", "IMPORT_TIMEOUT_S", "LOADOUT_TIMEOUT_S", "NOTES_LINE",
-           "Project", "data_repos", "needed", "run", "work_out_project"]
+__all__ = ["ATTACH_THEN", "BY", "GUARDS_NOT_PLACED", "IMPORT_TIMEOUT_S", "LOADOUT_TIMEOUT_S",
+           "NOTES_LINE", "Project", "TURNS_INTERFACE", "data_repos", "guards_line", "needed",
+           "run", "work_out_project"]
