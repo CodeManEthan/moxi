@@ -486,9 +486,12 @@ def test_the_cmd_script_runs_under_each_code_page(tmp_path, monkeypatch, page):
 
     def run() -> tuple[int, str]:
         # One string, so cmd gets the inner quotes as they are; /s takes the outer pair off.
+        # A console of its own: `chcp` sets the page for every process on a console, and
+        # tests that run beside this one share the runner's.
         done = subprocess.run(f'cmd /d /s /c "chcp {page} >nul && "{script}""',
                               input=json.dumps(payload("run_terminal_command")).encode(),
-                              capture_output=True, timeout=60, env=env, check=False)
+                              capture_output=True, timeout=60, env=env, check=False,
+                              creationflags=subprocess.CREATE_NO_WINDOW)
         return done.returncode, done.stderr.decode(codec, "replace")
 
     code, said = run()
