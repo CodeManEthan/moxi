@@ -1,0 +1,19 @@
+{
+  "tip": "fc65c07d969ebdde2263bb50388a5fe3fb08a068",
+  "base": "c497ba90965e750427bdc9387b0bb16dc031fdcf",
+  "command": "uv run --locked moxi-dev check --base c497ba90965e750427bdc9387b0bb16dc031fdcf",
+  "exit": 0,
+  "packages": {
+    "sessions": "passed",
+    "usage": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 36,
+    "usage": 3
+  },
+  "duration_s": 1314,
+  "notes": "All steps and both suites passed (sessions 3264 passed, usage 2781 passed); browser tests ran. git 2.43.0 (git-core PPA blocked by proxy); npm ci succeeded."
+}
