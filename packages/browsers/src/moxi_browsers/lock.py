@@ -23,7 +23,8 @@ the generation its caller examined, so a second command can't remove the first's
    pid of the browser that holds it; on Windows the browser holds `lockfile` open so no
    one else can. Any process whose arguments or working folder name the store, a lock
    pid that still uses the store, a lock of another host, one that can't be read, a
-   process that can't be read, and a busy `lockfile` no process explains, each refuse
+   process that can't be read, and a `lockfile` held open (an open of it that shares
+   nothing fails, `ERROR_SHARING_VIOLATION`) that no process explains, each refuse
    (`Refused`), naming what was found and how to look.
 4. With no browser left and the lock's pid gone or no longer using the store, it reads
    the lock again and, unchanged, removes the `SingletonLock`, `SingletonCookie` and
@@ -62,6 +63,13 @@ AUDIT_MUTEX = "audit.mutex"
 SINGLETON_NAMES = ("SingletonLock", "SingletonCookie", "SingletonSocket")
 #: The store's lock file on Windows.
 WINDOWS_LOCKFILE = "lockfile"
+#: The Windows errors an exclusive open of `lockfile` answers.
+ERROR_FILE_NOT_FOUND = 2
+ERROR_PATH_NOT_FOUND = 3
+ERROR_ACCESS_DENIED = 5
+ERROR_SHARING_VIOLATION = 32
+_GENERIC_READ = 0x80000000
+_OPEN_EXISTING = 3
 #: Why a recovery refuses: the store is in use, the open must be closed first, a recorded
 #: process outlived the bound, or what was found can't be told apart from use.
 BUSY = "busy"
@@ -409,18 +417,36 @@ def _remove_links(store: Path) -> list[str]:
 
 def _windows_lock(store: Path, inspect: str) -> None:
     path = store / WINDOWS_LOCKFILE
-    try:
-        fd = os.open(path, os.O_RDONLY)
-    except FileNotFoundError:
+    error = _open_exclusive(path)
+    if error in (0, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND):
         return
-    except PermissionError:
-        reads = (owned.argument_words, owned.cwd, owned.open_files)
-        users = owned.Processes(reads=reads).using([store])
-        if users:
-            raise Refused(BUSY, f"the store {store} is in use: {users[0]}", inspect) from None
-        raise Refused(UNCERTAIN, f"{path} is held open and no process found explains it",
-                      inspect) from None
-    os.close(fd)
+    if error not in (ERROR_SHARING_VIOLATION, ERROR_ACCESS_DENIED):
+        raise Refused(UNCERTAIN, f"{path} can't be opened to see whether a browser holds "
+                      f"it (Windows error {error})", inspect)
+    reads = (owned.argument_words, owned.cwd, owned.open_files)
+    users = owned.Processes(reads=reads).using([store])
+    if users:
+        raise Refused(BUSY, f"the store {store} is in use: {users[0]}", inspect)
+    raise Refused(UNCERTAIN, f"{path} is held open and no process found explains it",
+                  inspect)
+
+
+def _open_exclusive(path: Path) -> int:
+    """Open `path` with no sharing at all and close it again: 0 when that worked, else
+    the Windows error (`ERROR_SHARING_VIOLATION` while a browser holds it open)."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel32.CreateFileW
+    create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create.restype = wintypes.HANDLE
+    handle = create(str(path), _GENERIC_READ, 0, None, _OPEN_EXISTING, 0, None)
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        return ctypes.get_last_error() or ERROR_ACCESS_DENIED
+    kernel32.CloseHandle(wintypes.HANDLE(handle))
+    return 0
 
 
 __all__ = [
@@ -428,6 +454,10 @@ __all__ = [
     "BUSY",
     "Busy",
     "CLEANUP_S",
+    "ERROR_ACCESS_DENIED",
+    "ERROR_FILE_NOT_FOUND",
+    "ERROR_PATH_NOT_FOUND",
+    "ERROR_SHARING_VIOLATION",
     "LEFT_RUNNING",
     "LOCKS_DIR",
     "MUTEX_TIMEOUT_S",

@@ -14,7 +14,8 @@ check raises: no earlier read stands in for it.
 The profile checks refuse a profile with no site, an unknown engine, a store folder
 inside another profile's or shared with one, and an `extra_args` entry browsers never
 passes (`extra_arg_problem`); a `deny.urls` or `challenge.urls` entry must be a
-pattern `moxi_browsers.urls.parse` reads. Every refusal is a `moxi.config.ConfigError` naming
+pattern `moxi_browsers.urls.parse` reads. `password_store_problem` is the one check
+of `extra_args` that needs the store's state, so `open` makes it. Every refusal is a `moxi.config.ConfigError` naming
 the key, the problem and the fix.
 """
 
@@ -203,6 +204,26 @@ def extra_arg_problem(arg: str) -> str | None:
         return f"--{name} is a switch browsers never passes"
     if prefix not in ("--", "-") or not name:
         return "it is not a switch, so the browser would open it as a page"
+    return None
+
+
+def password_store_problem(profile: Profile, *, signed_in: bool) -> str | None:
+    """Why `profile`'s `extra_args` can't open its store, or None: a `--password-store`
+    other than the profile's own `password_store`, or `basic` for a store an account is
+    signed in to under another store, whose cookies that key can't read. It needs the
+    store's state, so `open` runs it, not the file's check."""
+    for arg in profile.extra_args:
+        prefix = next((p for p in _SWITCH_PREFIXES if arg.startswith(p)), "")
+        name, _, value = arg[len(prefix):].partition("=")
+        if not prefix or name.strip().lower() != "password-store":
+            continue
+        value = value.strip().lower()
+        if profile.password_store and value != profile.password_store:
+            return (f"extra_args gives --password-store={value}, but the store was signed "
+                    f"in under {profile.password_store}")
+        if value == "basic" and signed_in and profile.password_store != "basic":
+            return ("extra_args gives --password-store=basic, but the store was signed in "
+                    "under the system's own password store")
     return None
 
 
@@ -434,6 +455,7 @@ __all__ = [
     "check_profile",
     "check_text",
     "extra_arg_problem",
+    "password_store_problem",
     "read",
     "read_at",
     "schema",

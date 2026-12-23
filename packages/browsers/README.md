@@ -6,9 +6,10 @@ This version registers the module with Moxi, declares its settings and checks th
 defines the records the module keeps, works out the account's folders, finds the agent
 session above the process that asks, keeps each profile's state (its mutex and open
 record, its holds and the audit), has the gate a person act will go through, and makes
-the separate display an agent's browser will run on. Its command, `moxi browsers`,
-registers, lists, shows, retires and clears profiles and reads and repairs the audit.
-Nothing opens a browser yet: `moxi browsers open` says so and opens nothing.
+the separate display an agent's browser runs on. Its command, `moxi browsers`,
+registers, lists, shows, retires and clears profiles, opens and closes them, and reads and
+repairs the audit. The person can open a profile on their own screen now; an agent's open
+is refused in this version, naming what it still waits for (see Opening a profile).
 
 ## Commands
 
@@ -18,7 +19,8 @@ Nothing opens a browser yet: `moxi browsers open` says so and opens nothing.
 | `list` | anyone | The profiles: engine, brand, sites, hold, open and last open. |
 | `show NAME [--machine-id]` | anyone | One profile, with the accounts read live from its store and its copy checks. `--machine-id` prints this computer's id alone. |
 | `retire NAME` | the person | Stops the profile's use; its store is left as it is. |
-| `open NAME URL` | | Not built yet: says so and opens nothing. |
+| `open NAME URL` | an agent session | Opens the profile's browser for the session, on a display of its own, and prints its DevTools endpoint. Refused in this version, naming what it waits for. |
+| `open NAME URL --person` | the person | Opens the profile's browser on your own screen, to sign in by hand. |
 | `close NAME` | the open's own session, or the person | Ends the profile's browser and releases it. |
 | `clear NAME [--signed-in-by-hand]` | the person | Lifts the profile's holds; with the flag, also accepts the accounts the copy check found in your own stores, as ones you signed in to by hand. |
 | `audit [NAME] [--since TIME] [--json]` | anyone | The audit's lines, times in your time settings; `--json` keeps them in UTC. |
@@ -104,6 +106,43 @@ around them, and they catch mistakes and crashes. They don't stop a program that
 to get past them: such a program can edit the files, pose as you at a terminal, or attach
 to an open browser's debugging port.
 
+## Opening a profile
+
+`open` refuses, changing nothing, unless every check passes: the caller (an agent's
+session that turns finds, or for `--person` your approval), a profile that is registered,
+not retired and not held, for an agent this computer among the profile's `machines`, a
+URL on one of the profile's sites that is no page of the deny list (lifted for
+`--person`) or the challenge list, a store that passes the copy checks, `extra_args`
+browsers passes, and a binary it finds. An agent's open also waits out the profile's
+least gap since its last open, up to 60 seconds, and refuses a longer one; after a
+restart, or with no record of the last open, it waits the whole gap. Your own open
+waits for no gap.
+
+An agent's open also needs the profile-open guard on and covering its session (see The
+profile-open guard), and, in this version still missing, the check of the network this
+computer is on and the watch of the agent's pages, and a separate display (none on
+macOS). Its refusal names each, and the command you run to open the profile yourself.
+
+The browser is started as the binary itself, never through a driver, with browsers' own
+switches only: the store and its one `Default` profile folder, no first-run or
+default-browser prompt, the automation feature off (`--enable-automation` is never
+passed), the profile's `password_store` on Linux, its `extra_args` and the URL. An
+agent's open adds a debugging port the browser picks, which is its endpoint; yours
+passes none. A `--password-store` in `extra_args` is refused when it differs from the
+profile's `password_store`, or is `basic` for a signed-in store whose `password_store`
+isn't. The browser gets no proxy variable, and an agent's browser no display variable of
+whoever ran the command.
+
+Each open has a small process of its own that starts the browser and stays with it, so
+the browser outlives the command. It closes the browser, and releases the profile with
+a `close` line, when the browser ends, when an agent's display stops or its session's
+process ends. When an agent's session ends, turns tells browsers, which closes that
+session's browser. A command or process that dies partway leaves an open record the next
+open recovers; no browser runs that no record names. A second open in the same agent
+session reuses its browser. `close` ends the browser and releases the profile; closing
+one another session or you have open is your act. `repair-audit` closes every agent's
+browser before it repairs.
+
 ## Settings
 
 Set them with `moxi config set browsers KEY VALUE`, or edit browsers' config file by hand;
@@ -183,6 +222,13 @@ The deny list holds sign-in, mail, recovery, password and account-security pages
 never open; the challenge list holds captchas and verify-it's-you pages, which hold the
 profile. A pattern is `[host][/path][?key]`: a host covers its subdomains and a path is a
 prefix. `deny.urls` and `challenge.urls` add to the built-in lists.
+
+An address is judged only when it reads one way, as the browser reads it. `open`
+refuses, for you as for an agent, an http or https address with a space, a control
+character or a backslash in it, a user part before the host, no `//` and host after the
+scheme, or a host that isn't plain letters, digits, dots and hyphens; and the deny list
+names such an address too. A path's `.` and `..` segments, `%2e` among them, are
+resolved before the lists compare it.
 
 ## The profile-open guard
 
@@ -272,8 +318,8 @@ A display left behind by a crash is ended by its recorded process, never by its 
 signed-in stores beside your own or in `doctor.scan_dirs` that no profile registers, the
 holds waiting for the person, live and stale opens,
 whether the audit reads whole and in line with the holds, naming the command to run, and
-whether a separate display can be made here, with each one in use, and any folder this
-process's environment moves. Where you can't reach a terminal of your own on this
+whether a separate display can be made here, with each one in use, whether an agent's
+open may go ahead or what it waits for, and any folder this process's environment moves. Where you can't reach a terminal of your own on this
 computer, a shut profile stays shut until you can.
 
 What these checks are for: they run under your own account, guide agents that aren't
