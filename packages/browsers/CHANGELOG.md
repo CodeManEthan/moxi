@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `open` and the deny list read an address as the browser does: an http or https
+  address that could be read two ways (a backslash, a user part, an escape or other
+  letters in the host, a space or a control character, no `//` after the scheme) is
+  refused, and `.` and `..` path segments are resolved before the lists compare it.
 - `moxi browsers open NAME URL --person` opens a profile's browser on your own screen, to
   sign in by hand: your act, checked like every other (the profile, its holds, its sites
   and the challenge list, the copy checks, `extra_args` and the binary). The browser

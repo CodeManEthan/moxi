@@ -69,7 +69,6 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from moxi import files, proc
 
@@ -156,16 +155,16 @@ def browser_env(base: Mapping[str, str], *, agent: bool) -> dict[str, str]:
 
 
 def url_problem(url: str, profile, policy, *, person: bool) -> str:
-    """Why `profile` may not open `url`, or "": an address that isn't http or https, a
-    host none of its sites covers, a page of the deny list (lifted for the person) or of
-    the challenge list."""
+    """Why `profile` may not open `url`, or "": an address that isn't http or https or
+    can't be read in one way (`urls.read`), a host none of its sites covers, a page of
+    the deny list (lifted for the person) or of the challenge list."""
     try:
-        parts = urlsplit(url)
-        host = (parts.hostname or "").lower().rstrip(".")
-    except ValueError:
-        return f"{url!r} can't be read as an address"
-    if parts.scheme not in ("http", "https") or not host:
+        address = urls.read(url)
+    except urls.AddressError as exc:
+        return f"{url!r} can't be read in one way: {exc}; {urls.HOW}"
+    if address is None:
         return f"{url!r} is no http or https address"
+    host = address.host
     if not any(host == site or host.endswith("." + site) for site in profile.sites):
         return (f"{host} is none of profile {profile.name}'s sites "
                 f"({', '.join(profile.sites)}); the person widens them in the config")

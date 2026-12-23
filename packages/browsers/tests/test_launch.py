@@ -102,6 +102,49 @@ def test_a_url_opens_only_on_its_sites_and_off_the_lists():
         assert "challenge page" in launch.url_problem(frame, one, POLICY, person=person)
 
 
+@pytest.mark.parametrize("url", [
+    "https://accounts.google.com\\@example.com/signin/challenge",
+    "https://accounts.google.com\\.example.com/",
+    "https://example.com/x\\..\\2fa",
+    "https://%61ccounts.google.com/x",
+    "https://\uff41ccounts.google.com/x",
+    "https:example.com/x",
+    "https:///example.com/x",
+    "https://exam\tple.com/x",
+    "https://user@example.com/x",
+])
+def test_an_address_read_in_two_ways_is_refused_for_both(url):
+    one = profile(sites=("example.com", "google.com"))
+    for person in (False, True):
+        found = launch.url_problem(url, one, POLICY, person=person)
+        assert "can't be read in one way" in found
+        assert "write it as https://host/path" in found
+
+
+def test_a_page_reached_by_dot_segments_meets_the_lists():
+    one = profile(sites=("example.com",))
+    for url in ("https://example.com/x/../2fa", "https://example.com/%2e%2e/2fa"):
+        assert "agents never open (/2fa)" in launch.url_problem(url, one, POLICY,
+                                                                person=False)
+        assert launch.url_problem(url, one, POLICY, person=True) == ""
+    for person in (False, True):
+        assert "challenge page (/challenge)" in launch.url_problem(
+            "https://example.com/x/../challenge", one, POLICY, person=person)
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.com:8443/x",
+    "https://example.com./x",
+    "https://xn--bcher-kva.example.com/x",
+    "https://example.com/caf\u00e9",
+    "https://example.com/a%20b",
+    "https://example.com/@me?to=a@b.com",
+])
+def test_an_address_read_in_one_way_opens(url):
+    one = profile(sites=("example.com",))
+    assert launch.url_problem(url, one, POLICY, person=False) == ""
+
+
 def test_extra_args_password_store_follows_the_store():
     def check(store, arg, *, signed_in=True):
         return settings.password_store_problem(

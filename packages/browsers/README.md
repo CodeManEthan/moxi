@@ -223,6 +223,13 @@ never open; the challenge list holds captchas and verify-it's-you pages, which h
 profile. A pattern is `[host][/path][?key]`: a host covers its subdomains and a path is a
 prefix. `deny.urls` and `challenge.urls` add to the built-in lists.
 
+An address is judged only when it reads one way, as the browser reads it. `open`
+refuses, for you as for an agent, an http or https address with a space, a control
+character or a backslash in it, a user part before the host, no `//` and host after the
+scheme, or a host that isn't plain letters, digits, dots and hyphens; and the deny list
+names such an address too. A path's `.` and `..` segments, `%2e` among them, are
+resolved before the lists compare it.
+
 ## Displays
 
 An agent's browser runs headed, never headless, and never on your own screen: it gets a
