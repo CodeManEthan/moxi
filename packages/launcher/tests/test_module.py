@@ -29,7 +29,7 @@ def test_the_launcher_loads_present(found):
 
 
 def test_the_launcher_offers_its_stage_jobs_on_interface_7(found):
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14}
     assert modules.load("launcher", interface=7).api is api
     assert callable(api.stage_jobs)
     assert "stage_jobs" in api.__all__

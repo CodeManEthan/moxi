@@ -60,6 +60,16 @@ out by the same doors, its answer is read by the same reader, at the tick whethe
 list is on or off, and the user answers it at a terminal, or an agent quotes the user's
 yes with `moxi launcher answer ID yes --said WORDS`. No launch takes it.
 
+**A request no agent asks** (`ask_unattended`, interface 14) goes, with the module's words
+alone, under the launcher's send-only name through comms' teller, to the chat (the
+connector identity), or to the operator's lane where `allow.door` names it; a door set to
+`terminal` or to an agent takes none. The message is marked as taking replies until the
+request's end (comms' `replies_until`), so the chat's or the user's reply is read as any
+door's; the mark comes off when the request is answered, used, ended or expired
+(`unmark`). Nobody is told of its answer or its end (`asker_of`), and a yes typed to an
+agent counts only from when that agent's session was shown it (`shown_since`): with no
+agent behind it, none does.
+
 These checks guide agents that follow their rules; they are not a security boundary.
 """
 
@@ -97,6 +107,11 @@ LISTED, ASKED, UNTOLD, ALLOWED, REFUSED, EXPIRED = store.ALLOW_STATES
 #: The comms interface this reads, with `replies_to`, and the sessions interface, with
 #: `writer`.
 COMMS_INTERFACE = 9
+#: The comms interface a request no agent asks needs: a send-only name's message that
+#: takes replies (`replies_until`, `keeps_marked_replies`, `end_replies`).
+MARKS_INTERFACE = 13
+#: The most tries of one request no agent asks, each under a key of its own.
+TRIES_CAP = 100
 SESSIONS_INTERFACE = 7
 #: The user's own comms name, and the attribution and tier a counting reply has.
 OPERATOR = "operator"
@@ -178,6 +193,7 @@ NO_WRITER = "this harness doesn't say who wrote a message"
 OLD_SESSIONS = "sessions isn't installed, or is too old to read this session"
 NO_RECORD = "this session has no id here, or its record can't be read"
 NO_WINDOW = "nobody can type in this session"
+NO_AGENT = "no agent asked this here: show it to them first with {text}, then ask"
 #: The reasons after which a new answer in the session can count.
 ASK_AGAIN = frozenset({NOT_HELD, SENT_BEFORE, NOT_TIMED, NOT_PLAIN_YES})
 #: How much of the message that says no plain yes a refusal quotes.
@@ -240,7 +256,8 @@ class NotCounted(catalog.Refused):
 
     def __init__(self, reason: str, shown: str = ""):
         self.reason = reason
-        self.said = reason.format(text=shown) if reason == NOT_PLAIN_YES else reason
+        self.said = (reason.format(text=shown) if reason in (NOT_PLAIN_YES, NO_AGENT)
+                     else reason)
         super().__init__("said", f"not counted: {self.said}",
                          "ask the user again here" if reason in ASK_AGAIN
                          else "the user answers at their own terminal")
@@ -502,15 +519,15 @@ def until_of(row: store.Declaration, found: Mapping[str, Any]) -> datetime:
 # -- comms ---------------------------------------------------------------------------------
 
 
-def comms_api() -> tuple[Any | None, str]:
-    """comms' API at `COMMS_INTERFACE`, or None with why."""
+def comms_api(interface: int = COMMS_INTERFACE) -> tuple[Any | None, str]:
+    """comms' API at `interface` (`COMMS_INTERFACE` by default), or None with why."""
     from moxi import modules
 
     if not modules.available("comms"):
         return None, "comms is not installed"
-    found = modules.load("comms", interface=COMMS_INTERFACE)
+    found = modules.load("comms", interface=interface)
     if not found.ok:
-        return None, (f"comms does not offer interface {COMMS_INTERFACE} "
+        return None, (f"comms does not offer interface {interface} "
                       f"({found.reason}); upgrade comms")
     return found.api, ""
 
@@ -581,7 +598,7 @@ def _stamp_of(moment: datetime) -> str:
 
 def request_words(row: store.Declaration, until: datetime, work_dir: str) -> str:
     """What a request says, before its answer line."""
-    asked = (f"by {row.actor} in {work_dir} on {_host()} at {times.moment(row.created_at)}. "
+    asked = (f"by {asker_of(row) or row.actor} in {work_dir} on {_host()} at {times.moment(row.created_at)}. "
              f"Request {row.declaration_id}. It waits until "
              f"{times.moment(store.stamp(until))}.")
     if row.kind == store.CHANGE_KIND:
@@ -804,6 +821,213 @@ def _untold(row: store.Declaration, why: str) -> None:
                  f'launcher run --declaration {rid} --said "THEIR WORDS". Or the user '
                  f"launches it, or adds {row.name} to the list, at their own terminal; or "
                  "declare again once comms answers")
+
+
+# -- who asks, and the request no agent asks ---------------------------------------------
+
+
+def shown_of(row: store.Declaration) -> dict[str, str] | None:
+    """The sessions request `row` was shown to, `session:ID` and `by:NAME` to the time,
+    or None for a row recorded before they were kept (and one that can't be read)."""
+    if row.allow_shown is None:
+        return None
+    try:
+        shown = json.loads(row.allow_shown)
+    except ValueError:
+        return {}
+    return ({str(k): str(v) for k, v in shown.items()} if isinstance(shown, dict) else {})
+
+
+def asker_of(row: store.Declaration) -> str | None:
+    """Who is told of request `row`'s answer and end: its declarer on a row recorded
+    before `allow_asker` was kept, else `allow_asker`, None while no agent asks it."""
+    if shown_of(row) is None:
+        return row.actor
+    return row.allow_asker or None
+
+
+def shown_keys(session_id: str | None, by: str | None) -> list[str]:
+    """The keys of `allow_shown` an agent is known by: its session's id and its name."""
+    keys = [f"session:{session_id}"] if session_id else []
+    return [*keys, f"by:{by}"] if by else keys
+
+
+def with_shown(shown: Mapping[str, str] | None, keys: Sequence[str], at: datetime) -> str:
+    """`shown` (`shown_of`'s) with each of `keys` added at `at`, as JSON; a key there
+    already keeps its first time."""
+    shown = dict(shown or {})
+    for key in keys:
+        shown.setdefault(key, store.stamp(at))
+    return json.dumps(shown, sort_keys=True)
+
+
+def shown_since(row: store.Declaration, session_id: str | None,
+                by: str | None) -> datetime | None:
+    """From when a yes typed to the agent in session `session_id`, named `by`, counts
+    for request `row`: when the request was asked, on a row recorded before the sessions
+    shown were kept; else when that session (or name) was first shown it; None when it
+    never was."""
+    shown = shown_of(row)
+    if shown is None:
+        return store.parse_time(row.created_at)
+    times_ = [store.parse_time(shown[key]) for key in shown_keys(session_id, by)
+              if key in shown]
+    return min(times_) if times_ else None
+
+
+def own_command(row: store.Declaration) -> str:
+    """The module's own command request `row` holds, quoted for this system's shell."""
+    from .api import _shell_command
+
+    try:
+        argv = [str(word) for word in json.loads(row.allow_command or "[]")]
+    except ValueError:
+        argv = []
+    return _shell_command(argv) if argv else f"moxi launcher answer {row.declaration_id}"
+
+
+def unmark(row: store.Declaration, api: Any = ...) -> bool:
+    """Take the reply mark off the message of request `row` that no agent asked, once it
+    is answered, used, ended or expired; say whether comms took it off. A failure breaks
+    nothing: comms lets the mark run out at the request's own end."""
+    if row.allow_to != SENDER or not str(row.allow_ask or "").isdigit():
+        return False
+    if api is ...:
+        api, _ = comms_api(MARKS_INTERFACE)
+    end = getattr(api, "end_replies", None)
+    if not callable(end):
+        return False
+    try:
+        return bool(end(MODULE, SENDER, int(str(row.allow_ask))))
+    except Exception:  # noqa: BLE001 -- the mark runs out by itself
+        return False
+
+
+class NoDoorForGood(NoDoor):
+    """A request no agent asks that can't be sent from here, now or later: no comms that
+    keeps a reply to such a message, or no door for it."""
+
+
+def unattended_door(found: Mapping[str, Any], api: Any = ...) -> tuple[Any, str, bool]:
+    """comms' API, the door a request no agent asks goes to, and whether that door is the
+    chat (rung after the send). Raises `NoDoorForGood` where it can't go, and `NoDoor`
+    where it can't go now (comms' daemon down)."""
+    why = ""
+    if api is ...:
+        api, why = comms_api(MARKS_INTERFACE)
+    if api is None:
+        raise NoDoorForGood("request", why or "comms is not installed",
+                            "the module tells the user its own way")
+    keeps = getattr(api, "keeps_marked_replies", None)
+    if not callable(keeps):
+        raise NoDoorForGood("request", "this comms keeps no reply to a send-only name's "
+                                       "message; upgrade comms",
+                            "the module tells the user its own way")
+    try:
+        kept = keeps()
+    except Exception as exc:  # noqa: BLE001 -- comms down: for now
+        raise NoDoor("request", f"comms can't be read now ({_line(exc)})",
+                     "ask again once comms answers") from None
+    if kept is not True:
+        raise NoDoorForGood("request", "comms' daemon keeps no reply to a send-only name's "
+                                       "message; restart it on the comms installed",
+                            "the module tells the user its own way")
+    door = str(_value(found, DOOR) or CONNECTOR)
+    if door == TERMINAL:
+        raise NoDoorForGood("request", "allow.door is terminal, so requests take no reply",
+                            "the module tells the user its own way")
+    if qualified(door) == qualified(OPERATOR):
+        return api, qualified(OPERATOR), False
+    connector, no_connector = _connector(api)
+    if connector is None:
+        raise NoDoorForGood("request", no_connector, "the module tells the user its own way")
+    return api, qualified(connector), True
+
+
+def _ask_key(row: store.Declaration, n: int) -> tuple[str, ...]:
+    return (KEY_SEGMENT, row.declaration_id, "ask", str(n))
+
+
+def _ended_empty(told: Any) -> bool:
+    """Whether the teller's record `told` ended with nothing posted, and none may have."""
+    sends = getattr(told, "sends", ()) or ()
+    return (getattr(told, "state", None) in ("incomplete", "nobody")
+            and not any(getattr(send, "state", None) == "unknown"
+                        or getattr(send, "message_id", None) for send in sends))
+
+
+def ask_unattended(row: store.Declaration, *, found: Mapping[str, Any],
+                   api: Any = ...) -> Asked:
+    """Send request `row`, which no agent asks, with the module's words alone (module
+    doc), record how and return it. Each try has a key of its own, `("allow", ID, "ask",
+    N)`: a key the teller ended with nothing posted is passed for the next, and a key it
+    holds is never sent again. With no door the row is recorded `untold` and `NoDoor`
+    raised (`NoDoorForGood` where no later try can do better)."""
+    try:
+        api, door, chat = unattended_door(found, api)
+    except NoDoor as exc:
+        _untold_only(row, exc.problem)
+        raise
+    until = until_of(row, found)
+    text = str(row.allow_question or "")
+    told: Any = None
+    try:
+        for n in range(1, TRIES_CAP + 1):
+            key = _ask_key(row, n)
+            told = api.tell(MODULE, SENDER, key, [door], text, hold_s=NOTICE_HOLD_S,
+                            replies_until=until.timestamp())
+            if getattr(told, "already_told", False) and _ended_empty(told):
+                continue
+            if getattr(told, "state", None) == "trying" and getattr(told, "already_told",
+                                                                       False):
+                again = [t for t in api.retry_told(MODULE, prefix=key, hold_s=NOTICE_HOLD_S)
+                         if tuple(getattr(t, "key", ())) == key]
+                told = again[-1] if again else told
+            break
+        else:
+            _untold_for_good(row, f"{TRIES_CAP} tries reached no door")
+    except NoDoor:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- comms could not take it now
+        _untold_now(row, f"comms could not take the request ({_line(exc)})")
+    send = next((one for one in getattr(told, "sends", ()) or ()
+                 if getattr(one, "message_id", None)), None)
+    state = str(getattr(told, "state", "") or "unknown")
+    if state != "sent" or send is None:
+        why = getattr(told, "why", "") or ""
+        _untold_now(row, f"the request to {door} reads {state}{': ' + why if why else ''}")
+    message = str(send.message_id)
+    ring = _ring(api, RING_REQUEST) if chat else None
+    if getattr(send, "replies_until", None) is None:
+        asked = _recorded(row, Asked(row, TERMINAL, message, replies=False, ring=ring),
+                          allow_door=TERMINAL,
+                          allow_ask=TERMINAL_POINTER + row.declaration_id,
+                          allow_told=message,
+                          allow_why=f"comms posted comms:{message} to {door} without the "
+                                    "mark that lets it take a reply, so no reply to it is "
+                                    "read")
+        return asked
+    return _recorded(row, Asked(row, door, message, replies=True, ring=ring),
+                     allow_door=door, allow_ask=message, allow_to=SENDER)
+
+
+def _untold_only(row: store.Declaration, why: str) -> None:
+    conn = store.connect()
+    try:
+        store.set_allow(conn, row.declaration_id, states=(ASKED, UNTOLD), allow=UNTOLD,
+                        allow_why=why)
+    finally:
+        conn.close()
+
+
+def _untold_now(row: store.Declaration, why: str) -> None:
+    _untold_only(row, why)
+    raise NoDoor("request", why, "ask again once comms answers")
+
+
+def _untold_for_good(row: store.Declaration, why: str) -> None:
+    _untold_only(row, why)
+    raise NoDoorForGood("request", why, "the module tells the user its own way")
 
 
 # -- reading the answer --------------------------------------------------------------------
@@ -1093,6 +1317,8 @@ def answer_of(row: store.Declaration, *, found: Mapping[str, Any] | None = None,
         now = store.get_declaration(conn, row.declaration_id) or row
     finally:
         conn.close()
+    if decided:
+        unmark(now, api)
     if decided and now.allow in (ALLOWED, REFUSED):
         answer = "yes" if now.allow == ALLOWED else "no"
         lines.append(f"the answer is {answer}, through {now.allow_by} "
@@ -1245,14 +1471,15 @@ def read_at_tick(conn: Any, *, found: Mapping[str, Any], teller: Any,
                 continue
             words = declarer_words(answer.row)
             lines.append(f"allow list: request {row.declaration_id} {answer.row.allow}")
-            if words is None or teller is None:
+            asker = asker_of(answer.row)
+            if words is None or teller is None or asker is None:
                 continue
             try:
                 teller.tell(MODULE, SENDER, (KEY_SEGMENT, row.declaration_id,
                                              str(answer.row.allow)),
-                            [answer.row.actor], words)
+                            [asker], words)
             except Exception:  # noqa: BLE001 -- the answer stands; the tell is lost
-                lines.append(f"allow list: {answer.row.actor} could not be told of "
+                lines.append(f"allow list: {asker} could not be told of "
                              f"request {row.declaration_id}")
     except Exception as exc:  # noqa: BLE001 -- never stops the tick
         lines.append(f"allow list: requests were not read ({_line(exc)})")
@@ -1549,7 +1776,9 @@ def quote(row: store.Declaration, words: str, *, found: Mapping[str, Any] | None
     env = os.environ if env is None else env
     by = first.actor(env)
     session = session_here(env)
-    since = store.parse_time(row.created_at)
+    since = shown_since(row, session.session_id, by)
+    if since is None:
+        raise NotCounted(NO_AGENT, own_command(row))
     if row.kind == store.REQUEST_KIND:
         check, when = "found", check_typed(words, since, session, sessions=sessions,
                                            env=env)

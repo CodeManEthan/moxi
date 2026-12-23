@@ -292,15 +292,15 @@ def test_the_same_asker_asking_again_gets_its_request_back(comms):
     assert fresh.outcome == approvals.ASKED and fresh.id != first_ask.id
 
 
-def test_two_askers_of_the_same_act_get_two_requests_and_the_digest_decides(comms):
+def test_two_askers_of_the_same_act_meet_one_request_and_the_digest_decides(comms):
     one = ask()
     two = ask(env={"ASKER": OTHER})
-    assert one.id != two.id and two.outcome == approvals.ASKED
+    assert (two.id, two.outcome) == (one.id, approvals.AGAIN) and len(comms.sent) == 1
+    assert two.asker == ME
     reply(comms, row_of(one.id), "yes")
-    reply(comms, row_of(two.id), "yes")
-    assert approvals.use_approval(MODULE, one.id, DIGEST).outcome == approvals.USED
     stale = approvals.use_approval(MODULE, two.id, "sha256:moved-on")
     assert (stale.outcome, stale.stopped) == (approvals.REFUSED, approvals.OTHER_DIGEST)
+    assert approvals.use_approval(MODULE, one.id, DIGEST).outcome == approvals.USED
 
 
 def test_another_digest_is_a_new_request(comms):

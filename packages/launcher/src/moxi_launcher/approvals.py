@@ -148,7 +148,9 @@ class Approval:
     and quoted for this system; why no request reached the user (or why it was ended);
     what the reader said; whether a reply at the door is read (`replies`: false for a
     notice, a door set to `terminal`, nothing sent, and a request no longer asked), and
-    who that door is (`door`, where `replies`)."""
+    who that door is (`door`, where `replies`). From interface 14: who is told of its
+    answer (`asker`, None while no agent asks it), and for `no-door` whether a later call
+    may still send it (`later`: comms down or the send failed, rather than no way)."""
 
     id: str | None
     module: str
@@ -169,6 +171,8 @@ class Approval:
     lines: tuple[str, ...] = ()
     replies: bool = False
     door: str | None = None
+    asker: str | None = None
+    later: bool = False
 
     def as_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -303,7 +307,7 @@ def command_of(row: store.Declaration, *, windows: bool | None = None) -> str:
 
 def _approval(row: store.Declaration, found: Mapping[str, Any], at: datetime, *,
               outcome: str, stopped: str | None = None,
-              lines: Sequence[str] = ()) -> Approval:
+              lines: Sequence[str] = (), later: bool = False) -> Approval:
     state = _state(row, found, at)
     replies = (state == allow.ASKED and str(row.allow_ask or "").isdigit()
                and bool(row.allow_door) and row.allow_door != allow.TERMINAL)
@@ -313,7 +317,8 @@ def _approval(row: store.Declaration, found: Mapping[str, Any], at: datetime, *,
         words=row.allow_words, reply=row.allow_reply, by=row.allow_by, at=row.allow_at,
         quoted_by=row.allow_quoted_by, quote_check=row.allow_quote_check,
         until=_until(row, state, found), command=command_of(row), why=row.allow_why,
-        lines=tuple(lines), replies=replies, door=row.allow_door if replies else None)
+        lines=tuple(lines), replies=replies, door=row.allow_door if replies else None,
+        asker=allow.asker_of(row), later=later)
 
 
 def _unknown(module: str, request: str, *, outcome: str) -> Approval:
@@ -334,12 +339,16 @@ def _settings(found: Mapping[str, Any] | None, at: datetime | None
 def ask_approval(module: str, words: str, digest: str, command: Sequence[str], *,
                  found: Mapping[str, Any] | None = None, api: Any = ...,
                  env: Mapping[str, str] | None = None, work_dir: str | None = None,
-                 at: datetime | None = None) -> Approval:
+                 at: datetime | None = None, no_agent: bool = False) -> Approval:
     """Ask the user, for `module`, the words `words` about the act `digest` names, which
-    `command` does after a yes (module doc). Its outcome is `asked`, `again` (the asker's
-    own request for the same act, given back) or `no-door` (the row kept `untold`, with
-    `why`). Raises `catalog.BadValue` for a module name, words, digest or command of the
-    wrong shape."""
+    `command` does after a yes (module doc). Its outcome is `asked`, `again` (the open
+    request for the same module and digest, whoever asked it, given back) or `no-door`
+    (the row kept `untold`, with `why`; with no row at all where `later` is false and no
+    agent asks). An open request is never asked twice and never gets a new id: one that
+    reached no door is sent now, and one no agent asks takes the calling agent as its
+    asker. With `no_agent` (interface 14) nobody in a session asks: the request goes by
+    `allow.ask_unattended`, and nobody is told of its answer. Raises `catalog.BadValue`
+    for a module name, words, digest or command of the wrong shape."""
     from . import first
 
     _check_module(module)
@@ -348,34 +357,103 @@ def ask_approval(module: str, words: str, digest: str, command: Sequence[str], *
     argv = _check_command(command)
     found, at = _settings(found, at)
     env = os.environ if env is None else env
-    by = first.actor(env)
+    by = None if no_agent else first.actor(env)
+    keys = [] if by is None else allow.shown_keys(_session_id(env), by)
     conn = store.connect()
     try:
-        waiting = store.requests_open(conn, by=by, module=module, digest=digest)
+        waiting = store.requests_open(conn, module=module, digest=digest)
     finally:
         conn.close()
     for row in waiting:
         if row.allow == allow.UNTOLD:
-            continue
+            if at >= allow.until_of(row, found):
+                continue
+            row = _take_on(row, by, keys, at)
+            return _send(row, found, at, api=api, work_dir=work_dir, no_agent=no_agent)
         answer = allow.answer_of(row, found=found, api=api, at=at)
         if _state(answer.row, found, at) in (allow.ASKED, allow.ALLOWED):
-            return _approval(answer.row, found, at, outcome=AGAIN, lines=answer.lines)
+            now = _take_on(answer.row, by, keys, at)
+            return _approval(now, found, at, outcome=AGAIN, lines=answer.lines)
+    if no_agent:
+        try:
+            allow.unattended_door(found, api)
+        except allow.NoDoorForGood as exc:
+            return Approval(id=None, module=module, state=UNKNOWN, outcome=NO_DOOR,
+                            why=exc.problem, lines=(f"no-door: {exc.problem}", exc.hint))
+        except allow.NoDoor:
+            pass
+    created = store.now()
     conn = store.connect()
     try:
         row = store.add_declaration(
-            conn, name=f"<{module}>", by=by, owner="none", kind=store.REQUEST_KIND,
-            seat=False, new=False, actor_request_id=env.get(REQUEST_ENV) or None,
+            conn, name=f"<{module}>", by=by or module, owner="none",
+            kind=store.REQUEST_KIND, seat=False, new=False,
+            actor_request_id=None if no_agent else env.get(REQUEST_ENV) or None,
+            at=created,
             allow={"allow": allow.ASKED, "allow_module": module, "allow_digest": digest,
-                   "allow_question": question, "allow_command": json.dumps(argv)})
+                   "allow_question": question, "allow_command": json.dumps(argv),
+                   "allow_asker": by,
+                   "allow_shown": allow.with_shown({}, keys, store.parse_time(created))})
     finally:
         conn.close()
+    return _send(row, found, at, api=api, work_dir=work_dir, no_agent=no_agent)
+
+
+def _session_id(env: Mapping[str, str]) -> str | None:
+    """The id of the session that runs this, where it can be read."""
     try:
-        asked = allow.ask(row, found=found, api=api, work_dir=work_dir)
+        return allow.session_here(env).session_id
+    except Exception:  # noqa: BLE001 -- no id: the agent is known by its name alone
+        return None
+
+
+def _take_on(row: store.Declaration, by: str | None, keys: Sequence[str],
+             at: datetime) -> store.Declaration:
+    """Note that the agent `by`, known by `keys`, was shown the open request `row` at
+    `at`, and make it the asker of one no agent asked. A row recorded before the sessions
+    shown were kept, and a call no agent makes, are left as they are."""
+    if by is None or allow.shown_of(row) is None:
+        return row
+    values: dict[str, Any] = {"allow_shown": allow.with_shown(allow.shown_of(row), keys,
+                                                              at)}
+    if not row.allow_asker:
+        values["allow_asker"] = by
+    if values["allow_shown"] == row.allow_shown and len(values) == 1:
+        return row
+    conn = store.connect()
+    try:
+        store.set_allow(conn, row.declaration_id,
+                        states=(allow.ASKED, allow.UNTOLD, allow.ALLOWED), **values)
+        return store.get_declaration(conn, row.declaration_id) or row
+    finally:
+        conn.close()
+
+
+def _send(row: store.Declaration, found: Mapping[str, Any], at: datetime, *, api: Any,
+          work_dir: str | None, no_agent: bool) -> Approval:
+    """Send request `row`, new or `untold`, by the asking agent's doors or, with
+    `no_agent`, by `allow.ask_unattended`; outcome `asked`, else `no-door`."""
+    if row.allow == allow.UNTOLD:
+        conn = store.connect()
+        try:
+            store.set_allow(conn, row.declaration_id, states=(allow.UNTOLD,),
+                            allow=allow.ASKED, allow_why=None)
+            row = store.get_declaration(conn, row.declaration_id) or row
+        finally:
+            conn.close()
+    try:
+        if no_agent:
+            asked = allow.ask_unattended(row, found=found, api=api)
+        else:
+            asked = allow.ask(row, found=found, api=api, work_dir=work_dir)
     except allow.NoDoor as exc:
         now = _get(row.declaration_id) or row
         return _approval(now, found, at, outcome=NO_DOOR,
-                         lines=(f"no-door: {exc.problem}", exc.hint))
+                         lines=(f"no-door: {exc.problem}", exc.hint),
+                         later=not isinstance(exc, allow.NoDoorForGood))
     lines = [f"request {row.declaration_id}: {allow.where_words(asked.row)}"]
+    if no_agent and not asked.replies:
+        lines.append(f"no reply is read: {asked.row.allow_why}")
     if asked.ring:
         lines.append(asked.ring)
     return _approval(asked.row, found, at, outcome=ASKED, lines=lines)
@@ -425,6 +503,7 @@ def use_approval(module: str, request: str, digest: str, *,
     finally:
         conn.close()
     if took:
+        allow.unmark(now, api)
         return _approval(now, found, at, outcome=USED, lines=answer.lines)
     state = _state(now, found, at)
     stopped = state if state != allow.ALLOWED or now.allow_digest == digest else OTHER_DIGEST
@@ -486,6 +565,7 @@ def end_approval(module: str, request: str, why: str, *,
         state = _state(now, found, at)
         return _approval(now, found, at, outcome=REFUSED, stopped=state,
                          lines=(f"request {request} is over already: {state}",))
+    allow.unmark(now, ... if teller is ... else teller)
     lines = [f"request {request}: {allow.state_words(now)}"]
     if told:
         lines.append(_tell_ended(now, teller))
@@ -501,14 +581,17 @@ def _tell_ended(row: store.Declaration, teller: Any) -> str:
     else:
         why = "no teller"
     words = told_words(row) or ""
+    asker = allow.asker_of(row)
+    if asker is None:
+        return "nobody was told: no agent asked it"
     if teller is None:
-        return f"{row.actor} was not told: {why}"
+        return f"{asker} was not told: {why}"
     try:
         teller.tell(allow.MODULE, allow.SENDER,
-                    (allow.KEY_SEGMENT, row.declaration_id, ENDED), [row.actor], words)
+                    (allow.KEY_SEGMENT, row.declaration_id, ENDED), [asker], words)
     except Exception as exc:  # noqa: BLE001 -- the end stands; the tell is lost
-        return f"{row.actor} was not told: {allow._line(exc)}"
-    return f"{row.actor} was told"
+        return f"{asker} was not told: {allow._line(exc)}"
+    return f"{asker} was told"
 
 
 def words_limit() -> int:

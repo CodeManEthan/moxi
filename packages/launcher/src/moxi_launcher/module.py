@@ -46,7 +46,12 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: terminal, comms' person mark on the user's own lane, the person's quoted words from any
 #: other door, a typed yes found sent after the request), and adds `typed_yes`,
 #: `Approval.replies` and `Approval.door`, `end_approval`, and `words_limit`.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12})
+#: Interface 14 adds a request no agent asks (`ask_approval(no_agent=True)`): it goes with
+#: the module's words alone under the launcher's send-only name, marked as taking replies,
+#: to the chat or the operator's lane, and nobody is told of its answer; an open request is
+#: found by module and digest whoever asks, and the agent that asks later becomes its
+#: asker; `Approval.asker` and `Approval.later`.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"

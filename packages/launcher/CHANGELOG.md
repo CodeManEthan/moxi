@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A module can ask the user with no agent behind the request (interface 14,
+  `ask_approval(no_agent=True)`): the module's words go under the launcher's send-only name,
+  marked as taking replies until the request ends, to the chat or the operator's lane, and a
+  plain yes there is read as any door's. Nobody is told of its answer, and a yes typed to an
+  agent counts only from when that agent's session was shown the request. An open request is
+  now found by module and digest whoever asks: a second asker gets the same request, an
+  `untold` one is sent then, and the reply mark comes off once the request is answered, used,
+  ended or expired. The store takes step 16.
+
 - A launch on `--target acp` with a comms name runs comms' ACP wrapper (`moxi comms acp`),
   for every harness with an `acp` mode: the launch waits for the bind before the session,
   and an exit 75 or 3 there ends the row unbound with no first turn. A comms without that
