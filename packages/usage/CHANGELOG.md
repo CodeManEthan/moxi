@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The worker ceiling covers Antigravity's subagents. Past the hard mark its allowlist
+  reads Antigravity's `run_command` as `Bash` and `write_file` and `edit_file` as `Write`
+  and `Edit`, by the fields turns adds or else Antigravity's own (`CommandLine`, `Path`),
+  refusing a call whose two differ; `read_file` and Antigravity tools spelled as another
+  harness's are refused. The ceiling doesn't cover Grok, whose subagents sessions doesn't
+  list.
 - A limit rule may set `min_usage_points_left` and `when_usage_points_unknown`:
   `room(..., work=LABEL)` refuses a job whose predicted share would leave a window under
   the floor (`usage-points`), waits where it can't be told (`usage-points-unknown`) and

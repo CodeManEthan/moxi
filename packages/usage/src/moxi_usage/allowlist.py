@@ -58,6 +58,15 @@ relative path joins `cwd`, the session's folder, as OpenCode resolves it. Every 
 OpenCode tool is refused by its own name, one spelled as a tool above (`Bash`, say: a
 plugin's or a server's) as `OpenCode's <name>`.
 
+**What Antigravity's calls carry** (read from turns' Antigravity profile). `view` reads
+`run_command` as `Bash`, by the `command` turns adds or else Antigravity's own
+`CommandLine`, and `write_file` and `edit_file` as `Write` and `Edit`, by the `file_path`
+turns adds or else Antigravity's own `Path`; a call whose two fields differ is refused. No
+field of `run_command` that names a working folder is known, so its command is judged
+against `cwd` alone. `read_file` is not read as `Read`, so past a mark it is refused.
+Every other Antigravity tool is refused by its own name, one spelled as a tool above
+(`Bash`, `Write`, `Edit`, `Read`, `apply_patch`) as `Antigravity's <name>`.
+
 **The patch.** Codex's patch grammar: `*** Begin Patch`, then file sections, then
 `*** End Patch`. A section is `*** Add File: <path>` followed by `+` lines, or
 `*** Update File: <path>` followed by change lines (`@@`, ` `, `+`, `-`, or empty) and an
@@ -197,12 +206,22 @@ def allowed(tool: object, tool_input: object, cwd: object, *,
 OPENCODE_FILE_TOOLS = {"edit": "Edit", "read": "Read", "write": "Write"}
 #: The two names OpenCode's file tools give the file: the older tools' and the newer's.
 OPENCODE_PATH_FIELDS = ("filePath", "path")
+#: Antigravity's shell and file tools, by Antigravity's names, as the allowlist's.
+ANTIGRAVITY_TOOLS = {"edit_file": "Edit", "run_command": "Bash", "write_file": "Write"}
+#: The two names an Antigravity call gives its command, and its file: the one turns adds
+#: and Antigravity's own.
+ANTIGRAVITY_COMMAND_FIELDS = ("command", "CommandLine")
+ANTIGRAVITY_PATH_FIELDS = ("file_path", "Path")
+#: The allowlist's own tool names, which no Antigravity tool carries.
+_ALLOWLIST_TOOLS = frozenset({"Bash", "Edit", "Read", "Write", "apply_patch"})
 
 
 def view(harness: object, tool: object, tool_input: object) -> tuple[object, object]:
-    """`(tool, tool_input)` as `allowed` reads them: an OpenCode call by OpenCode's names
-    as the tools above; every other harness's call as given. An input this can't read
-    passes on as given, for `allowed` to refuse."""
+    """`(tool, tool_input)` as `allowed` reads them: an OpenCode or Antigravity call by
+    its harness's names as the tools above; every other harness's call as given. An input
+    this can't read passes on as given, for `allowed` to refuse."""
+    if harness == "antigravity" and isinstance(tool_input, Mapping):
+        return _antigravity_view(tool, tool_input)
     if harness != "opencode" or not isinstance(tool_input, Mapping):
         return tool, tool_input
     if tool == "bash":
@@ -221,6 +240,28 @@ def view(harness: object, tool: object, tool_input: object) -> tuple[object, obj
         return OPENCODE_FILE_TOOLS[tool], out
     if tool in OPENCODE_FILE_TOOLS.values() or tool == "Bash":
         return f"OpenCode's {tool}", tool_input
+    return tool, tool_input
+
+
+def _antigravity_view(tool: object, tool_input: Mapping) -> tuple[object, object]:
+    """An Antigravity call as `allowed` reads it: `run_command` as `Bash`, `write_file`
+    and `edit_file` as `Write` and `Edit`, each by the field turns adds or, without it, by
+    Antigravity's own; a call whose two differ keeps its name and no input, which
+    `allowed` refuses. A tool spelled as
+    one of the allowlist's is `Antigravity's <name>`; every other tool passes as given."""
+    if tool in ANTIGRAVITY_TOOLS:
+        fields = (ANTIGRAVITY_COMMAND_FIELDS if tool == "run_command"
+                  else ANTIGRAVITY_PATH_FIELDS)
+        named: list = []
+        for value in (tool_input[k] for k in fields if tool_input.get(k) is not None):
+            if value not in named:
+                named.append(value)
+        if len(named) > 1:
+            return tool, None
+        key = "command" if tool == "run_command" else "file_path"
+        return ANTIGRAVITY_TOOLS[tool], {key: named[0] if named else None}
+    if tool in _ALLOWLIST_TOOLS:
+        return f"Antigravity's {tool}", tool_input
     return tool, tool_input
 
 
@@ -707,6 +748,9 @@ def _bash(command: object, cwd: object, work_roots: object, commands: object,
 
 __all__ = [
     "AND",
+    "ANTIGRAVITY_COMMAND_FIELDS",
+    "ANTIGRAVITY_PATH_FIELDS",
+    "ANTIGRAVITY_TOOLS",
     "GIT_FORMS",
     "HANDOFF_SUFFIX",
     "HANDOFF_WORD",

@@ -3,10 +3,11 @@
 turns reads `GUARDS` from the `moxi.turns.guards` entry `sessions`, so the guard's id is
 `sessions.transcript-read`. It covers Claude Code's Read, Grep, Glob and Bash, Codex's
 shell calls, Copilot's Read, Grep, Glob and Bash, Muse's read_file, search and shell tools
-(bash, bash_input, monitor, powershell, powershell_input) and Pi's read, grep, find, ls,
-bash and powershell, the main loop's and every subagent's, and runs only when turned on:
-by sessions' switch `guard.transcript_read`, which the install asks about, or by naming
-`sessions.transcript-read` on turns' `guards.run`. The judge raises when it can't check a
+(bash, bash_input, monitor, powershell, powershell_input), Grok's read_file, grep,
+list_dir, run_terminal_command and monitor, Antigravity's read_file and run_command, and
+Pi's read, grep, find, ls, bash and powershell, the main loop's and every subagent's, and
+runs only when turned on: by sessions' switch `guard.transcript_read`, which the install
+asks about, or by naming `sessions.transcript-read` on turns' `guards.run`. The judge raises when it can't check a
 call, and the guard declares `on_error = "allow"`: turns then lets the call run with one
 line that says it was not checked.
 
@@ -47,8 +48,10 @@ GUARDS = (
         name=NAME, calls=DECLARED_CALLS, who="any", judge="moxi_sessions.readguard:judge",
         on_error="allow", switch=SWITCH,
         doc="Refuse an agent's Read, Grep, Glob or shell read of a harness transcript "
-            "(Copilot's, Muse's read_file, search and shell tools, and Pi's read, grep, "
-            "find, ls, bash or powershell too), and point it to moxi sessions read."),
+            "(Copilot's, Muse's read_file, search and shell tools, Grok's read_file, grep, "
+            "list_dir and shell tools, Antigravity's read_file and run_command, and Pi's "
+            "read, grep, find, ls, bash or powershell too), and point it to moxi sessions "
+            "read."),
 )
 
 #: The settings of sessions that can move each guard's verdict, through its switch, its

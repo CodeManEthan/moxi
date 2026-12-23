@@ -15,9 +15,10 @@ non-synthetic request, read forward once and held in memory per (session, agent)
 Context is a request's input tokens, cache reads and writes included. The agent's source
 is built from the call: on Codex the call's `record_path` is the agent's own rollout;
 elsewhere it is the session's `subagents()` entry for the agent, found from the session's
-own file (on OpenCode its database, the agent a child session). An OpenCode call is read
-by the allowlist under OpenCode's own tool names (`moxi_usage.allowlist.view`), and its
-record once per tool call, request and marker (`moxi_usage.stop.Rereads`).
+own file (on OpenCode its database, the agent a child session; on Antigravity the child
+conversation its tracking file names). An OpenCode or Antigravity call is read by the
+allowlist under its harness's own tool names (`moxi_usage.allowlist.view`), and an
+OpenCode record once per tool call, request and marker (`moxi_usage.stop.Rereads`).
 
 **Bands.** The return tools (`ceiling.return_tools`) are allowed before any measurement.
 At or above `warn_tokens` of growth, the call that creates the agent's warn marker gets
