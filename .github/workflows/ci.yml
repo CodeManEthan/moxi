@@ -100,7 +100,7 @@ jobs:
     needs: pick
     if: ${{ !github.event.deleted }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -131,13 +131,18 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           echo MOXI_TEST_BUBBLEWRAP=1 >> "$GITHUB_ENV"
+      # The check's default bound (900 s a package) cuts rounds' tests on a slow runner,
+      # and the job then ends with no test failed and no result.
       - name: check everything
         if: needs.pick.outputs.whole == 'true'
+        env:
+          MOXI_TEST_SUITE_BOUND_S: "1800"
         run: uv run --locked moxi-dev check --full
       - name: check the change since its base, with every package that depends on it
         if: needs.pick.outputs.whole != 'true'
         env:
           BASE: ${{ needs.pick.outputs.base }}
+          MOXI_TEST_SUITE_BOUND_S: "1800"
         run: uv run --locked moxi-dev check --with-dependents --base "$BASE"
       # comms' end-to-end run with fake harnesses, as in the every-os job: a real
       # daemon, two shims, send, inject, reply and the doctor, on this system.
