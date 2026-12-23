@@ -1,0 +1,17 @@
+{
+  "tip": "875d00807085b6ba937b261d52999d2dfeca0a74",
+  "base": "62764a45c7ede68e60cc1225edb64fc417095535",
+  "command": "uv run --locked moxi-dev check --base 62764a45c7ede68e60cc1225edb64fc417095535",
+  "exit": 0,
+  "packages": {
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "rounds": 5
+  },
+  "duration_s": 1901,
+  "notes": "rounds: 10473 passed, 5 skipped. Ran with git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked to the 1248 folder Playwright asked for."
+}
