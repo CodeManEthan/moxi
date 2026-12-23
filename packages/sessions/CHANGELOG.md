@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Interface 20: a prompt the person typed while the agent worked reads as their message
+  in every read. Claude Code's `queued_command` attachment whose own `origin` says
+  `human` is a user message whose writer is `person`, its text the attachment's prompt;
+  one of another origin, a task's notification among them, or of none, reads as before.
+  `Message.sent` says when a user message was sent: the line's time for a prompt sent as
+  typed, `sentAtMs` for one that waited for the turn's end, the attachment's own time for
+  one that joined mid-turn, and None where the record doesn't say.
 - Interface 19 adds `copy_cut_session(cut_list, session, *, work_dir, env=None)`: a
   session's entries of a cut list, each up to its byte and checked against its hash,
   copied under a new id into the live home the harness has in `env`, where Claude Code,

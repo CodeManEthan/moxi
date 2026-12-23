@@ -151,6 +151,23 @@ So a prompt sent through Claude Code's SDK, a command line typed at the prompt, 
 user messages in Codex, OpenCode, Grok Build and Antigravity read as unknown: the harness
 does not say who wrote them.
 
+A prompt the person typed while the agent worked is a message the person wrote, for every
+read. Claude Code writes one that joins the turn mid-way as an `attachment` line of type
+`queued_command`, and one that waits for the turn's end as a `user` line with
+`promptSource` `queued`. Where the attachment's own `origin` says `human`, the line is a
+user message with the attachment's prompt as its text, `injected` false, so its writer is
+`person`; a `queued_command` of another origin (a task's notification) or of none stays
+`other`.
+
+A user message also says when the person sent it, in `sent` (epoch seconds), beside
+`time`, when its line was written. A prompt that waited can be written when it joined
+the turn, so the two differ. For Claude Code, `sent` is the line's time for a prompt sent
+as typed (`promptSource` `typed`), `sentAtMs` for one that waited for the turn's end, and
+the attachment's own `timestamp` for one that joined mid-way, which is also that line's
+`time`, though the line is written where the prompt joined. It is None for any other user
+line, one that doesn't say how it was sent included, and `UNKNOWN` on other roles and
+harnesses.
+
 Grok Build's `updates.jsonl` is an append-only stream of session updates. Sessions maps
 each message or thought chunk to one `message`, a tool start to `tool_call`, a completed
 or failed tool update to `tool_result`, compaction updates to `marker`, and each
@@ -2023,6 +2040,10 @@ transcript are read by, and never raise; whether a task id is a subagent's is fo
 `subagents()`. Interface 19 also has `cut_list_holds` and `copy_cut_session` (see [A copy to
 resume](#a-copy-to-resume)). A module that calls them loads sessions with
 `interface=19`.
+
+Interface 20 is interface 19 plus a prompt typed while the agent worked, read as the
+person's message, and `Message.sent`, when a user message was sent (see [The
+records](#the-records)). A module that reads either loads sessions with `interface=20`.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at
