@@ -24,14 +24,16 @@ The rows `keys` lists:
 Each row carries the launcher's words for what its value meets: `refused` for what
 refuses every launch (the key's own check, the place rule between two keys, a value whose
 `when` this machine can't meet), `warning` for what some launches refuse or leave out
-(`presets.defaults_problems`' warnings). Where a launch holds something else for some
-launches, the row's line says so.
+(`presets.defaults_problems`' warnings), and for what every launch leaves out of the
+table, a retired value or a `warn_at` that names no mark, in the launch's own words. Where
+a launch holds something else for some launches, the row's line says so.
 
 A change. `set` reads the text as the row's type and checks it by the row's own check
-alone: `presets.defaults_problems` of that one key, `catalog.Row.check` of every row the
-name names (so a retired name or value is refused whatever `[defaults]` makes of it), and
-the values offered here. Nothing else in the file is read to refuse it, so the order of a
-Save's changes never matters; what the value meets is returned as warning lines. `unset`
+alone: `presets.defaults_problems` of that one key (its errors, a retired value and a
+`warn_at` that names no mark, `catalog.refuse_warn_mark`), `catalog.Row.check` of every
+row the name names (so a retired name or value is refused whatever `[defaults]` makes of
+it), and the values offered here. Nothing else in the file is read to refuse it, so the
+order of a Save's changes never matters; what the value meets is returned as warning lines. `unset`
 removes the key and returns the lines every row the table still holds carries. A key
 `keys` doesn't list is refused with the row's own words, so a clear of a key `keys` lists
 is refused only by a file that can't be read or a held lock.
@@ -264,9 +266,10 @@ def _lines(held: Mapping[str, object], avail,
            ) -> dict[str, tuple[list[str], list[str]]]:
     """Each key's `refused` and `warning` lines for what `held` meets: each
     `presets.defaults_problems` problem on the key it names (an error refused, a warning a
-    warning; the place rule on every place key held), and an offered row's value whose
-    `when` this machine can't meet refused, in place of what a launch with no preset
-    meets from it."""
+    warning; the place rule on every place key held; a value each launch leaves out, a
+    retired one or a `warn_at` that names no mark, in the launch's own words), and an
+    offered row's value whose `when` this machine can't meet refused, in place of what a
+    launch with no preset meets from it."""
     offered = offered_rows(avail) if offered is None else offered
     if problems is None:
         problems = presets.defaults_problems(held, available=avail)
@@ -281,9 +284,9 @@ def _lines(held: Mapping[str, object], avail,
         for key in places if problem.code == "two-places" else [problem.key]:
             if problem.level == presets.ERROR:
                 out.setdefault(key, ([], []))[0].append(f"{problem.problem}; {problem.hint}")
-            elif problem.code == "retired":
+            elif problem.code in presets.LEFT_OUT_CODES:
                 out.setdefault(key, ([], []))[1].append(
-                    presets.left_out_words(problem.problem, problem.hint))
+                    presets.defaults_left_out_words(problem))
             elif key not in unmet:
                 out.setdefault(key, ([], []))[1].append(f"{problem.problem}; {problem.hint}")
     for name, (problem, hint) in unmet.items():
@@ -343,7 +346,8 @@ def _toml_type(value: object) -> str:
 
 def _checked(name: str, value: object, avail, path: Path) -> object:
     """`value` for row `name`, read as its type and checked by the row's own check, or
-    `ConfigError`."""
+    `ConfigError`: an error of `presets.defaults_problems`, a retired value, or a
+    `warn_at` that names no mark, which a launch would leave out of the table."""
     offered = offered_rows(avail)
     if name not in offered:
         raise ConfigError(path, name, *_own_words(name, value, avail))
@@ -351,7 +355,7 @@ def _checked(name: str, value: object, avail, path: Path) -> object:
     new = _typed(rows[0], name, value, path)
     for problem in presets.defaults_problems({name: new}, available=avail):
         if problem.key == name and (problem.level == presets.ERROR
-                                    or problem.code == "retired"):
+                                    or problem.code in presets.LEFT_OUT_CODES):
             raise ConfigError(path, name, problem.problem, problem.hint)
     for row in rows:
         try:

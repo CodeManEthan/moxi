@@ -55,6 +55,15 @@
   `declarations` row of kind `request` (schema step 15), read at the tick and answered at
   the terminal whether the allow list is on or off; an agent quotes a yes given in its
   session with `moxi launcher answer ID yes --said WORDS`.
+- `warn_at` takes a whole percent of the context window from 1% to 90%, such as `30%`,
+  wherever it takes a mark, as usage's interface 20 (`is_mark`) says: a launch that
+  relaunches itself is told at that percent, stamped as written. A `warn_at` that names
+  no mark is never silent: typed, from a preset or by `moxi launcher fork --warn-at` it
+  is refused (`warn-mark`, exit 3), and `presets check`, a preset's save and a
+  `[defaults]` write refuse it too; one already in `[defaults]` is left out of each
+  launch with a warning, and a replay of a launch recorded with one comes back unset
+  with a warning. A
+  percent takes no `stop_at` (`stop-mark`).
 - The button's menu on Home offers `Sessions page`, a launch on turns' ACP host (the
   `acp` target), while the form names a command for the harness there; the button, the
   preview and the lines on a running launch, a preset's seat and a resume address name it
