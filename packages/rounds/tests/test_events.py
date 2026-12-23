@@ -22,6 +22,7 @@ def test_the_types_are_the_ones_a_log_holds():
         "fix.off",
         "ruling.recorded", "ruling.shown", "ruling.tagged", "build.commissioned",
         "build.claimed",
+        "build.handed_in",
         "build.level",
         "step.claimed", "step.worker",
         "act.agent", "check.ran", "check.requested",
