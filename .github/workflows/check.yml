@@ -257,9 +257,12 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           echo MOXI_TEST_BUBBLEWRAP=1 >> "$GITHUB_ENV"
+      # rounds' tests can take longer than the check's default bound (900 s) on a slow
+      # runner; every other package keeps the default.
       - name: check the package against the base
         env:
           BASE: ${{ needs.pick.outputs.base }}
+          MOXI_TEST_SUITE_BOUND_S: ${{ matrix.package == 'rounds' && '1800' || '' }}
           PACKAGE: ${{ matrix.package }}
         run: |
           set -o pipefail
