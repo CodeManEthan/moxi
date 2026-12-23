@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `startup`'s `session` description, the README and `docs/security.md` say that where
+  sessions' copying of cloud sessions is on, Moxi also copies the chat's session
+  transcript to the user's machine, and the transcript of the chat before it, and that a
+  steered chat that passes another session's id gets that session copied too.
 - The README and `docs/security.md` say that where comms lists several names, the Moxi
   identifier also picks the comms name a chat reads and sends as, and that this is a
   selector, not an authorization boundary.
