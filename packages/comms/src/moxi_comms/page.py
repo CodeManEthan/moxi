@@ -90,6 +90,11 @@ ROW = lb.Out("table", items={
     "via": lb.Out("string", nullable=True),
     #: The part of `directors` only the box's `[policy] directors` gave.
     "policy_directors": lb.Out("list", items=lb.Out("string")),
+    #: Why a live row's seat name is bound with no launch of that seat; null otherwise.
+    "seat_mark": lb.Out("table", nullable=True, items={
+        "seat": lb.Out("string"),
+        "reason": lb.Out("string"),
+    }),
 })
 
 #: The rows and how they stand: `state` is `up`, `offline` or `error`; `detail` is null

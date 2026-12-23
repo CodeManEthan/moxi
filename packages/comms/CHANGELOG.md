@@ -9,6 +9,19 @@
   every 30), and the ringer still waits a minute before it looks again after a look that
   failed, an alert it couldn't post, or a `claude` that couldn't be started. `ring` adds
   `RING_BACKOFF_S`.
+- With the launcher installed, the daemon refuses a seat preset's name to a session the
+  launcher started as something else. Each adapter sends its session's launch id
+  (`MOXI_LAUNCHER_REQUEST`) with `bind` as `launch`, read once at its first bind: "" when
+  the variable isn't set, and nothing when the launcher's API can't be loaded. Before it
+  binds a name, the daemon asks the launcher's `seat_name` (interface 10). A session
+  launched under another name, or with no comms name, is refused `name-reserved` with
+  the seat's command. A session started outside the launcher binds with a mark, and so
+  does one whose wrapper sent no launch, or whose launch the log doesn't have or can't
+  read. `agents`' `seat_mark`, `api.Agent.seat_mark`, `api.RosterRow.seat_mark` and
+  `--json` carry the mark. `moxi comms agents` prints `not launched as seat NAME: REASON`
+  after the adapter, and `moxi doctor comms` warns once for each marked binding. A bind of
+  kind `connector` and an auto-named one aren't asked. With no launcher, an older one, or
+  presets that can't be read, the bind goes on as before.
 - The connector's `startup` line counts each of the name's unread messages once, from
   the daemon's `unread` read, mail held back or in an open digest included, instead of
   at most the 64 pushed to the connector, and a second line counts its late replies and
