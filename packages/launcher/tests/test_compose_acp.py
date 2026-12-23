@@ -64,12 +64,111 @@ def test_a_row_the_host_takes_no_flag_for_is_refused(given, row):
     assert caught.value.row == row
 
 
-@pytest.mark.parametrize("row, given", [
-    ("identity", "someone"), ("scope", "proj"), ("director", "lead"), ("skills", ["one"])])
-def test_a_plain_harness_refuses_over_acp_what_it_refuses_elsewhere(row, given):
+def test_a_plain_harness_refuses_skills_over_acp_as_elsewhere():
     with pytest.raises(acp.NotCarried) as caught:
-        compose.compose(values(**{"harness": "muse", row: given}), ctx())
-    assert caught.value.row == row
+        compose.compose(values(harness="muse", skills=["one"]), ctx())
+    assert caught.value.row == "skills"
+
+
+#: The options comms' ACP wrapper hands on to turns' ACP host, as comms' API gives them.
+WRAPPER_FLAGS = frozenset({"--add-dir", "--agent-arg", "--effort", "--keep-stricter",
+                           "--mode", "--model", "--needs-guards", "--off-posture",
+                           "--resume"})
+#: Every harness whose catalog has an `acp` mode.
+ACP_HARNESSES = sorted(h for h in catalog.HARNESSES if "acp" in catalog.load(h).modes)
+
+
+def named(**fields) -> Context:
+    return ctx(**{"modules": frozenset({"comms", "turns"}), "comms_acp": WRAPPER_FLAGS,
+                  "comms_has_policy": True, **fields})
+
+
+@pytest.mark.parametrize("harness", ACP_HARNESSES)
+def test_a_named_launch_runs_comms_wrapper_and_an_unnamed_one_the_host_as_before(harness):
+    bare = compose.compose(values(harness=harness), ctx(brief="go"))
+    assert list(bare.argv[:5]) == [HOST, "--harness", harness, "--cwd", "/work"]
+    got = compose.compose(values(harness=harness, identity="agy-probe"), named(brief="go"))
+    assert list(got.argv[:7]) == ["moxi", "comms", "acp", "--harness", harness,
+                                  "--name", "agy-probe"]
+    cwd = got.argv.index("--cwd")
+    # The host's own words follow comms' word for word.
+    assert list(got.argv[cwd:]) == list(bare.argv[3:])
+    assert (got.target, got.mode, got.first) == ("acp", "acp", bare.first)
+    assert got.values["identity"] == "agy-probe"
+
+
+@pytest.mark.parametrize("harness", ["antigravity", "grok", "muse"])
+def test_a_plain_harness_takes_its_comms_rows_posture_and_instructions_on_acp(harness):
+    got = compose.compose(
+        values(harness=harness, identity="agy-probe", scope="moxi", director=["lead"],
+               posture="go", takes_policy_directors=False),
+        named(instructions="answer agents", posture="go"))
+    words = list(got.argv)
+    assert words[7:12] == ["--scope", "moxi", "--director", "lead", "--no-policy-directors"]
+    assert "answer agents" in got.instructions_file.text
+    assert got.instructions_file.text.endswith("start posture: go")
+    assert "posture" not in got.not_applied
+
+
+@pytest.mark.parametrize("harness", ["antigravity", "grok", "muse"])
+@pytest.mark.parametrize("row", ["identity", "scope", "director", "posture",
+                                 "instructions", "instructions_file"])
+def test_a_plain_harness_refuses_each_of_them_on_every_other_target(harness, row):
+    from moxi_launcher.compose import plain
+
+    assert plain.not_carried(harness, row, "acp") is None
+    others = [t for t in catalog.launch_targets(harness) if t != "acp"]
+    assert others
+    for target in others:
+        problem, hint = plain.not_carried(harness, row, target)
+        assert "Moxi's own screen (--target acp)" in problem
+        assert hint == f"leave {row} out, or launch with --target acp"
+    assert plain.not_carried(harness, "skills", "acp") is not None
+
+
+def test_a_comms_with_no_acp_wrapper_is_refused_before_anything_starts():
+    with pytest.raises(NotYet) as caught:
+        compose.compose(values(harness="antigravity", identity="agy-probe"),
+                        named(comms_acp=None))
+    assert caught.value.row == "identity" and "moxi comms acp" in caught.value.problem
+    with pytest.raises(NotYet) as caught:
+        compose.compose(values(harness="antigravity", identity="agy-probe"), ctx())
+    assert caught.value.row == "identity"
+
+
+def test_a_wrapper_lacking_an_option_the_launch_needs_is_refused_naming_its_row():
+    older = named(comms_acp=WRAPPER_FLAGS - {"--effort"},
+                  chosen=frozenset({"effort"}))
+    asked = values(harness="antigravity", identity="agy-probe", effort="high")
+    with pytest.raises(NotYet) as caught:
+        compose.compose(asked, older)
+    assert caught.value.row == "effort" and "--effort" in caught.value.problem
+    assert "--effort" in compose.compose(asked, named(chosen=frozenset({"effort"}))).argv
+
+
+def test_a_resume_of_a_named_acp_launch_is_not_composed_yet():
+    with pytest.raises(NotYet) as caught:
+        compose.compose(values(harness="codex", identity="agy-probe"),
+                        named(session_id=SID, resume=True))
+    assert caught.value.row == "resume"
+
+
+def test_the_resolver_refuses_a_name_on_acp_from_a_comms_with_no_acp_wrapper(monkeypatch):
+    monkeypatch.setattr(presets, "acp_profile", lambda _h: object())
+    monkeypatch.setattr(presets, "acp_host", lambda: HOST)
+    monkeypatch.setattr(presets, "comms_api", lambda: SimpleNamespace())
+    every = lambda _name: True  # noqa: E731
+    assert presets.mode_of("antigravity", "acp", available=every)[0] == "acp"
+    with pytest.raises(presets.NotYet) as caught:
+        presets.mode_of("antigravity", "acp", identity="agy-probe", available=every)
+    assert caught.value.row == "identity"
+    monkeypatch.setattr(presets, "comms_api",
+                        lambda: SimpleNamespace(ACP_WRAPPER_FLAGS=WRAPPER_FLAGS))
+    assert presets.mode_of("antigravity", "acp", identity="agy-probe",
+                           available=every)[0] == "acp"
+    with pytest.raises(presets.NotYet):
+        presets.mode_of("antigravity", "acp", identity="agy-probe",
+                        available=lambda name: name != "comms")
 
 
 def cache_problem(harness, row):

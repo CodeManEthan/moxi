@@ -3,17 +3,23 @@ profile for, runs turns' shared ACP host.
 
     acp  moxi-turns-acp-host --harness H --cwd DIR [--instructions-file F]
          [--resume SESSION] [--off-posture] [--needs-guards]
+    acp, with a comms name:
+         moxi comms acp --harness H --name N [--scope S] [--director D ...]
+         [--no-policy-directors] --cwd DIR [the host's words as above]
 
 The host spawns the profile's command, speaks ACP to it and serves the session's
-endpoint, so the launcher composes only the host's own flags. The standing
+endpoint, so the launcher composes only the host's own flags. A launch with a comms name runs comms' ACP wrapper, which binds the name
+and then becomes the host, so it never runs without its name: the host's words follow
+comms' own, each one the wrapper hands on (`Context.comms_acp`), and a launch that needs
+one it lacks is refused, as is one with a comms that has no such wrapper. The standing
 instructions (the identity block, the seat's instructions and the posture line) go in
 the host's `--instructions-file`; the opening prompt is owed as the first turn once
 the session is ready (`Composition.first`), as a Codex or OpenCode host launch's is.
 
 The ACP adapter mints the session id, so a fresh launch carries none; a resume
 (`Context.resume`) passes the stored one on `--resume`. What the host takes no flag
-for is refused, never dropped: a `model` row the harness's ACP mode doesn't take, flags passed on, a fork, and a comms
-name. So are `keep_warm` on and `recycle_on_expiry` set (`refuse_cache_rows`), since the
+for is refused, never dropped: a `model` row the harness's ACP mode doesn't take, flags passed on, a fork, and, for now,
+a resume of a launch with a comms name. So are `keep_warm` on and `recycle_on_expiry` set (`refuse_cache_rows`), since the
 host doesn't tell cache where the session is kept.
 Where the harness's catalog has an `acp` mode, its other rows are checked against
 it: a row the mode takes goes to the host (`--mode`) or, by `--agent-arg`, to the agent's
@@ -52,8 +58,9 @@ AGENT_MODE = "agent_mode"
 #: Variables a harness's catalog takes out of its other launches and an ACP one keeps: no
 #: row stands in for them here, and Grok without the person's sandbox would run looser.
 KEPT_ENV = {"grok": frozenset({"GROK_SANDBOX"})}
-#: The launcher rows a plain harness takes on no target. Its start posture and its
-#: instructions do reach an ACP session, in the host's instructions file.
+#: The launcher rows a plain harness is asked about on this target
+#: (`plain.not_carried`): its comms rows go to comms' wrapper, and its start posture and
+#: instructions to the host's instructions file; `skills` it takes on no target.
 PLAIN_REFUSES = ("identity", "scope", "director", "skills")
 # OpenCode's ACP profile resolves these itself under the same environment it gives the
 # agent. The shared composer must not scrub the person's config sources first.
@@ -119,12 +126,10 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                      "launch the fork with another target")
     if ctx.resume and not ctx.session_id:
         raise ValueError("an ACP resume needs the session id it resumes")
-    if values.get("identity") and "comms" in ctx.modules:
-        raise NotYet("identity", "an ACP launch with a comms name is not composed yet",
-                     "leave the identity out, or launch with another target")
+    named = _named(values, ctx)
     cat = catalog.load(harness)
     for name in PLAIN_REFUSES if catalog.plain(harness) else ():
-        why = plain.not_carried(harness, name)
+        why = plain.not_carried(harness, name, TARGET)
         if why is not None and catalog.is_set(values.get(name)):
             raise NotCarried(name, *why)
     refuse_cache_rows(values, harness)
@@ -168,14 +173,25 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     instructions_file = PromptFile(
         common.instructions_path(ctx.runs_dir, ctx.request_id), seat) if seat and told else None
     argv = [str(ctx.acp_host), "--harness", harness, "--cwd", cwd]
+    if named is not None:
+        argv = [ctx.moxi, "comms", "acp", "--harness", harness, "--name", named]
+        scope = str(values.get("scope") or "") or None
+        if scope:
+            argv += ["--scope", scope]
+        argv += [*common.director_words(values, ctx), "--cwd", cwd]
     if instructions_file is not None:
         argv += ["--instructions-file", instructions_file.path]
+    # Each host option the launch needs, by the row that needs it.
+    needs: dict[str, str] = {}
     if ctx.resume:
         argv += ["--resume", str(ctx.session_id)]
+        needs["--resume"] = "resume"
     if ctx.acp_off_posture:
         argv.append("--off-posture")
+        needs["--off-posture"] = "off_posture"
     if ctx.acp_needs_guards:
         argv.append("--needs-guards")
+        needs["--needs-guards"] = "needs_guards"
     for name, value in () if fit is None else fit.applied.items():
         if cat[name].owned:
             continue                          # the directory, on the host's own --cwd
@@ -183,13 +199,19 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         if host_flag is not None:
             for one in value if isinstance(value, (list, tuple)) else (value,):
                 argv += [host_flag, str(one)]
+            needs.setdefault(host_flag, name)
             continue
         words = cat[name].tokens(MODE, value, cwd=cwd)
         own = bool(words) and words[0] in HOST_FLAGS
         if own and words[0] == "--mode" and name not in ctx.chosen:
             words = [*words, "--keep-stricter"]
+            needs.setdefault("--keep-stricter", name)
+        if words:
+            needs.setdefault(words[0] if own else "--agent-arg", name)
         argv += words if own else [f"--agent-arg={word}" for word in words]
     argv += [f"--agent-arg={word}" for word in (() if off is None else off.args)]
+    if named is not None:
+        _refuse_unhanded(needs, ctx)
     env = common.stamps(ctx.request_id, turns=True, options=ctx.options(values))
     if off is not None:
         env = {**env, **off.env}
@@ -213,6 +235,40 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        compaction_controlled=off is not None,
                        warnings=(*ctx.acp_warnings, *_mode_notes(harness, fit),
                                  *(() if ctx.own_key is None else (own_key.LINE,))))
+
+
+def _named(values: Mapping[str, object], ctx: Context) -> str | None:
+    """The comms name the launch runs under comms' ACP wrapper, None for a launch with
+    none. A name the launch can't run under is refused (`NotYet`), never dropped: with no
+    comms among the launch's modules, with a comms that has no such wrapper
+    (`Context.comms_acp`), and, until it is composed, on a resume."""
+    identity = str(values.get("identity") or "") or None
+    if identity is None:
+        return None
+    from ..presets import needed
+
+    if "comms" not in ctx.modules or ctx.comms_acp is None:
+        raise NotYet("identity", "an ACP launch with a comms name needs comms' ACP wrapper "
+                     "(moxi comms acp) with the host's options, which "
+                     + ("this comms does not offer" if "comms" in ctx.modules
+                        else "this launch can't use"),
+                     ("upgrade moxi-comms" if "comms" in ctx.modules
+                      else f"install {needed('comms')}") + ", or leave the identity out")
+    if ctx.resume:
+        raise NotYet("resume", "a resume of an ACP launch with a comms name is not composed "
+                     "yet", "start a new session with the name")
+    return identity
+
+
+def _refuse_unhanded(needs: Mapping[str, str], ctx: Context) -> None:
+    """Refuse (`NotYet`) a named launch that needs a host option comms' ACP wrapper doesn't
+    hand on (`Context.comms_acp`), naming the row that needs it."""
+    taken = ctx.comms_acp or frozenset()
+    for flag, row in needs.items():
+        if flag not in taken:
+            raise NotYet(row, f"comms' ACP wrapper here doesn't hand {flag} on to turns' "
+                         f"ACP host, and this launch needs it for {row}",
+                         f"upgrade moxi-comms, or leave {row} out")
 
 
 def _mode_notes(harness: str, fit: catalog.Fit | None) -> tuple[str, ...]:

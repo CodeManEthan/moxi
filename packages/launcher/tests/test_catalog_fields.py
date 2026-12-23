@@ -570,8 +570,9 @@ def test_the_catalog_command_names_the_targets_that_take_a_row(monkeypatch, caps
     assert rows["director"]["targets"] == ["acp"]
     assert rows["notes_dir"]["offered"] is False and rows["notes_dir"]["targets"] is None
     assert rows["notes_dir"]["unoffered"] == "notes_dir is not taken by toy launches"
-    assert rows["identity"]["offered"] is False
-    assert rows["identity"]["unoffered"].startswith("toy launches take no ")
+    # On the acp target a plain launch carries its comms rows as well.
+    assert rows["identity"]["offered"] is True and rows["identity"]["targets"] == ["acp"]
+    assert rows["skills"]["unoffered"].startswith("toy launches take no ")
     assert rows["brief"]["targets"] is None and rows["brief"]["offered"] is True
     assert cli.main(["catalog", "toy"]) == 0
     lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
