@@ -187,3 +187,56 @@ def test_the_block_comes_out(content, rest, found):
 def test_the_block_markers_are_not_loadouts():
     assert "moxi loadout" not in block.START and "moxi loadout" not in block.END
     assert block.START != block.END
+
+
+# -- the guards line ---------------------------------------------------------------------------
+
+def hook_state(**fields):
+    from moxi import modules
+
+    return modules.load("turns", interface=setup.TURNS_INTERFACE).api.CloudHook(**fields)
+
+
+def test_the_guards_line_in_each_state():
+    assert setup.guards_line(hook_state(is_placed=True, is_deciding=True, guards=5)) == (
+        "guards: deciding here (5 guards)")
+    assert setup.guards_line(hook_state(is_placed=True, is_deciding=True, guards=1)) == (
+        "guards: deciding here (1 guard)")
+    assert setup.guards_line(hook_state(
+        is_placed=True, is_deciding=False, guards=5,
+        why="turns.removal: guards.removal isn't what\nthe script set")) == (
+        "guards: refusing only (turns.removal: guards.removal isn't what the script set). "
+        "Claude Code asks as usual. Put the setting back, or print and paste the script "
+        "again.")
+    for state in (hook_state(is_placed=False, is_deciding=False, why="the hook isn't placed"),
+                  None):
+        assert setup.guards_line(state) == "guards: not placed; Claude Code asks as usual"
+
+
+@pytest.fixture
+def no_watcher(monkeypatch):
+    """setup's notes watcher is not started."""
+    monkeypatch.setattr(watch, "start_background", lambda *args, **kwargs: False)
+
+
+def test_the_guards_line_comes_before_the_last_and_never_fails(vm, monkeypatch, no_watcher):
+    lines = run(vm["project"])
+    assert lines[-2] == "guards: not placed; Claude Code asks as usual"
+    from moxi import modules
+
+    def broken(*, env=None):
+        raise RuntimeError("the hook broke")
+
+    api = modules.load("turns", interface=setup.TURNS_INTERFACE).api
+    monkeypatch.setattr(api, "cloud_hook", broken)
+    assert run(vm["project"])[-2] == "guards: not placed; Claude Code asks as usual"
+    monkeypatch.setattr(setup, "_hook_state", lambda env: hook_state(
+        is_placed=True, is_deciding=True, guards=3))
+    assert run(vm["project"])[-2] == "guards: deciding here (3 guards)"
+
+
+def test_the_guards_line_where_cloud_s_config_does_not_read(vm, no_watcher):
+    write_config("modules = 3\n")
+    lines = run(vm["project"])
+    assert lines[-2] == "guards: not placed; Claude Code asks as usual"
+    assert lines[-1].endswith("setup stopped at cloud's config")

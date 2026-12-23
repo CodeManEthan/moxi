@@ -266,6 +266,100 @@ def test_install_from(text, state, words):
     assert row.state == state and words in row.detail
 
 
+# -- the session guards --------------------------------------------------------------------------
+
+def carried(*guards: str):
+    api = modules.load("turns", interface=11).api
+    return api.CloudGuards(guards=guards, modules=("turns",), settings=(), files=(),
+                           expectations='{"files": [{"path": "guards/1/x.py", '
+                                        '"guards": ["file:x.own"]}]}')
+
+
+def made(monkeypatch, found):
+    from moxi_cloud import script
+
+    asked = []
+
+    def make(*args, **kwargs):
+        asked.append(1)
+        if isinstance(found, Exception):
+            raise found
+        return found
+    monkeypatch.setattr(script, "make", make)
+    return asked
+
+
+def test_the_session_guards_row_is_off_with_the_switch_off(monkeypatch):
+    asked = made(monkeypatch, None)
+    row = doctor.session_guards_row()
+    assert row.state == "off" and "session_guards.enabled is off" in row.detail
+    assert row.fix == "moxi config set cloud session_guards.enabled true"
+    assert asked == []
+
+
+def test_the_session_guards_row_counts_the_guards_and_says_what_needs_a_paste(monkeypatch):
+    from moxi_cloud import script
+
+    write_config("cloud", 'install_from = "git+https://github.com/acme/moxi@main"\n'
+                          "[session_guards]\nenabled = true\n")
+    made(monkeypatch, script.Script(text="#",
+                                    carried=carried("turns.removal", "cloud.triggers")))
+    row = doctor.session_guards_row()
+    assert row.state == "ok"
+    assert row.detail == ("the script carries 3 guards into cloud sessions; a change of a "
+                          "guard, its settings or its file, or turning this off, needs a new "
+                          "print and paste of moxi cloud script")
+
+
+@pytest.mark.parametrize(("install_from", "state"), [
+    ("git+https://github.com/acme/moxi@0123abc", "warn"),
+    ("git+https://github.com/acme/moxi@" + "a" * 40, "warn"),
+    ("git+https://github.com/acme/moxi@main", "ok"),
+    ("git+https://github.com/acme/moxi@v1.2.3", "ok"),
+    ("", "ok"),
+])
+def test_the_session_guards_row_warns_on_a_commit(monkeypatch, install_from, state):
+    from moxi_cloud import script
+
+    write_config("cloud", f'install_from = "{install_from}"\n'
+                          "[session_guards]\nenabled = true\n")
+    made(monkeypatch, script.Script(text="#", carried=carried("turns.removal")))
+    row = doctor.session_guards_row()
+    assert row.state == state
+    if state == "warn":
+        ref = install_from.rpartition("@")[2]
+        assert row.detail.endswith(f"; install_from ends in the commit {ref}, so sessions "
+                                   "stay on that Moxi whatever is fixed later")
+        assert row.detail.startswith("the script carries 2 guards")
+
+
+def test_the_session_guards_row_fails_with_the_refusal_and_never_raises(monkeypatch):
+    from moxi_cloud import script
+
+    write_config("cloud", "[session_guards]\nenabled = true\n")
+    made(monkeypatch, script.Script(
+        refused="session_guards.enabled is on, and your guards can't go into a cloud "
+                "session whole:\n  a: one\n  b: two", refused_for_guards=True))
+    row = doctor.session_guards_row()
+    assert row.state == "fail"
+    assert row.detail == ("the script would be refused: session_guards.enabled is on, and "
+                          "your guards can't go into a cloud session whole: a: one b: two")
+    assert row.fix == "moxi config set cloud session_guards.enabled false"
+    made(monkeypatch, RuntimeError("boom"))
+    row = doctor.session_guards_row()
+    assert row.state == "warn" and "RuntimeError: boom" in row.detail
+
+
+def test_the_session_guards_row_with_a_real_refusal(monkeypatch):
+    write_config("cloud", "[session_guards]\nenabled = true\n")
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, *, interface=None: (
+        modules.Found(name="turns", state=modules.ABSENT, reason="not installed")
+        if name == "turns" else real(name, interface=interface)))
+    row = doctor.session_guards_row()
+    assert row.state == "fail" and "turns is not installed" in row.detail
+
+
 # -- the trigger gate --------------------------------------------------------------------------
 
 def gate_config(*, round_on=False, setup_on=False, more=""):
@@ -362,8 +456,8 @@ def test_the_rows_in_order(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     assert [row.name for row in doctor.rows()] == [
         "settings and repos", "loadout folder", "loadout push", "notes", "memory export",
-        "terminal start", "install_from", "trigger gate", "trigger setup checks",
-        "trigger ledger", "trigger ledger drops"]
+        "terminal start", "install_from", "session guards", "trigger gate",
+        "trigger setup checks", "trigger ledger", "trigger ledger drops"]
 
 
 def test_the_notes_watcher_row_warns_only_on_a_lingering_push(monkeypatch):
