@@ -1,0 +1,22 @@
+{
+  "tip": "69f49ec29ef06d16a1e630d0e579cfb08a532e9d",
+  "base": "97a18b626cf3859cb5c506a59704e91b21d758c2",
+  "command": "uv run --locked moxi-dev check --base 97a18b626cf3859cb5c506a59704e91b21d758c2",
+  "exit": 1,
+  "packages": {
+    "machines": "failed"
+  },
+  "failed_ids": [
+    "packages/machines/tests/test_trial_red.py::test_this_one_must_fail"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "machines": 0
+  },
+  "duration_s": 380,
+  "failure_text": {
+    "packages/machines/tests/test_trial_red.py::test_this_one_must_fail": "    def test_this_one_must_fail():\n>       assert 1 + 1 == 3, \"planted: a whole check of this branch must read red\"\nE       AssertionError: planted: a whole check of this branch must read red\nE       assert (1 + 1) == 3\n\ntests/test_trial_red.py:9: AssertionError"
+  },
+  "notes": "All static steps passed; machines suite 1 failed, 162 passed; the planted test failed again on its rerun alone. git 2.43.0 (git-core PPA blocked by proxy); Playwright chromium 1248 symlinked to preinstalled 1243."
+}
