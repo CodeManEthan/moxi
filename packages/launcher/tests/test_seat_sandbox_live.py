@@ -426,10 +426,13 @@ def test_the_hooks_write_live_files_the_sandbox_hides(seat):
     seat.settings = common.SettingsFile(seat.settings.path, json.dumps(hooks))
     _check(seat)
     ledger = seat.run.parent.parent.parent / snapshot.RUNS_LEDGER
-    _turn(seat, f"cat '{ledger}' 2>&1; echo tried")
-    assert ledger.read_text().strip()
-    assert (comms_state / "delivered.jsonl").read_text().strip()
-    assert "tried" in seat.model.results()
+    delivered = comms_state / "delivered.jsonl"
+    _turn(seat, f"cat '{ledger}' '{delivered}' 2>&1; echo tried")
+    sessions = {json.loads(line)["session"] for line in delivered.read_text().splitlines()}
+    assert sessions and all(one in ledger.read_text() for one in sessions)
+    results = seat.model.results()
+    assert "tried" in results
+    assert not [one for one in sessions if one in results], results[:2000]
 
 
 def test_the_seats_search_and_sessions_read_find_a_session_from_before_the_moment(seat):
