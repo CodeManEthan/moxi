@@ -226,32 +226,198 @@ run_once() {
   sudo apt-get install -y "$@"  # noqa: MX6 -- this script runs only on Ubuntu CI
 }
 
+# The pids as one comma-separated list, the form ps -p reads on Linux and macOS alike.
+pid_list() {
+  local IFS=,
+  printf '%s' "$*"
+}
+
+# Sends the signal to each pid: as the job's user to its own processes, and through
+# sudo, which the hosted runners give the job's user without a password, to those of
+# another user, such as the apt-get and dpkg a try started as root.
+signal_pids() {
+  local signal="$1"
+  shift
+  local own="" other="" pid uid me
+  [[ $# -gt 0 ]] || return 0
+  me="$(id -u)"
+  while read -r pid uid; do
+    [[ -n "$pid" ]] || continue
+    if [[ "$me" -eq 0 || "$uid" -eq "$me" ]]; then
+      own="$own $pid"
+    else
+      other="$other $pid"
+    fi
+  done < <(ps -o pid= -o uid= -p "$(pid_list "$@")" 2>/dev/null || true)
+  if [[ -n "$own" ]]; then
+    kill -s "$signal" $own 2>/dev/null || true
+  fi
+  if [[ -n "$other" ]]; then
+    sudo -n kill -s "$signal" $other 2>/dev/null || true
+  fi
+}
+
+# The pids of the given processes and of every process under them: a child of one, at
+# any depth, and any process in a process group one of them leads, which holds a child
+# that started a session or group of its own and anything left in it.
+tree_pids() {
+  ps -A -o pid= -o ppid= -o pgid= | awk -v roots="$*" -v self="$$" '
+    BEGIN { count = split(roots, root, " "); for (at = 1; at <= count; at++) keep[root[at]] = 1 }
+    { pid[NR] = $1; ppid[NR] = $2; pgid[NR] = $3 }
+    END {
+      do {
+        grew = 0
+        for (at = 1; at <= NR; at++) {
+          if (pid[at] in keep || pid[at] == self || pid[at] == 1) continue
+          if ((ppid[at] in keep) || (pgid[at] in keep)) {
+            keep[pid[at]] = 1
+            grew = 1
+          }
+        }
+      } while (grew)
+      for (one in keep) print one
+    }'
+}
+
+# The pids among the given ones that are still running: neither gone nor a zombie.
+running_pids() {
+  [[ $# -gt 0 ]] || return 0
+  ps -o pid= -o stat= -p "$(pid_list "$@")" 2>/dev/null \
+    | awk '$2 !~ /^Z/ { print $1 }' || true
+}
+
+# Ends the process and everything it started. Each process found is stopped first, so
+# none starts another or leaves its parent while the rest are found; then all are
+# killed, and the function returns once none is running. It sets ended_count and
+# ended_apt (yes when apt-get, apt or dpkg was among them). The pids are kept in one
+# string, numbers between blanks, and passed unquoted so each is a word of its own.
+end_tree() {
+  local root="$1"
+  local pids=" " new pid round name
+  ended_apt=no
+  for ((round = 0; round < 50; round++)); do
+    new=""
+    for pid in $(tree_pids "$root" $pids); do
+      [[ "$pids" == *" $pid "* ]] && continue
+      pids="$pids$pid "
+      new="$new $pid"
+    done
+    [[ -n "$new" ]] || break
+    signal_pids STOP $new
+  done
+  while read -r name; do
+    case "${name##*/}" in
+      apt-get|apt|dpkg) ended_apt=yes ;;
+    esac
+  done < <(ps -o comm= -p "$(pid_list $pids)" 2>/dev/null || true)
+  # Out of the job table, the killed try is reaped without a line from bash.
+  disown "$root" 2>/dev/null || true
+  signal_pids KILL $pids
+  signal_pids CONT $pids
+  for ((round = 0; round < 100; round++)); do
+    [[ -n "$(running_pids $pids)" ]] || break
+    sleep 0.1
+  done
+  set -- $pids
+  ended_count="$#"
+}
+
+# Runs one try, its output and errors through tee into the log as before, for at most
+# limit_s seconds. It sets try_status to the command's exit code and try_ended to no,
+# or, when the try reached the limit, ends it with everything it started and sets
+# try_status to 124 and try_ended to yes. The try keeps the script's standard input.
+run_try() {
+  local log="$1"
+  local limit_s="$2"
+  shift 2
+  local status_file pid ticks
+  status_file="$(mktemp)"
+  (
+    set +e
+    "$@" 2>&1 | tee "$log"
+    printf '%s\n' "${PIPESTATUS[0]}" > "$status_file"
+  ) 0<&0 &
+  pid="$!"
+  trap 'end_tree "$pid"; rm -f "$status_file"; exit 130' INT
+  trap 'end_tree "$pid"; rm -f "$status_file"; exit 143' TERM
+  try_ended=no
+  # The limit is counted in ticks of a fifth of a second, so a try is never cut early.
+  ticks="$((limit_s * 5))"
+  while [[ ! -s "$status_file" ]] && kill -0 "$pid" 2>/dev/null; do
+    if (( ticks <= 0 )); then
+      try_ended=yes
+      break
+    fi
+    ticks="$((ticks - 1))"
+    sleep 0.2
+  done
+  if [[ "$try_ended" == yes ]]; then
+    end_tree "$pid"
+    try_status=124
+  else
+    set +e
+    wait "$pid"
+    try_status="$?"
+    set -e
+    if [[ -s "$status_file" ]]; then
+      try_status="$(cat "$status_file")"
+    fi
+  fi
+  trap - INT TERM
+  rm -f "$status_file"
+}
+
+# After a try that reached its limit while apt-get or dpkg ran, dpkg finishes what it
+# left half done, so the next try does not stop at dpkg's interrupted state. It runs as
+# root, through sudo for any other user, under the same limit.
+finish_dpkg() {
+  local limit_s="$1"
+  local log
+  command -v dpkg >/dev/null || return 0
+  echo "dpkg --configure -a, after the try that reached its limit"
+  log="$(mktemp)"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    run_try "$log" "$limit_s" dpkg --configure -a
+  else
+    run_try "$log" "$limit_s" sudo -n dpkg --configure -a
+  fi
+  if [[ "$try_ended" == yes ]]; then
+    echo "dpkg --configure -a reached the ${limit_s}s limit; ended it"
+  elif [[ "$try_status" -ne 0 ]]; then
+    echo "dpkg --configure -a failed with exit code $try_status"
+  fi
+  rm -f "$log"
+}
+
 retry() {
   local mode="$1"
   shift
-  local started attempt log status pause_s left_s packages
+  local started attempt log status pause_s left_s packages try_s ended
   local -a pauses
   [[ $# -gt 0 ]] || usage
   read -r -a pauses <<< "${MOXI_CI_APT_PAUSES_S:-30 60 120}"
   [[ ${#pauses[@]} -gt 0 ]] || usage
+  try_s="${MOXI_CI_APT_TRY_S:-300}"
   started="$(date +%s)"
   attempt=1
   while :; do
     log="$(mktemp)"
-    set +e
-    run_once "$mode" "$@" 2>&1 | tee "$log"
-    status="${PIPESTATUS[0]}"
-    set -e
-    if [[ "$status" -eq 0 ]]; then
+    run_try "$log" "$try_s" run_once "$mode" "$@"
+    status="$try_status"
+    ended="$try_ended"
+    if [[ "$ended" == yes ]]; then
+      echo "try $attempt reached its ${try_s}s limit: ended it and its $ended_count processes"
+      if [[ "$ended_apt" == yes ]]; then
+        finish_dpkg "$try_s"
+      fi
+    elif [[ "$status" -eq 0 ]]; then
       rm -f "$log"
       return
-    fi
-    if [[ "$status" -ne 100 ]] \
+    elif [[ "$status" -ne 100 ]] \
         && ! grep -q "Installation process exited with code: 100" "$log"; then
       rm -f "$log"
       return "$status"
-    fi
-    if grep -q "Unable to locate package" "$log" \
+    elif grep -q "Unable to locate package" "$log" \
         && ! grep -Eq 'Failed to fetch|(^|[[:space:]])Err:[0-9]*|Some index files failed' "$log"; then
       packages="$(sed -n 's/^E: Unable to locate package //p' "$log" | sort -u | paste -sd ' ' -)"
       echo "apt could not locate packages: ${packages:-unknown}; not retrying" >&2
@@ -266,11 +432,19 @@ retry() {
     fi
     left_s="$((started + ${MOXI_CI_APT_WINDOW_S:-720} - $(date +%s)))"
     if (( left_s <= pause_s )); then
-      echo "apt fetch failed on try $attempt; the 12-minute window is spent"
+      if [[ "$ended" == yes ]]; then
+        echo "try $attempt hit the ${try_s}s limit; the 12-minute window is spent"
+      else
+        echo "apt fetch failed on try $attempt; the 12-minute window is spent"
+      fi
       return "$status"
     fi
     attempt="$((attempt + 1))"
-    echo "apt fetch failed; try $attempt in ${pause_s}s, $(((left_s - pause_s) / 60)) of 12 minutes left"
+    if [[ "$ended" == yes ]]; then
+      echo "try $((attempt - 1)) hit the ${try_s}s limit; try $attempt in ${pause_s}s, $(((left_s - pause_s) / 60)) of 12 minutes left"
+    else
+      echo "apt fetch failed; try $attempt in ${pause_s}s, $(((left_s - pause_s) / 60)) of 12 minutes left"
+    fi
     sleep "$pause_s"
   done
 }
