@@ -2,7 +2,8 @@
 queuing a stage's check and reading whether a launch's step has its result.
 
 - `queue_work()` lists every step across every open round whose active worker record has
-  `queued` set and that `moxi rounds next` reports as ready with no waits.
+  `queued` set and that `moxi rounds next` reports as ready with no waits, reading the
+  launcher's queue at most once for all rounds.
 - `step_launch(name, step, stage=None)` gives what a launch for one step of a round
   needs: `cwd` (the build's worktree for a stage step, the round's folder for a round's
   own step), `branch` (None for a round's own step), `tier`, `models` (the `models`
@@ -29,8 +30,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from . import (board, brake, builds, check_line, checking, drift, flows, folders, index, leads,
-               log, model_tiers, next_step, places, questions, report_block, showing,
-               step_workers, steps)
+               log, model_tiers, next_step, places, queue_read, questions, report_block,
+               showing, step_workers, steps)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, Refused, RoundsError, Unmet, Unreadable
@@ -54,12 +55,18 @@ def queue_work(*, settings=None) -> list[dict]:
     and that `next_step.read` reports as ready with no waits. It runs no trial merge: a
     build's drift reads the kept trial answer only (`run_trial` false).
 
+    The launcher's queue is read once for all rounds, at the first round with a step
+    marked queued, and not at all with none (`queue_read.read`, its open jobs): a
+    `verify-build` waits while a `fix` job of its stage is open, and a step whose own
+    job is open is still given. Where the queue can't be read, no step waits on it.
+
     Each row is `{"round", "stage", "step", "role", "brief", "brief_sha256", "harness"}`.
     Unreadable rounds and projects with no rounds folder are skipped. Writes nothing.
     """
     settings = own.load() if settings is None else settings
     homes, _unresolved = folders.homes(settings)
     rows: list[dict] = []
+    jobs_read: queue_read.Read | None = None
     for home in homes:
         for summary in index.rounds(home.project, home.rounds_dir):
             if summary.unreadable is not None or summary.status != states.OPEN:
@@ -72,7 +79,10 @@ def queue_work(*, settings=None) -> list[dict]:
             queued = step_workers.queued_steps(round_state)
             if not queued:
                 continue
-            said = next_step.read(summary.name, settings=settings, run_trial=False)
+            if jobs_read is None:
+                jobs_read = queue_read.read(log.stamp())
+            said = next_step.read(summary.name, settings=settings, run_trial=False,
+                                  jobs_read=jobs_read)
             if "unreadable" in said:
                 continue
             ready = {

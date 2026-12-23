@@ -7,22 +7,28 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import sys
+import time
 from pathlib import Path
 
 import design_kit
 import pytest
 from conftest import operator_words
+from moxi import times
 from moxi_dev.testing import time_settings
+from test_queue_read import Busy, Launcher, stand_in
+from test_queue_read import job as queue_job
 from test_switch_shown import finished as switch_stage_finished
 from test_switch_shown import folded as switch_state
 from test_switch_shown import install as install_switch
 from test_switch_shown import shown as switch_shown
 
 from moxi_rounds import (answer_block, asking, closing, dropping, exists, freezing, heard,
-                         log, next_step, opening, pointers, report_block, ruling,
+                         log, next_step, notices, opening, pointers, report_block, ruling,
                          showing, steps, verdicts)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
+from moxi_rounds.errors import BadArgument, NoRound, Unreadable
 
 ROUND = "proj-a/a-round"
 ASKED = "Do agent-read times follow the settings?"
@@ -991,3 +997,411 @@ def test_five_stages_that_are_builds_point_at_child_rounds_and_four_do_not(round
                        "run as a round of its own")
     data = json.loads(run(capsys, "next", ROUND, "--json"))
     assert [one["what"] for one in data["warnings"]] == [next_step.MANY_STAGES]
+
+
+# -- the launcher's queue ----------------------------------------------------------------
+
+#: A check for proj-a, so a build's check is a step of its own.
+CHECKED = ("[projects.proj-a]\ncheck = { command = "
+           + json.dumps(shlex.join([sys.executable, "-c", "pass"])) + " }\n")
+
+
+def _stamp(offset_s: float) -> str:
+    return log.stamp(time.time() + offset_s)
+
+
+def _log_path(tmp_path):
+    return log.round_log(tmp_path / "notes" / "rounds" / "a-round")
+
+
+def _commission(tmp_path, stage_id="B1") -> dict:
+    return next(event for event in log.read(_log_path(tmp_path))
+                if event["type"] == "build.commissioned" and event["stage"] == stage_id)
+
+
+def _verdict(tmp_path, work, said="fold-first", findings=()) -> None:
+    """A verdict on B1's build at its tip, as its verifier records one."""
+    log.append(_log_path(tmp_path), "verdict.recorded", {
+        "kind": "build", "verdict": said, "pass": "full", "stage": "B1",
+        "head": work.rev("work"), "merge_base": _commission(tmp_path)["base"],
+        "model": "a-model", "by": "critic", "report": "a-report.md", "sha256": "a" * 64,
+        "findings": list(findings)}, by="critic")
+
+
+def _open_finding(tmp_path, work, **more) -> None:
+    """A `fold-first` verdict at the tip with one open finding, which says nowhere it
+    goes unless `more` gives its `goes`."""
+    _verdict(tmp_path, work, findings=[
+        {"id": "L" + "1", "severity": "major", "state": "open", "text": "a fault",
+         **more}])
+
+
+def _data(capsys) -> dict:
+    return json.loads(run(capsys, "next", ROUND, "--json"))
+
+
+def _of(found: dict, step: str, stage="B1") -> dict:
+    return next(one for one in found["groups"]
+                if (one["step"], one["stage"]) == (step, stage))
+
+
+def _steps(found: dict) -> list:
+    return [(one["step"], one["stage"]) for one in found["groups"]
+            if not str(one["step"]).startswith("switch ")]
+
+
+@pytest.mark.parametrize("state", ["running", "waiting", "held"])
+def test_an_open_job_of_the_step_is_listed_and_is_no_wait_of_it(web_build, capsys,
+                                                                 monkeypatch, state):
+    web_build(CHECKED).commit("tool.py", "print('a tool')")
+    stand_in(monkeypatch, Launcher([queue_job(state=state, name=ROUND, step="check")]))
+
+    printed = lines(capsys)
+    check = _of(_data(capsys), "check")
+
+    assert check["jobs"] == [{"job": "job-1", "state": state, "step": "check",
+                              "ended": None}]
+    assert (check["state"], check["waits"]) == ("ready", [])
+    assert f"queue: job job-1 {state}" in printed
+    assert "waits: nothing" in printed
+
+
+def test_a_job_that_failed_since_the_commission_is_listed_with_its_time_and_older_ones_not(
+        web_build, capsys, monkeypatch, tmp_path):
+    web_build(CHECKED).commit("tool.py", "print('a tool')")
+    later = _stamp(3600)
+    stand_in(monkeypatch, Launcher([
+        queue_job("old-1", "failed", name=ROUND, step="check",
+                  ended_at="2001-01-01T00:00:00Z"),
+        queue_job("new-1", "failed", name=ROUND, step="check", ended_at=later),
+        queue_job("done-1", "done", name=ROUND, step="check", ended_at=later),
+        queue_job("build-1", "running", name=ROUND, step="build"),
+        queue_job("other-1", "running", name=ROUND, stage="B2", step="check"),
+        queue_job("else-1", "running", name="proj-a/another", step="check"),
+        queue_job("bare-1", "running", name=None, stage=None, step=None,
+                  work_dir=_commission(tmp_path)["worktree"])]))
+
+    printed = lines(capsys)
+
+    assert _of(_data(capsys), "check")["jobs"] == [
+        {"job": "new-1", "state": "failed", "step": "check", "ended": later}]
+    assert [line for line in printed if line.startswith("queue:")] == [
+        f"queue: job new-1 failed at {times.moment(later)}"]
+
+
+def test_an_open_fix_job_holds_back_the_re_check_until_it_ends(web_build, capsys,
+                                                                monkeypatch, tmp_path):
+    work = web_build(CHECKED)
+    work.commit("tool.py", "print('a tool')")
+    _open_finding(tmp_path, work)
+    fixing = queue_job("fix-1", "running", name=ROUND, step="fix")
+    launcher = stand_in(monkeypatch, Launcher([fixing]))
+
+    # At the tip the verdict judged, the fix step's group has the job, and the re-check,
+    # which waits for the fix, has no group.
+    found = _data(capsys)
+    assert _steps(found) == [("check", "B1"), ("fix", "B1")]
+    assert [one["job"] for one in _of(found, "fix")["jobs"]] == ["fix-1"]
+    assert "queue: job fix-1 running" in lines(capsys)
+
+    # Once the fixer commits, the fix is done and the open job still holds the re-check.
+    work.commit("tool.py", "print('a fixed tool')")
+    found = _data(capsys)
+    assert _steps(found) == [("check", "B1"), ("verify-build", "B1")]
+    verify = _of(found, "verify-build")
+    assert verify["state"] == "waiting"
+    assert verify["waits"] == [{
+        "reason": "job fix-1 fixes B1 (running): no re-check starts while a fixer "
+                  "works",
+        "fix": "moxi launcher queue show fix-1"}]
+    assert {"kind": "internal", "slot": 0} in verify["causes"]
+    assert not notices.operator_wait(verify, showing.show(ROUND).state)
+    printed = lines(capsys)
+    assert "queue: job fix-1 (fix) running" in printed
+    assert "  fix: moxi launcher queue show fix-1" in printed
+
+    launcher.jobs = [{**fixing, "state": "done", "ended_at": _stamp(3600)}]
+    verify = _of(_data(capsys), "verify-build")
+    assert (verify["state"], verify["waits"], verify["jobs"]) == ("ready", [], [])
+
+
+def test_a_ready_re_check_has_its_group_while_the_check_waits_on_the_findings(
+        web_build, capsys, monkeypatch, tmp_path):
+    work = web_build(CHECKED)
+    work.commit("tool.py", "print('a tool')")
+    stand_in(monkeypatch)
+    # With the check ready, the stage's group is the check's alone, as before.
+    assert _steps(_data(capsys)) == [("check", "B1")]
+
+    _open_finding(tmp_path, work)
+    work.commit("tool.py", "print('a fixed tool')")
+
+    found = _data(capsys)
+    assert _steps(found) == [("check", "B1"), ("verify-build", "B1")]
+    assert _of(found, "check")["state"] == "waiting"
+    assert _of(found, "verify-build")["state"] == "ready"
+    printed = lines(capsys)
+    assert f"round {ROUND}   flow fix   stage B1   step verify-build   by checker, tier " \
+           "third" in printed
+
+
+@pytest.mark.parametrize("how, words", [
+    ("absent", "the launcher is not installed"),
+    ("old", "the launcher can't be read: it is older than interface 7"),
+    ("busy", "the launcher can't be read: the launch log is busy")])
+def test_a_queue_that_can_t_be_read_is_one_line_and_changes_nothing_else(
+        web_build, capsys, monkeypatch, how, words):
+    web_build(CHECKED).commit("tool.py", "print('a tool')")
+    stand_in(monkeypatch)
+    text, found = run(capsys, "next", ROUND), _data(capsys)
+
+    if how == "absent":
+        stand_in(monkeypatch, installed=False)
+    elif how == "old":
+        stand_in(monkeypatch, old="")
+    else:
+        stand_in(monkeypatch, Launcher(fails=Busy("the launch log is busy")))
+    unread_text, unread = run(capsys, "next", ROUND), _data(capsys)
+
+    line = f"queue: not read ({words})"
+    assert unread_text.splitlines().count(line) == 1
+    assert [one for one in unread_text.splitlines() if one != line] == text.splitlines()
+    assert unread == {**found, "queue_unread": words,
+                      "groups": [{key: value for key, value in one.items() if key != "jobs"}
+                                 for one in found["groups"]]}
+    assert next_step.as_text(unread) == unread_text
+
+
+def test_one_read_of_the_queue_asks_from_the_oldest_open_build_s_commission(
+        web_build, capsys, monkeypatch, tmp_path):
+    import shutil
+
+    from moxi import cli
+    from moxi_rounds import commissioning
+
+    launcher = stand_in(monkeypatch)
+    web_build(CHECKED)
+    for n, key in ((2, "proj-b"), (3, "proj-c")):
+        root = tmp_path / f"repo-{n}"
+        shutil.copytree(tmp_path / "repo", root, symlinks=True)
+        assert cli.main(["projects", "add", key, "--root", str(root)]) == 0
+        log.append(_log_path(tmp_path), "stage.declared",
+                   {"id": f"B{n}", "repo": key, "branch": f"work-{n}", "after": []},
+                   by="planner")
+        commissioning.commission(ROUND, f"B{n}", builder="coder", by="planner",
+                                 at=_stamp(60 * n))
+    capsys.readouterr()
+
+    found = _data(capsys)
+
+    assert launcher.asked == [_commission(tmp_path, "B1")["at"]]
+    assert _commission(tmp_path, "B1")["at"] < _commission(tmp_path, "B3")["at"]
+    assert sum(1 for one in found["groups"] if "jobs" in one) >= 3
+
+
+def test_a_round_with_no_open_build_asks_the_queue_nothing(round_dir, capsys, monkeypatch):
+    launcher = stand_in(monkeypatch, installed=False)
+
+    found = _data(capsys)
+
+    assert "queue_unread" not in found and launcher.loads == []
+    assert not any("jobs" in one for one in found["groups"])
+
+
+def test_next_with_queue_jobs_writes_nothing(web_build, capsys, monkeypatch, tmp_path):
+    work = web_build(CHECKED)
+    work.commit("tool.py", "print('a tool')")
+    _open_finding(tmp_path, work)
+    work.commit("tool.py", "print('a fixed tool')")
+    stand_in(monkeypatch, Launcher([
+        queue_job("fix-1", "running", name=ROUND, step="fix"),
+        queue_job("new-1", "failed", name=ROUND, step="verify-build",
+                  ended_at=_stamp(3600))]))
+    roots = (tmp_path, Path.home(), os.environ["MOXI_ROUNDS_HOME"],
+             os.environ["MOXI_PROJECTS_HOME"])
+    before = files_under(*roots)
+
+    printed = lines(capsys)
+    next_step.next_line(ROUND, "B1")
+
+    assert "queue: job new-1 failed at " + times.moment(_of(_data(capsys), "verify-build")[
+        "jobs"][1]["ended"]) in printed
+    assert files_under(*roots) == before
+
+
+# -- next_line ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("state", ["running", "waiting"])
+def test_a_step_an_open_job_carries_needs_nobody(web_build, capsys, monkeypatch, state):
+    web_build(CHECKED).commit("tool.py", "print('a tool')")
+    stand_in(monkeypatch, Launcher([queue_job("job-1", state, name=ROUND, step="check")]))
+
+    assert next_step.next_line(ROUND, "B1") == {
+        "line": f"next: B1 check ready: job job-1 {state}", "step": "check",
+        "state": "ready", "needs": "none", "driver": False}
+
+
+def test_a_step_nothing_carries_needs_the_lead_and_says_a_job_that_failed(
+        web_build, capsys, monkeypatch):
+    web_build(CHECKED).commit("tool.py", "print('a tool')")
+    later = _stamp(3600)
+    stand_in(monkeypatch, Launcher([
+        queue_job("job-1", "failed", name=ROUND, step="check", ended_at=later)]))
+
+    assert next_step.next_line(ROUND, "B1") == {
+        "line": f"next: B1 check ready: job job-1 failed at {times.moment(later)}",
+        "step": "check", "state": "ready", "needs": "lead", "driver": False}
+
+
+def test_an_unread_queue_needs_the_lead_and_is_said_at_the_end(web_build, capsys,
+                                                               monkeypatch):
+    web_build(CHECKED).commit("tool.py", "print('a tool')")
+    stand_in(monkeypatch, Launcher(fails=Busy("the launch log is busy")))
+
+    found = next_step.next_line(ROUND, "B1")
+
+    assert found["needs"] == "lead"
+    assert found["line"] == ("next: B1 check ready: queue not read (the launcher can't "
+                             "be read: the launch log is busy)")
+
+
+@pytest.mark.parametrize("config", [CHECKED, ""], ids=["checked", "no-check"])
+@pytest.mark.parametrize("goes, state", [("fix", "ready"), ("design", "waiting")])
+def test_a_fix_an_open_job_carries_needs_nobody(web_build, capsys, monkeypatch, tmp_path,
+                                                config, goes, state):
+    # With no check, the stage's first group is the re-check's, which lists the job too.
+    work = web_build(config)
+    work.commit("tool.py", "print('a tool')")
+    _open_finding(tmp_path, work, goes=goes)
+    launcher = stand_in(monkeypatch)
+
+    found = next_step.next_line(ROUND, "B1")
+    assert found["needs"] == "lead"
+    if goes == "fix":
+        assert found["line"] == "next: B1 fix ready"
+
+    launcher.jobs = [queue_job("fix-1", "running", name=ROUND, step="fix")]
+    assert next_step.next_line(ROUND, "B1") == {
+        "line": f"next: B1 fix {state}: job fix-1 running", "step": "fix",
+        "state": state, "needs": "none", "driver": False}
+
+
+def test_a_re_check_held_back_by_a_fix_job_is_said_with_its_wait(
+        web_build, capsys, monkeypatch, tmp_path):
+    work = web_build(CHECKED)
+    work.commit("tool.py", "print('a tool')")
+    _open_finding(tmp_path, work)
+    work.commit("tool.py", "print('a fixed tool')")
+    stand_in(monkeypatch, Launcher([queue_job("fix-1", "running", name=ROUND,
+                                              step="fix")]))
+
+    found = next_step.next_line(ROUND, "B1")
+
+    # The job is no job of the re-check's own step: someone still has to start it.
+    assert (found["step"], found["state"], found["needs"]) == (
+        "verify-build", "waiting", "lead")
+    assert found["line"] == ("next: B1 verify-build waiting: job fix-1 fixes B1 "
+                             "(running): no re-check starts while a fixer works")
+
+
+def test_a_question_that_holds_the_stage_needs_the_operator(opened, capsys, monkeypatch):
+    round_dir = opened("small")
+    fold(round_dir, question("Q1", blocks='["B2"]'), stage("B1"),
+         stage("B2", repo="proj-b"))
+    stand_in(monkeypatch)
+
+    held = next_step.next_line(ROUND, "B2")
+    free = next_step.next_line(ROUND, "B1")
+
+    assert held == {"line": f"next: B2 commission waiting: Q1 holds B2: {ASKED}",
+                    "step": "commission", "state": "waiting", "needs": "operator",
+                    "driver": False}
+    assert (free["line"], free["needs"]) == ("next: B1 commission ready", "lead")
+
+
+def test_a_reason_with_line_breaks_is_one_line(opened, capsys, monkeypatch):
+    from moxi_rounds.errors import Unmet
+
+    round_dir = opened("small")
+    fold(round_dir, stage("B1"))
+    monkeypatch.setitem(steps.ROWS, "commission", lambda _state, about: steps.Step(
+        "commission", steps.WAITING, stage=about.stage,
+        waits=(Unmet("first part\n  second   part\r\nthird", "do it"),)))
+    stand_in(monkeypatch)
+
+    assert next_step.next_line(ROUND, "B1")["line"] == (
+        "next: B1 commission waiting: first part second part third")
+
+
+def test_a_round_s_own_step_leaves_the_stage_out_and_ties_its_job(round_dir, capsys,
+                                                                  monkeypatch):
+    launcher = stand_in(monkeypatch)
+    assert next_step.next_line(ROUND) == {
+        "line": "next: design ready", "step": "design", "state": "ready",
+        "needs": "lead", "driver": False}
+
+    launcher.jobs = [queue_job("d-1", "held", name=ROUND, stage=None, step="design"),
+                     queue_job("b-1", "running", name=ROUND, stage="B1", step="design")]
+    assert next_step.next_line(ROUND) == {
+        "line": "next: design ready: job d-1 held", "step": "design", "state": "ready",
+        "needs": "none", "driver": False}
+
+
+def test_a_finished_stage_needs_nobody_unless_a_switch_of_its_own_is_due(
+        web_build, capsys, monkeypatch, tmp_path):
+    web_build(CHECKED)
+    stand_in(monkeypatch)
+    log.append(_log_path(tmp_path), "finish.done", {"stage": "B1", "tip": "abc"},
+               by="coder")
+    assert next_step.next_line(ROUND, "B1") == {
+        "line": "next: B1 finished", "step": None, "state": None, "needs": "none",
+        "driver": False}
+
+    log.append(_log_path(tmp_path), "ruling.recorded", {
+        "id": "C" + "1", "record": PTR, "kind": "substance", "rules": "N1=on",
+        "chose": "on", "stages": "none"}, by="planner")
+    for n, needs in ((1, "lead"), (2, "operator")):
+        log.append(_log_path(tmp_path), "switch.recorded", {
+            "id": f"N{n}", "what": "a unit to start", "how": "start the unit",
+            "needs": needs, "stage": "B1"}, by="lead")
+        # The first switch due is said, N1, the lead's, while it is open.
+        found = next_step.next_line(ROUND, "B1")
+        assert (found["step"], found["state"], found["needs"]) == ("switch N1", "ready",
+                                                                   "lead")
+        assert found["line"].startswith("next: B1 finished: switch N1 is owed by the lead")
+    log.append(_log_path(tmp_path), "switch.marked", {"id": "N1", "state": "done",
+                                                      "turn": "on"}, by="lead")
+    found = next_step.next_line(ROUND, "B1")
+    assert (found["step"], found["needs"]) == ("switch N2", "operator")
+    assert found["line"].startswith("next: B1 finished: switch N2 is owed by the operator")
+
+
+def test_a_closed_round_and_a_stage_out_of_the_plan_need_the_lead(opened, capsys,
+                                                                 monkeypatch):
+    round_dir = opened("small")
+    fold(round_dir, stage("B1"), stage("B2", repo="proj-b"))
+    ruling.rule(ROUND, item="unstage:B2", record=PTR, by="planner")
+    stand_in(monkeypatch)
+
+    assert next_step.next_line(ROUND, "B2") == {
+        "line": "next: B2 left the plan", "step": None, "state": None, "needs": "lead",
+        "driver": False}
+    assert next_step.next_line(ROUND, "B7")["line"] == "next: B7 is not in the plan"
+
+    dropping.drop(ROUND, by="operator", record=PTR, run_by="planner")
+    assert next_step.next_line(ROUND, "B1") == {
+        "line": "next: the round is closed", "step": None, "state": None,
+        "needs": "lead", "driver": False}
+
+
+def test_next_line_refuses_what_check_due_refuses(round_dir, capsys):
+    with pytest.raises(BadArgument):
+        next_step.next_line("")
+    with pytest.raises(BadArgument):
+        next_step.next_line(ROUND, "C1")
+    with pytest.raises(NoRound):
+        next_step.next_line("proj-a/no-such-round")
+    with log.round_log(round_dir).open("ab") as written_fh:
+        written_fh.write(b"not an event\n")
+    with pytest.raises(Unreadable):
+        next_step.next_line(ROUND)
