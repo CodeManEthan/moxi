@@ -194,7 +194,12 @@ def test_load_finds_comms_and_its_api():
     assert isinstance(found.api.ACP_WRAPPER_FLAGS, frozenset)
     assert "--model" in found.api.ACP_WRAPPER_FLAGS
     modules.reset()
-    assert not modules.load("comms", interface=13).ok
+    found = modules.load("comms", interface=13)
+    assert found.api is api and callable(found.api.end_replies)
+    assert callable(found.api.keeps_marked_replies)
+    assert isinstance(found.api.ACP_WRAPPER_FLAGS, frozenset)
+    modules.reset()
+    assert not modules.load("comms", interface=14).ok
     modules.reset()
     assert not modules.load("comms", interface=1).ok
 
