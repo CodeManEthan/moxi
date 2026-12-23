@@ -1,0 +1,21 @@
+{
+  "tip": "aa84ae8266c68b11e532358a46ec4c136fb0a19d",
+  "base": "9010de2031bfbd5b5ca0cf280a76909ed9db6500",
+  "command": "runuser -u checker -- env PATH=/usr/local/bin:/usr/bin:/bin:/home/checker/.local/bin SSL_CERT_FILE=/usr/local/share/ca-bundle.crt HOME=/home/checker UV_PYTHON=3.12 MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=1800 tini -s -- timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 9010de2031bfbd5b5ca0cf280a76909ed9db6500",
+  "exit": 0,
+  "packages": {
+    "comms": "passed",
+    "moxi-dev": "passed",
+    "connector": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "comms": 54,
+    "moxi-dev": 16,
+    "connector": 0
+  },
+  "duration_s": 1231.5,
+  "notes": "All static steps and suites passed (comms 7247, moxi-dev 2803, connector 977). git 2.43.0 (PPA blocked), older than 2.54; Playwright chromium-1248 symlinked to preinstalled 1243."
+}
