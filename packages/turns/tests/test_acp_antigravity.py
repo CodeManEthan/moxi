@@ -145,7 +145,6 @@ def test_a_resume_sets_the_launch_rows_options_again(turns_env, home, tmp_path):
 
 @pytest.mark.parametrize("kw, words", [
     ({"launch_options": {"model": "gpt"}}, "doesn't offer the model 'gpt' here; it offers"),
-    ({"instructions": "be brief"}, "takes no instructions from Moxi"),
     ({"env": {"FAKE_AGY_SIGNED_OUT": "1"}}, "is not signed in: run agy once"),
 ])
 def test_a_launch_it_cannot_carry_ends_with_a_plain_reason(turns_env, home, tmp_path, kw,
@@ -194,6 +193,71 @@ def test_no_prompt_carries_moxis_context(turns_env, home, tmp_path):
         prompt = next(f for f in log() if f.get("method") == "session/prompt")
         assert prompt["params"]["prompt"] == [
             {"type": "text", "text": "Message from comms:\n\n/compact"}]
+
+
+def appended(frame) -> object:
+    return frame["params"].get("_meta", {}).get("antigravity", {}).get(
+        "systemPrompt", {}).get("append")
+
+
+def test_instructions_and_start_context_go_in_the_append_and_no_prompt(
+        turns_env, home, tmp_path, monkeypatch, capsys):
+    real = acp_host.Endpoint.ready
+
+    def ready(self, source, session_id, **kw):
+        real(self, source, session_id, **kw)
+        return "you are ann"
+
+    monkeypatch.setattr(acp_host.Endpoint, "ready", ready)
+    with hosted(tmp_path, instructions="be brief") as (_host, endpoint, log):
+        opened = next(f for f in log() if f.get("method") == "session/new")
+        assert appended(opened) == "you are ann\n\nbe brief"
+        sent = endpoint.deliver("hello", by="page")
+        assert endpoint.wait(sent.id, "ended", WAIT_S).answer == "answer:hello"
+        texts = [f["params"]["prompt"][0]["text"] for f in log()
+                 if f.get("method") == "session/prompt"]
+        assert texts == ["hello"]
+    said = capsys.readouterr().err.splitlines()
+    assert ("moxi-turns-acp-host: sent Moxi's start context and instructions to "
+            "Antigravity in _meta.antigravity.systemPrompt.append, 21 characters; "
+            "Antigravity doesn't say whether it reads them") in said
+
+
+def test_a_resume_and_a_clear_send_the_append_again(turns_env, home, tmp_path):
+    write_config(turns_env, '[commands]\nallow = ["clear"]\n')
+    with hosted(tmp_path, resume="conv-9", instructions="be brief") as (_h, endpoint, log):
+        resumed = next(f for f in log() if f.get("method") == "session/resume")
+        assert appended(resumed) == "be brief"
+        assert type(endpoint.command("clear")).__name__ == "Ran"
+        opened = next(f for f in log() if f.get("method") == "session/new")
+        assert appended(opened) == "be brief"
+
+
+def test_a_resumed_sessions_first_prompt_carries_no_start_context_or_instructions(
+        turns_env, home, tmp_path, monkeypatch):
+    real = acp_host.Endpoint.ready
+
+    def ready(self, source, session_id, **kw):
+        real(self, source, session_id, **kw)
+        return "you are ann"
+
+    monkeypatch.setattr(acp_host.Endpoint, "ready", ready)
+    with hosted(tmp_path, resume="conv-9", instructions="be brief") as (_h, endpoint, log):
+        resumed = next(f for f in log() if f.get("method") == "session/resume")
+        assert appended(resumed) == "you are ann\n\nbe brief"
+        sent = endpoint.deliver("hello", by="page")
+        assert endpoint.wait(sent.id, "ended", WAIT_S).answer == "answer:hello"
+        prompts = [f["params"]["prompt"] for f in log()
+                   if f.get("method") == "session/prompt"]
+        assert prompts == [[{"type": "text", "text": "hello"}]]
+
+
+def test_a_launch_with_nothing_to_add_sends_no_append_and_says_nothing(
+        turns_env, home, tmp_path, capsys):
+    with hosted(tmp_path) as (_host, _endpoint, log):
+        opened = next(f for f in log() if f.get("method") == "session/new")
+        assert "_meta" not in opened["params"]
+    assert "systemPrompt" not in capsys.readouterr().err
 
 
 OLD_LINE = "Finish what you are doing, write your handoff, then restart."
@@ -632,7 +696,10 @@ def test_the_doctor_says_what_guards_cannot_see_and_no_setting_stops_a_launch(
                     if row.name == "ACP antigravity guards")
 
     guard = guards_row()
-    assert "no Moxi start context" in rows["ACP antigravity notes"][1]
+    assert "no per-prompt context" in rows["ACP antigravity notes"][1]
+    state, said = rows["ACP antigravity start context"]
+    assert state == "ok" and "_meta.antigravity.systemPrompt.append" in said
+    assert "at most 9000 characters" in said and "doesn't say whether it reads" in said
     assert guard.state == "ok" and guard.detail == antigravity.GUARD_NOTICE
     for gap in ("run_workflow", "send_input", "no-nested-agents"):
         assert gap in guard.detail
