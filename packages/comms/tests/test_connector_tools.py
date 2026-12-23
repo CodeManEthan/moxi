@@ -786,7 +786,7 @@ def test_the_connector_answers_a_send_only_names_message_that_takes_replies(rig,
     assert kept["text"] == "yes" and kept["person"] is False
     got, _ = call(tools, "send", {"to": ["console"], "text": "yes", "posture": "none",
                                   "reply_to": plain.message_id})
-    assert got.structured["outcome"] == "refused", got.structured
+    assert got.is_error and got.refusal == "send-only"
 
 
 def test_send_and_wait_gets_a_reply_during_the_wait(rig, link):
