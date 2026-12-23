@@ -3031,6 +3031,8 @@ entry with the floor passes the job's work label to usage, which predicts the jo
 from that label's profile and decides; the queue does no point math. usage's README
 ("A floor of usage points") says what makes such an entry wait and what clears it: among
 them, an idle Claude account waits over its stale reading until a session runs there.
+The floor doesn't apply to an `unlisted` launch, which has no readings: with no marks the
+entry has room there, reason `no-rate`.
 
 The settings, each a flag of `queue add`:
 

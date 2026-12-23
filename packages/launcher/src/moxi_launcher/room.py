@@ -219,9 +219,16 @@ def limit_reached(harness: str, *, usage_account: str | None = None, api: Any = 
 
 def no_readings(harness: str, limit: Mapping[str, object] | None, *,
                 account: str) -> Answer:
-    """Apply a limit rule to an unlisted account, whose every reading is unknown."""
+    """Apply a limit rule to an unlisted account, whose every reading is unknown. With no
+    reading there is no rate, so a usage-point floor never applies there: a rule with no
+    marks but a floor has room, with the reason and words usage gives a floor that
+    applies to no window."""
     rule = limit or {}
     marks = rule.get("marks")
+    if not marks and has_floor(rule):
+        return Answer(has_room=True, wrap=False, reason="no-rate",
+                      why=f"The usage-point floor doesn't apply: {harness} account "
+                          f"{account} has no readings, so no rate was ever known.")
     if not marks:
         return Answer(has_room=True, wrap=False, reason="no-rule",
                       why=f"{harness} account {account} has no marks to hold it")

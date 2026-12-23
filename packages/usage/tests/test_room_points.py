@@ -17,10 +17,12 @@ from test_points import (  # noqa: F401 -- priced and clock are fixtures
     seed_flow,
     seed_readings,
     stored,
+    table,
     unit,
 )
 from moxi import times
 from moxi_usage import cli, limits, points
+from moxi_usage.settings import Override
 
 
 def ask(rule, *, now, harness="codex", account="work", work="check"):
@@ -80,6 +82,22 @@ def test_a_profile_with_an_unpriced_job_waits_naming_the_model_and_the_fix():
     assert answer.reason == "usage-points-unknown" and not answer.has_room
     assert answer.floor_window.unpriced_models == (UNPRICED,)
     assert UNPRICED in answer.why and points.PRICE_FIX in answer.why
+
+
+def test_a_price_for_the_model_lifts_the_hold_and_the_numbers_then_decide(priced):
+    now = ready_account()
+    add_run("one", ended=now - 100, tokens=[stored()])
+    add_run("two", ended=now - 90, tokens=[stored(model=UNPRICED)])
+    assert ask(floor(10), now=now).reason == "usage-points-unknown"
+    priced["table"] = table(Override(id=UNPRICED, number=1, prices={
+        "input": 1.0, "output": 5.0, "cache_read": 0.1, "cache_write_5m": 1.25}))
+    fits = ask(floor(80), now=now)
+    assert fits.has_room and fits.reason == "under"
+    assert fits.floor_window.state == "fits"
+    assert fits.floor_window.unpriced_models == ()
+    assert fits.floor_window.after.value == pytest.approx(81.0)
+    short = ask(floor(82), now=now)
+    assert not short.has_room and short.reason == "usage-points"
 
 
 def test_a_profile_with_a_job_with_no_tokens_waits_until_it_leaves_the_profile():
