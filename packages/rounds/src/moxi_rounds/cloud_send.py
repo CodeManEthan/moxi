@@ -163,7 +163,7 @@ NONE = "none"
 DONE = "done"
 ANSWERED = "answered"
 RUNNING = "running"
-DEAD = "dead"
+DEAD = cloud_check.DEAD
 UNSENT = "unsent"
 #: The cloud interface whose fire says what kind of answer it got.
 CLOUD_INTERFACE = 3

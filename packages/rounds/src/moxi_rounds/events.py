@@ -358,13 +358,18 @@ TYPES = _types(
                "session", "why", "retry"),
               required=("stage", "commit", "merge_base", "branch", "push_commit",
                         "outcome")),
-    # The result of a check in a cloud session was read and says the check didn't run to
-    # its end: the request's fields, the commit the result was read from
-    # (`result_commit`), the result's own exit code (`result_exit`, None when it gave
-    # none) and why in a line (`why`). It ends the request, and is no run of the check.
+    # A place started the whole check and gave no result: the tip (`commit`) and its
+    # merge-base, the `place` as `check.ran` names it, the `cause` in a word
+    # (`cloud_check`'s `MEMORY` and those beside it) and why in a line (`why`). It is no
+    # run of the check. One of a cloud session carries its request's `branch`, the commit
+    # its result was read from (`result_commit`) and the result's own exit code
+    # (`result_exit`), the last two None where there was none, and ends the request; one
+    # without `place` and `cause` is a session whose result said that the check didn't run
+    # to its end. For a machine those three are None: it ends no request, and names the
+    # run's `output` file, and `full` as `check.ran` does.
     EventType("check.unfinished",
               ("stage", "commit", "merge_base", "branch", "result_commit", "result_exit",
-               "why"),
+               "why", "place", "cause", "output", "full"),
               required=("stage", "commit", "merge_base", "branch", "result_commit", "why")),
     EventType("ci.read",
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",

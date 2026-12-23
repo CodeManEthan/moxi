@@ -84,8 +84,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import (answering, builds, checking, ci, closing, corrections, decisions, drift,
-               findings, finish_actions, flows, holds, leads, needs, next_step, pointers,
+from . import (answering, builds, checking, ci, closing, cloud_check, corrections,
+               decisions, drift, findings, finish_actions, flows, holds, leads, needs, next_step, pointers,
                questions, report_block, showing, skips, stages, step_workers, steps, switches,
                timing, versions, waits, workers)
 from . import usual_time
@@ -966,8 +966,8 @@ ACT_WORDS: dict[str, str] = {
 def act_words(event: Mapping) -> str:
     """An act in words: `landed`, `CI red`, `local check passed`, `verify passed`,
     `re-check passed`, `drift re-check passed`, `sent back`, `<id> marked fixed`,
-    `job marked done`, `finish: merge ok`, `brief sized`, `ruling recorded`, and so on
-    from `ACT_WORDS`; a type it has no words for reads as its name in words."""
+    `job marked done`, `finish: merge ok`, `brief sized`, `ruling recorded`, `check here
+    gave no result` for a machine's `check.unfinished`, and so on from `ACT_WORDS`; a type it has no words for reads as its name in words."""
     kind = str(event.get("type"))
     if kind == ci.READ and event.get("reading"):
         return f"CI {event.get('reading')}"
@@ -991,7 +991,18 @@ def act_words(event: Mapping) -> str:
         return f"job marked {event.get('state')}"
     if kind == finish_actions.ACTION and event.get("kind") and event.get("state"):
         return f"finish: {event.get('kind')} {event.get('state')}"
-    return type_words(kind)
+    return _kind_words(event)
+
+
+def _kind_words(event: Mapping) -> str:
+    """The type of `event` in words (`type_words`), a `check.unfinished` of a machine told
+    apart from one of a cloud session."""
+    if event.get("type") == cloud_check.UNFINISHED_EVENT:
+        place = cloud_check.cut_place(event)
+        if place != checking.BY_CLOUD:
+            return ("check here gave no result" if place == checking.HERE
+                    else f"check on lane {place} gave no result")
+    return type_words(event.get("type"))
 
 
 def type_words(kind: Any) -> str:
@@ -1144,7 +1155,7 @@ def event_step(event: Mapping) -> tuple[str | None, str | None]:
 
 def _event(event: Mapping) -> dict:
     return {"n": event.get("n"), "at": event.get("at"), "by": event.get("actor"),
-            "type": event.get("type"), "words": type_words(event.get("type")),
+            "type": event.get("type"), "words": _kind_words(event),
             "of": showing.history_of(dict(event), here=True)}
 
 
