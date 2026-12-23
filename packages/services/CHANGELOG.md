@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A press on a button or a link of the Services page counts though the page moves it while
+  the press is down. An opened row draws its log, unit and acts a moment after it opens,
+  and every row under it moves down; a press on another row's `Open` just then did
+  nothing.
 - A typed yes approves. A new turns guard, `services.prompt-approval` (switch
   `prompt_approval.enabled`, off by default), records the approval of a waiting timer or
   daemon when a prompt typed to the asking Claude session, at its terminal or through
