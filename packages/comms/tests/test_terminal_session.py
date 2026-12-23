@@ -40,6 +40,7 @@ from moxi_comms.adapters.claude_shim import SENT_AGAIN_MARK
 from moxi_comms.adapters.terminal_session import (OLDER_DAEMON, REFUSED, REFUSED_WAIT_S,
                                                   STEP_S, TerminalAdapter)
 from moxi_comms.client import DaemonClient, DaemonError
+from moxi_comms.mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF
 from moxi_comms.daemon import Daemon
 from moxi_comms.store import books, open_read
 from moxi_turns import TurnsError
@@ -1263,6 +1264,14 @@ def test_the_terminal_dry_run_shows_the_hosts_words_no_tools_and_the_cli_layer_o
      "unrecognized arguments"),
     (["--harness", "grok", "--name", RECIPIENT, "--agent-arg", "w", "--", "grok"],
      "unrecognized arguments"),
+    (["--harness", "grok", "--name", RECIPIENT, "--model", "m", "--", "grok"],
+     "unrecognized arguments"),
+    (["--harness", "grok", "--name", RECIPIENT, "--effort", "high", "--", "grok"],
+     "unrecognized arguments"),
+    (["--harness", "grok", "--name", RECIPIENT, "--add-dir", "d", "--", "grok"],
+     "unrecognized arguments"),
+    (["--harness", "grok", "--name", RECIPIENT, "--off-posture", "--", "grok"],
+     "unrecognized arguments"),
 ])
 def test_the_terminal_command_takes_its_options_and_a_command_after_the_dashes(
         capsys, argv, words):
@@ -1270,6 +1279,27 @@ def test_the_terminal_command_takes_its_options_and_a_command_after_the_dashes(
         acp_wrapper.terminal_main(argv)
     assert raised.value.code == moxi_exit.USAGE
     assert words in capsys.readouterr().err
+
+
+def test_the_acp_hosts_options_after_the_dashes_reach_the_terminal_host_untouched(
+        tmp_path):
+    """After `--` the ACP host's options are the tool's own words: the terminal host
+    gets them as given, nothing of them goes before `--`, and the launch is stamped
+    with no shell reach, as it carries no comms tools."""
+    tail = ["grok", "--model", "m", "--effort", "high", "--add-dir", "d",
+            "--off-posture", "--mode", "auto", "--agent-arg", "w"]
+    args = acp_wrapper.terminal_args(["--harness", "grok", "--name", RECIPIENT,
+                                      "--cwd", str(tmp_path), "--", *tail])
+    item = acp_wrapper.plan(args, check_profile=lambda *_: None,
+                            endpoint=lambda: ("http://127.0.0.1:9/mcp", ""),
+                            host=acp_wrapper.TERMINAL)
+    argv = item.host_argv("moxi-turns-terminal-host")
+    at = argv.index("--")
+    assert argv[at + 1:] == tail
+    assert argv[1:5] == ["--harness", "grok", "--cwd", str(tmp_path)]
+    assert argv[5:at] == ["--instructions-file", str(item.instructions)]
+    assert item.flags == [] and item.tools_url is None and not item.shell_reach_off
+    assert SHELL_REACH_ENV not in item.env({SHELL_REACH_ENV: SHELL_REACH_OFF})
 
 
 def test_a_harness_comms_has_no_adapter_kind_for_is_refused(capsys, monkeypatch):

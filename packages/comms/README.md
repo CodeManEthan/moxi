@@ -39,7 +39,9 @@ session `moxi comms claude` launches gets an adapter process of its own, which b
 session's name and delivers mail into the session through Moxi turns, the one way into a
 harness session: `moxi comms claude` loads turns' Claude plugins into the session it
 starts. Codex and OpenCode work through experimental adapters. `moxi comms acp` gives a
-name to a session turns runs over ACP, which you sit in from the Sessions page. Each
+name to a session turns runs over ACP, which you sit in from the Sessions page; it hands
+turns' ACP host its options, `--model`, `--effort`, `--add-dir` and `--off-posture`
+among them, as given. Each
 digest comms hands turns names comms as the module that asked and the senders of its
 messages, so a session's `prompt` listeners can tell a comms delivery from a prompt the
 user typed.
