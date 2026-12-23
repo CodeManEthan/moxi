@@ -197,7 +197,7 @@ fix: {steps()}
 
 - step: commission, waiting
 - waits for: Q3 holds every stage, so it holds B1 the moment commission declares it: {THIRD}
-- fix: the operator rules it (moxi rounds rule proj-a/a-round Q3 --text TEXT --said SAID --record PTR), withdraws or parks it (moxi rounds rule proj-a/a-round withdraw:Q3 --record PTR, or park:Q3 --until WHAT), or narrows it (moxi rounds rule proj-a/a-round narrow:Q3=LIST|none --record PTR)
+- fix: the operator rules it (moxi rounds rule proj-a/a-round Q3 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR), withdraws or parks it (moxi rounds rule proj-a/a-round withdraw:Q3 --record PTR, or park:Q3 --until WHAT), or narrows it (moxi rounds rule proj-a/a-round narrow:Q3=LIST|none --record PTR)
 - close waits for: {HELD_CLOSE}
 
 ## Builds

@@ -11,8 +11,10 @@ The rule, which `acts` and the CLI follow:
   digest equals the row's digest now; without one it records a request (one per row, with
   a two-word code) and is refused with exit 3 and the block. A row the operator declined,
   unchanged, is refused with the decline's words.
-- An approval is given at the operator's own terminal (`moxi services approve`) or by a
-  message read through comms (`--approved comms:<id>`, `message_refusal`).
+- An approval is given at the operator's own terminal (`moxi services approve`), by a
+  message read through comms (`--approved comms:<id>`, `message_refusal`), or by a prompt
+  typed to the asking agent's Claude session, which the prompt-approval guard records
+  (`moxi_services.prompt_approval`, way `prompt`).
 - An off ends an approval in use: the operator's off, the page's, and any off made
   outside `moxi services` (`ended_by_read`). Only another run's own `moxi services
   disable` of a row that is on is a pause, and a paused approval turns the unchanged row
@@ -580,7 +582,8 @@ def ways(row, code_words: str) -> list[str]:
     """One line for each way to approve that works here: the operator's own terminal,
     always; a message through the connector's chat only when comms reads the chat as
     linked; a comms message of the operator's own only when comms keeps the person
-    mark."""
+    mark; a prompt typed to this Claude session only when the prompt-approval guard runs
+    in it (`prompt_approval.typed_yes_works`) and there is a code to say."""
     name = arg(row)
     out = [f"at their own terminal: moxi services approve {name}"]
     link = chat_link()
@@ -592,6 +595,11 @@ def ways(row, code_words: str) -> list[str]:
     if person_mark():
         out.append(f'in a comms message of their own that says "approve {code_words}", '
                    f"and you run moxi services enable {name} --approved comms:<id>")
+    if code_words:
+        from . import prompt_approval
+
+        if prompt_approval.typed_yes_works():
+            out.append(f'by saying "approve {code_words}" to you in this session')
     return out
 
 
@@ -1036,8 +1044,10 @@ def state_lines(found: State | None) -> list[str]:
                 f"{times.moment(found.decline.declined)}")
     elif found.state == APPROVED and found.approval is not None:
         approval = found.approval
-        head = (f"approved {'through ' + approval.pointer if approval.pointer else 'at the terminal'}"
-                f" at {times.moment(approval.given)}")
+        how = ("at the terminal" if not approval.pointer
+               else f"by a prompt in session {escape(approval.pointer.rpartition('@')[0])}"
+               if approval.way == "prompt" else f"through {approval.pointer}")
+        head = f"approved {how} at {times.moment(approval.given)}"
         if approval.paused:
             head += f"; paused at {times.moment(approval.paused)}"
     elif found.reason:

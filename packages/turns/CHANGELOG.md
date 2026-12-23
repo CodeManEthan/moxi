@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Claude Code runner is 0.3.18, so that `moxi install turns` updates an installed copy.
+  An older copy doesn't pass on whether a person is at the prompt, and `Session.window` is
+  None there.
+
 - turns no longer writes `unified_exec_tty = false` under `[features]` in your Codex config,
   and asks Codex nothing about it. `moxi install turns` takes that line out of every file on
   turns' record (`codex-terminal-shells.json`), whatever the guards, with its `[features]`

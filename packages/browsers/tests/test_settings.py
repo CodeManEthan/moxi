@@ -1,4 +1,5 @@
-"""browsers' config: the schema's defaults, the profile checks and the read."""
+"""browsers' config: the schema's defaults, the profile checks, the read and the read at the
+account's places."""
 
 from __future__ import annotations
 
@@ -7,7 +8,7 @@ import json
 import pytest
 from moxi.config import ConfigError
 
-from moxi_browsers import settings
+from moxi_browsers import places, settings
 
 
 def profile_text(store_dir, name="work", **keys):
@@ -185,3 +186,38 @@ def test_read_names_the_file_it_refuses(write_config, places_env, store_root):
 def test_an_unknown_top_level_key_refuses():
     with pytest.raises(ConfigError):
         settings.check_text("unknown = 1\n")
+
+
+@pytest.fixture
+def account_places(tmp_path):
+    """browsers' places for an account made up for the test."""
+    home = tmp_path / "account"
+    for name in ("Roaming", "Local"):
+        (home / "AppData" / name).mkdir(parents=True)
+    return places.of_account(places.Account(home=str(home),
+                                            roaming=str(home / "AppData" / "Roaming"),
+                                            local=str(home / "AppData" / "Local")))
+
+
+def write_placed(found, text):
+    found.config_file.parent.mkdir(parents=True, exist_ok=True)
+    found.config_file.write_text(text, encoding="utf-8")
+
+
+def test_the_policy_at_the_account_places_is_read_afresh_at_each_use(account_places):
+    assert settings.read_at(account_places).pace_min_gap_s == 20
+    write_placed(account_places, "[pace]\nmin_gap_s = 5\n")
+    assert settings.read_at(account_places).pace_min_gap_s == 5
+    write_placed(account_places, "[pace]\nmin_gap_s = 9\n")
+    assert settings.read_at(account_places).pace_min_gap_s == 9
+
+
+@pytest.mark.parametrize("broken", ["[pace\nmin_gap_s = 5\n", "[pace]\nmin_gap_s = -1\n",
+                                    "unknown = 1\n"])
+def test_a_policy_broken_between_two_reads_refuses(account_places, broken):
+    write_placed(account_places, "[pace]\nmin_gap_s = 5\n")
+    assert settings.read_at(account_places).pace_min_gap_s == 5
+    write_placed(account_places, broken)
+    with pytest.raises(ConfigError) as caught:
+        settings.read_at(account_places)
+    assert caught.value.file == str(account_places.config_file)

@@ -36,6 +36,10 @@ OPENCODE = "opencode"
 #: session reads idle, so mail sent `--interrupt` waits for idle there like any other.
 IDLE_INTERRUPT = "interrupt delivers at idle"
 
+#: What a binding's row adds when its name is a seat's and its bind showed no launch of
+#: that seat (`name_holders.SeatMark`): formatted with the seat and the reason.
+SEAT_MARK = "not launched as seat {seat}: {reason}"
+
 #: The `--seats` waiting block's header: what one of its rows means.
 WAITING_HEADER = ("waiting (queued for each name until its next session start, /clear, "
                   "compaction, or a turn of its own on a warm cache):")
@@ -47,7 +51,8 @@ def render_agents(info, *, seats: bool = False, now: float | None = None) -> str
     output verbatim by construction — one rendering exists and cannot drift from
     what an agent sees when it re-runs the verb.
 
-    The default view is the names an agent can message, one row each, then one row for
+    The default view is the names an agent can message, one row each (a binding with a
+    `seat_mark` says why its seat's name is bound with no launch of it), then one row for
     each send-only name (`standing` entries of kind `send-only`): its holder sends
     under it and nobody mails it, and the row says which module holds it, or that a
     program registered it, or that nothing holds it. `seats=True` (the
@@ -60,6 +65,9 @@ def render_agents(info, *, seats: bool = False, now: float | None = None) -> str
     lines = [] if rows else [NO_BINDINGS]
     for b in rows:
         row = f"{b['qualified']:<24} {b['tier']:<10} adapter {b['adapter']}"
+        mark = b.get("seat_mark")
+        if isinstance(mark, dict) and mark.get("seat") and mark.get("reason"):
+            row += ", " + SEAT_MARK.format(seat=mark["seat"], reason=mark["reason"])
         if seats and b["adapter"] == OPENCODE:
             row += f", {IDLE_INTERRUPT}"
         lines.append(row)

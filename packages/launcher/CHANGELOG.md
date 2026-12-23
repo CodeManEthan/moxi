@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The watch tells a launch's directors, the policy's directors and `relaunch.fallback`
+  (else the operator's comms copy, without a ring) once per launch and model when usage
+  told the launch's newest session that its context marks are estimates for a model its
+  price table lacks, with `watch.enabled` on or off. It reads usage's interface 18 under
+  the launch's own environment, retries its kept tells each pass, and a dry run says each
+  tell it would make. `keepwarm.unread_recipients` is the recipients helper's public name.
+
 - The run queue shares each lane's places between projects. A job counts as its round's
   project, else as the registered project of its folder (projects' `for_paths`), else as
   `(none)`; the pick takes the projects by turns, the fewest running first, a tie to the
@@ -71,6 +78,17 @@
   button's launch target, built again when it changes. `/api/catalog`'s fields carry
   `targets`, each launch target's `needs_absent`, `shown` and `note` where they differ,
   and `/api/form` lays the rows some target of the harness takes.
+- The wake guard's judge raises `wake.CacheUnread`, where it passed the call, when a kill
+  would end processes of another session whose cache can't be read (cache is installed and
+  doesn't load, cache says it couldn't read the session's record, a config file or its
+  lifetime table, or it knows nothing of the session and the launch log can't be read)
+  and no session the kill reaches is cold; a cold one still refuses first. turns lets the
+  call run, and the agent reads turns' one line for a broken guard. The launcher's guards
+  file names, in `SETTING_KEYS` beside `GUARDS`, the settings each guard's verdict
+  depends on.
+- `wake_guard.enabled = false` and `foreground_guard.enabled = false` keep their guards
+  off while `relaunch.pass_env` or `relaunch.director_pass_env` holds a name it can't
+  take; the mistake turned both guards on again.
 - A launch an agent makes itself that types a seat's comms name without `--seat` is
   refused (`seat-name`, exit 3), naming the seat's command; a person's launch, a launch
   asked on Home and one the launcher makes are not. Interface 10 adds `seat_name`, whether

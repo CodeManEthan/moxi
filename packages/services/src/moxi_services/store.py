@@ -225,6 +225,9 @@ STEPS: tuple[str, ...] = (
     """,
     # What the operator is told, and the approval watch: see `_step_six`.
     lambda conn: _step_six(conn),
+    # An approval may be given by a prompt typed to the asking agent's session: see
+    # `_STEP_SEVEN`.
+    lambda conn: _step_seven(conn),
 )
 
 #: The name the approval watch takes, or the first free of `<name>-2`, `<name>-3` and on
@@ -356,6 +359,47 @@ _STEP_SIX = (
     )""",
 )
 
+_STEP_SEVEN = (
+    # A fourth way, `prompt`, whose pointer is `<session id>@<UTC time>`. SQLite can't
+    # alter a check, so the table is made again and every row copied, blocks and units
+    # included.
+    """
+    CREATE TABLE approvals_next (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        row        TEXT NOT NULL,
+        digest     TEXT NOT NULL,
+        way        TEXT NOT NULL CHECK (way IN ('terminal', 'comms', 'install', 'prompt')),
+        pointer    TEXT,
+        given      TEXT NOT NULL,
+        given_by   TEXT NOT NULL,
+        used       TEXT,
+        used_by    TEXT,
+        paused     TEXT,
+        paused_by  TEXT,
+        ended      TEXT,
+        end_reason TEXT,
+        block      TEXT,
+        units      TEXT,
+        CHECK ((ended IS NULL) = (end_reason IS NULL)),
+        CHECK ((way IN ('comms', 'prompt')) = (pointer IS NOT NULL))
+    )""",
+    """
+    INSERT INTO approvals_next (id, row, digest, way, pointer, given, given_by, used,
+                                used_by, paused, paused_by, ended, end_reason, block, units)
+        SELECT id, row, digest, way, pointer, given, given_by, used, used_by, paused,
+               paused_by, ended, end_reason, block, units
+        FROM approvals""",
+    "DROP TABLE approvals",
+    "ALTER TABLE approvals_next RENAME TO approvals",
+    "CREATE UNIQUE INDEX approvals_standing ON approvals (row) WHERE ended IS NULL",
+)
+
+
+def _step_seven(conn: sqlite3.Connection) -> None:
+    """Schema step 7: the approvals table again with a fourth way, `prompt`."""
+    for statement in _STEP_SEVEN:
+        conn.execute(statement)
+
 
 def _step_six(conn: sqlite3.Connection) -> None:
     """Schema step 6: the approvals table again with a third way, the blocks and the
@@ -376,8 +420,9 @@ VERSION = len(STEPS)
 #: The schema versions this code reads as they are. A version-1 store has no module
 #: stops; a store before version 3 holds no adopted timer's schedule; a store before
 #: version 4 holds no triggered kind; a store before version 5 holds no approvals; a store
-#: before version 6 holds no message, mark, hold, note or watch.
-READS = frozenset({1, 2, 3, 4, 5, 6})
+#: before version 6 holds no message, mark, hold, note or watch; a store before version 7
+#: holds no approval given by a prompt.
+READS = frozenset({1, 2, 3, 4, 5, 6, 7})
 #: How long a read or a write waits for another writer's lock, in seconds, before `Busy`.
 TIMEOUT = 5.0
 
@@ -711,9 +756,10 @@ class Request:
 
 @dataclass(frozen=True)
 class Approval:
-    """An approval of row `row` at `digest`: how it was given (`terminal`, `comms`, or
-    `install` for a yes typed at `moxi install`), its pointer (`comms:<id>` for a
-    message), when and by whom, its last use and pause, and when and why it ended (None
+    """An approval of row `row` at `digest`: how it was given (`terminal`, `comms`,
+    `install` for a yes typed at `moxi install`, or `prompt` for one typed to the asking
+    agent's Claude session), its pointer (`comms:<id>` for a message,
+    `<session id>@<UTC time>` for a prompt), when and by whom, its last use and pause, and when and why it ended (None
     while it stands). `block` is the block it approved, and `units` a module row's digest
     of each unit its switch covers, by row id (JSON); both None where not kept."""
 
