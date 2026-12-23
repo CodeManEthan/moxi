@@ -9,8 +9,9 @@
     moxi browsers clear NAME [--signed-in-by-hand]
     moxi browsers audit [NAME] [--since TIME] [--json]
     moxi browsers repair-audit
+    moxi browsers record-network NAME --label LABEL
 
-`add`, `retire`, `clear`, `repair-audit` and closing a browser another session or the
+`add`, `retire`, `clear`, `repair-audit`, `record-network` and closing a browser another session or the
 person has open are person acts: each goes through `approval.gate`, so the person's own
 command at their own terminal acts at once, and any other caller's changes nothing, exits
 3 and prints the command for the person to run. Each reads the account's places
@@ -20,7 +21,7 @@ places and say when the command's environment moves one.
 
 `open` checks, in this order: the caller (an agent's session, or for `--person` the
 person's approval), the profile (known, not retired, not held), for an agent this
-computer and the readiness `launch.agent_missing` names, the URL (`launch.url_problem`),
+computer, the network it is on (`network.problem`) and the readiness `launch.agent_missing` names, the URL (`launch.url_problem`),
 the copy check and `extra_args`, the binary and, for an agent, the pace gap. Then, under
 the mutex, it reads the config and holds again, recovers what an earlier open left,
 writes the `opening` record and starts the open's supervisor (`launch`), publishes the
@@ -31,7 +32,10 @@ session reuses its browser. `repair-audit` ends every agent's open before it rep
 accounts live, records this computer's id (`machine.read`) in the profile's `machines`,
 then, under the profile's mutex, appends and flushes the `register` line before it
 writes the profile's table to the config file, so a stop between the two leaves an unused
-line, not a profile with no history. `repair-audit` passes every registered profile's
+line, not a profile with no history. `record-network` reads each family's web route and
+its router (`network.read`), refuses one it can't record, and adds each router not yet
+recorded to the profile's `networks`, under the mutex after reading the routes and the
+profile again. `repair-audit` passes every registered profile's
 name to `audit.repair`. Exit codes: 0 done or nothing to do, 1 an error, 2 a usage
 error, 3 refused, 75 a profile's mutex was busy.
 """
@@ -51,7 +55,19 @@ from pathlib import Path
 from moxi import exit as codes
 from moxi import files
 
-from . import approval, audit, engines, holds, lock, machine, places, records, settings, stores
+from . import (
+    approval,
+    audit,
+    engines,
+    holds,
+    lock,
+    machine,
+    network,
+    places,
+    records,
+    settings,
+    stores,
+)
 from .records import RecordError, stamp_seconds
 
 #: The terminal test and the session lookup `approval.gate` uses; a test sets them.
@@ -115,6 +131,11 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="one JSON line per audit line")
     verbs.add_parser("repair-audit", help="keep a damaged audit and start a new one "
                                          "(the person's)")
+    p = verbs.add_parser("record-network", help="let agents open a profile on the network "
+                                                "this computer is on now (the person's)")
+    p.add_argument("name", metavar="name".upper())
+    p.add_argument("--label", required=True, metavar="LABEL",
+                   help="a name for the network, such as home")
     return parser
 
 
@@ -325,7 +346,8 @@ def _show(args) -> int:
     print(f"  agents: {', '.join(profile.agents) or 'any agent'}")
     print("  machines: " + (", ".join(f"{one.name} ({one.machine_id})"
                                       for one in profile.machines) or "none"))
-    print(f"  networks: {len(profile.networks) or 'none'}")
+    print("  networks: " + (", ".join(f"{one.label} ({one.link})" for one in profile.networks)
+                            or "none"))
     if profile.note:
         print(f"  plan: {profile.note}")
     try:
@@ -445,6 +467,9 @@ def _open(args) -> int:
             raise Refusal(f"profile {name} doesn't open on this computer ("
                           + (this.id if this.known else this.problem) + "); agents use "
                           "it only on the computers its machines name. Nothing was opened")
+        problem = network.problem(profile, url)
+        if problem:
+            raise Refusal(f"{problem}. Nothing was opened")
         missing = launch.agent_missing(found, session)
         if missing:
             raise Refusal("an agent's open isn't possible yet: " + "; ".join(missing)
@@ -780,6 +805,74 @@ def _repair_state(history, record, damaged, lost) -> str:
     return "moxi browsers repair-audit would repair: " + "; ".join(parts)
 
 
+# -- record-network ------------------------------------------------------------------------
+
+def _record_network(args) -> int:
+    found = act_places()
+    profile = _profile(settings.read_at(found), args.name)
+    label = args.label.strip()
+    if not label or len(args.label) > settings.LABEL_MAX_CHARS:
+        raise Refusal(f"give a label of 1 to {settings.LABEL_MAX_CHARS} characters; "
+                      "nothing has changed", codes.USAGE)
+    if profile.retired:
+        raise Refusal(f"profile {profile.name} is retired; nothing has changed")
+    reading = network.read()
+    problems = reading.problems()
+    if problems:
+        raise Refusal("this network can't be recorded: " + "; ".join(problems)
+                      + ". Nothing has changed")
+    new = _new_networks(profile, reading, label)
+    if not new:
+        shown = ", ".join(one.shown() for one in reading.routes)
+        print(f"profile {profile.name} records this network already ({shown})")
+        return codes.OK
+    _require_history(found)
+    try:
+        who = audit.Who.person(_gate(["record-network", profile.name, "--label", args.label]))
+    except approval.Withheld as exc:
+        if sys.platform in ("darwin", "win32"):
+            exc.text += ("\nOn a Mac or a Windows computer reached only over SSH with no "
+                         "terminal Moxi places, the router can't be recorded: the command "
+                         "takes no router from elsewhere.")
+        raise
+    with lock.profile_mutex(found, profile.name):
+        if _profile(settings.read_at(found), profile.name) != profile:
+            raise Refusal(f"profile {profile.name}'s config changed while the command ran; "
+                          "run it again. Nothing has changed")
+        again = network.read()
+        if not again.same(reading):
+            raise Refusal("this computer's network changed while the command ran; run it "
+                          "again. Nothing has changed")
+        _require_history(found)
+        audit.append(found, audit.line("record-network", "done", who, profile=profile.name,
+                                       detail={"label": label,
+                                               "links": [one["link"] for one in new],
+                                               "routers": [one.router
+                                                           for one in reading.routes]}))
+        kept = [{"label": one.label, "link": one.link, "routers": list(one.routers),
+                 "at": one.at} for one in profile.networks]
+        _write_profile(found, profile.name, networks=kept + new)
+    for one in new:
+        print(f"recorded network {label} for profile {profile.name}: router "
+              f"{', '.join(one['routers'])} ({one['link']})")
+    return codes.OK
+
+
+def _new_networks(profile: settings.Profile, reading, label: str) -> list[dict]:
+    """A record for each router of `reading` that `profile` doesn't record yet."""
+    known = network.allowed_links(profile)
+    out: dict[str, dict] = {}
+    at = records.stamp(time.time())  # noqa: MX7 -- a stored stamp
+    for route in reading.routes:
+        if route.link in known:
+            continue
+        entry = out.setdefault(route.link, {"label": label, "link": route.link,
+                                            "routers": [], "at": at})
+        if route.router not in entry["routers"]:
+            entry["routers"].append(route.router)
+    return list(out.values())
+
+
 _VERBS = {
     "add": _add,
     "audit": _audit,
@@ -787,6 +880,7 @@ _VERBS = {
     "close": _close,
     "list": _list,
     "open": _open,
+    "record-network": _record_network,
     "repair-audit": _repair,
     "retire": _retire,
     "show": _show,

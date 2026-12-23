@@ -21,11 +21,11 @@ the key, the problem and the fix.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from moxi import config
@@ -80,9 +80,14 @@ PROFILE_KEYS = frozenset({
 ENGINE_KEYS = frozenset({"path"})
 #: The keys of one of a profile's `machines`.
 MACHINE_KEYS = frozenset({"id", "name"})
+#: The keys of one of a profile's `networks`; `label` and `link` are needed.
+NETWORK_KEYS = frozenset({"at", "label", "link", "routers"})
+#: The longest network label.
+LABEL_MAX_CHARS = 64
 #: The longest profile name; a name also names the profile's files in browsers' state.
 NAME_MAX_CHARS = 64
 
+_LINK = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){3,19}")
 _HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
 _WINDOWS_VARIABLE = re.compile(r"%[^%]+%")
 _SWITCH_PREFIXES = ("--", "-", "/")
@@ -100,12 +105,25 @@ class Machine:
 
 
 @dataclass(frozen=True)
+class Network:
+    """A network agents may open a profile on: the router `record-network` read, by its
+    link address, with the label the person gave it, the router's addresses and when it
+    was recorded."""
+
+    label: str
+    #: The router's link address, lower case and colon-separated.
+    link: str
+    routers: tuple[str, ...] = ()
+    at: str = ""
+
+
+@dataclass(frozen=True)
 class Profile:
     """One registered profile, as its `[profiles.<name>]` table gives it.
 
     `min_gap_s` and `navigations_max` are the table's own values; 0 takes the pace
     settings, which `Policy.min_gap_s` and `Policy.navigations_max` apply. `networks` holds
-    the table's router records as written."""
+    the routers `record-network` recorded."""
 
     name: str
     engine: str
@@ -114,7 +132,7 @@ class Profile:
     sites: tuple[str, ...]
     agents: tuple[str, ...]
     machines: tuple[Machine, ...]
-    networks: tuple[Mapping[str, object], ...]
+    networks: tuple[Network, ...]
     password_store: str
     extra_args: tuple[str, ...]
     note: str
@@ -357,12 +375,8 @@ def _profile(name, table, refuse) -> Profile:
                          "give each machine as { name = \"...\", id = \"...\" }; moxi "
                          "browsers show NAME --machine-id prints this computer's id")
         machines.append(Machine(name=entry["name"], machine_id=entry["id"]))
-    networks = []
-    for entry in value("networks", list, []):
-        if not isinstance(entry, Mapping):
-            raise refuse(f"{key}.networks", f"holds {entry!r}, which is not a table",
-                         "record each network with moxi browsers record-network")
-        networks.append(MappingProxyType(dict(entry)))
+    networks = [_network(entry, f"{key}.networks", refuse)
+                for entry in value("networks", list, [])]
     counts = {}
     for field in ("min_gap_s", "navigations_max"):
         counts[field] = value(field, int, 0)
@@ -377,6 +391,34 @@ def _profile(name, table, refuse) -> Profile:
         navigations_max=counts["navigations_max"],
         retired=value("retired", bool, default=False),
     )
+
+
+def _network(entry, key, refuse) -> Network:
+    fix = ("record each network with moxi browsers record-network; a record is "
+           "{ label = \"...\", link = \"aa:bb:cc:dd:ee:ff\", routers = [...], at = \"...\" }")
+    if not isinstance(entry, Mapping) or not set(entry) <= NETWORK_KEYS or not {
+            "label", "link"} <= set(entry):
+        raise refuse(key, f"holds {entry!r}", fix)
+    label, link = entry["label"], entry["link"]
+    routers, at = entry.get("routers", []), entry.get("at", "")
+    if not isinstance(label, str) or not label.strip() or len(label) > LABEL_MAX_CHARS:
+        raise refuse(key, f"holds the label {label!r}",
+                     f"give a label of 1 to {LABEL_MAX_CHARS} characters")
+    if not isinstance(link, str) or not _LINK.fullmatch(link):
+        raise refuse(key, f"holds the link address {link!r}", fix)
+    if not isinstance(routers, list) or not all(_is_ip(one) for one in routers):
+        raise refuse(key, f"holds the routers {routers!r}", fix)
+    if not isinstance(at, str):
+        raise refuse(key, f"holds the time {at!r}", fix)
+    return Network(label=label, link=link, routers=tuple(routers), at=at)
+
+
+def _is_ip(value) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(value, str)
 
 
 def _shared_dirs(profiles, refuse) -> None:
@@ -443,9 +485,12 @@ __all__ = [
     "ENGINES",
     "ENGINE_KEYS",
     "MACHINE_KEYS",
+    "LABEL_MAX_CHARS",
     "MODULE",
     "Machine",
     "NAME_MAX_CHARS",
+    "NETWORK_KEYS",
+    "Network",
     "PASSWORD_STORES",
     "PROFILE_KEYS",
     "Policy",

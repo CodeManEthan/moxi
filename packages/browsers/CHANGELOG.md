@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi browsers record-network NAME --label LABEL`, your act, records the network this
+  computer is on now for a profile, by the link address of each address family's web
+  route's router; an agent's open needs this computer on one of the profile's networks,
+  and a browser an agent has open closes when its route goes through another router.
+  Loopback destinations aren't checked; a route with no router, as a full-tunnel VPN's,
+  can't be recorded and refuses. `networks` entries are now checked as
+  `{ label, link, routers, at }`. `show` names them, and the doctor gains a `network`
+  row. The doctor's `open` row names a profile-open guard that is off.
 - `open` and the deny list read an address as the browser does: an http or https
   address that could be read two ways (a backslash, a user part, an escape or other
   letters in the host, a space or a control character, no `//` after the scheme) is

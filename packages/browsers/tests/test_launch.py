@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import proc
 
-from moxi_browsers import audit, display, launch, lock, records, settings
+from moxi_browsers import audit, display, launch, lock, network, records, settings
 from moxi_browsers.records import Display, OpenRecord, Owner, stamp
 
 FAKE = str(Path(__file__).with_name("fake_browser.py"))
@@ -164,8 +164,7 @@ def test_an_agents_open_names_each_missing_piece(account_places, monkeypatch):
         available=False, detail="no separate display"))
     missing = launch.agent_missing(account_places, None)
     assert "browsers has no guard for this harness" in missing[0]
-    assert missing[1:] == [launch.NOT_BUILT["network"], launch.NOT_BUILT["watch"],
-                           "no separate display"]
+    assert missing[1:] == [launch.NOT_BUILT["watch"], "no separate display"]
 
     def boom(places, session):
         raise RuntimeError("bad")
@@ -234,6 +233,7 @@ def supervise(account_places, tmp_path, monkeypatch):
     display; returns the supervisor, its thread and its result list."""
     shown = FakeDisplay()
     monkeypatch.setattr(display, "start", lambda places, generation, **_: shown)
+    monkeypatch.setattr(network, "check", lambda places, record: "")
     runs = []
 
     def supervise(owner, *, command=None, ready_s=10.0, mode="", publish=True):
