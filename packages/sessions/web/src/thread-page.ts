@@ -22,7 +22,10 @@
 // The dock, at the desk only, holds rounds' `answers` block for the session's open
 // questions (folded at first at 720 px and under), the agents turns says are busy and the
 // shells that read running (`shells.ts`), and comms' `send` block while the session holds
-// its name.
+// its name. The dock stands at the window's bottom and grows up as its blocks arrive, so a
+// press that goes down on one of the page's buttons or links and comes up off it still
+// counts, if the pointer stayed inside the box it went down on: the dock grew over it,
+// and the browser's click goes elsewhere. A press dragged off that box counts for nothing.
 //
 // The page sits in the kit's frame, whose reading pane (540 px at the desk, the whole
 // screen at 720 px and under) holds one of three things. A Claude Code subagent, opened from
@@ -440,9 +443,13 @@ export class SessionThread extends SessionView {
   #listedShells = "";
   /** The 2 s reads while the pane is open on a running shell. */
   #shellTimer: ReturnType<typeof setInterval> | undefined;
+  /** A press down on one of the page's buttons or links that hasn't come up: the element,
+   * the pointer, and the box it went down on. */
+  #press: { element: HTMLElement; pointer: number; box: DOMRect } | null = null;
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.addEventListener("pointerdown", this.#down);
     if (installed("launcher")) {
       this.#stops.push(subscribe("launcher", RUNNING_TOPIC, (data) => {
         const launches = launchesOf({ status: 200, data });
@@ -477,6 +484,8 @@ export class SessionThread extends SessionView {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.removeEventListener("pointerdown", this.#down);
+    this.#endPress();
     for (const stop of this.#stops) stop();
     this.#stops = [];
     clearInterval(this.#timer);
@@ -486,6 +495,36 @@ export class SessionThread extends SessionView {
     this.#head = null;
     this.#keys?.stop();
     this.#keys = null;
+  }
+
+  #down = (event: PointerEvent): void => {
+    this.#endPress();
+    if (event.button !== 0 || !event.isPrimary) return;
+    const element = event.composedPath().find((one): one is HTMLElement =>
+      one instanceof HTMLElement && one.getRootNode() === this.renderRoot && one.matches("button, a[href]"));
+    if (element === undefined || element.matches(":disabled")) return;
+    this.#press = { element, pointer: event.pointerId, box: element.getBoundingClientRect() };
+    addEventListener("pointerup", this.#up, { capture: true });
+    addEventListener("pointercancel", this.#up, { capture: true });
+  };
+
+  /** A press came up. On what it went down on, the browser's click that follows acts. Off
+   * it, the page clicks it itself when the pointer came up inside the box the press went
+   * down on and the element is still drawn. */
+  #up = (event: PointerEvent): void => {
+    const press = this.#press;
+    if (press === null || event.pointerId !== press.pointer) return;
+    this.#endPress();
+    if (event.type !== "pointerup" || !press.element.isConnected || event.composedPath().includes(press.element)) return;
+    const { left, right, top, bottom } = press.box;
+    if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) return;
+    press.element.click();
+  };
+
+  #endPress(): void {
+    this.#press = null;
+    removeEventListener("pointerup", this.#up, { capture: true });
+    removeEventListener("pointercancel", this.#up, { capture: true });
   }
 
   protected willUpdate(): void {
