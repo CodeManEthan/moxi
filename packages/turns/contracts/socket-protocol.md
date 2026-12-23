@@ -185,7 +185,7 @@ turn, an agent, a shell) is a plain object with no `kind`.
 | `ran` | `new_session_id`, `shells`, `warning` |
 | `failed` | `reason` |
 | `passed` | `warning` (an exit the harness's gate let through; see `command`) |
-| `put-in` | `state`, `code`, `reason` (`code` and `reason` only when `state` is `refused`) |
+| `put-in` | `state`, `code`, `reason`, `sessions` (`code` and `reason` only when `state` is `refused`; `sessions` only from a `put_in` with no text) |
 | `shown` | `state`, `code`, `reason` (`code` and `reason` only when `state` is `refused`) |
 | `stop` | `turn_id`, `session_id`, `stop_hook_active`, `task_types`, `crons` (each null when the harness did not give it) |
 
@@ -1130,7 +1130,13 @@ tool's own queue for hours.
 tool's own way in, never by typing, and answers a `put-in` value: `state` `taken`, or
 `refused` with a `code` and a `reason` in plain words. `put_in {}`, with neither `text`
 nor `ref`, puts nothing in and answers `can`, or `refused` with the code and reason a text
-would get now. A `text` needs a `ref`, and a `ref` without a `text` is invalid params, as
+would get now. With either it may also say `sessions`, how many sessions the terminal holds
+open, by what the tool's way in has just read: `one`; `several`, where the tool keeps a
+session the person left loaded beside the one shown (Grok after `/clear`, `/new` or a
+`/resume` back), so a text may run in the session they left; or `unknown`, where the host
+can't tell. An answer to a `put_in` with a text has no `sessions`, nor has one from a host
+older than turns' interface 14; a reader takes a missing value, or one it doesn't know, as
+`unknown`. A `text` needs a `ref`, and a `ref` without a `text` is invalid params, as
 are an empty `text` and a `ref` as `deliver`'s rules forbid it. `sender`, a non-empty
 string or absent or null, is kept with the ref for the log; the text is never changed.
 A ref that went in answers `taken` again and is never written twice. It answers within

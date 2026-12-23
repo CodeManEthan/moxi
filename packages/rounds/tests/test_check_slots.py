@@ -1412,6 +1412,255 @@ def test_a_place_hands_on_what_its_ticket_stood_at(fenced, monkeypatch):
     assert (left["priority"], left["priority_by"], left["line_n"]) == (1, "lead", 2)
 
 
+# -- levels and ranks in the line ----------------------------------------------------------
+
+def made_up(n: int, **fields) -> check_line.Ticket:
+    """A ticket numbered `n` holding `fields`, as `tickets` reads one."""
+    return check_line.Ticket(n, Path(f"{n:012d}.json"), fields, 0.0)
+
+
+def test_the_line_stands_by_lander_level_rank_priority_line_number_and_ticket_number():
+    table = [
+        made_up(9, first=True, level_order=3, rank=-5),
+        made_up(8, first=True),
+        made_up(7, level_order=-2),
+        made_up(6, level_order=-0.5, rank=-9),
+        made_up(1, rank=7, priority=-3),
+        made_up(2, rank=7, priority=-4),
+        made_up(5, priority=4),
+        made_up(12, line_n=3),
+        made_up(4, line_n=3),
+        made_up(10, line_n=5),
+        made_up(11),
+        made_up(3, level_order=0.5, rank=99, priority=50),
+        made_up(13, level_order=1),
+    ]
+    found = sorted(reversed(table), key=check_line.order)
+    assert [one.n for one in found] == [8, 9, 7, 6, 1, 2, 5, 4, 12, 10, 11, 3, 13]
+    assert check_line.order(table[5]) == (1, 0, -7, 4, 2, 2)
+
+
+@pytest.mark.parametrize("level_order", [None, "high", True, False, [1], {"a": 1},
+                                         float("nan"), float("inf")])
+@pytest.mark.parametrize("rank", [None, "9", True, 2.5, [3]])
+def test_a_missing_or_malformed_level_or_rank_stands_at_the_plain_level_rank_0(
+        level_order, rank):
+    fields = {key: value for key, value in (("level_order", level_order), ("rank", rank))
+              if value is not None}
+    assert check_line.order(made_up(4, **fields))[1:3] == (0, 0)
+    assert check_line.window_order(made_up(4, **fields))[1:3] == (0, 0)
+
+
+def old_order(ticket: check_line.Ticket) -> tuple[int, int, int, int]:
+    """`order` as it stood before tickets carried a level."""
+    try:
+        priority = int(ticket.fields.get("priority", 0))
+    except (TypeError, ValueError):
+        priority = 0
+    line_n = ticket.fields.get("line_n")
+    if isinstance(line_n, bool) or not isinstance(line_n, int) or line_n < 1:
+        line_n = ticket.n
+    return (0 if ticket.fields.get("first") else 1, -priority, line_n, ticket.n)
+
+
+def old_window_order(ticket: check_line.Ticket) -> tuple[int, int, int, int, int]:
+    """`window_order` as it stood before tickets carried a level."""
+    first, priority, line_n, n = old_order(ticket)
+    kept = ticket.fields.get("kept_n")
+    if isinstance(kept, int) and not isinstance(kept, bool) and kept >= 1:
+        line_n = kept
+    return first, priority, 0 if ticket.fields.get("step") in ("precheck", "hold") else 1, \
+        line_n, n
+
+
+def test_a_line_with_no_level_sorts_as_it_did_before_levels():
+    import random
+
+    pick = random.Random(20261222)
+    for _round in range(300):
+        line = []
+        for n in pick.sample(range(1, 60), 12):
+            fields = {"step": pick.choice(["check", "precheck", "hold", None])}
+            for key, values in (("first", [True]),
+                                ("priority", [0, 1, 2, 5, -1, "3", "x", None, True]),
+                                ("line_n", [1, 2, 7, 40, 0, -3, True, "2", None]),
+                                ("kept_n", [1, 3, 9, 0, True, None])):
+                if pick.random() < 0.4:
+                    fields[key] = pick.choice(values)
+            line.append(made_up(n, **fields))
+        pick.shuffle(line)
+        assert [one.n for one in sorted(line, key=check_line.order)] == [
+            one.n for one in sorted(line, key=old_order)]
+        assert [one.n for one in sorted(line, key=check_line.window_order)] == [
+            one.n for one in sorted(line, key=old_window_order)]
+
+
+def test_first_raises_a_ticket_among_its_own_level_and_rank_alone(fenced):
+    path = lock()
+    check_line.take(path, {**fields("proj-a/higher"), "level_order": -1})
+    check_line.take(path, {**fields("proj-a/ranked"), "rank": 2})
+    check_line.take(path, fields("proj-a/plain"))
+    check_line.take(path, fields("proj-a/raised"))
+    check_line.take(path, {**fields("proj-a/lower"), "level_order": 1})
+    raised = check_line.prioritize(path, "proj-a/raised", "B1", by="lead")
+    assert isinstance(raised, check_line.Ticket) and raised.fields["priority"] == 1
+    assert rounds_in_line() == ["proj-a/higher", "proj-a/ranked", "proj-a/raised",
+                                "proj-a/plain", "proj-a/lower"]
+
+
+def test_a_runs_later_part_goes_behind_whole_checks_of_its_own_level_rank_and_priority(
+        fenced):
+    path = lock()
+    check_line.take(path, fields("proj-a/same"))
+    check_line.take(path, {**fields("proj-a/higher"), "level_order": -1})
+    check_line.take(path, {**fields("proj-a/ranked"), "rank": 4})
+    check_line.take(path, part("proj-a/later"))
+    ticket = check_line.ticket_at(check_line.take(path, part("proj-a/run", line_n=1)))
+    assert (ticket.fields["kept_n"], ticket.fields["line_n"]) == (1, 1)
+    assert rounds_in_line() == ["proj-a/higher", "proj-a/ranked", "proj-a/same",
+                                "proj-a/run", "proj-a/later"]
+    ranked = check_line.ticket_at(check_line.take(
+        path, part("proj-a/ranked-run", line_n=1, rank=4)))
+    assert (ranked.fields["kept_n"], ranked.fields["line_n"]) == (1, 3)
+
+
+@pytest.mark.parametrize("mine, theirs, raised", [
+    ({"level_order": -1}, {}, True),
+    ({"rank": 1}, {}, True),
+    ({"level_order": -1}, {"level_order": -1}, False),
+    ({"level_order": -1}, {"level_order": -2}, False),
+    ({"level_order": -1, "priority": 1}, {"level_order": -1}, True),
+    ({"level_order": 1, "priority": 5}, {"level_order": 2}, False),
+    ({"rank": -1, "priority": 9}, {"rank": -3}, False),
+    ({"level_order": -0.5}, {"rank": 99}, True),
+], ids=["higher-level", "higher-rank", "same-level", "below-theirs", "raised-in-level",
+        "after-plain", "rank-below-0", "half-step"])
+@pytest.mark.parametrize("theirs_in", ["a ticket", "a part's place"])
+def test_the_window_holds_a_whole_check_unless_its_level_rank_and_priority_stand_first(
+        fenced, holder, wall, mine, theirs, raised, theirs_in):
+    if theirs_in == "a ticket":
+        check_line.take(lock(), part(**theirs))
+    else:
+        hold_as(holder, 1, "precheck", memory_mib=100, **theirs)
+    opened()
+    found = poll_once({**fields(), **mine})
+    if raised:
+        assert found.k == (1 if theirs_in == "a ticket" else 2)
+        assert window()["ended_at_s"] == wall[0]
+    else:
+        assert WINDOW_LINE in found and "ended_at_s" not in window()
+
+
+def test_the_first_in_line_is_read_by_level_and_rank_and_so_is_the_window(fenced, wall):
+    """`front`, which decides as the line's own poll does and writes nothing."""
+    def first() -> check_line.Front:
+        return check_line.front(lock(), [], WINDOW, available=plenty)
+
+    raised = whole("proj-a/raised", priority=9)
+    assert first().ticket.path == raised
+    ranked = whole("proj-a/ranked", rank=1)
+    assert first().ticket.path == ranked
+    opened()
+    assert first().ticket.path == ranked and first().window is None
+    ahead = check_line.take(lock(), part(level_order=-1, rank=2))
+    whole("proj-a/leveled", level_order=-1, rank=2)
+    # At one level and rank the window lets the part before the whole check.
+    assert first().ticket.path == ahead
+    leads = whole("proj-a/leads", level_order=-1, rank=3)
+    found = first()
+    assert found.ticket.path == leads and found.window is None and found.decision.k == 1
+    assert "ended_at_s" not in window()
+
+
+def test_a_rewritten_ticket_keeps_what_others_wrote_and_ends_its_lanes_ownership(fenced):
+    path = lock()
+    other = check_line.take(path, {**fields("proj-a/other"), "lanes": ["near"]})
+    ticket = check_line.take(path, {**fields(), "lanes": ["far", "near"]})
+    check_line.own_lanes(path, other)
+    check_line.own_lanes(path, ticket)
+    assert set(check_line.lane_owners(path)) == {"far", "near"}
+    check_line.prioritize(path, "proj-a/mine", "B1", by="lead")
+    with check_line.changing(path):
+        check_line._note_waiting(ticket, "memory")
+    before = dict(check_line.ticket_at(ticket).fields)
+    check_line.write_lane_owners(path, {
+        "far": {"wait": before["wait"], "turn": before["turn"]},
+        "elsewhere": {"wait": "c" * 32, "turn": 1}})
+
+    moved = check_line.restand(path, ticket, -1, 5)
+
+    assert moved is not None and moved.path == ticket
+    after = check_line.ticket_at(ticket).fields
+    assert after == {**before, "level_order": -1, "rank": 5}
+    assert after["priority"] == 1 and after["waiting_on"] == "memory"
+    assert set(check_line.lane_owners(path)) == {"elsewhere"}
+    assert check_line.restand(path, ticket, -1, 5) is None
+    assert check_line.ticket_at(ticket).fields == after
+    assert rounds_in_line()[0] == "proj-a/mine"
+
+
+def test_a_plain_ticket_rewritten_at_the_plain_level_is_left_as_it_is(fenced):
+    ticket = check_line.take(lock(), fields())
+    before = check_line.ticket_at(ticket).fields
+    assert check_line.restand(lock(), ticket, 0, 0) is None
+    assert check_line.ticket_at(ticket).fields == before
+    assert not check_line.lane_owners_file(lock()).exists()
+
+
+def test_a_run_that_steps_out_and_back_in_keeps_its_raise_and_its_runs_place(fenced):
+    path = lock()
+    check_line.take(path, fields("proj-a/ahead"))
+    ticket = check_line.take(path, part("proj-a/run", line_n=1, lanes=["far"],
+                                        rank=2, level_order=1))
+    check_line.own_lanes(path, ticket)
+    check_line.prioritize(path, "proj-a/run", "B1", by="lead")
+    with check_line.changing(path):
+        check_line._note_waiting(ticket, "order")
+    held = check_line.ticket_at(ticket).fields
+
+    left = check_line.step_out(path, ticket)
+
+    assert left == held and not ticket.exists()
+    assert check_line.lane_owners(path) == {}
+    assert rounds_in_line() == ["proj-a/ahead"]
+    again = check_line.ticket_at(check_line.take_again(path, left, -1, 0))
+    assert (again.fields["priority"], again.fields["priority_by"]) == (1, "lead")
+    assert (again.fields["level_order"], again.fields["rank"]) == (-1, 0)
+    assert (again.fields["kept_n"], again.fields["line_n"]) == (1, 1)
+    assert again.fields["wait"] != held["wait"] and again.fields["turn"] == 1
+    assert "waiting_on" not in again.fields and again.fields["since"]
+    assert check_line.step_out(path, check_line.line_dir(path) / "000000000099.json") is None
+
+
+def test_a_first_ticket_taken_again_goes_to_the_end_of_its_level(fenced):
+    path = lock()
+    ticket = check_line.take(path, fields("proj-a/run"))
+    check_line.take(path, fields("proj-a/after"))
+    left = check_line.step_out(path, ticket)
+    plain = check_line.ticket_at(check_line.take_again(path, left, 0, 0))
+    assert "level_order" not in plain.fields and "rank" not in plain.fields
+    assert "line_n" not in plain.fields and "kept_n" not in plain.fields
+    assert rounds_in_line() == ["proj-a/after", "proj-a/run"]
+
+
+def test_a_place_keeps_the_level_and_rank_its_ticket_had_last(fenced, monkeypatch):
+    monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
+    ahead = check_line.take(lock(), fields("proj-a/ahead"))
+    waiter = Waiter(Reader(at_once=1, need_mib=0), named=part("proj-a/run"))
+    try:
+        waiter.polls(2)
+        [mine] = [one for one in check_line.tickets(lock())
+                  if one.fields["round"] == "proj-a/run"]
+        assert check_line.restand(lock(), mine.path, -1, 3) is not None
+        check_line.remove(ahead)
+        wait_for(lambda: waiter.taken or waiter.failed, PROC_WAIT_S, what="the place")
+        assert waiter.failed is None
+    finally:
+        waiter.end()
+    left = waiter.taken.left
+    assert (left["level_order"], left["rank"]) == (-1, 3)
+
+
 RAISE = """
 import sys
 from pathlib import Path

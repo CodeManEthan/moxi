@@ -233,6 +233,44 @@ def test_a_silent_lane_has_until_its_first_asking_s_time():
     assert one.takes(70.0) == ("a", "here")
 
 
+def test_a_lane_whose_ask_ended_early_has_its_time_anew_and_one_that_was_heard_does_not():
+    one = choice("a", "here")
+    one.asked("a", 70.0)
+    one.asks_ended(50.0)
+    assert one.takes(80.0) == ("a",)
+    one.asked("a", 150.0)
+    assert one.takes(149.0) == ("a",)
+    one.asks_ended(150.0)
+    assert one.takes(150.0) == ("a", "here")
+    heard = choice("a", "here")
+    heard.asked("a", 70.0)
+    heard.said("a", "busy")
+    heard.asks_ended(50.0)
+    assert heard.takes(50.0) == ("a", "here")
+
+
+def test_the_places_ahead_of_the_cloud_are_told_of_an_ask_that_ended():
+    one = choice("a", "here", "cloud")
+    ahead = one.before_cloud()
+    one.asked("a", 70.0)
+    one.asks_ended(50.0)
+    assert one.takes(80.0) == ahead.takes(80.0) == ("a",)
+
+
+def test_a_lane_whose_ask_ended_early_has_its_time_to_be_reached_anew():
+    one = choice("a", "b", "cloud")
+    one.go_by({"cloud": [{"cause": "lost"}]})
+    assert one.once_cut == {"cloud"}
+    one.tried("a", 70.0)
+    one.tried("b", 40.0)
+    one.asks_ended(50.0)
+    # a's time had not run out as the ask ended; b was out of reach by then.
+    assert one.cloud_waits(5000.0)
+    one.tried("a", 5030.0)
+    one.tried("b", 5030.0)
+    assert one.cloud_waits(5029.0) and not one.cloud_waits(5030.0)
+
+
 def test_a_dropped_lane_is_a_place_no_more():
     one = choice("a", "here")
     one.drop("a", "not ready")

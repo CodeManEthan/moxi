@@ -17,12 +17,13 @@ import pytest
 from quiet_kit import update  # noqa: F401 -- a fixture
 from test_check import PY
 from test_check_by_ci import made  # noqa: F401 -- fixture
-from test_check_choice import packages
+from test_check_choice import NOT_READY, packages
 from test_check_driver import build_lock, count  # noqa: F401 -- a fixture
 from test_check_in_cloud import ROUND, configure, events  # noqa: F401 -- configure is a fixture
 from test_check_in_cloud_send import (  # noqa: F401 -- cloud, start_set and waits are fixtures
     FAILS, HOLDER, LINK, PASSES, WAIT_S, a_run_here, answer, at_sleep, cloud, no_remote,
     start_set, started, the_note, the_turn_is_free, toml, waits)
+from test_check_parked import COMES_BACK, LEAVES, park, refusal, release, set_level
 from test_lane_send import Lane
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 
@@ -653,3 +654,105 @@ def test_what_a_check_says_names_its_session(place):
     place.on_sleep = at_sleep(1, place.answer)
     place.run()
     assert any(LINK in said for said in place.said)
+
+
+# -- a build with an urgency level -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("options", [{}, {"wait_for_result": False},
+                                     {"wait_for_result": False, "ask_again": True}],
+                         ids=["wait", "check", "again"])
+def test_a_parked_builds_check_asks_no_place_and_no_cloud(place, options):
+    place.set(CLOUD_FIRST)
+    park(place.path)
+    with pytest.raises(Refused) as caught:
+        place.run(**options)
+    assert (caught.value.unmet[0].reason, caught.value.unmet[0].fix) == refusal()
+    assert place.kinds() == [] and not place.cloud.fires and nothing_held()
+
+
+@pytest.mark.parametrize("order", [CLOUD_FIRST, '["cloud"]'])
+def test_a_check_that_waits_for_the_cloud_leaves_the_line_while_its_build_is_parked(
+        place, holder, order):
+    place.set(order)
+    holder(checking.lock_file())
+    place.cloud.answers = [answer(**AWAY), started()]
+    out = []
+
+    def polled():
+        if place.polls == 3:
+            park(place.path)
+        elif any(LEAVES in one for one in place.said) and len(out) < 9:
+            # It holds no later check from the cloud meanwhile, and tries nothing.
+            out.append((line(), len(place.cloud.fires)))
+            if len(out) == 9:
+                release(place.path)
+
+    place.on_poll = polled
+    place.on_sleep = at_sleep(1, place.answer)
+
+    assert place.run().state == "green"
+
+    assert out == [([], 1)] * 9 and len(place.cloud.fires) == 2
+    assert sum(COMES_BACK in one for one in place.said) == 1 and nothing_held()
+
+
+def at_its_places(monkeypatch, act) -> None:
+    """Call `act` once the check knows its places, before it asks one."""
+    real = checking._places_look
+
+    def places_look(*args, **options):
+        found = real(*args, **options)
+        act()
+        return found
+
+    monkeypatch.setattr(checking, "_places_look", places_look)
+
+
+def test_a_build_parked_before_its_check_asked_a_place_goes_to_the_cloud_once_released(
+        place, monkeypatch):
+    place.set(CLOUD_FIRST)
+    seen = []
+
+    def polled():
+        seen.append((line(), len(place.cloud.fires)))
+        if place.polls == 3:
+            release(place.path)
+
+    place.on_poll = polled
+    place.on_sleep = at_sleep(1, place.answer)
+    at_its_places(monkeypatch, lambda: park(place.path))
+    assert place.run().state == "green"
+    assert seen == [([], 0)] * 3 and nothing_held()
+
+
+@pytest.mark.parametrize("level, side, goes", [("priority", "before", True),
+                                               ("low", "after", False)])
+def test_a_check_goes_to_the_cloud_ahead_of_one_of_a_lower_level_that_waits_for_it(
+        place, monkeypatch, level, side, goes):
+    """The level is the one on record as the check asks its places."""
+    place.set(CLOUD_FIRST)
+    another()
+    place.on_sleep = at_sleep(1, place.answer)
+    at_its_places(monkeypatch, lambda: set_level(place.path, level, side=side))
+    done = place.run()
+    assert done.passed and the_run(place)["place"] == ("cloud" if goes else "here")
+    assert len(place.cloud.fires) == goes
+
+
+def test_a_ticket_back_from_a_lane_ahead_of_the_cloud_stands_at_its_builds_level_now(
+        place, monkeypatch):
+    place.set('["first", "cloud"]', lane=f"preflight = [{json.dumps(NOT_READY)}]")
+    restore, tickets = checking._restore_ticket, []
+
+    def restored(*args, **options):
+        set_level(place.path, "priority", side="before", rank=2)
+        return restore(*args, **options)
+
+    monkeypatch.setattr(checking, "_restore_ticket", restored)
+    place.cloud.answers = [lambda: (tickets.extend(line()), started())[1]]
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().state == "green"
+    [mine] = tickets
+    assert (mine.fields[check_line.LEVEL_ORDER], mine.fields[check_line.RANK]) == (-1, 2)
+    assert nothing_held()

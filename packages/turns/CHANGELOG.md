@@ -18,6 +18,19 @@
   `ACP antigravity start context` row says where it goes and the start context's most
   characters. A profile's `rules_meta_key` may name a nested `_meta` key, and its
   `start_context` and `instructions` take `meta`, for text sent there on every open.
+- The terminal host knows Muse Code (`--harness muse`, `terminal/muse.py`), on Linux, Muse
+  1.5.1 or later: turns' hook file gives Moxi's start text by Muse's start hook, keeping
+  the person's own hooks; Muse's file for each open session says which session the
+  window shows; a text goes in by `muse session-message send`, cut to 8,192 bytes, and is
+  `shown` once the session's record has read it. The host prints, before Muse opens, that
+  Muse acts on an agent's message only once the person has said it may. A tool with no
+  leader (`HAS_LEADER`) leaves no record or leader to end. `window_argv` takes the host's
+  `Start`.
+- `put_in` with no text also says how many sessions the terminal holds open:
+  `PutIn.sessions` (`results.PUT_IN_SESSIONS`: `one`, `several`, `unknown`), left off the
+  wire when not given and never given with a text. Grok says `several` once its leader
+  holds more than one session, and `unknown` whenever it can't tell; Muse says `one` or
+  `unknown`. turns offers interface 14 for it.
 
 - The Claude Code runner is 0.3.18, so that `moxi install turns` updates an installed copy.
   An older copy doesn't pass on whether a person is at the prompt, and `Session.window` is

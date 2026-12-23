@@ -8,8 +8,8 @@ commit's tree, parents and commit date, the oldest commit of a branch's own line
 base, whether one commit is an ancestor of another,
 the merge bases of two, the one commit of several that has the others as ancestors, the
 merge that brought a commit onto a branch's first-parent line, the commits of a range,
-whether a range holds a commit that is not a merge, and the paths two commits differ
-in. It writes nothing.
+whether a range holds a commit that is not a merge, the paths two commits differ in,
+and how many files a commit tracks. It writes nothing.
 
 `Git.snapshot()` reads every branch head of the repo once, and gives a `Git` that answers
 `branch` from that read and every other question as `Git` does. Branch heads move, so a
@@ -69,8 +69,8 @@ def is_id(value: object) -> bool:
     return isinstance(value, str) and _ID.fullmatch(value) is not None
 
 
-#: Answers only the commit graph decides: a commit's tree, parents and date, and
-#: what ranges and ancestries hold. Commits are immutable and addressed by their
+#: Answers only the commit graph decides: a commit's tree, parents, date and file
+#: count, and what ranges and ancestries hold. Commits are immutable and addressed by their
 #: content, so an answer, once read, holds for the life of the process, in any
 #: repo that holds the commit. Branch positions are not kept: they move. Nor is an
 #: answer about a commit the repo lacks: a fetch or an unbundle can bring it. The
@@ -347,6 +347,22 @@ class Git:
                           end)
         return frozenset(one.decode("utf-8", errors="backslashreplace")
                          for one in out.split(b"\0") if one)
+
+    def file_count(self, commit: str) -> int:
+        """How many files `commit` tracks: every entry of its tree and the trees under
+        it, a submodule one entry. Each name is read whole, whatever bytes it holds: a
+        space, a line break and a byte that isn't ASCII are each part of one name. Raises
+        `GitError` for a commit the repo lacks and for anything not a full commit id."""
+        return _memo((str(self.root), "file_count", commit),
+                     lambda: self._file_count(commit))
+
+    def _file_count(self, commit: str) -> int:
+        if not is_id(commit):
+            raise GitError(["git", "-C", str(self.root), "ls-tree", commit],
+                           "was not run: it was given no full commit id")
+        # `-z` ends each name with a NUL, so no byte of a name can split it in two.
+        out = self._bytes("ls-tree", "-r", "-z", "--name-only", commit)
+        return sum(1 for one in out.split(b"\0") if one)
 
     def text_at(self, commit: str, path: str) -> str | None:
         """The text of the file `path` (`/`-separated, from the repo's top) at `commit`,

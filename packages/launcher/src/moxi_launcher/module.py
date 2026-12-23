@@ -42,7 +42,11 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: `no-door`; `read_approval`, its state and answer; `use_approval`, a yes used once, for
 #: that module and digest and in time; and `free_approval`, a use given back. Each
 #: returns an `Approval`, and none reads `allow.enabled`.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
+#: Interface 12 holds a module's request to who may answer it (the person test at the
+#: terminal, comms' person mark on the user's own lane, the person's quoted words from any
+#: other door, a typed yes found sent after the request), and adds `typed_yes`,
+#: `Approval.replies` and `Approval.door`, `end_approval`, and `words_limit`.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
@@ -305,6 +309,9 @@ SESSION_ENV = {
                               "limit; scrubbed even without usage installed",
     "MOXI_USAGE_WARN_AT": "usage's warning mark, set from warn_at; scrubbed even without "
                           "usage installed",
+    "MOXI_USAGE_SAFETY_AT": "this machine's safety limit on context, a percent mark set "
+                            "on every launch while the limit is on; scrubbed even without "
+                            "usage installed",
     "MOXI_USAGE_STOP_AT": "usage's stop mark, set from stop_at; scrubbed even without usage "
                           "installed",
     "MOXI_USAGE_STOP_AT_COMMIT": "usage's commit switch, set from stop_at_commit; scrubbed "

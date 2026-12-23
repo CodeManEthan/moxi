@@ -267,10 +267,11 @@ UNRESOLVED_NOTICE = lb.Out("table", items={
 })
 
 #: How long building usually takes in one repo: the range's ends in whole seconds, each
-#: null until `builds`, the number of build times it is made from, reaches `needed`.
+#: null until `builds`, the number of build times it is made from, reaches `needed`,
+#: unless `guess` is true: then they hold the guess for a small project with too few.
 USUAL = lb.Out("table", items={
     "low_s": lb.Out("int", nullable=True), "high_s": lb.Out("int", nullable=True),
-    "builds": INT, "needed": INT,
+    "builds": INT, "needed": INT, "guess": BOOL,
 })
 
 #: The board, as the route and the topic carry it. `state` is `up`, or `error` when the

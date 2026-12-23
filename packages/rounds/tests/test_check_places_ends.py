@@ -288,5 +288,5 @@ def test_the_ways_on_are_only_those_the_project_and_the_check_have():
     one.go_by(cuts(here=["time"]))
     assert "--lane" not in end(one).fix and "--again" not in end(one).fix
     full = end(one, full=True).fix
-    assert "--full --urgent" in full and "--local" not in full
+    assert "--full --here" in full and "--local" not in full
     assert "check_places" not in full

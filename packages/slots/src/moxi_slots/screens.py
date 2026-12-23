@@ -1,8 +1,8 @@
 """The screens drawn outside a session, as data, and the one rule that matches them.
 
 slots types only on screens no session has control of: Claude Code's startup warnings
-(folder trust, development channels, the bypass-permissions warning) and its exit
-dialog. Each is a `Screen` here, and `answer_screen` presses a key only after a full
+(folder trust, an added directory, development channels, the bypass-permissions warning)
+and its exit dialog. Each is a `Screen` here, and `answer_screen` presses a key only after a full
 match against one of them (see `answer`). Six more screens are declared to be read and
 never answered (`answerable` False): Claude Code's first-run theme picker and welcome
 screen, its Claude-in-Chrome dialog, Antigravity CLI's folder-trust screen and its
@@ -36,6 +36,16 @@ An option row is a region row whose text, without the marker, spaces and any
 `<digits>. ` index, equals the option. A marked row is a region row whose text starts
 with the marker.
 
+**A screen that names a directory** (`named_dir`: Claude Code's question about a directory
+passed with `--add-dir`) is answered for one directory only. The caller binds the screen to
+it with `Screen.for_dir`, giving each spelling of that one directory it accepts, and the
+bound screen fully matches only while the rows that name a directory name exactly one, and
+it equals one of those spellings, character for character. Every read an answer decides a
+key on holds that check, so no key goes to a screen that has come to name another. The
+unbound screen is recognized and never fully matches. Rows are put together into one name
+only where a row fills the pane's width, as a hard wrap leaves it, and the next row doesn't
+itself start as a path does; anything else reads as more names than one.
+
 Recognition is by content only: no Claude Code version is read.
 """
 
@@ -43,7 +53,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 #: Claude Code's marker for the chosen row of a dialog.
 MARKER = "❯"
@@ -63,6 +73,8 @@ _OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _ESC = re.compile(r"\x1b[@-Z\\-_]")
 _INDEX = re.compile(r"\d+\.\s+")
 _CARD_INDEX = re.compile(r"(\d+)\.\s+")
+# How an absolute path starts, on any system; `~` is a home folder's short form.
+_PATH_START = re.compile(r"[/\\~]|[A-Za-z]:[/\\]")
 _FOOT_RESET = re.compile(r"\bResets in\s+((?:\d+[dhms])+)\b")
 _FOOT_CLOCK = re.compile(r"\bResets\s+(?!in\s)\S.*\.\s*$")
 
@@ -86,6 +98,15 @@ class Items:
 
 
 @dataclass(frozen=True)
+class NamedDir:
+    """Where a screen names a directory: on the rows after the one row that reads `after`,
+    up to the one row that starts with `before`."""
+
+    after: str
+    before: str
+
+
+@dataclass(frozen=True)
 class Screen:
     """A screen slots may answer.
 
@@ -102,7 +123,9 @@ class Screen:
     check with Antigravity CLI's question-and-numbered-options card shape; a card is
     always read only. `foot` True means the screen is read only in the foot block
     above the pane's second-to-last full-width rule; a foot screen is always read
-    only."""
+    only. `named_dir` says where the screen names a directory, and `own_dirs` holds the
+    spellings of the one directory it may be answered for, which `for_dir` sets; with
+    none, the screen never fully matches."""
 
     name: str
     phrases: tuple[str, ...]
@@ -116,6 +139,8 @@ class Screen:
     card: bool = False
     foot: bool = False
     other_phrases: tuple[tuple[str, ...], ...] = ()
+    named_dir: NamedDir | None = None
+    own_dirs: tuple[str, ...] = ()
 
     def __post_init__(self):
         if self.then not in (ENDED, GONE):
@@ -129,6 +154,17 @@ class Screen:
             raise ValueError("a card screen is read, never answered")
         if self.foot and self.answerable:
             raise ValueError("a foot screen is read, never answered")
+        if self.own_dirs and self.named_dir is None:
+            raise ValueError("only a screen that names a directory is bound to one")
+        if not all(_PATH_START.match(own_dir) for own_dir in self.own_dirs):
+            raise ValueError("own_dirs holds absolute paths")
+
+    def for_dir(self, *own_dirs: str) -> Screen:
+        """This screen bound to one directory: it fully matches only while it names
+        exactly that one. `own_dirs` are the spellings of its absolute path to accept."""
+        if not own_dirs:
+            raise ValueError("for_dir takes the directory's path")
+        return replace(self, own_dirs=tuple(own_dirs))
 
     def to_json(self) -> dict:
         return {"name": self.name, "phrases": list(self.phrases), "option": self.option,
@@ -137,7 +173,10 @@ class Screen:
                 {"after": self.items.after, "kinds": list(self.items.kinds)},
                 "ruled": self.ruled, "answerable": self.answerable, "card": self.card,
                 "foot": self.foot,
-                "other_phrases": [list(wording) for wording in self.other_phrases]}
+                "other_phrases": [list(wording) for wording in self.other_phrases],
+                "named_dir": None if self.named_dir is None else
+                {"after": self.named_dir.after, "before": self.named_dir.before},
+                "own_dirs": list(self.own_dirs)}
 
     @property
     def wordings(self) -> tuple[tuple[str, ...], ...]:
@@ -163,6 +202,18 @@ CLAUDE_TRUST_DIR = Screen(
     phrases=("Accessing workspace:", "Enter to confirm"),
     option="Yes, I trust this folder", move=True, then=GONE,
     other_phrases=(("Trust this folder?", "enter to confirm"),))
+
+#: Claude Code's question about a directory passed with `--add-dir` that it doesn't trust,
+#: drawn after the folder trust screen and before the bypass-permissions warning, once for
+#: each such directory. "Yes, add it" lets Claude Code load the directory's skills, commands
+#: and agents, so the screen is answered only once bound to one directory (`for_dir`). The
+#: marker is drawn on the choice above the option, which reads "No, start without it" or
+#: "No, exit".
+CLAUDE_ADD_DIR = Screen(
+    name="CLAUDE_ADD_DIR",
+    phrases=("Adding a new directory:", "This session hasn't worked", "enter to confirm"),
+    option="Yes, add it", move=True, then=GONE,
+    named_dir=NamedDir(after="Adding a new directory:", before="This session hasn't worked"))
 
 #: The development channels warning, drawn with the marker on the option.
 CLAUDE_DEV_CHANNELS = Screen(
@@ -240,7 +291,7 @@ AGY_CARD = Screen(
     answerable=False, card=True)
 
 #: Every screen slots ships.
-SCREENS = (CLAUDE_EXIT_DIALOG, CLAUDE_TRUST_DIR, CLAUDE_DEV_CHANNELS,
+SCREENS = (CLAUDE_EXIT_DIALOG, CLAUDE_TRUST_DIR, CLAUDE_ADD_DIR, CLAUDE_DEV_CHANNELS,
            CLAUDE_BYPASS_WARNING, CLAUDE_THEME_PICKER, CLAUDE_WELCOME,
            CLAUDE_CHROME_DIALOG, AGY_QUOTA, AGY_FILE_ACCESS, AGY_CARD, AGY_TRUST_DIR)
 
@@ -333,7 +384,8 @@ class Match:
     `present`: every phrase is in the region, in order. `full`: the whole rule holds.
     `why` says what failed (empty on a full match). `rows` is the region. `marked` and
     `option` are the region indexes of the marked row (when exactly one) and of the
-    option row, else None."""
+    option row, else None. `names_own` says, for a present screen bound to a directory
+    (`Screen.for_dir`), whether it names exactly that one; None for every other."""
 
     screen: Screen
     present: bool
@@ -342,6 +394,7 @@ class Match:
     rows: tuple[str, ...]
     marked: int | None = None
     option: int | None = None
+    names_own: bool | None = None
 
 
 def _in_order(phrases: Sequence[str], body: str) -> str | None:
@@ -468,6 +521,45 @@ def _card_shape(screen: Screen, region_rows: tuple[str, ...]) \
     return "", option_rows, marks[0] if marks else None, option_rows[0]
 
 
+def dir_names(where: NamedDir, region_rows: Sequence[str], width: int) -> list[str]:
+    """The directories a screen names at `where`, each put together from its rows. Empty
+    when the rows around them are not each there exactly once, in order.
+
+    Claude Code breaks a path too long for the pane at the last column but one, and a pane
+    made narrower at its last. So a row that reaches there goes on in the next row, unless
+    that one is blank or starts as a path does; every other row ends its name."""
+    texts = [row.strip() for row in region_rows]
+    heads = [i for i, text in enumerate(texts) if text == where.after]
+    ends = [i for i, text in enumerate(texts) if text.startswith(where.before)]
+    if len(heads) != 1 or len(ends) != 1 or ends[0] < heads[0]:
+        return []
+    names: list[str] = []
+    goes_on = False
+    for row, text in zip(region_rows[heads[0] + 1:ends[0]], texts[heads[0] + 1:ends[0]],
+                         strict=True):
+        if not text:
+            goes_on = False
+            continue
+        if goes_on and not _PATH_START.match(text):
+            names[-1] += text
+        else:
+            names.append(text)
+        goes_on = len(row.rstrip()) >= width - 1
+    return names
+
+
+def _dir_why(screen: Screen, names: Sequence[str]) -> str:
+    """Why a screen that names `names` is not one to answer, or "" when it names exactly
+    the directory it is bound to."""
+    if screen.own_dirs and len(names) == 1 and names[0] in screen.own_dirs:
+        return ""
+    said = "it names " + (" and ".join(repr(name) for name in names) or
+                          "no directory that could be read")
+    if not screen.own_dirs:
+        return f"{said}, and was given no directory to be answered for"
+    return f"{said}, not exactly the directory it may be answered for"
+
+
 def match(screen: Screen, text: str, width: int, *, in_mode: bool = False) -> Match:
     """Hold `screen` against a capture `text` of a pane `width` columns wide."""
     if screen.foot:
@@ -504,8 +596,12 @@ def match(screen: Screen, text: str, width: int, *, in_mode: bool = False) -> Ma
                    if screen.option is not None else [])
         mark = marks[0] if len(marks) == 1 else None
         option = options[-1] if options else (0 if screen.option is None else None)
+    dir_why = "" if screen.named_dir is None else \
+        _dir_why(screen, dir_names(screen.named_dir, found, width))
     why = ""
-    if in_mode:
+    if dir_why:
+        why = dir_why
+    elif in_mode:
         why = "the pane is in copy mode"
     elif card_why:
         why = card_why
@@ -516,7 +612,8 @@ def match(screen: Screen, text: str, width: int, *, in_mode: bool = False) -> Ma
     elif screen.items is not None:
         why = _items_why(screen, found)
     return Match(screen, present=True, full=not why, why=why, rows=found,
-                 marked=mark, option=option)
+                 marked=mark, option=option,
+                 names_own=not dir_why if screen.own_dirs else None)
 
 
 def find(screens: Sequence[Screen], text: str, width: int, *,
@@ -529,8 +626,8 @@ def find(screens: Sequence[Screen], text: str, width: int, *,
     return None
 
 
-__all__ = ["AGY_CARD", "AGY_FILE_ACCESS", "AGY_QUOTA", "AGY_TRUST_DIR", "MARKER", "RULE", "TOP_RULE", "ENDED", "GONE", "Items", "Screen", "CLAUDE_EXIT_DIALOG",
-           "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
+__all__ = ["AGY_CARD", "AGY_FILE_ACCESS", "AGY_QUOTA", "AGY_TRUST_DIR", "MARKER", "RULE", "TOP_RULE", "ENDED", "GONE", "Items", "NamedDir", "Screen", "CLAUDE_EXIT_DIALOG",
+           "CLAUDE_ADD_DIR", "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
            "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME", "CLAUDE_CHROME_DIALOG", "SCREENS",
            "plain", "rows",
-           "is_rule", "region", "foot_block", "bare", "marked", "Match", "match", "find"]
+           "is_rule", "region", "foot_block", "bare", "marked", "Match", "dir_names", "match", "find"]

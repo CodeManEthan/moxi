@@ -108,16 +108,18 @@ def _not_run(one: cloud_send.Checked, run: Mapping) -> checking.NotRun:
 class CloudPlace:
     """The cloud as a place of the check that `checked` sends (`cloud_send.Checked`, made
     `among_places`), whose machine ticket stands in the line at `lock_path`. `sends` says
-    whether it may send, `standing` what its ticket adds of its run, and with `if_due` it
-    yields at the start to a run on record at the tip. `goes_on` is called with what `read`
-    recorded, or found recorded, of a request that ended with no result."""
+    whether it may send, `standing` what its ticket adds of its run, `level` its build's
+    level as its ticket carries it (`checking._LevelWatch`, None for none), and with
+    `if_due` it yields at the start to a run on record at the tip. `goes_on` is called with
+    what `read` recorded, or found recorded, of a request that ended with no result."""
 
     def __init__(self, checked: cloud_send.Checked, *, lock_path: Path, sends: bool,
                  if_due: bool = False, standing: Mapping | None = None,
+                 level: checking._LevelWatch | None = None,
                  goes_on: Callable[[cloud_check.CloudChecked], None] = lambda _done: None
                  ) -> None:
         self.checked, self.lock_path, self.sends = checked, lock_path, sends
-        self.standing = dict(standing or {})
+        self.standing, self.level = dict(standing or {}), level
         self._goes_on = goes_on
         #: The choice of the cloud alone, for the request a person asked for that has this
         #: line in the log.
@@ -260,8 +262,9 @@ class CloudPlace:
         if noted is not None:
             self._nothing(choice, noted)
             return False
+        standing = {**self.standing, **({} if self.level is None else self.level.fields())}
         if check_line.ahead_for_cloud(self.lock_path, self.checked.repo, ticket,
-                                      standing=self.standing) is not None:
+                                      standing=standing) is not None:
             self._not_now(choice, "an earlier check waits for it to take checks again")
             return False
         return True

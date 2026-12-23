@@ -337,7 +337,9 @@ class Seen:
     `screen` is the first of them whose phrases are in its region (the `Screen`), or
     None; `full` whether it fully matches; `why` why not (or why no screen is there);
     `rows` the region read; `dead` whether the pane has ended (a dead pane's last frame
-    never fully matches); `pane_id` the run pane read, None when the slot has none."""
+    never fully matches); `pane_id` the run pane read, None when the slot has none;
+    `names_own`, for a screen bound to a directory (`Screen.for_dir`), whether it names
+    exactly that one, None for every other."""
 
     screen: object | None
     full: bool
@@ -345,11 +347,12 @@ class Seen:
     rows: tuple[str, ...] = ()
     dead: bool = False
     pane_id: str | None = None
+    names_own: bool | None = None
 
     def to_json(self) -> dict:
         return {"screen": None if self.screen is None else self.screen.name,
                 "full": self.full, "why": self.why, "rows": list(self.rows),
-                "dead": self.dead, "pane_id": self.pane_id}
+                "dead": self.dead, "pane_id": self.pane_id, "names_own": self.names_own}
 
 
 @dataclass(frozen=True)

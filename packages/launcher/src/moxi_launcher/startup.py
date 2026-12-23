@@ -2,15 +2,17 @@
 slot launch and answered when their settings say so.
 
 Claude Code can open on a screen of its own before the session starts: the folder-trust
-screen, the development-channels screen, and the bypass-permissions warning. Nothing
-inside the session can answer them. The launcher's startup list (`SCREENS`) holds each,
+screen, its question about an added directory, the development-channels screen, and the
+bypass-permissions warning. Nothing inside the session can answer them. The launcher's startup list (`SCREENS`) holds each,
 by harness, with the setting that lets the launcher answer it: `startup.trust_dialog`,
 `startup.dev_channels_dialog` and `startup.bypass_warning`, all off by default. Three
 more are on the list with no setting, since the launcher never answers them: Antigravity
 CLI's folder-trust screen, Claude Code's first-run theme picker and welcome screen, drawn
 in a config folder it has never run in, and its Claude-in-Chrome dialog, drawn once
-onboarding is done until a person answers it. In a slot
-launch the watch reads every screen on the list, whatever the settings say, through
+onboarding is done until a person answers it. One more has no setting and is answered for
+one folder alone: Claude Code's question about a directory passed with `--add-dir`, since
+every launch passes its own scratch folder that way (`compose.common.with_launch_scratch`).
+In a slot launch the watch reads every screen on the list, whatever the settings say, through
 slots' screen calls, which recognise each screen by its content and press only the keys
 it declares. In this terminal the person answers them; headless runs do not show them.
 slots' exit dialog is not a startup screen and is never on the list.
@@ -21,10 +23,21 @@ the watch at once, with nothing pressed: the launch fails `screen-not-answered` 
 relaunch is flagged instead; see `targets`), naming the setting that would answer it, or
 what a person does to get past a screen with none.** A screen that never shows, or that
 leaves on its own (a person attached and answered it) before the watch reads it, is not a
-finding. The watch never stops the session. In a launch the run queue did not make it
-stays in its slot for a person. A launch the queue made has failed its job by then, so
-`targets` ends its session when the launch fails at a screen on the list, which frees the
-slot; the words here say only what showed and what gets the next launch past it.
+finding. The question about an added directory has a rule of its own, below.
+
+The watch never stops the session. In a launch the run queue did not make it stays in its
+slot for a person. A launch the queue made has failed its job by then, so `targets` ends its
+session when the launch fails at a screen on the list, which frees the slot; the words here
+say only what showed and what gets the next launch past it.
+
+**The question about an added directory (`ADD_DIR_SCREEN`) is answered "Yes, add it" only
+while the one directory it names is this launch's own scratch folder**, compared as a whole
+path (`own_dirs`). That answer lets Claude Code load skills, commands and agents from the
+directory, so a folder a person passed with `add_dir`, another launch's folder, or a name
+that can't be read for sure ends the watch at once as `screen-not-answered`, with nothing
+pressed. `listed` binds slots' screen to the folder, and slots checks the name again on
+every read it presses a key on. Claude Code asks about each directory on a screen of its
+own, in the order they were passed, and a launch passes its scratch folder last.
 
 `watch` is the loop. After the slot's session starts, every `INTERVAL_S` until the session
 is ready or `startup.wait_s` has passed (without turns it runs to the bound), it reads the
@@ -71,6 +84,7 @@ installed, since each `needs` slots.
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -107,12 +121,17 @@ SCREEN_NOT_ANSWERED = "screen-not-answered"
 #: The outcome recorded for a screen the loop saw and did not answer.
 NOT_ANSWERED = "not-answered"
 
+#: Claude Code's question about a directory passed with `--add-dir`, by slots' name.
+ADD_DIR_SCREEN = "CLAUDE_ADD_DIR"
+
 #: The launcher's startup list: by harness, each screen a session may draw before it
 #: starts, with the setting that lets the launcher answer it (None: the launcher never
-#: answers it), by the name slots declares the screen under.
+#: answers it, but for `ADD_DIR_SCREEN` about the launch's own scratch folder), by the name
+#: slots declares the screen under.
 SCREENS = {
     "antigravity": ((None, "AGY_TRUST_DIR"),),
     "claude": (("startup.trust_dialog", "CLAUDE_TRUST_DIR"),
+               (None, ADD_DIR_SCREEN),
                ("startup.dev_channels_dialog", "CLAUDE_DEV_CHANNELS"),
                ("startup.bypass_warning", "CLAUDE_BYPASS_WARNING"),
                (None, "CLAUDE_THEME_PICKER"),
@@ -137,6 +156,11 @@ AGY_TRUST_HINT = ("agy's folder-trust screen showed although the launch trusted 
                   "--settings word: run moxi doctor to check catalog.antigravity against "
                   "agy --help")
 
+#: What gets a launch past Claude Code's question about a folder that isn't its own.
+ADD_DIR_HINT = ("Claude Code doesn't ask about a folder it trusts: run `claude` once in that "
+                "folder in a terminal and trust it there, or leave the folder out of the "
+                "launch's add_dir")
+
 #: What gets a slot launch past each screen, for the line of a launch held on it.
 HINTS = {
     "AGY_FILE_ACCESS":
@@ -145,6 +169,8 @@ HINTS = {
     "AGY_TRUST_DIR":
         AGY_TRUST_HINT + ", then attach to the slot and answer it, or end the launch "
         "with moxi launcher exit-session",
+    ADD_DIR_SCREEN:
+        "attach to the slot and answer it. " + ADD_DIR_HINT,
     "CLAUDE_TRUST_DIR":
         "to let slot launches past it, run: moxi config set launcher startup.trust_dialog "
         "true",
@@ -167,6 +193,7 @@ HINTS = {
 #: The hints that differ for a launch the run queue made, whose session no person answers.
 QUEUED_HINTS = {
     "AGY_TRUST_DIR": AGY_TRUST_HINT,
+    ADD_DIR_SCREEN: ADD_DIR_HINT,
 }
 
 
@@ -202,8 +229,9 @@ class Watched:
 @dataclass(frozen=True)
 class Listed:
     """One screen on the startup list: slots' name for it and the `Screen` itself, the
-    setting that lets the launcher answer it (None for a screen it never answers), and
-    whether that setting is on."""
+    setting that lets the launcher answer it (None for a screen with none), and whether
+    the launcher answers it: its setting is on, or it is `ADD_DIR_SCREEN`, bound to the
+    launch's own scratch folder."""
 
     name: str
     screen: Any
@@ -211,11 +239,24 @@ class Listed:
     answer: bool
 
 
-def listed(harness: str, api: Any, current: Mapping[str, Any] | None = None
-           ) -> list[Listed]:
+def own_dirs(scratch_dir: str | None) -> tuple[str, ...]:
+    """The spellings of the launch's own scratch folder `scratch_dir` that Claude Code may
+    show: the path as passed, and with the links above it resolved, which is how Claude
+    Code shows it. The folder's own name is never resolved, so a link put in its place
+    names another folder. Empty with no folder."""
+    if not scratch_dir:
+        return ()
+    parent_dir, name = os.path.split(scratch_dir)
+    return tuple(dict.fromkeys((scratch_dir,
+                                os.path.join(os.path.realpath(parent_dir), name))))
+
+
+def listed(harness: str, api: Any, current: Mapping[str, Any] | None = None,
+           scratch_dir: str | None = None) -> list[Listed]:
     """The startup list of a slot launch of `harness`, as slots' API module declares each
-    screen, by name, with whether its setting is on (never, for a screen with none).
-    Empty for Codex, which has no screen declared yet. Raises `moxi.config.ConfigError`
+    screen, by name, with whether the launcher answers it: its setting is on, or it is
+    `ADD_DIR_SCREEN` and the launch has a scratch folder of its own (`scratch_dir`), which
+    the screen is then bound to. Empty for Codex, which has no screen declared yet. Raises `moxi.config.ConfigError`
     when the settings can't be read."""
     found = []
     for key, name in SCREENS.get(harness, ()):
@@ -225,6 +266,10 @@ def listed(harness: str, api: Any, current: Mapping[str, Any] | None = None
             if key is None:
                 continue
             raise
+        mine = own_dirs(scratch_dir) if name == ADD_DIR_SCREEN else ()
+        if mine:
+            found.append(Listed(name, screen.for_dir(*mine), key, answer=True))
+            continue
         found.append(Listed(name, screen, key,
                             answer=key is not None and _setting(current, key)))
     return found
@@ -281,15 +326,16 @@ def watch(conn: sqlite3.Connection, request_id: str, slot: Any,
         if seen.dead:
             return done("failed", reason=EXITED, why=_exited(api, slot))
         entry = named(seen.screen, screens)
-        if entry is not None and not entry.answer:
+        if entry is not None and (not entry.answer or _names_another(seen)):
             rows = tuple(seen.rows or ())
             store.add_event(conn, EVENT, {"screen": entry.name, "outcome": NOT_ANSWERED,
                                           "setting": entry.setting, "rows": list(rows),
                                           **notes.get(entry.name, {})},
                             request_id=request_id)
             return done("failed", reason=SCREEN_NOT_ANSWERED,
-                        why=held_words(entry, slot, queued=queued), screen=entry.name,
-                        rows=rows)
+                        why=held_words(entry, slot, queued=queued,
+                                       seen_why=seen.why if entry.answer else ""),
+                        screen=entry.name, rows=rows)
         if entry is not None:
             name, screen = entry.name, entry.screen
             left = deadline - clock()
@@ -330,13 +376,15 @@ def watch(conn: sqlite3.Connection, request_id: str, slot: Any,
                     return _stopped(conn, request_id, exc, done)
                 if again.dead:
                     return done("failed", reason=EXITED, why=_exited(api, slot))
-                if getattr(named(again.screen, screens), "name", None) == name:
+                if getattr(named(again.screen, screens), "name", None) == name \
+                        and not _names_another(again):
                     return done("failed", reason=SCREEN_MISMATCH,
                                 why=f"the {name} screen showed and slots could not answer "
                                     "it" + (f": {why}" if why else ""),
                                 capture=capture, screen=name)
-            # Not settled yet, or the screen left after a mismatch: the loop reads again
-            # after one interval, and answers a screen that shows while the bound has time.
+            # Not settled yet, or the screen left after a mismatch or came to name another
+            # directory: the loop reads again after one interval, and answers a screen that
+            # shows while the bound has time.
         step = min(interval, max(deadline - clock(), 0))
         began = clock()
         if ready is not None:
@@ -358,6 +406,12 @@ def _not_settled(why: str) -> bool:
     return not rest or not (rest[0].isalnum() or rest[0] in "-_")
 
 
+def _names_another(seen: Any) -> bool:
+    """Whether slots' read shows a screen bound to the launch's own scratch folder that
+    doesn't name exactly that folder."""
+    return getattr(seen, "names_own", None) is False  # an older slots has no such field
+
+
 def _dead(seen: Any) -> bool:
     """Whether slots' last read of the pane (`Answer.seen`) found it dead."""
     return seen is not None and bool(seen.dead)
@@ -373,18 +427,23 @@ def named(shown: Any, screens: Sequence[Listed]) -> Listed | None:
     return None
 
 
-def held_words(entry: Listed, slot: Any, *, queued: bool = False) -> str:
+def held_words(entry: Listed, slot: Any, *, queued: bool = False,
+               seen_why: str = "") -> str:
     """Why a launch held on `entry`'s screen did not go on: the screen, the setting that is
     off (or that the launcher never answers it), the slot the session waits in, and what
     gets a launch past it. For a launch the run queue made (`queued`) they name the slot
     the screen showed in and say nothing of the session, which is ended after they are
     stored. Such a launch may also fail at a screen whose setting is on, not answered by
-    the end of its ready wait."""
-    if queued and entry.answer:
+    the end of its ready wait. `seen_why` is slots' why of a read that shows a screen the
+    launcher answers for its own scratch folder naming another."""
+    if queued and entry.answer and not seen_why:
         return (f"the {entry.name} screen still showed in slot {slot} when the ready wait "
                 "ran out, and slots could not answer it in time (a longer startup.wait_s "
                 "leaves more time to answer it)")
-    if entry.setting is None:
+    if seen_why:
+        hint = HINTS[entry.name]
+        held = f"{seen_why} (this launch's own scratch folder)"
+    elif entry.setting is None:
         hint = HINTS.get(entry.name, "a person answers it")
         held = "the launcher never answers it"
     else:
@@ -428,8 +487,8 @@ def _setting(current: Mapping[str, Any] | None, key: str) -> bool:
     return bool(current[key])
 
 
-__all__ = ["AGY_TRUST_HINT", "ANSWER_WAIT_S", "EVENT", "EXITED", "FIRST_RUN_HINT", "GO_ON",
+__all__ = ["ADD_DIR_HINT", "ADD_DIR_SCREEN", "AGY_TRUST_HINT", "ANSWER_WAIT_S", "EVENT", "EXITED", "FIRST_RUN_HINT", "GO_ON",
            "HELD", "HINTS", "INTERVAL_S", "Listed", "MIN_ANSWER_S", "MISMATCH",
            "NOT_ANSWERED", "NOT_SETTLED", "PANE_ENDED", "QUEUED_HINTS", "SCREENS",
            "SCREEN_MISMATCH", "SCREEN_NOT_ANSWERED", "Watched", "held", "held_words",
-           "listed", "named", "watch"]
+           "listed", "named", "own_dirs", "watch"]

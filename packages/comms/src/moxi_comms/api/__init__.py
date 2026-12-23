@@ -1,4 +1,4 @@
-"""comms' interfaces 2 through 12: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 13: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
 plus granted senders and the teller (all below). Interfaces 5 through 7 add the queue
 owner route, alert heads-ups and the operator tell. Interface 8 adds the linked-chat
@@ -6,7 +6,10 @@ read and `operator_words`, and interface 9 adds `replies_to`. Interface 10 is in
 9 plus the terminal wrapper: `TERMINAL_WRAPPER`. Interface 11 is interface 9 plus the
 person mark: `attributed`'s `person` and `keeps_person_mark()`. Interface 12 is
 interfaces 10 and 11 together plus the ACP wrapper's host options: `ACP_WRAPPER_FLAGS`.
-A module for which comms is optional loads the interface it needs to tell an older comms without it.
+Interface 13 is interface 12 plus a send-only name's message that takes replies:
+`replies_until` on `send_as`, `send_under` and `tell`, `end_replies()`,
+`keeps_marked_replies()` and `replies_to`'s `person`. A module for which comms is optional
+loads the interface it needs to tell an older comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
@@ -332,8 +335,8 @@ from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 12).
-INTERFACE = 12
+#: The newest interface this module is (it offers 2 through 13).
+INTERFACE = 13
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -509,38 +512,50 @@ def _texts(value, name: str) -> list:
 
 
 def send_as(module: str, name: str, to, text: str, *, expires=None,
-            interrupt: bool = False, timeout_s: float = 30.0) -> SendResult:
+            interrupt: bool = False, replies_until: float | None = None,
+            timeout_s: float = 30.0) -> SendResult:
     """Send `text` to `to` under `name`, a send-only name reserved for `module`, as that
     module's own code: its token is read through this process's credential chain and
     presented to the daemon, which refuses a sender inside a live session. The posture is
-    always `[no reply]`, since nobody can mail a reserved name. A refusal is the result's
-    `outcome` and `refusal` (`credential` when the token can't be read: run `moxi
-    doctor`; `not-reserved` for a name a program registered), as for `send`; it raises
-    only for arguments `send` would refuse."""
+    `[no reply]`, since nobody can mail a reserved name. With `replies_until` (interface
+    13), a Unix time later than now, the message is `[reply-optional]` and takes replies
+    until then: a reply to it from the operator's own lane, or from a name it was sent
+    to, is kept with it, delivered to nobody and read by `replies_to`, until then or
+    until `end_replies`; every other reply is refused. A daemon that keeps no such marks
+    refuses the send `protocol-mismatch` (`keeps_marked_replies`). The result's
+    `replies_until` says the mark was kept; None on a send that posted means that it
+    couldn't be, and that the message takes no replies. A refusal is the
+    result's `outcome` and `refusal` (`credential` when the token can't be read: run
+    `moxi doctor`; `not-reserved` for a name a program registered), as for `send`; it
+    raises only for arguments `send` would refuse."""
     return _send_only("send_as", str(module), name, to, text, expires=expires,
-                      interrupt=interrupt, timeout_s=timeout_s)
+                      interrupt=interrupt, replies_until=replies_until,
+                      timeout_s=timeout_s)
 
 
 def send_under(name: str, to, text: str, *, expires=None, interrupt: bool = False,
-               timeout_s: float = 30.0) -> SendResult:
+               replies_until: float | None = None, timeout_s: float = 30.0) -> SendResult:
     """Send `text` to `to` under `name`, a send-only name a program registered with
     `moxi comms send-only add`: its token is read through this process's credential
     chain and presented to the daemon, which refuses a sender inside a live session (so
-    does this call, before it reads the token). The posture is always `[no reply]`. A
-    refusal is the result's `outcome` and `refusal`: `not-registered` for a name no
+    does this call, before it reads the token). The posture is `[no reply]`, or, with
+    `replies_until`, as for `send_as`. A refusal is the result's `outcome` and `refusal`: `not-registered` for a name no
     program registered, `module-reserved` for a module's name (`send_as` sends under
     those), `credential` when the token can't be read (`moxi comms send-only renew
     NAME`, from this environment); it raises only for arguments `send` would refuse."""
     return _send_only("send_under", None, name, to, text, expires=expires,
-                      interrupt=interrupt, timeout_s=timeout_s)
+                      interrupt=interrupt, replies_until=replies_until,
+                      timeout_s=timeout_s)
 
 
 def _send_only(verb: str, module, name, to, text, *, expires, interrupt: bool,
-               timeout_s: float, check: bool = False) -> SendResult:
+               timeout_s: float, replies_until: float | None = None,
+               check: bool = False) -> SendResult:
     """`send_as` (with `module`) and `send_under` (without): one send under a send-only
-    name, with no reply. With `check`, every check and no post (`moxi comms send
-    --check`), as the teller's dry run runs it."""
-    args, tags = _no_reply(verb, to, text, expires=expires, interrupt=interrupt)
+    name, with no reply unless `replies_until` marks it. With `check`, every check and
+    no post (`moxi comms send --check`), as the teller's dry run runs it."""
+    args, tags = _no_reply(verb, to, text, expires=expires, interrupt=interrupt,
+                           replies_until=replies_until)
     args.check = bool(check)
     ctx = _sending.Context(env=dict(os.environ), deadline=timeout_s)
     try:
@@ -549,19 +564,73 @@ def _send_only(verb: str, module, name, to, text, *, expires, interrupt: bool,
         ctx.close()
 
 
-def _no_reply(verb: str, to, text, *, expires, interrupt: bool):
-    """The verb's fields and the recipients of one send with no reply."""
+def _no_reply(verb: str, to, text, *, expires, interrupt: bool,
+              replies_until: float | None = None):
+    """The verb's fields and the recipients of one send with no reply, or, with
+    `replies_until`, of one that takes replies until then."""
     if expires is not None:
         _sending.expiry_seconds(expires)          # a bad duration raises ValueError
+    if replies_until is not None and (
+            isinstance(replies_until, bool) or not isinstance(replies_until, (int, float))
+            or not math.isfinite(replies_until)):
+        raise ValueError(f"{verb}: replies_until is a Unix time, not {replies_until!r}")
     names = to.split(",") if isinstance(to, str) else [str(t) for t in to]
     tags = [t.strip() for t in names if t.strip()]
     if not tags:
         raise ValueError(f"{verb} needs `to` to name at least one recipient")
-    args = SimpleNamespace(text=str(text), posture=_machine_line.POSTURE_NONE, cap=None,
+    posture = (_machine_line.POSTURE_NONE if replies_until is None
+               else _machine_line.POSTURE_OPTIONAL)
+    args = SimpleNamespace(text=str(text), posture=posture, cap=None,
                            no_cap=False, audience=None, new=False, held=False,
                            standing=False, new_name=False, interrupt=bool(interrupt),
-                           expires=expires, check=False, reply_to=None, message_id=None)
+                           expires=expires, check=False, reply_to=None, message_id=None,
+                           replies_until=(None if replies_until is None
+                                          else float(replies_until)))
     return args, tags
+
+
+def end_replies(module: str | None, name: str, message_id, *,
+                timeout_s: float = 30.0) -> bool:
+    """Take the mark off `message_id`, a message sent under the send-only name `name`
+    (reserved for `module`, or with `module` None one a program registered) marked as
+    taking replies, before its `replies_until`: a reply to it is refused from then on, as
+    any reply to a send-only name. The name's token is read through this process's
+    credential chain. True when the mark was on and is now off; False when it had none,
+    had run out or was off already. Raises `DaemonOffline`, or `DaemonError` (the token
+    refused among them, and a daemon that keeps no such marks)."""
+    from .. import reserved as _reserved
+    from .. import secrets as _secrets
+
+    holder = _reserved.MODULE_HOLDER if module else _reserved.PROGRAM_HOLDER
+    sid, holder_of = _reserved.credential(str(name), module, holder)
+    try:
+        token = _secrets.from_config().get(sid, owner=holder_of)["value"]
+    except _secrets.SecretError as exc:
+        raise DaemonError(f"comms holds no readable token for {name}: {exc}") from None
+    client = _daemon(timeout_s)
+    try:
+        if _MARKS_CAPABILITY not in client.capabilities:
+            raise DaemonError("comms' daemon keeps no replies to a send-only name, so it "
+                              f"is older than this comms. Restart it ({_checks.restart()}).")
+        return client.end_replies(str(name), token, message_id)
+    finally:
+        client.close()
+
+
+#: The daemon capability that keeps a send-only name's message that takes replies.
+_MARKS_CAPABILITY = _sending.REPLY_MARKS_CAPABILITY
+
+
+def keeps_marked_replies(*, timeout_s: float = READ_DEADLINE) -> bool:
+    """Whether the running daemon keeps a reply to a send-only name's message that takes
+    replies (`send_as`'s `replies_until`). False for an older daemon, a running one
+    started from an older comms than the one installed included, until it restarts.
+    Raises `DaemonOffline`."""
+    client = _daemon(timeout_s)
+    try:
+        return _MARKS_CAPABILITY in client.capabilities
+    finally:
+        client.close()
 
 
 # --------------------------------------------------------------------------- telling
@@ -589,7 +658,8 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
          split: bool = False, expires=None,
          interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
          retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
-         why_nobody: str = "", heads_up: str | None = None, dry_run: bool = False) -> Told:
+         why_nobody: str = "", heads_up: str | None = None, dry_run: bool = False,
+         replies_until: float | None = None) -> Told:
     """Send `text` under `name`, the send-only name reserved for `module`, once per
     `key`, as that module's own code outside every session (`send_as`), and return the
     key's record.
@@ -605,6 +675,9 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     after its last line. `fields` is a JSON object kept on the record; `why_nobody` the
     words recorded when no recipient resolves. `dry_run` writes nothing to the record
     and sends nothing: comms' check of each send, in state `would-send`.
+    `replies_until` (interface 13) marks each send but the queue owner's as taking
+    replies until then (`send_as`); a try after it is refused, and nothing is sent. A
+    send's `replies_until` is None when its message takes none.
 
     `heads_up` (interface 6) is the alert's subject, one line with no counts or
     commands in it. With it, each name in `to` whose delivery reads `held-cold`,
@@ -625,7 +698,7 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
                         interrupt=interrupt, bound_s=bound_s, hold_s=hold_s,
                         retry_reserved=retry_reserved, keep_days=keep_days,
                         fields=fields, why_nobody=why_nobody, heads_up=heads_up,
-                        dry_run=dry_run)
+                        dry_run=dry_run, replies_until=replies_until)
 
 
 def queue_owner() -> str:
@@ -865,8 +938,12 @@ def replies_to(identity: str, reply_to, author: str, *,
     """The replies to message `reply_to` that `author` sent to `identity`: those above
     its id whose `re:` is it, oldest first, at most the daemon's `REPLY_QUERY_LIMIT` (8).
     Each is a dict of `message_id`, `author` (`name`, `tier`, `attribution`), `posture`,
-    `open_mark`, `reply_to`, `text` (line zero removed) and `timestamp`. `identity` and
-    `author` are qualified names.
+    `open_mark`, `reply_to`, `text` (line zero removed), `timestamp` and (interface 13)
+    `person`, True only for a reply on the operator's lane whose sender said the person
+    test held there; an older daemon gives none. `identity` and `author` are qualified
+    names. When `identity` is a send-only name, only the replies its message's mark kept
+    are returned (`send_as`'s `replies_until`), from the operator's own lane or from a
+    name the message was sent to, each sent before the mark ended.
 
     The daemon's `replies_to` read, which changes nothing: it finds only mail of its sent
     index, the last day's, and reads nothing addressed only to other names. Raises
@@ -1596,6 +1673,8 @@ __all__ = [
     "Standing", "Waiting", "Owner", "roster_rows", "RosterRow", "CacheFact",
     "identity_state", "IdentityState", "Holder", "IDENTITY_STATES", "record_dir",
     "daemon_socket", "GLOBAL", "qualify", "split_tag", "NAME_RE", "policy_directors",
+    "end_replies",
+    "keeps_marked_replies",
     "keeps_person_mark",
     "queue_owner",
     "replies_to",

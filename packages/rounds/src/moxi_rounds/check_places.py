@@ -369,7 +369,7 @@ def _by_hand(command: str, listed: Sequence[str], *, full: bool) -> list[str]:
     where the list has one or the cloud, since the command refuses them otherwise."""
     if full:
         command += " --full"
-    ways = [f"{command} --urgent" if full else f"{command} --local"]
+    ways = [f"{command} --here" if full else f"{command} --local"]
     if any(one not in (own.PLACE_HERE, own.PLACE_CLOUD) for one in listed):
         ways.append(f"{command} --lane NAME")
     if own.PLACE_CLOUD in listed and not full:
@@ -448,7 +448,7 @@ class Choice:
 
     def asked(self, lane: str, answer_by_s: float) -> None:
         """`lane` was asked, and has until `answer_by_s` on the caller's clock; only the
-        first call for a lane counts."""
+        first call for a lane counts, but after `asks_ended`."""
         self._answer_by.setdefault(lane, answer_by_s)
 
     def tried(self, lane: str, reach_by_s: float) -> None:
@@ -465,6 +465,18 @@ class Choice:
         return own.PLACE_CLOUD in self.once_cut and any(
             self._reach_by.get(one, float("inf")) > now_s
             for one in self.left if one != own.PLACE_CLOUD)
+
+    def asks_ended(self, now_s: float) -> None:
+        """The check's asks ended at `now_s` with its wait in the line: a lane that had
+        neither answered nor run out of its time by then has it anew from its next ask,
+        and so has one still tried its time to be reached (`tried`)."""
+        for lane, by_s in tuple(self._answer_by.items()):
+            if lane not in self._had_say and by_s > now_s:
+                # In place: `before_cloud` shares it.
+                del self._answer_by[lane]
+        for lane, by_s in tuple(self._reach_by.items()):
+            if by_s > now_s:
+                del self._reach_by[lane]
 
     def said(self, place: str, why: str) -> None:
         """`place` can't start the check now, and `why`: its say, with its newest reason."""

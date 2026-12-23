@@ -15,6 +15,7 @@ from quiet_kit import is_free, update  # noqa: F401 -- a fixture
 from test_check import PY, ROUND, build, ran, repo  # noqa: F401 -- fixtures
 from test_check_choice import NOT_READY, Places
 from test_check_driver import build_lock, check, count  # noqa: F401 -- a fixture
+from test_check_parked import set_level
 from test_lane_check import GONE
 from test_quiet_places import met
 
@@ -422,6 +423,52 @@ def test_a_kept_place_in_the_line_goes_with_the_cut_and_a_priority_stays(ends, m
         tickets.append(fields), take(path, fields))[1])
     assert check(if_due=True).passed
     assert [(one.get("line_n"), one["priority"]) for one in tickets] == [(7, 2), (None, 2)]
+
+
+def test_the_next_place_is_asked_at_the_builds_level_as_it_is_then(ends, monkeypatch):
+    ends.set('["first", "second"]')
+    ends.plays(first="75")
+    set_level(ends.path, "priority", side="before", rank=2)
+    take_place, take = check_driver.Driver.take, check_line.take
+    takes, tickets = [], []
+
+    def takes_again(driver, *args, **options):
+        takes.append(True)
+        if len(takes) == 2:
+            set_level(ends.path, "low", side="after", rank=1)
+        return take_place(driver, *args, **options)
+
+    monkeypatch.setattr(check_driver.Driver, "take", takes_again)
+    monkeypatch.setattr(check_line, "take", lambda path, fields: (
+        tickets.append(fields), take(path, fields))[1])
+    assert check().passed
+    assert [(one["level_order"], one["rank"]) for one in tickets] == [(-1, 2), (1, 1)]
+
+
+def test_a_build_parked_as_its_check_is_cut_asks_no_place_until_it_is_released(
+        ends, monkeypatch):
+    ends.set('["first", "second"]')
+    ends.plays(first="75")
+    monkeypatch.setattr(checking, "LEVEL_READ_S", 0.05)
+    take_place, out = check_driver.Driver.take, checking._LevelWatch.out_of_line
+    takes, runs_while_parked = [], []
+
+    def takes_again(driver, *args, **options):
+        takes.append(True)
+        if len(takes) == 2:
+            set_level(ends.path, "parked", side="after", runs="never")
+        return take_place(driver, *args, **options)
+
+    def waits_out(watch, *args, **options):
+        runs_while_parked.append(ends.runs)
+        assert check_line.records(checking.lock_file()) == []
+        set_level(ends.path, "priority", side="before")
+        return out(watch, *args, **options)
+
+    monkeypatch.setattr(check_driver.Driver, "take", takes_again)
+    monkeypatch.setattr(checking._LevelWatch, "out_of_line", waits_out)
+    assert check().passed
+    assert runs_while_parked == [["first"]] and ends.runs == ["first", "second"]
 
 
 def test_an_update_that_comes_with_the_run_is_let_in_between_two_places(

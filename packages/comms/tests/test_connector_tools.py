@@ -15,7 +15,7 @@ import pytest
 from moxi import modules
 
 from moxi_comms import chat_address as address
-from moxi_comms import api, directory, kinds, name_holders, sending
+from moxi_comms import api, directory, kinds, name_holders, reserved, secrets, sending
 from moxi_comms.config import CONNECTOR_WAIT_CEILING, ConnectorConfig
 from moxi_comms.client import DaemonClient, DaemonError, DaemonOffline
 from moxi_comms.connector import tools as tools_mod
@@ -770,6 +770,23 @@ def test_the_replies_to_read_answers_at_most_its_limit(rig):
     assert wait_until(lambda: ids[-1] in rig.daemon.sent_by_id)
     got = ask_replies_to({"identity": ME, "reply_to": sent, "author": "planner@proj-a"})
     assert [m["message_id"] for m in got["messages"]] == ids[:REPLY_QUERY_LIMIT]
+
+
+def test_the_connector_answers_a_send_only_names_message_that_takes_replies(rig, tools):
+    reserved.reconcile(declared={"launcher": ["console"]}, chain=secrets.from_config(),
+                       clock=rig.clock)
+    asked = api.send_as("launcher", "console", [ME], "turn it on?",
+                        replies_until=rig.clock() + 600)
+    plain = api.send_as("launcher", "console", [ME], "relaunch failed")
+    got, _ = call(tools, "send", {"to": ["console"], "text": "yes", "posture": "none",
+                                  "reply_to": asked.message_id})
+    assert got.structured["outcome"] == "sent", got.structured
+    assert wait_until(lambda: api.replies_to("console", asked.message_id, ME))
+    (kept,) = api.replies_to("console", asked.message_id, ME)
+    assert kept["text"] == "yes" and kept["person"] is False
+    got, _ = call(tools, "send", {"to": ["console"], "text": "yes", "posture": "none",
+                                  "reply_to": plain.message_id})
+    assert got.is_error and got.refusal == "send-only"
 
 
 def test_send_and_wait_gets_a_reply_during_the_wait(rig, link):

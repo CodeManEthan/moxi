@@ -305,10 +305,14 @@ from . import targets
 from . import usage_client
 from . import waiter
 from .approvals import Approval
+from .approvals import TypedYes
 from .approvals import ask_approval
+from .approvals import end_approval
 from .approvals import free_approval
 from .approvals import read_approval
+from .approvals import typed_yes
 from .approvals import use_approval
+from .approvals import words_limit
 from .compose import Composition
 from .compose import common
 from .compose.common import KEEP_WARM_ENV
@@ -966,7 +970,8 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             targets.sweep(conn, env=env)
         except Exception as exc:  # noqa: BLE001  (the sweep never stops a launch)
             log.warning("the run-file sweep stopped: %s", exc)
-        seat_run, failed = memory_seat.start_run(composition, conn, rid, env=caller)
+        seat_run, failed = memory_seat.start_run(composition, conn, rid, env=caller,
+                                                  launch_env=launch_env)
         if failed is not None:
             return _result(composition, rid, session_id, failed, warnings)
         for line in warnings if warn is not None else ():
@@ -2748,11 +2753,13 @@ __all__ = [
     "SeatName",
     "TAKEN",
     "TURNS_ENV",
+    "TypedYes",
     "alive",
     "ask_approval",
     "check",
     "child_comms_name",
     "child_env",
+    "end_approval",
     "end_count_wait",
     "exit_code",
     "exit_session",
@@ -2783,9 +2790,11 @@ __all__ = [
     "stage_jobs",
     "stuck",
     "turn_result_path",
+    "typed_yes",
     "usage_state_home",
     "use_approval",
     "wait_report",
+    "words_limit",
     # keep-sorted end
 ]
 

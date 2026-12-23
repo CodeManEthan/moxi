@@ -244,7 +244,7 @@ def test_full_and_scoped_cuts_stay_apart(ends, cut):  # noqa: F811
     cut("here", full=True)
     assert due()["due"] and left(ends) is None and owes() == []
     assert left(ends, full=True).is_used_up
-    assert "moxi rounds check --full --urgent" in left(ends, full=True).way_on(
+    assert "moxi rounds check --full --here" in left(ends, full=True).way_on(
         "moxi rounds check")
 
 

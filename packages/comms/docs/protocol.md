@@ -547,7 +547,7 @@ directory; Moxi's short socket path for it when that one is too long). Each adap
 claim socket speaks the same wire. Every connection opens with `rpc.hello`: the client
 offers a range of comms wire versions, and the daemon answers the highest common one and
 its capabilities (`connector`, `expiry`, `grant-findings`, `granted-senders`,
-`interrupt`, `mcp`, `person-mark`, `remove`, `reserved-names`, `scoped-senders`, `unread`), or refuses with
+`interrupt`, `mcp`, `person-mark`, `remove`, `reply-marks`, `reserved-names`, `scoped-senders`, `unread`), or refuses with
 -32001 naming both ranges. The wire is version 1. A version is raised only for a
 breaking change; an addition is a new capability, which a client tests by name. A verb
 or adapter refused at its hello says which side is older and the cure: restart the
@@ -607,6 +607,20 @@ nothing, so the send is not stored as a final report. A send as `operator` may c
 message, and refuses it beside any other name, or when it is not true or false, as a
 bad param. A client sets it only when true; a daemon whose hello doesn't list
 `person-mark` ignores it and keeps no mark.
+
+A send under a send-only name may carry `replies_until`, a Unix time: the message takes
+replies until then, and the answer says `replies_until` once the mark is kept (left out,
+the message was posted and takes none; the send's result carries the same). Its line
+zero must carry a posture other than `[no reply]`; a value that is not a number, not
+after now, or beside any other sender is refused as a bad param before anything is
+posted. While the mark is on, a reply to exactly that message (its `re:`) from the
+operator's own lane, or from a name the message was sent to other than `operator`, is
+kept and delivered to nobody; every other send that names the send-only name is refused
+`not-mailable`, as before. `end_replies` (`as`, `token`, `message_id`) takes the mark off
+sooner under the name's token and answers `ended`. `resolve` with `reply_to`, `sender`
+and `operator` (whether the sender is the operator's lane) answers `takes_reply` for a
+send-only name's message that has a mark. A client sends `replies_until` only when the
+hello lists `reply-marks`.
 
 An adapter's methods, on the connection that holds its binding: `bind` (answers the
 identity, a fresh binding token and `high`, the catch-up boundary), `unread`, `open_digest`,

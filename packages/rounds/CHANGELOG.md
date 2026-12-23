@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- rounds' page says under each open build's line when its builder started and how long
+  building usually takes in its project, from rounds' own logs: `usually built in` a
+  repo's range once it has 20 build times, else for a project that tracks fewer than
+  1,000 files `a guess: built in 5m to 45m`, else `usual time not known yet`; once handed
+  over only the start, and with no start on record when it was commissioned. The phone's
+  list, a round's sheet, the Key and the placed round block show them too. The board's
+  `usual` entries gain `guess`, and `gitreads.Git` gains `file_count`.
+- The watched-paths guard sees Antigravity's `write_file` and `edit_file`. Grok's writes
+  aren't seen, since the names of its write tools aren't known.
+- A build with an urgency level on record joins the queue with it at every join, its
+  `level`, `as_set` and `rank` in the queue file and in `queue.join`, and `urgent` false;
+  `finish --urgent` on it marks nothing. Every check ticket carries the build's level
+  and rank, and the check line stands by them after the landers and before priority, so
+  `line --first` and `check --first` raise a ticket among its own level and rank only.
+  The check of a parked build is refused before anything runs; one already waiting
+  leaves the line until the build is released, then takes a ticket again. `check
+  --here` is a second name of `check --urgent`.
 - A verdict recorded inside a launch carries the launch's request id, and the read API's
   `launch_results` says, for each launch that claimed a step recording its own result or
   was queued for one, whether that result is recorded.
@@ -16,6 +33,16 @@
   `said` is the quote SAID stands for, for a correction and for the user's words on a
   question; a differing `words` is shown as the app's own wording, and `words` alone is
   quoted under a line saying it is no exact quote.
+- rounds prints a command for the operator's words only in a form `moxi rounds rule`
+  takes. Words on an item that is no question (a decision, a job, a switch), from rounds'
+  page or the connector's `answer` tool, get the command for a plain ruling at the act
+  that brought them, `moxi rounds rule ROUND --text TEXT --said SAID --record
+  page:<door>/<act id>@<time>`, whose TEXT names the item, which stays open; from the
+  page, only a request with ui's person mark gets it, as for a correction. Words on an
+  item of an ended round get no command, and say why. A correction of a ruling that no
+  second ruling replaces (each kind of `corrections.KINDS` whose `again` is False) gets
+  no command, and the message and the receipt give the reason and the way on; for a
+  taking back, the act's pointer to rule again what it took back.
 - With `batches_at_once` above 1, the merge queue stacks the next batch on a batch whose
   one rerun has started once every job still open in it was red or cancelled before,
   instead of waiting for the rerun to end. A rerun that reads red, or one with a job open
