@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from moxi_sessions import api as sessions
+from snapshot_format_one import make_format_one
 
 from moxi_memory import api, cli, index, links, snapshot, snapshot_sandbox, snapshot_seat
 
@@ -143,6 +144,41 @@ def test_on_a_system_the_sandbox_doesnt_run_on_a_sandboxed_run_is_refused(
         assert made.run_dir.is_dir()
 
 
+def test_a_sandboxed_run_on_a_format_1_snapshot_is_refused_until_it_is_cut_again(
+        added, repo, linux):
+    make_format_one(added.path)
+    with pytest.raises(snapshot.Refused) as caught:
+        snapshot_seat.make_snapshot_run("s1", launch_id="f1", work_dir=repo, sandboxed=True)
+    assert caught.value.what == ("the memory snapshot s1 was cut in format 1, and a "
+                                 "sandboxed seat needs format 2")
+    assert caught.value.fix == ("cut it again: moxi memory snapshot add s1 --like s1 "
+                                "--replace, or launch with the sandbox off")
+    assert os.listdir(added.path / "runs") == []
+    snapshot.add(snapshot.ask_like("s1", name="s1",
+                                   more=snapshot.Ask(name="s1", at=AT, replace=True)))
+    with snapshot_seat.make_snapshot_run("s1", launch_id="f2", work_dir=repo,
+                                         sandboxed=True) as made:
+        assert snapshot_sandbox.sandboxed(made.run_dir)
+
+
+def test_on_a_system_the_sandbox_doesnt_run_on_that_comes_before_the_format(
+        added, repo, monkeypatch):
+    make_format_one(added.path)
+    monkeypatch.setattr(snapshot_sandbox, "_platform", lambda: "win32")
+    with pytest.raises(snapshot.Refused) as caught:
+        snapshot_seat.make_snapshot_run("s1", launch_id="w1", work_dir=repo, sandboxed=True)
+    assert "Linux and macOS" in caught.value.what and "format" not in caught.value.what
+
+
+def test_no_path_the_sandbox_names_says_canary_or_cut_list(run):
+    rules = snapshot_sandbox.sandbox_rules(run.run_dir)
+    named = [*rules.hidden, *rules.read_only, *rules.read_write, *rules.transcripts,
+             *rules.settings_dirs, *rules.missing, rules.canary]
+    assert not [p for p in named if Path(p).name in ("canary", "cut-list.jsonl")]
+    assert Path(rules.canary).name == "run.id"
+    assert str(run.plan.snapshot_dir / "sessions.jsonl") in rules.read_only
+
+
 # -- what a sandboxed command can reach -------------------------------------------------
 
 def test_each_hidden_kind_is_hidden_and_transcripts_are_kept_read_only(run):
@@ -164,7 +200,7 @@ def test_each_hidden_kind_is_hidden_and_transcripts_are_kept_read_only(run):
 def test_the_snapshots_parts_are_opened_read_only_and_the_runs_read_and_write(run):
     rules = snapshot_sandbox.sandbox_rules(run.run_dir)
     snap = run.plan.snapshot_dir
-    for part in ("cache", "config", "cut-list.jsonl", "notes"):
+    for part in ("cache", "config", "sessions.jsonl", "notes"):
         assert _has(rules.read_only, snap / part), part
     for part in ("manifest.toml", "excluded.jsonl", "state-template", "repos"):
         assert not _has(rules.read_only, snap / part) and not _has(rules.read_write,
@@ -218,7 +254,8 @@ def test_with_the_canary_readable_the_line_says_read_and_a_seat_command_refuses(
     capsys.readouterr()
     assert cli.main(["snapshot", "list"]) == 3
     err = capsys.readouterr().err
-    assert "can read the run's canary" in err and "outside the sandbox" in err
+    assert "can read a file its sandbox hides" in err and "outside the sandbox" in err
+    assert "canary" not in err
     assert cli.main(["snapshot", "probe"]) == 1
     lines = snapshot_sandbox.read_signs(run.run_dir)
     assert [(line["kind"], line["canary"]) for line in lines] == [

@@ -1005,7 +1005,7 @@ or when the file can't be read or isn't a cut list. The row checks entries as a 
 through the list does, testing each archive folder for an answer before it opens anything
 there:
 
-    moxi config set sessions cut_list /path/to/cut-list.jsonl
+    moxi config set sessions cut_list /path/to/sessions.jsonl
 
 ### Reading through the list
 

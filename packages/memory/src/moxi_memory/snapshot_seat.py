@@ -140,7 +140,7 @@ class SnapshotPlan:
 
     @property
     def cut_list(self) -> Path:
-        return self.snapshot_dir / snapshot.CUT_LIST
+        return snapshot.cut_list_file(self.snapshot_dir)
 
 
 @dataclass(frozen=True)
@@ -327,7 +327,7 @@ def _check_parts(snapshot_dir: Path) -> None:
         if not path.is_file():
             raise Refused(f"the memory snapshot in {snapshot_dir} lacks {path.name} "
                           f"({path})", "cut the snapshot again")
-    cut_list_roots(snapshot_dir / snapshot.CUT_LIST)
+    cut_list_roots(snapshot.cut_list_file(snapshot_dir))
 
 
 def _check_guard() -> None:
@@ -431,7 +431,8 @@ def make_snapshot_run(name: str | os.PathLike, *, launch_id: str,
 
     Raises `Refused` as `snapshot_plan` does, when the run folder is already there or
     the protected paths can't be worked out, and with `sandboxed` on a system the sandbox
-    doesn't run on (Windows); a run that fails leaves no folder."""
+    doesn't run on (Windows) or on a snapshot of an older format, whose cut list's file
+    name the sandbox would show; a run that fails leaves no folder."""
     from moxi import files
 
     env = os.environ if env is None else env
@@ -440,6 +441,8 @@ def make_snapshot_run(name: str | os.PathLike, *, launch_id: str,
 
         snapshot_sandbox.refuse_unsupported()
     plan = snapshot_plan(name, launch_id=launch_id, work_dir=work_dir, env=env)
+    if sandboxed:
+        _refuse_old_format(plan)
     run_dir = plan.run_dir
     try:
         run_dir.mkdir(mode=0o700)
@@ -477,6 +480,17 @@ def make_snapshot_run(name: str | os.PathLike, *, launch_id: str,
         snapshot.remove_tree(run_dir)
         raise
     return SnapshotRun(plan, hold)
+
+
+def _refuse_old_format(plan: SnapshotPlan) -> None:
+    """Refuse a sandboxed run on a snapshot cut before `snapshot.FORMAT`: its cut list has
+    the old file name, which the sandbox would show the seat's agent."""
+    fmt = _read_manifest(plan.snapshot_dir).get("format")
+    if fmt != snapshot.FORMAT:
+        raise Refused(f"the memory snapshot {plan.name} was cut in format {fmt}, and a "
+                      f"sandboxed seat needs format {snapshot.FORMAT}",
+                      f"cut it again: moxi memory snapshot add {plan.name} --like "
+                      f"{plan.name} --replace, or launch with the sandbox off")
 
 
 def _copy_state(template_dir: Path, dest_dir: Path) -> None:
