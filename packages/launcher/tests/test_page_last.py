@@ -982,3 +982,42 @@ def test_the_recent_routes_mark_the_brief_and_every_handed_back_value():
     assert asked["values"].items.items["value"].mark == "redact"
     shows = routes["/api/recent"]["shows"].items
     assert shows["prompt"].mark == "redact" and shows["cwd"].mark == "path"
+
+
+def test_a_named_acp_launch_with_a_director_runs_again_from_its_card(world, monkeypatch):
+    # The page's default is never the acp target, and a terminal Antigravity launch takes
+    # no comms name: the card reads it where it ran.
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
+    monkeypatch.setattr(presets, "acp_host", lambda: "/env/bin/moxi-turns-acp-host")
+    monkeypatch.setattr(presets, "acp_command", lambda *_a, **_kw: None)
+    monkeypatch.setattr(presets, "check_posture_files", lambda *_a, **_kw: None)
+    monkeypatch.setattr(presets, "check_acp_guards", lambda *_a, **_kw: ())
+    flags = frozenset({"--add-dir", "--agent-arg", "--effort", "--keep-stricter", "--mode",
+                       "--model", "--needs-guards", "--off-posture", "--resume"})
+    comms = SimpleNamespace(ACP_WRAPPER_FLAGS=flags, policy_directors=lambda: ())
+    monkeypatch.setattr(presets, "comms_api", lambda: comms)
+    real_links = slots.links
+    monkeypatch.setattr(slots, "links",
+                        lambda name: name in ("comms", "turns") or real_links(name))
+    sources = {"harness": "typed", "target": "typed", "identity": "typed",
+               "director": "typed", "cwd": "typed", "brief": "typed"}
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id="r1", by=first.actor(), harness="antigravity",
+                     target="acp", cwd=str(world.work),
+                     values={"harness": "antigravity", "target": "acp", "mode": "acp",
+                             "identity": "agy-probe", "director": ["lead"],
+                             "sources": sources},
+                     argv=["moxi", "comms", "acp"], env={}, posture="go", brief=BRIEF,
+                     identity="agy-probe")
+        store.set_state(conn, "r1", "started", pid=os.getpid())
+    finally:
+        conn.close()
+    said = recent(request="r1", target="terminal")
+    assert said["refused"] is None, said["refused"]
+    body = body_from(said["request"])
+    assert body["values"]["target"] == "acp" and body["values"]["director"] == ["lead"]
+    request, _ = pagehandlers.launch_request(body, "again")
+    argv = list(api.preview(request).argv)
+    assert argv[1:7] == ["comms", "acp", "--harness", "antigravity", "--name", "agy-probe"]
+    assert argv[argv.index("--director") + 1] == "lead"

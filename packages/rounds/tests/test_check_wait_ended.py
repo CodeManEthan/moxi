@@ -213,7 +213,8 @@ def test_a_log_that_cant_be_read_at_one_poll_is_read_at_the_next(
         result()
 
     assert check(say=on_line(WAITING_HERE, comes)).while_waiting
-    assert len(tries) == 2
+    # The poll that failed, the next one, and the look at the end for who is told of a cut.
+    assert len(tries) == 3
 
 
 # -- the done-when run -------------------------------------------------------------------------

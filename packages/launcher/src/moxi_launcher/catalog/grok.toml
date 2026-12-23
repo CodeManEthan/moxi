@@ -161,6 +161,7 @@ prompt_flag = "--prompt-file"
 [catalog.modes.acp]
 words = "grok agent stdio"
 targets = ["acp"]
+links = ["slots", "projects", "comms"]
 
 [catalog.help.agent]
 command = ["grok", "agent", "--help"]
