@@ -103,11 +103,11 @@ sentence, or a few, saying what is built or not built.
   the operator got there.
 - One rule per ruling, so each can be corrected alone.
 - Add a short reason when the rule looks arbitrary without one.
-- Keep the operator's meaning, and the operator's words in said, copied as whoever heard
-  them wrote them, with the ask where no question on record holds it. Missing the ask?
-  Ask back.
-- If a ruling's sentence and kept words differ, or the words read two ways, ask
-  which before recording or acting.
+- Keep the operator's meaning. Point a ruling at the relay that carries the operator's
+  words: rounds copies them, and your own account goes in the reason. At another pointer,
+  copy them as heard, with the ask; they print marked typed.
+- If a ruling's sentence and the operator's words differ, or the words read two ways,
+  ask which before recording or acting.
 
 ## Writing a question
 
