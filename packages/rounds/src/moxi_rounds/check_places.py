@@ -233,8 +233,16 @@ class Choice:
 
     def asked(self, lane: str, answer_by_s: float) -> None:
         """`lane` was asked, and has until `answer_by_s` on the caller's clock; only the
-        first call for a lane counts."""
+        first call for a lane counts, but after `asks_ended`."""
         self._answer_by.setdefault(lane, answer_by_s)
+
+    def asks_ended(self, now_s: float) -> None:
+        """The check's asks ended at `now_s` with its wait in the line: a lane that had
+        neither answered nor run out of its time by then has it anew from its next ask."""
+        for lane, by_s in tuple(self._answer_by.items()):
+            if lane not in self._had_say and by_s > now_s:
+                # In place: `before_cloud` shares it.
+                del self._answer_by[lane]
 
     def said(self, place: str, why: str) -> None:
         """`place` can't start the check now, and `why`: its say, with its newest reason."""

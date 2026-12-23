@@ -269,8 +269,8 @@ def test_local_waits_for_this_machine_and_asks_no_lane(place, holder, monkeypatc
     ({"local": True, "lane": "first"}, "--local keeps the check on this machine"),
     ({"lane": "first", "ask_again": True}, "--lane runs the check on that lane"),
     ({"lane": "first", "wait_for_result": True}, "--lane runs the check on that lane"),
-    ({"urgent": True}, "takes no --urgent;"),
-    ({"urgent": True, "wait_for_result": True}, "takes no --urgent;")])
+    ({"urgent": True}, r"takes no --here \(or --urgent\);"),
+    ({"urgent": True, "wait_for_result": True}, r"takes no --here \(or --urgent\);")])
 def test_options_that_contradict_a_cloud_in_the_list_are_refused(place, options, words):
     place.set('["cloud", "first"]', lane="")
     with pytest.raises(BadArgument, match=words):

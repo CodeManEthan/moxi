@@ -4847,6 +4847,9 @@ rounds	packages/rounds/tests/test_by_branch.py	opening.open_round(name, descript
 rounds	packages/rounds/tests/test_check.py	actor="coder")	use	actor=	by=
 rounds	packages/rounds/tests/test_check.py	actor="planner")	use	actor=	by=
 rounds	packages/rounds/tests/test_check.py	opening.open_round(ROUND, description="a placeholder round", actor="planner",	use	actor=	by=
+rounds	packages/rounds/tests/test_check.py	higher = _ticket({**check_line.me(), "round": "proj-a/higher", "stage": "B1",	keep	round	round
+rounds	packages/rounds/tests/test_check.py	plain = _ticket({**check_line.me(), "round": "proj-a/plain", "stage": "B1",	keep	round	round
+rounds	packages/rounds/tests/test_check.py	seen.append([one.fields["round"] for one in line_now()])	keep	round	round
 rounds	packages/rounds/tests/test_check.py	ahead = _ticket({**check_line.me(), "round": "proj-a/ahead"})	keep	round	round
 rounds	packages/rounds/tests/test_check.py	path = _ticket({**check_line.me(), "round": "proj-a/x"})	keep	round	round
 rounds	packages/rounds/tests/test_check.py	path = _ticket({**mine, "created": mine["created"] - 3600, "round": "proj-a/x"})	keep	round	round
@@ -4855,6 +4858,7 @@ rounds	packages/rounds/tests/test_check.py	own = _ticket({**check_line.me(), "ro
 rounds	packages/rounds/tests/test_check.py	_ticket({**check_line.me(), "round": "proj-a/other"})	keep	round	round
 rounds	packages/rounds/tests/test_check.py	assert record["pid"] == os.getpid() and record["round"] == ROUND	keep	round	round
 rounds	packages/rounds/tests/test_check_in_cloud.py	assert (listed["round"], listed["stage"], listed["tip"], listed["branch"]) == (	keep	round	round
+rounds	packages/rounds/tests/test_check_parked.py	assert [one.fields["round"] for one in check_line.tickets(lock())] == [	keep	round	round
 rounds	packages/rounds/tests/test_ci.py	(self.folder / f"{kind}.exit").unlink(missing_ok=True)	use	self.folder	self.stub_dir
 rounds	packages/rounds/tests/test_ci.py	(self.folder / f"{kind}.exit").write_text(str(code))	use	self.folder	self.stub_dir
 rounds	packages/rounds/tests/test_ci.py	(self.folder / f"{kind}.json").write_text(json.dumps(data), encoding="utf-8")	use	self.folder	self.stub_dir
@@ -5510,6 +5514,7 @@ rounds	packages/rounds/tests/test_queue_fold.py	name=str(event.get("round")), st
 rounds	packages/rounds/tests/test_queue_fold.py	{"event": queue_file.JOIN, "at": AT, "round": "r", "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_queue_fold.py	{"event": queue_file.JOIN, "at": AT, "round": "r", "stage": "B2",	keep	round	round
 rounds	packages/rounds/tests/test_queue_join.py	"members": [{"round": ROUND, "stage": "B1", "tip": tree.rev()}]})	keep	round	round
+rounds	packages/rounds/tests/test_queue_join.py	"event": queue_file.JOIN, "round": ROUND, "stage": "B1", "tip": tree.rev(),	keep	round	round
 rounds	packages/rounds/tests/test_queue_kept.py	assert [one["round"] for one in queue_file.read(REPO).events] == [	keep	round	round
 rounds	packages/rounds/tests/test_queue_kept.py	assert [one["round"] for one in queue_file.read(REPO).events] == ["round-a"]	keep	round	round
 rounds	packages/rounds/tests/test_queue_kept.py	return {"event": queue_file.JOIN, "at": AT, "round": name, "stage": "B1",	keep	round	round
@@ -8295,6 +8300,7 @@ rounds	packages/rounds/tests/test_check_slots.py	assert check_line.orphan(path)[
 rounds	packages/rounds/tests/test_check_slots.py	if not run.stdin.closed:	keep	closed	closed
 rounds	packages/rounds/tests/test_check_slots.py	return check_line.Held(k, {"round": f"r{k}", "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_check_slots.py	return {**check_line.me(), "round": name, "stage": "B1", "step": "check",	keep	round	round
+rounds	packages/rounds/tests/test_check_slots.py	if one.fields["round"] == "proj-a/run"]	keep	round	round
 rounds	packages/rounds/tests/test_doctor.py	"pid": dead.pid, "created": time.time() - 50, "round": "proj-a/gone",	keep	round	round
 rounds	packages/rounds/tests/test_queue_local.py	VALUES = {"round": "queue/proj-a", "stage": "b7", "repo": "proj-a"}	keep	round	round
 rounds	packages/rounds/tests/test_queue_local.py	assert (record["round"], record["stage"], record["step"], record["repo"]) == (	keep	round	round
