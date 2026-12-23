@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A typed yes approves. A new turns guard, `services.prompt-approval` (switch
+  `prompt_approval.enabled`, off by default), records the approval of a waiting timer or
+  daemon when a prompt typed to the asking Claude session, at its terminal or through
+  Remote Control, says `approve` and the request's code; the agent's next `moxi services
+  enable` then goes through. The refusal names this way only where it works. The store
+  moves to schema 7 (an approval's way `prompt`); `moxi install services` migrates it.
+  Another program can type that yes into an agent's session, and Moxi can't tell.
 - The operator is told. An approved timer that changes is turned off and its approval
   ends: at once when a `moxi services` command finds the change, else at the next pass
   of the approval watch (`services/approvals`, every 15 minutes, a new console script

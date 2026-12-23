@@ -22,9 +22,12 @@ from moxi_services import store
 @pytest.fixture(autouse=True)
 def agent(monkeypatch):
     """The core's agent test, faked: it names no harness unless a test sets
-    `agent["harness"]`, so tests run the same inside an agent's session and outside."""
+    `agent["harness"]`, so tests run the same inside an agent's session and outside. The
+    session id Claude Code puts in its shells is taken away too, so no read finds the
+    session that runs the tests."""
     import moxi.terminal
 
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     named = {"harness": None}
     monkeypatch.setattr(moxi.terminal, "agent", lambda *a, **k: named["harness"])
     return named
