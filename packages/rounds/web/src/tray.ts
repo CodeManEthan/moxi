@@ -221,14 +221,21 @@ export function leadsKnown(leadOf: Reach["leadOf"], drafts: readonly Draft[]): R
   };
 }
 
+/** Where the lead's command takes the operator's words: `rule` copies them from a comms
+ * message, so `--said SAID` goes in only when `PTR` is none. The server's command at
+ * `PTR` says the same. */
+export const SAID_UNLESS_MESSAGE = "[--said SAID unless PTR is comms:<digits>]";
+
 /** The command a lead runs to record an own-words answer or a correction, `PTR` its
  * pointer, `TEXT` the lead's wording of the operator's words, which the row shows above
- * it, and `SAID` those words, copied unchanged. The words are never put in the command, so
- * it reads the same in any shell. */
+ * it, and `SAID` those words, copied unchanged, unless `PTR` is a comms message. The words
+ * are never put in the command, so it reads the same in any shell. */
 export function leadCommand(draft: Pick<Draft, "holder" | "item" | "kind">): string | null {
-  if (draft.kind === "words") return `moxi rounds rule ${draft.holder} ${draft.item} --text TEXT --said SAID --record PTR`;
+  if (draft.kind === "words") {
+    return `moxi rounds rule ${draft.holder} ${draft.item} --text TEXT ${SAID_UNLESS_MESSAGE} --record PTR`;
+  }
   if (draft.kind === "correct") {
-    return `moxi rounds rule ${draft.holder} --text TEXT --said SAID --supersedes ${draft.item} --record PTR`;
+    return `moxi rounds rule ${draft.holder} --text TEXT ${SAID_UNLESS_MESSAGE} --supersedes ${draft.item} --record PTR`;
   }
   return null;
 }

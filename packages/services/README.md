@@ -45,6 +45,7 @@ moxi services disable ID...
 moxi services approve ID
 moxi services decline ID
 moxi services revoke ID
+moxi services note ID --approval PTR
 moxi services watch [ID...] [--every-s SECONDS] [--json]
 moxi services alerts [--dry-run] [--json]
 ```
@@ -131,8 +132,49 @@ paused row turned on some other way keeps its approval, and the next off made so
 ends it. An on and an off both made some other way during a pause go unseen, and leave the
 approval standing, when no `enable`, `disable` or alert pass of services came while the row
 was on, except on a module row and an adopted Linux timer, whose switch's last change the
-settings history names. Nothing is turned off by itself: a changed row stays as it is, and
-`show`, `list --json` and the doctor read it as changed since approved.
+settings history names. `show`, `list --json` and the doctor read a changed row as
+changed since approved, and change nothing.
+
+**The operator is told.** A timer they approved that changes is turned off, its approval
+ends, and they are told: at once when a `moxi services` command finds the change (it
+prints so), else at the next pass of the approval watch, up to 15 minutes later; until
+then the changed timer runs. What counts as a change is the row's digest, and for a
+timer services or a module writes also a unit whose program is no longer the one Moxi
+wrote; a module timer is compared with what the core last wrote for it, so an install
+that kept the old unit ends nothing. A changed daemon they adopted keeps its running
+process, and its new definition is held back (`moxi.units.hold`) until they approve it
+and it is turned on, or the row is removed. A daemon that a Moxi module ships is left as
+it is and reads changed since approved, and nobody is told of it yet. They are told too
+when an approved row is turned off outside Moxi (not by them, and not by an agent's
+pause), when an approved row is removed by any run but theirs, when a row or a timer no
+row holds is found running without approval, and when the approval watch was off or
+missing while something was approved; never of their own off, removal or decline, or of
+an agent's pause or resume. What they must hear is recorded with the approval's end,
+before anything is turned off, and is owed until it is delivered: as comms mail to the
+connector identity through comms' teller, then a ring of their chat ("a message about
+your timers is in your comms mail (check_messages)"), tried again with no end date until
+a ring is accepted. The agent that asked under a comms name gets a copy. Each message
+gives the row's code ("Its code is amber fox") and never the words of an approval, so a
+message quoted back approves nothing. A setting that changes what an approved timer does
+is in neither its declaration nor its unit, so it isn't seen.
+
+**The approval watch**, `services/approvals` (or the first free `approvals-2` and on,
+when a row of yours already has that name), runs every 15 minutes while any approval, a
+turn-off still to finish or a message not yet delivered is on record, and has no unit
+otherwise. Each pass reads every approved row against its supervisor, finishes what a
+stopped run left, delivers what is owed, and looks for what runs without approval. Only
+the operator can stop, disable or remove it; the schedule guard refuses the raw
+`systemctl`, `launchctl`, `schtasks` and `ScheduledTask` forms that would. A `moxi
+services` command that changes something delivers what is owed before and after its own
+work, and puts the watch back when it finds it missing or off, telling the operator; a
+delivery that fails never fails the command. `moxi install services` tells, in one
+message, of everything already running without approval, records each as told so it is
+told once (a row approved since is told of again), and approves nothing. With the watch
+stopped from outside Moxi and no `moxi services` command run, nothing is checked or
+delivered until one runs; `moxi doctor` shows it.
+
+`moxi services note ID --approval PTR` keeps a pointer to a record of the operator's yes
+beside a row, with who wrote it; `show` and `list --json` give it. It approves nothing.
 
 An adopted unit that another run adds with `--enable` while the supervisor reads it fully
 on (a timer's schedule armed, a daemon starting at login and running) is registered on
@@ -151,7 +193,9 @@ with the worst.
 
 `moxi doctor services` also warns of the rows running without approval, in one
 `approvals` row that counts them and names the first few, and of each row changed since
-it was approved. It warns for each timer this account has armed that no services
+it was approved. It fails for each message the operator hasn't heard ("the operator
+hasn't been told that services/NAME was turned off"), and while something is approved
+and the approval watch is off or missing. It warns for each timer this account has armed that no services
 row or Moxi unit holds. Its fix is a
 `moxi services add NAME --unit REF --timer --enable` command: `--timer` preserves its
 kind on every system, and `--enable` keeps the already-running schedule on while services

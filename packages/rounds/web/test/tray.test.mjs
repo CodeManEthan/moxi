@@ -5,7 +5,8 @@ import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import {
   ACT_ID, BODY_MAX_BYTES, bodyOf, chipOf, correctionFound, correctableRuling, DRAFT_TEXT_MAX, DRAFTS_MAX, draftOf, EACH,
-  eachLeadWords, FIELD_MAX, isAnswerable, kindWords, leadsKnown, messageWords, mintId, overCap, postsOf, recipientWords,
+  eachLeadWords, FIELD_MAX, isAnswerable, kindWords, leadCommand, leadsKnown, messageWords, mintId, overCap, postsOf,
+  recipientWords,
   noLeadWords, receiptLines, RULE_LINE,
   RULE_LINE_ALONE, sameRuling, sendable, sendNowWords, sendWords, Tray, trayKey,
 } from "../src/tray.ts";
@@ -161,12 +162,31 @@ test("with no comms the page records its kinds and an own-words answer, and a co
                "page records it");
   // The words stay out of the command, whatever they hold, so it reads the same in any shell.
   assert.equal(chipOf(draft("correct", { text: "no" }, "kestrel/billing-export", "C2"), alone),
-               "moxi rounds rule kestrel/billing-export --text TEXT --said SAID --supersedes C2 --record PTR");
+               "moxi rounds rule kestrel/billing-export --text TEXT [--said SAID unless PTR is comms:<digits>] "
+               + "--supersedes C2 --record PTR");
   const mixed = [draft("words", { text: "x" }), draft("park"),
                  draft("pick", { chose: "a" }, "kestrel/ledger"), draft("correct", { text: "no" })];
   assert.equal(sendable(mixed, alone).length, 3);
   assert.equal(sendWords(mixed, alone), "Record 3 answers");
   assert.equal(sendWords(mixed, each), "Send");
+});
+
+// The commands the server gives at `PTR` (`pageacts.command`), pinned in
+// tests/test_page_answers.py and tests/test_answering.py with these same characters.
+const SERVER_AT_PTR = {
+  correct: "moxi rounds rule atlas/billing-export --text TEXT [--said SAID unless PTR is comms:<digits>] "
+    + "--supersedes C1 --record PTR",
+  words: "moxi rounds rule atlas/billing-export Q4 --text TEXT [--said SAID unless PTR is comms:<digits>] "
+    + "--record PTR",
+};
+
+test("the page shows the command the server gives at PTR, for a correction and for own words", () => {
+  const alone = { comms: false, to: EACH, leadOf };
+  const correct = draft("correct", { text: "a TSV" }, "atlas/billing-export", "C1");
+  assert.equal(leadCommand(correct), SERVER_AT_PTR.correct);
+  assert.equal(chipOf(correct, alone), SERVER_AT_PTR.correct);
+  assert.equal(leadCommand(draft("words", { text: "yes" }, "atlas/billing-export", "Q4")), SERVER_AT_PTR.words);
+  assert.equal(leadCommand(draft("explain")), null);
 });
 
 test("an own-words answer is sent with no comms and with no lead", () => {

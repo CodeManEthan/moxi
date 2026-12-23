@@ -19,8 +19,10 @@ correction of a ruling (`CORRECT`) and a request to explain
 (`EXPLAIN`) are recorded by nobody here: they go, quoted, in the message to the agent,
 who words and records them with that message as the pointer. The operator's words are
 quoted once, line by line, and never put in a command: the command the agent runs takes
-its own wording in place of `TEXT` and the quoted words, copied unchanged, in place of
-`SAID`, so no shell it is pasted into reads the words.
+its own wording in place of `TEXT`. With a message as its pointer it holds no `--said`,
+since `rule` copies the words from that message; with the act's pointer of an own-words
+answer on a question, the quoted words, copied unchanged, go in place of `SAID`. So no
+shell it is pasted into reads the words.
 
 **Who is told.** One message per recipient, sent under rounds' send-only name with
 comms' `send_as`. A draft's recipient is its round's lead (its own, else its project's),
@@ -110,10 +112,11 @@ RECORDED, NOT_TOLD, SENT, REFUSED, KEPT, NOT_RUN = (
 _KEPT_ANSWERS = (RECORDED, NOT_TOLD, SENT)
 
 #: Where the command an agent runs names its message, before the message has an id.
-THIS_MESSAGE = "comms:<this message>"
+THIS_MESSAGE = answering.THIS_MESSAGE
 #: Where the command an agent runs takes the agent's wording of the operator's words.
 TEXT = "TEXT"
-#: Where the command an agent runs takes the operator's words themselves, as quoted.
+#: Where the command an agent runs takes the operator's words themselves, as quoted, when
+#: its pointer is no comms message.
 SAID = "SAID"
 #: The lines a message ends with when it holds nothing for the agent to record.
 NOTHING_TO_RECORD = "Nothing for you to record."
@@ -429,16 +432,19 @@ def quoted(text: str | None, indent: str = "    ") -> str:
 
 def command(draft: Draft, held: _Held | None, record: str) -> str | None:
     """The command that records an own-words answer or a correction, with `record` the
-    pointer, `TEXT` where the agent's wording of the operator's words goes and `SAID`
-    where the words themselves go; None for any other kind. It holds only names and ids rounds checks, so it reads the same in
-    every shell."""
+    pointer and `TEXT` where the agent's wording of the operator's words goes; None for
+    any other kind. The words themselves go as `answering.said_flag` gives them: copied
+    by `rule` from a comms message (`THIS_MESSAGE` included), `SAID` at any other
+    pointer, and either at `answering.PTR`. It holds only names and ids rounds checks, so
+    it reads the same in every shell."""
+    said = answering.said_flag(record)
     if draft.kind == WORDS:
-        return (f"moxi rounds rule {draft.holder} {draft.item} --text {TEXT} "
-                f"--said {SAID} --record {record}")
+        return (f"moxi rounds rule {draft.holder} {draft.item} --text {TEXT}{said} "
+                f"--record {record}")
     if draft.kind == CORRECT:
         ruled = None if held is None else corrections.find(held.state, draft.item)
         rules = f" {ruled.rules}" if ruled is not None and ruled.rules else ""
-        return (f"moxi rounds rule {draft.holder}{rules} --text {TEXT} --said {SAID} "
+        return (f"moxi rounds rule {draft.holder}{rules} --text {TEXT}{said} "
                 f"--supersedes {draft.item} --record {record}")
     if draft.kind == ANSWERED_BY and draft.ruling:
         return f"moxi rounds rule {draft.holder} {draft.item} --answered-by {draft.ruling}"
@@ -472,8 +478,8 @@ def message_text(done: Sequence[_Done], helds: Mapping[str, _Held], *,
                  heading: str = "The operator answered on the rounds page.") -> str:
     """The one message to a recipient: what the page recorded, each by id; each answer
     in the operator's own words and each correction, quoted line by line, with the
-    command that records the agent's wording of it, and the words, with this message as
-    the pointer;
+    command that records the agent's wording of it, with this message as the pointer,
+    from which `rule` copies the words;
     then each request to explain, with the operator's words quoted the same way."""
     recorded = [one for one in done if one.recorded]
     words = [one for one in done
@@ -487,8 +493,8 @@ def message_text(done: Sequence[_Done], helds: Mapping[str, _Held], *,
     if words:
         lines += ["", "In the operator's own words, for you to word and record, with this "
                       f"message as the pointer; {TEXT} in each command is your wording of "
-                      f"the words quoted above it, and {SAID} is those words, copied "
-                      "unchanged:"]
+                      "the words quoted above it, and rule copies the words from this "
+                      "message:"]
         for one in words:
             draft = one.draft
             if draft.kind == WORDS:
@@ -616,7 +622,7 @@ def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
                     one.receipt = {**_base(draft), "state": KEPT,
                                    "reason": "comms is not installed, so nothing sends the "
                                              "operator's words: a lead records them",
-                                   "fix": command(draft, held, "PTR")}
+                                   "fix": command(draft, held, answering.PTR)}
                     continue
             else:
                 if recipient_chains is not None:

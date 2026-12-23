@@ -586,6 +586,9 @@ def _sample(row: catalog.Row, work: Path, harness: str = "") -> tuple[object, di
         return str(work), {}
     if row.type == "float":
         return 2.5, {}
+    if row.name == "warn_at":
+        # A text that takes only a mark: one other than the shipped 2x.
+        return "1.5x", {}
     return f"x-{row.name}", {}
 
 

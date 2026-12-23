@@ -211,6 +211,17 @@ def test_a_submitted_delivery_is_tied_to_the_app_servers_turn(turns_env):
         end_endpoint(endpoint)
 
 
+def test_the_session_answer_says_neither_window_nor_guards(turns_env):
+    endpoint, harness, app = _host(turns_env)
+    try:
+        answer = endpoint.session()
+        assert "window" not in answer and "guards" not in answer
+        session = Session(endpoint.address, answer, endpoint_dir=endpoint.dir)
+        assert (session.window, session.guards) == (None, None)
+    finally:
+        end_endpoint(endpoint)
+
+
 def test_a_deliverys_end_carries_its_turns_last_agent_message(turns_env):
     endpoint, harness, app = _host(turns_env)
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)

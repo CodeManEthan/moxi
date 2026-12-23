@@ -29,7 +29,8 @@ takes any object with the same methods, so a test gives it a stand-in.
   `HeldRun` it gives says how the run ended.
 - `start_check(...)`, with `check`'s arguments, and `start_local(place, values)`, with
   `local`'s, run that same held run in a thread of this process and give at once its
-  `Background` handle, which the lander keeps from pass to pass. The run's tag is chosen
+  `Background` handle, which the lander keeps from pass to pass: its carry's check, and
+  each batch's local check, beside its passes. The run's tag is chosen
   first and written into the checkout's git folder (`rebuilding.TAG_FILE`) before the
   thread starts, so the holder record, every process the run starts and that file carry
   the same tag; the thread removes the file when the run ends. `Background.end` stops a
@@ -194,7 +195,7 @@ class Background:
         self._tag_file = rebuilding.git_dir(place) / rebuilding.TAG_FILE
         files.atomic_write(self._tag_file, self.tag + "\n", mode=0o644)
         self._thread = threading.Thread(target=self._run, daemon=True,
-                                        name=f"carry-check-{self.tag[:8]}")
+                                        name=f"queue-check-{self.tag[:8]}")
         self._thread.start()
 
     def _run(self) -> None:

@@ -27,6 +27,10 @@
   canary, and a shell call that set `dangerouslyDisableSandbox` and ran, and
   lists the shell calls, the harness versions, protected places made after launch and
   settings files changed since it.
+- memory's guards file names, beside `GUARDS`, the setting the snapshot-read guard's
+  verdict depends on (`SETTING_KEYS`): `guard.snapshot_read`. turns reads it to carry the
+  guard to a Claude Code cloud session; a turns that knows no `SETTING_KEYS` loads the
+  file as before.
 - `moxi memory export` and `moxi memory import` run on Windows too; they no longer
   refuse there.
 - On Windows an archive folder that lists nothing is no longer taken as answering when
@@ -90,7 +94,7 @@
   when sessions stores uploaded sessions, memory starts one catch-up walk, which reads
   the upload store as it reads every root, its rows marked `uploaded`.
 - A seat on a snapshot (interface 5): `snapshot_plan` reads a snapshot and gives the
-  variables a seat runs with, making nothing; `make_snapshot_run` makes the run folder in
+  variables a seat runs with and the snapshot's cut list, making nothing; `make_snapshot_run` makes the run folder in
   the snapshot (the session table and recall log copied in, the run's lock, the run's
   clone of the frozen repo the working folder lies in under `work/`, and the
   run's protected paths: live notes folders, every installed module's folders but the

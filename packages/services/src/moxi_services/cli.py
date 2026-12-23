@@ -210,8 +210,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         return _PARSERS[prog]
     parser = argparse.ArgumentParser(
         prog=prog, description="Every daemon and timer on the machine: list, show, add, "
-                               "remove, start, stop, restart, enable, disable, approve, "
-                               "decline, revoke and watch, and the alert pass.")
+                               "remove, note, start, stop, restart, enable, disable, "
+                               "approve, decline, revoke and watch, and the alert pass.")
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
     verbs.required = True
 
@@ -267,6 +267,12 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p = verb("remove", "remove a row you added or adopted")
     p.add_argument("id", metavar="ID")
 
+    p = verb("note", "put a pointer to a record of the operator's yes beside a row; it "
+                     "approves nothing")
+    p.add_argument("id", metavar="ID")
+    p.add_argument("--approval", required=True, metavar="PTR",
+                   help="where the operator's yes is recorded")
+
     for name, verb_help in (("approve", "approve a row to be turned on, at your own "
                                         "terminal: it shows the block and asks"),
                             ("decline", "decline a row's request to be turned on, at your "
@@ -316,11 +322,31 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi services") -> i
         return exc.code if isinstance(exc.code, int) else codes.USAGE
     args.command = command
     args.prog = prog
+    changing = args.verb in CHANGING
+    if changing:
+        _around(before=True)
     try:
         return _VERBS[args.verb](args, sys.stdout)
     except ServicesError as exc:
         _refusal(f"{prog} {args.verb}", exc.reason, exc.fix)
         return exc.exit_code
+    finally:
+        if changing:
+            _around(before=False)
+
+
+#: The verbs that change something: each finishes what is left of a changed row, and
+#: delivers what the operator is owed, before its own work and after it.
+CHANGING = frozenset({"add", "approve", "decline", "disable", "enable", "note", "remove",
+                      "restart", "revoke", "start", "stop"})
+
+
+def _around(*, before: bool) -> None:
+    """`watch.after_command`, its lines on standard error. Never fails the command."""
+    from . import watch
+
+    for line in watch.after_command(before=before):
+        print(line, file=sys.stderr)
 
 
 def _refusal(where: str, reason: str, fix: str | None) -> None:
@@ -348,7 +374,8 @@ def _caller(message: str | None = None) -> approvals.Caller:
     another run named as comms or the agent test names it."""
     if approvals.is_person():
         return approvals.PERSON
-    return approvals.other(approvals.asker_name(), message)
+    name, kind = approvals.asker()
+    return approvals.other(name, message, kind)
 
 
 def _act(args, out) -> int:
@@ -404,9 +431,30 @@ def _revoke(args, out) -> int:
 
 
 def _remove(args, out) -> int:
-    outcome = acts.remove(args.id)
+    outcome = acts.remove(args.id, caller=_caller())
     _say(outcome, out)
     return outcome.code
+
+
+def _note(args, out) -> int:
+    caller = _caller()
+    outcome = acts.note(args.id, args.approval, by=caller.name or approvals.BY_PERSON)
+    _say(outcome, out)
+    return outcome.code
+
+
+def _notes() -> dict[str, store.Note]:
+    try:
+        return {n.row: n for n in store.read_ledger().notes}
+    except ServicesError:
+        return {}
+
+
+def _note_json(note: store.Note | None) -> dict | None:
+    if note is None:
+        return None
+    return {"pointer": note.pointer, "by": note.noted_by, "noted": note.noted,
+            "approves": False}
 
 
 def _refuse_triggered(args) -> None:
@@ -589,8 +637,13 @@ def _list(args, out) -> int:
     seen = views(found, check_health=args.health)
     if args.json:
         states = _approval_states(seen)
-        print(json.dumps([_view_json(v, states[v.row.id], with_approval=True)
-                          for v in seen], indent=2), file=out)
+        notes = _notes()
+        found = []
+        for v in seen:
+            one = _view_json(v, states[v.row.id], with_approval=True)
+            one["note"] = _note_json(notes.get(v.row.id))
+            found.append(one)
+        print(json.dumps(found, indent=2), file=out)
         return codes.OK
     if not seen:
         print("no services" + (f" of project {args.project}" if args.project else "")
@@ -685,6 +738,7 @@ def _show(args, out) -> int:
                              "name": st.wrapped.name})
         found["process"] = process
         found["runs"] = list(runs)
+        found["note"] = _note_json(_notes().get(row.id))
         print(json.dumps(found, indent=2), file=out)
         return codes.OK
     lines = [row.id]
@@ -755,6 +809,10 @@ def _show(args, out) -> int:
     if shown:
         put("approval", shown[0])
         lines += [f"  {'':<16} {line}" for line in shown[1:]]
+    note = _notes().get(row.id)
+    if note is not None:
+        put("note", f"{note.pointer}, put there by {approvals.escape(note.noted_by)} at "
+                    f"{times.moment(note.noted)}; it approves nothing")
     print("\n".join(lines), file=out)
     return codes.OK
 
@@ -840,8 +898,8 @@ def _alerts(args, out) -> int:
                                 prog=f"{args.prog} alerts", out=out)
 
 
-_VERBS = {"list": _list, "show": _show, "add": _add, "remove": _remove, "start": _act,
-          "stop": _act, "restart": _act, "enable": _act, "disable": _act,
+_VERBS = {"list": _list, "show": _show, "add": _add, "remove": _remove, "note": _note,
+          "start": _act, "stop": _act, "restart": _act, "enable": _act, "disable": _act,
           "approve": _approve, "decline": _approve, "revoke": _revoke,
           "watch": _watch, "alerts": _alerts}
 

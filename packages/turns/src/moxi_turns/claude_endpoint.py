@@ -74,6 +74,13 @@ a `ready`'s start context. Each table handed over also writes the record of the 
 reads to refuse what those guards could refuse before a table comes; a record that can't
 be written costs one log line, never the line.
 
+Window: each `ready` carries Claude Code's `isInteractive` as the runner got it
+(`is_interactive`), and the `session` answer's `window` is that value when it is true or
+false; any other value, or none, leaves `window` out, and so does an endpoint that has had
+no `ready` yet. It is never taken from `--headless`. The answer's `guards` names the ids
+of the table last written to the runner (`held_guards`), never a table loaded for the
+answer.
+
 Headless: in a session nobody attends (Claude Code's `isInteractive` false), the runner
 runs the endpoint with `--headless`. It is the full endpoint, with its caller socket, its
 listeners, its Stop and a reporting child's check, whose guards run nobody watching
@@ -370,6 +377,12 @@ class ClaudeHarness(Harness):
         self._closing = threading.Event()
         #: Set once this process raised `load`.
         self._loaded = False
+        #: What the last `ready` said of a person at the prompt (`has_window`): its
+        #: `is_interactive` when that is true or false, else None.
+        self._interactive: bool | None = None
+        #: The ids of the table last handed to the runner (`held_guards`), from the first
+        #: line or a `guards` line, whichever went out later; None before any did.
+        self._handed: tuple[str, ...] | None = None
         self.server: leg.LegServer | None = None
 
     # -- the leg ------------------------------------------------------------------------
@@ -397,7 +410,7 @@ class ClaudeHarness(Harness):
     def first_line(self) -> bool:
         ep = self.endpoint
         table, health = load_table(self.guards)
-        return self._lines.write({
+        written = self._lines.write({
             "op": leg.LINE_HELLO, "leg": leg.LEG, "mod_sock": str(self.server.path),
             "stop_wait_ms": int(ep.stop_bound_s * 1000),
             "listen_wait_ms": int(ep.listen_wait_s * 1000),
@@ -407,6 +420,9 @@ class ClaudeHarness(Harness):
             "after_tool_wait_ms": int(ep.after_tool_wait_s * 1000),
             "floors": ep.gate_floors(), "after_tool_io": list(ep.after_tool_io),
             **health})
+        if written:
+            self._handed = table_ids(table)
+        return written
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         self.endpoint.refresh_code()
@@ -461,6 +477,17 @@ class ClaudeHarness(Harness):
                 os.unlink(self.server.path)
 
     # -- the core calls these -----------------------------------------------------------
+
+    def has_window(self) -> bool | None:
+        """Whether a person is at the prompt, as Claude Code said at the session's start
+        and the runner passed on at the last `ready`: True or False, else None (no
+        `ready` yet, or one that carried no boolean). Never read from `--headless`."""
+        return self._interactive
+
+    def held_guards(self) -> tuple[str, ...] | None:
+        """The ids of the table the runner holds: the one this endpoint last wrote to it.
+        Nothing is loaded or read for this."""
+        return self._handed
 
     def live(self) -> Live:
         answer = self._ask_runner(leg.LINE_LIVE, "the live facts")
@@ -922,6 +949,8 @@ class ClaudeHarness(Harness):
         event = body.get("event")
         session_id = _opt_str(body, "session_id")
         if event == "ready":
+            interactive = body.get("is_interactive")
+            self._interactive = interactive if isinstance(interactive, bool) else None
             source = _opt_str(body, "source")
             record_path = _opt_str(body, "transcript_path")
             if record_path is not None:
@@ -929,7 +958,8 @@ class ClaudeHarness(Harness):
             self._learn(session_id)
             # The new table reaches the runner before the session's first call can.
             table, health = load_table(self.guards)
-            self._lines.write({"op": leg.LINE_GUARDS, "table": table, **health})
+            if self._lines.write({"op": leg.LINE_GUARDS, "table": table, **health}):
+                self._handed = table_ids(table)
             if source == "clear":
                 self._clear_ran(session_id)
             context = self.endpoint.ready(source, session_id, late=body.get("late") is True)
@@ -1196,6 +1226,11 @@ def load_table(guards: GuardRunner) -> tuple[list[dict[str, Any]], dict[str, Any
     table = guards.reload()
     guards.record_facts()
     return table, {"guards_ok": guards.config_ok, "stand_in": list(guards.stand_in)}
+
+
+def table_ids(table: list[dict[str, Any]]) -> tuple[str, ...]:
+    """The ids of a table in the leg's form, in its order."""
+    return tuple(entry["id"] for entry in table if isinstance(entry.get("id"), str))
 
 
 def run_limit_refused(body: dict[str, Any], *, session_id: str | None,

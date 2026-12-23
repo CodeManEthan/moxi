@@ -54,13 +54,17 @@ def test_the_optional_modules_are_the_ones_rounds_links_to():
     assert dict(found.gated) == {}
 
 
-def test_the_announcement_declares_the_queue_run_stamp_and_the_quiet_ticket():
+def test_the_announcement_declares_the_variables_rounds_reads_of_itself():
     found = modules.load("rounds")
     assert dict(found.internal_env) == {
         "MOXI_LAUNCHER_QUEUE_RUN":
             "launcher stamp: the request id of the queued command run this process "
             "belongs to, read by a waiting check to tell the queue when it leaves and "
             "rejoins the command count",
+        "MOXI_ROUNDS_CHECK_BEGAN":
+            "check stamp: the round, the stage and the round's last event as a check "
+            "began, given to the fresh process that takes its place after an update of "
+            "the install, so a result recorded meanwhile still ends it",
         "MOXI_ROUNDS_QUIET_TICKET":
             "quiet gate stamp: the live ticket file of the gated rounds process that "
             "started this one, so a gated verb it runs writes no ticket of its own",

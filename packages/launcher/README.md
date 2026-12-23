@@ -506,9 +506,12 @@ now, never dropped. So are `keep_warm` on and `recycle_on_expiry` set, on every 
 turns' ACP host doesn't tell cache where the session is kept, so nothing would keep it warm
 or recycle it. From your `[defaults]` either is left out with a warning and the launch goes
 on, and a resume or relaunch leaves out, with the same warning, one its row holds.
-A harness with an `acp` mode in its catalog (Codex, OpenCode, Copilot,
-Grok and Muse) has its other rows checked against it: one you chose that the mode doesn't take is
-refused, and one that is only a default is left out and recorded on the launch.
+A harness with an `acp` mode in its catalog (Antigravity, Codex, OpenCode, Copilot, Grok
+and Muse) has its other rows checked against it: one you chose that the mode doesn't take
+is refused, and one that is only a default is left out and recorded on the launch.
+Antigravity's takes the model, effort, mode and extra folders. With no mode chosen it runs
+in agy's `default`, where commands ask; any other mode needs `--off-posture`. It takes no
+instructions, and its start posture is recorded as not applied.
 Grok's `acp` mode takes the folder and `permission_mode`, and
 keeps a `GROK_SANDBOX` you export. Its `permission_mode` takes `default`, `auto` or
 `bypassPermissions` over ACP, only when the preset or your flags choose it for the launch:
@@ -776,6 +779,23 @@ a new run is refused too, since Claude Code keeps its transcript under its worki
 memory's read guard reads every call of Claude Code and Pi; on another harness the launch
 and its preview say in one warning line which calls it doesn't read. memory's snapshots,
 and so its seats, run on Linux, macOS and Windows.
+
+`--memory-snapshot-session ID` (the `memory_snapshot_session` row, beside it; needs
+`memory_snapshot`, and sessions at interface 19) starts the seat's main session as a
+resumed copy of session ID as the snapshot's cut list holds it, so a fork forks a real
+lead-up; empty, the main session starts fresh. The launch has sessions copy the session's
+entries, each up to its byte, under a new id into the home the launch's harness runs with
+(its account's or `profile_dir`'s when it has one), where the harness looks for the
+sessions of the seat's folder in the run's clone, then resumes the copy there. The session
+copied may lie in another home, such as another account's; the row records the copy's id as the launch's session, which memory's start
+listener records as the run's. A preview copies nothing and shows the resume of ID, with a
+line saying the copy is made at launch. Before anything is written the launch is refused,
+with its fix, when the cut list holds no entry of the launch's harness for ID, a file of
+it changed or is gone since the snapshot, the launcher can't resume a session of that
+harness here (its composer refuses the resume, as a Codex launch without turns' host
+does, so every Codex one on Windows), or sessions is missing or doesn't publish the copy.
+A fork child and a child preset's launch drop the row and start as they always do, and a
+resume of the launch makes no new copy.
 
 ### The session's name
 
@@ -2000,6 +2020,33 @@ is taken for the one the agent asked in and doesn't call the relaunch off. If th
 endpoint is read before it has taken the open turn over, the relaunch is called off without
 need, and the agent asks again.
 
+**After a Moxi update.** A session set to relaunch itself is asked to once Moxi is
+updated while it runs. A launch whose self relaunch is armed (`--recycle-at-limit
+relaunch`, and its session can recycle itself) carries a line turns gives the session once
+part of its code is older than the installed copy: finish what it is doing, then at its
+next pause write a handoff and run `moxi launcher relaunch --self`, after finishing with the
+person first. `relaunch.after_update` (on) is read when a session is launched; off, the
+launch carries no line, and a running session goes on as it was launched.
+
+A self relaunch whose session reads old (turns' `session` answer carries `code`) records
+`old-code` and waits longer: a person's turn or a client's use of the session holds it 10
+minutes, and it waits up to an hour for quiet, unless `relaunch.person_s` or
+`relaunch.wait_s` is longer. Such a run that ends before the exit tells the session
+nothing, since a message would wake it with its cache perhaps cold: the session is left as
+it was, and the run's `note` event says why. A later turn still calls it off with its note,
+and a run `refused` or `not-exited` is told to its directors (or `relaunch.fallback`).
+While an update is being written or compared, under the session or under the job, the run
+waits (`code-unsettled`), and the job goes back to its wait when that holds just before
+the exit. The job looks at its own code from its start: a job whose own code is old ends
+the run `stopped` (`job-old`) before it exits anything. An update in the seconds between
+the job's last look and the new session's start can still leave the session down;
+`moxi launcher relaunch --from-record` starts it again.
+
+`moxi doctor`'s row `old-code.<session id>` warns about a session the launcher started that
+runs old code and isn't asked to restart only because its launch isn't set to relaunch.
+Its fix is to exit the session and run `moxi launcher resume SESSION_ID`, which keeps the
+conversation.
+
 Before it touches the session, a relaunch checks that its own launch, on the model it
 comes back on, would be accepted now: at the arm, at a director's call, again in the job
 just before the exit, and in a repair before it launches. The session's own comms name
@@ -2343,6 +2390,24 @@ launcher never clears or compacts a session at a context limit.
     a scratch launch. Where else a `relaunch` set for the launch can't act (a Codex
     launch, no handoff folder), it is kept and the launch warns, naming what it fails.
 
+  **The warn-at mark.** `warn_at` takes `1x`, `1.5x` or `2x`, a whole percent of the
+  context window from `1%` to `90%` such as `30%`, or `off`; left unset, a one-off,
+  project or scratch launch warns at `2x`, a seat or Codex launch at none. What a mark is,
+  usage says (its `is_mark`, interface 20; with an older usage, or none, only the three
+  names are marks), and usage's README, "The warn-at mark", says what a percent means.
+  The launch stamps the value as it is written, `30%`, as `MOXI_USAGE_WARN_AT`, and on a
+  launch told it may relaunch itself as `MOXI_USAGE_CROSSING_AT` too. A value that names
+  no mark (`95%`, `3x`, `30`, `030%`) is never silent. Typed (a flag, the launch page, a
+  queued launch's own rows, `moxi launcher fork --warn-at`), it is refused (`warn-mark`,
+  exit 3) with the forms it takes. Set by a seat or project preset, the launch refuses
+  it, and so do `presets check` and a save of the preset. In `[defaults]`, a write
+  through Moxi (`moxi config set launcher defaults.warn_at`, the Settings page) is
+  refused; one already in the file is left out of each launch with a warning, since
+  `[defaults]` serves every launch, and `presets check` and the table's own line show it
+  as a warning. A relaunch or resume of a launch recorded with one comes back with
+  `warn_at` unset and one warning, so the session still comes back; a fork drops its
+  parent's mark as it always does.
+
   **Retired.** `recycle_at_limit = compact` and the `limit_at` row are retired. Typed
   or set by a preset, each is refused (`retired`, exit 2) with what to do instead; from
   `[defaults]`, each is left out of the launch with a warning naming the fix
@@ -2361,7 +2426,9 @@ stopped session's one way out is relaunching itself, a stop is taken only on a l
 that relaunches itself and is warned at a mark. A `stop_at` typed or set by the preset
 is refused (`stop-mark`, exit 3) when it is not of the form `<k>x`, when the launch has
 no `warn_at` mark (hint: set `warn_at` first), when it is not past `warn_at` (naming
-that mark), and when the launch can't relaunch itself (naming what it fails). One from
+that mark), and when the launch can't relaunch itself (naming what it fails). A percent
+`warn_at` takes no stop: which of the two a session reaches first isn't known before it
+runs, so the pair is refused (`stop-mark`) whichever layer each comes from. One from
 `[defaults]` is left out, with a warning, of a launch that can't relaunch itself, and
 refused otherwise by the same rules. `presets check` flags a preset's `stop_at` by the
 same rules, as an error for the form and `warn_at` and as a warning where a launch of
@@ -2978,6 +3045,13 @@ harness, every entry of that harness must name one. An account-bearing entry is 
 when usage or the account is unavailable; an accountless entry keeps working without
 usage. Every selected run is bracketed in usage's passive job log from before launch
 until settlement, and its room checks use the account the run will launch on (above).
+A run that selects no account is bracketed too, under the usage account whose source
+root its launch's own environment gives, when that root is one account's (usage's
+`observed_account`, interface 17); a command job, and a run of a harness usage reads no
+sessions of, are not. Watching changes nothing of the launch: its environment, account,
+stamps and launch row are what they would be without usage. A usage fault while
+watching never fails or holds the run; it is kept on the run as `usage_error`. A
+selected run whose begin fails still fails, with `usage-begin`.
 
 A rotation entry's `[rotation.NAME.limit]` table may set `plan = "HARNESS"`. The key
 names the harness whose plan readings the rule reads and defaults to the entry harness.
@@ -4743,7 +4817,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache on Home's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | neither row is offered; no session reads as kept warm |
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
-| memory | the `memory_snapshot` row: a launch on a memory snapshot (see "On a memory snapshot") | the row is not offered |
+| memory | the `memory_snapshot` and `memory_snapshot_session` rows: a launch on a memory snapshot (see "On a memory snapshot") | the rows are not offered |
 | usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
 | ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the Modules page, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page; with interface 7, a yes quoted with `--said` looked for in the session | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list; a quoted yes is recorded `unchecked` |
@@ -4851,6 +4925,8 @@ Set with `moxi config set launcher <key> <value>`:
   the grace is over, its recorded process tree is ended. A newer firing launches nothing beside an earlier child that still runs.
 - `relaunch.person_s` (120): how recently a person's use of the pane, or a turn no
   delivery opened, holds an act. A self relaunch counts such a turn from its end.
+- `relaunch.after_update` (on): whether a session launched to relaunch itself is asked to
+  restart once Moxi is updated while it runs. Read at launch.
 - `relaunch.dialog_s` (60): how long a relaunch or an exit waits at the exit dialog.
 - `relaunch.name_wait_s` (15): how long a relaunch waits for the old session's comms name
   to be let go.

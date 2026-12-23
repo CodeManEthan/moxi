@@ -1105,9 +1105,12 @@ class Updating:
 
 
 def forget_carries() -> None:
-    """What a new lander process starts with: no carry's check and no tag it knows."""
+    """What a new lander process starts with: no carry's or local check, no run in the
+    check line and no tag it knows."""
     batching._CARRYING.clear()
     batching._KNOWN_TAGS.clear()
+    batching._LOCAL_CHECKS.clear()
+    batching._IN_LINE.clear()
 
 
 @pytest.mark.parametrize("ends", ["before the next pass", "while the lander waits",
@@ -1277,6 +1280,54 @@ def test_a_changed_install_gives_up_the_check_and_never_holds_the_update(
     assert not batching.holds_carry("proj-a") and quiet.live_tickets() == []
 
 
+def test_an_update_ends_a_waiting_local_check_and_lets_its_ticket_go_before_the_lock(
+        repo, ready, fake, lander_pass, configure, monkeypatch):
+    configure('ci = { workflows = ["ci.yml"], local = { command = "ci-local" } }')
+    fake.word = ci.PENDING
+    fake.local_gate = threading.Event()
+    ready()
+    lander_pass()
+    batch = queue().running()
+    (waiting,) = fake.started
+    released: list[tuple[bool, list, list[str]]] = []
+    real_release = batching.release_local
+
+    def release_local(repo_name, **more):
+        real_release(repo_name, **more)
+        try:
+            lander.held(repo_name)
+            mine = False
+        except RuntimeError as exc:  # the lock is not re-entrant: this thread holds it
+            mine = "locked by this thread" in str(exc)
+        released.append((mine, [
+            one.verb for one in quiet.live_tickets()], [
+            str(one.get("why")) for one in queue().batch(batch.id).runs
+            if one.get("kind") == batching.LOCAL_ENDED]))
+
+    monkeypatch.setattr(batching, "release_local", release_local)
+
+    update = Updating(fake, monkeypatch, lambda: None)
+
+    assert update.stopped == "updated" and update.ensured == [True]
+    assert released == [(True, [], [batching.UPDATE_WHY])]
+    assert waiting.ended() and quiet.live_tickets() == []
+    assert batching._LOCAL_CHECKS == {} and batching._IN_LINE == {}
+    assert sum("ended the local check" in line for line in update.said) == 1
+    forget_carries()
+    fake.local_gate.set()
+
+    lander_pass()
+
+    starts = [one for one in queue().batch(batch.id).runs
+              if one.get("kind") == batching.LOCAL_STARTED]
+    assert len(starts) == 2 and starts[-1]["tag"] == fake.started[-1].tag != waiting.tag
+    assert fake.started[-1].wait(fake.GATE_S)
+    fake.word = ci.GREEN
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert [one["exit_code"] for one in queue().batch(batch.id).runs
+            if one.get("kind") == batching.LOCAL] == [0]
+
 def test_the_check_starts_at_the_carrys_step_and_the_rest_of_the_pass_builds_nothing(
         repo, ready, fake, lander_pass, configure, monkeypatch):
     configure_cap(configure, 3)
@@ -1431,7 +1482,7 @@ def local_stack(ready, fake, lander_pass, configure, **upper_ci):
     return lower, upper
 
 
-def test_a_short_pass_leaves_a_pushed_batch_with_no_local_run_unread(
+def test_a_short_pass_reads_ci_and_starts_no_local_check_for_a_batch_that_owes_one(
         repo, ready, fake, lander_pass, configure):
     lower, upper = local_stack(ready, fake, lander_pass, configure,
                                local_refusal="the line was not free in time")
@@ -1446,21 +1497,22 @@ def test_a_short_pass_leaves_a_pushed_batch_with_no_local_run_unread(
     assert carry_checks(lower.id)
     assert fake.locals.count(str(upper.candidate)) == 1
     assert batching.LOCAL not in kinds_of(upper.id)
-    assert batching.READ not in kinds_of(upper.id)
+    assert batching.LOCAL_WAIT in kinds_of(upper.id)
+    assert batching.READ in kinds_of(upper.id)
+    assert kinds_of(upper.id).count(batching.LOCAL_STARTED) == 1
     gate.set()
     assert fake.started[-1].wait(fake.GATE_S)
     lander_pass(2.0)
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     assert fake.locals.count(str(upper.candidate)) == 2
+    lander_pass(3.0)
     assert batching.LOCAL in kinds_of(upper.id)
 
 
-def test_a_short_pass_reruns_nothing_for_a_batch_whose_local_run_is_red(
+def test_a_short_pass_asks_cis_rerun_and_starts_no_second_local_run(
         repo, ready, fake, lander_pass, configure):
     lower, upper = local_stack(ready, fake, lander_pass, configure, local_code=1)
-    (local,) = [one for one in queue().batch(upper.id).runs
-                if one.get("kind") == batching.LOCAL]
-    assert local["exit_code"] == 1
+    assert batching.LOCAL not in kinds_of(upper.id)
     gate = gated(fake)
     repo.commit("hand.txt", "main moved")
     fake.words[str(lower.candidate)] = ci.GREEN
@@ -1469,16 +1521,21 @@ def test_a_short_pass_reruns_nothing_for_a_batch_whose_local_run_is_red(
 
     lander_pass(2.0)
 
+    (local,) = [one for one in queue().batch(upper.id).runs
+                if one.get("kind") == batching.LOCAL]
+    assert local["exit_code"] == 1
     assert carry_checks(lower.id)
-    assert fake.reruns == [] and len(fake.locals) == ran
-    assert batching.RERUN not in kinds_of(upper.id)
+    assert fake.reruns == [(("101",), True)] and len(fake.locals) == ran
+    (rerun,) = [one for one in queue().batch(upper.id).runs
+                if one.get("kind") == batching.RERUN]
+    assert rerun["local"] is True and rerun["runs"] == ["101"]
     gate.set()
     assert fake.started[-1].wait(fake.GATE_S)
     lander_pass(3.0)
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
-    (rerun,) = [one for one in queue().batch(upper.id).runs
-                if one.get("kind") == batching.RERUN]
-    assert rerun["local"] is True and len(fake.locals) == ran + 1
+    assert len(fake.locals) == ran + 1
+    assert len([one for one in queue().batch(upper.id).runs
+                if one.get("kind") == batching.RERUN]) == 1
 
 
 def test_a_lone_members_eject_and_its_notice_go_out_in_a_short_pass(
@@ -1559,8 +1616,7 @@ def a_new_lander(fake, gate) -> dict:
     gate.set()
     assert first.wait(fake.GATE_S)
     gate.clear()
-    batching._CARRYING.clear()
-    batching._KNOWN_TAGS.clear()
+    forget_carries()
     (started,) = carry_checks()
     return started
 

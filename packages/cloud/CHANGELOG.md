@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `start --cli` on the private terminal hands the session link `claude` printed to
+  sessions' list of cloud sessions (`cloud_add(link, source="cloud-cli")`, sessions'
+  interface 18), also when `claude` ended badly or ran past `cli_wait_s`. sessions is a
+  new optional link, the `sessions` extra; without it nothing is handed over, and a
+  refusal or failure is one `warning` line.
 - The refusal of a `tasks` row names the task and the reason, as a fire's does.
 - On Windows, `moxi cloud start`'s memory export line and the doctor's memory export row
   say that cloud leaves that step out there.

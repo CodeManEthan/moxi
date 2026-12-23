@@ -784,9 +784,10 @@ def _value_rules(preset: Preset, values: Mapping[str, object],
     resolves to with nothing typed: the shipped defaults, `[defaults]`, then the preset,
     whose place, when it names one, replaces the one `[defaults]` names. As `resolve`
     holds them: on a scratch launch a `[defaults]` relaunch holds `off`, a retired value
-    or row from `[defaults]` is left out (`defaults` as checked holds none; `left_out`
-    names those rows), so a `[defaults]` `recycle_at_limit = compact` the preset doesn't
-    override holds `off`, source `left-out`, and a seat or Codex launch that sets no
+    or row from `[defaults]`, and a `warn_at` there that names no mark, is left out
+    (`defaults` as checked holds none; `left_out` names the retired rows), so a
+    `[defaults]` `recycle_at_limit = compact` the preset doesn't override holds `off`,
+    source `left-out`, and a seat or Codex launch that sets no
     `warn_at` holds none, so a `stop_at` it sets is refused here as at its launch. A
     `[defaults]` `stop_at` the preset doesn't override is left out where a launch of it
     can't relaunch itself (`_no_way_out`), as `_settle_stop` leaves it out, before the
@@ -969,9 +970,10 @@ def _check_defaults(table: Mapping[str, object], avail, *,
                     launching: bool = False) -> tuple[dict, list[Problem]]:
     """`[defaults]`: each key a launcher row or a row of some harness, its value checked
     against each such row; a row in `PER_SEAT` is refused by name (`per-seat`). A retired
-    row or value (code `retired`) is a warning, not an error: `[defaults]` serves every
-    launch, so it is left out of each launch with a warning naming the fix
-    (`layered`). `launching` is as in `_passed_on_problem`."""
+    row or value (code `retired`), and a `warn_at` text that passes its row's check and
+    names no mark (`catalog.refuse_warn_mark`, code `warn-mark`), is a warning, not an
+    error: `[defaults]` serves every launch, so it is left out of each launch with a
+    warning naming the fix (`layered`). `launching` is as in `_passed_on_problem`."""
     values: dict = {}
     problems: list[Problem] = []
     where = "defaults"
@@ -994,6 +996,8 @@ def _check_defaults(table: Mapping[str, object], avail, *,
             if problem is not None:
                 break
             values[key] = _checked(row, value)
+        if problem is None and key == WARN_AT and key in values:
+            problem = _warn_mark_problem(where, values[key])
         if problem is None and key in values:
             # A default reaches every launch of each harness that takes the row; a
             # harness that passes nothing on leaves `extra_flags` out of its launches.
@@ -1037,6 +1041,16 @@ def _check_defaults(table: Mapping[str, object], avail, *,
             problems.append(problem)
     problems += _check_place(where, values, allow_home=False)
     return values, problems
+
+
+def _warn_mark_problem(where: str, value: object) -> Problem | None:
+    """The warning of a `[defaults]` `warn_at` that names no mark
+    (`catalog.refuse_warn_mark`), which each launch leaves out; None for a good one."""
+    try:
+        catalog.refuse_warn_mark({WARN_AT: value})
+    except catalog.WarnMark as exc:
+        return Problem.of(where, WARN_AT, exc, WARNING)
+    return None
 
 
 def _judged_at_launch(where: str, key: str, value: object) -> list[Problem]:
@@ -2792,7 +2806,7 @@ def layered(request, *, harness: str | None = None, target: object = None,
     errors = [p for p in problems if p.level == ERROR and p.code != "needs-module"]
     if errors:
         raise BadPreset(errors[0])
-    retired = [p for p in problems if p.code == RETIRED and p.key not in left_out]
+    retired = [p for p in problems if p.code in LEFT_OUT_CODES and p.key not in left_out]
     from_defaults = {k: v for k, v in defaults.items() if k not in left_out}
     if preset is not None and left_out:
         preset = Preset(preset.kind, preset.name, MappingProxyType(
@@ -2819,7 +2833,7 @@ def layered(request, *, harness: str | None = None, target: object = None,
         from_defaults.pop(catalog.EXTRA, None)
 
     chosen_preset: dict = {}
-    warnings: list[str] = [left_out_words(p.problem, p.hint) for p in retired]
+    warnings: list[str] = [defaults_left_out_words(p) for p in retired]
     if contextual_left_out is not None:
         warnings.append(f"{contextual_left_out.key} is left out: "
                         f"{contextual_left_out.problem}; {contextual_left_out.hint}")
@@ -2887,6 +2901,9 @@ def layered(request, *, harness: str | None = None, target: object = None,
 
 #: The code of a retired row or value.
 RETIRED = catalog.Retired.code
+#: The codes of a `[defaults]` value each launch leaves out with a warning: a retired
+#: row or value, and a `warn_at` that names no mark.
+LEFT_OUT_CODES = (RETIRED, catalog.WarnMark.code)
 
 
 def left_out_words(problem: str, hint: str) -> str:
@@ -2894,6 +2911,15 @@ def left_out_words(problem: str, hint: str) -> str:
     (`<what> is retired`) as `<what> is left out: <hint>`."""
     what = problem.removesuffix(" is retired")
     return f"{what} is left out: {hint}"
+
+
+def defaults_left_out_words(problem: Problem) -> str:
+    """The warning of a `[defaults]` value each launch leaves out (a problem with a code
+    in `LEFT_OUT_CODES`): a retired one's `left_out_words`, and for a `warn_at` that
+    names no mark `warn_at is left out: <problem>; <hint>`."""
+    if problem.code == catalog.WarnMark.code:
+        return f"{problem.key} is left out: {problem.problem}; {problem.hint}"
+    return left_out_words(problem.problem, problem.hint)
 
 
 def _left_out(names: Sequence[str], typed: Mapping[str, object]) -> frozenset[str]:
