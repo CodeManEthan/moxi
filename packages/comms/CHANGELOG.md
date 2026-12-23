@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A message whose turn you stopped in a Claude Code session no longer goes in again by itself: it waits for the session's next turn end.
 - The connector's `startup` line counts each of the name's unread messages once, from
   the daemon's `unread` read, mail held back or in an open digest included, instead of
   at most the 64 pushed to the connector, and a second line counts its late replies and
