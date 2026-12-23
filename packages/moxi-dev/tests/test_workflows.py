@@ -1116,6 +1116,35 @@ def test_dpkg_finishes_its_work_after_a_try_that_ended_while_dpkg_ran(tmp_path):
 
 
 @RUNS_APT_SCRIPT_ON_LINUX
+def test_dpkg_is_left_alone_when_no_try_follows_the_one_that_ended(tmp_path):
+    _, env = fake_root_tools(tmp_path)
+    done, lines, took_s = retry_within(
+        tmp_path, "printf 'try\\n' >> \"$ATTEMPTS\"\nsudo -- dpkg -i probe.deb\n",
+        try_s=1, window_s=1, env=env)
+    assert done.returncode == 124
+    assert lines == ["try"]
+    assert "dpkg --configure -a" not in done.stdout
+    assert took_s < 4
+
+
+@RUNS_APT_SCRIPT_ON_LINUX
+def test_the_time_dpkg_takes_counts_in_the_window(tmp_path):
+    bin_dir, env = fake_root_tools(tmp_path)
+    fake_tool(bin_dir, "dpkg", "[[ \"$*\" == '--configure -a' ]] "
+                               "&& printf 'configure\\n' >> \"$ATTEMPTS\"\n"
+                               "sleep 60 &\n"
+                               "wait\n")
+    done, lines, took_s = retry_within(
+        tmp_path, "printf 'try\\n' >> \"$ATTEMPTS\"\nsudo -- dpkg -i probe.deb\n",
+        try_s=3, window_s=5, env=env)
+    # The try ends at 3 s and dpkg at 6 s, past the window: no second try.
+    assert done.returncode == 124
+    assert lines == ["try", "configure"]
+    assert "the 12-minute window is spent" in done.stdout
+    assert took_s < 5 + 3 + 1.5
+
+
+@RUNS_APT_SCRIPT_ON_LINUX
 def test_a_package_install_that_hangs_is_ended_at_its_limit_and_tried_again(tmp_path):
     bin_dir, env = fake_root_tools(tmp_path)
     fake_tool(bin_dir, "apt-get", "printf '%s\\n' \"$*\" >> \"$ATTEMPTS\"\n"

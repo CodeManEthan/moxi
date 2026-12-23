@@ -369,7 +369,9 @@ run_try() {
 
 # After a try that reached its limit while apt-get or dpkg ran, dpkg finishes what it
 # left half done, so the next try does not stop at dpkg's interrupted state. It runs as
-# root, through sudo for any other user, under the same limit.
+# root, through sudo for any other user, under the same limit. It runs only when another
+# try follows, and its time counts in the window, so the script ends at the latest one
+# limit after the window.
 finish_dpkg() {
   local limit_s="$1"
   local log
@@ -392,24 +394,24 @@ finish_dpkg() {
 retry() {
   local mode="$1"
   shift
-  local started attempt log status pause_s left_s packages try_s ended
+  local started attempt log status pause_s left_s packages try_s ended end_s apt_cut
   local -a pauses
   [[ $# -gt 0 ]] || usage
   read -r -a pauses <<< "${MOXI_CI_APT_PAUSES_S:-30 60 120}"
   [[ ${#pauses[@]} -gt 0 ]] || usage
   try_s="${MOXI_CI_APT_TRY_S:-300}"
   started="$(date +%s)"
+  end_s="$((started + ${MOXI_CI_APT_WINDOW_S:-720}))"
   attempt=1
   while :; do
     log="$(mktemp)"
     run_try "$log" "$try_s" run_once "$mode" "$@"
     status="$try_status"
     ended="$try_ended"
+    apt_cut=no
     if [[ "$ended" == yes ]]; then
       echo "try $attempt reached its ${try_s}s limit: ended it and its $ended_count processes"
-      if [[ "$ended_apt" == yes ]]; then
-        finish_dpkg "$try_s"
-      fi
+      apt_cut="$ended_apt"
     elif [[ "$status" -eq 0 ]]; then
       rm -f "$log"
       return
@@ -430,7 +432,11 @@ retry() {
     else
       pause_s="${pauses[${#pauses[@]} - 1]}"
     fi
-    left_s="$((started + ${MOXI_CI_APT_WINDOW_S:-720} - $(date +%s)))"
+    left_s="$((end_s - $(date +%s)))"
+    if [[ "$apt_cut" == yes ]] && (( left_s > pause_s )); then
+      finish_dpkg "$try_s"
+      left_s="$((end_s - $(date +%s)))"
+    fi
     if (( left_s <= pause_s )); then
       if [[ "$ended" == yes ]]; then
         echo "try $attempt hit the ${try_s}s limit; the 12-minute window is spent"
