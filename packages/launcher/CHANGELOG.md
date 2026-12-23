@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A Claude slot launch or relaunch gets past the question Claude Code 2.1.357 asks before it
+  starts about the scratch folder the launcher passes with `--add-dir`: the launcher answers
+  "Yes, add it", with no setting. It does so only while the screen names exactly that
+  launch's own scratch folder. A folder you passed with `add_dir`, or a name that can't be
+  read for sure, ends the launch at once as `screen-not-answered`, with nothing pressed.
+
 - An Antigravity launch on the `acp` target writes its identity block, instructions and
   start posture into the host's instructions file, which turns sends in the session's
   `_meta`, and is no longer refused for bringing instructions or records its posture as

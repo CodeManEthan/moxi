@@ -22,7 +22,8 @@ from pathlib import Path
 import pytest
 
 from moxi_slots import api, cli, screens
-from moxi_slots.screens import (AGY_CARD, AGY_FILE_ACCESS, AGY_QUOTA, AGY_TRUST_DIR, CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
+from moxi_slots.screens import (AGY_CARD, AGY_FILE_ACCESS, AGY_QUOTA, AGY_TRUST_DIR,
+                                CLAUDE_ADD_DIR, CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
                                 CLAUDE_DEV_CHANNELS, CLAUDE_EXIT_DIALOG, CLAUDE_THEME_PICKER,
                                 CLAUDE_TRUST_DIR, CLAUDE_WELCOME, SCREENS, Items, Screen,
                                 bare, find, match, plain, region)
@@ -91,6 +92,23 @@ EXPECTED = {
         (CLAUDE_TRUST_DIR, True, "Yes, I trust this folder", ""),
     "claude-2.1.354-trust-on-option-200x50.ansi.txt":
         (CLAUDE_TRUST_DIR, True, "Yes, I trust this folder", ""),
+    # The question about a directory passed with --add-dir. Bound to none, it never fully
+    # matches.
+    **{f"claude-2.1.357-add-dir-{stem}.{kind}.txt":
+       (CLAUDE_ADD_DIR, False, marked_text, "it names '/")
+       for kind in ("plain", "ansi")
+       for stem, marked_text in (
+           ("120x40", "No, start without it"),
+           ("200x50", "No, start without it"),
+           ("60x40", "No, start without it"),
+           ("on-option-120x40", "Yes, add it"),
+           ("on-option-200x50", "Yes, add it"),
+           ("on-option-60x40", "Yes, add it"),
+           ("no-exit-120x40", "No, exit"),
+           ("first-of-two-120x40", "No, start without it"),
+           ("second-of-two-120x40", "No, start without it"))},
+    # The same question in a pane too short for it: its heading is cut away.
+    "claude-2.1.357-add-dir-cut-40x15.plain.txt": (None, False, None, ""),
     "claude-2.1.314-dev-channels-120x40.plain.txt":
         (CLAUDE_DEV_CHANNELS, True, "I am using this for local development", ""),
     "claude-2.1.314-dev-channels-120x40.ansi.txt":
@@ -714,6 +732,192 @@ def test_a_conversation_that_quotes_the_trust_screen_does_not_match(name):
         assert find(SCREENS, "\n".join([*rows, ""]), 120) is None
 
 
+# -- the question about an added directory ----------------------------------------------
+
+#: The directory each add-dir capture names, but the first of two, which names OTHER_DIR.
+OWN_DIR = "/home/you/.cache/moxi/launcher/scratch/launch-0f1e2d3c-4b5a-4697-8877-665544332211"
+OTHER_DIR = "/work/other"
+ADD_DIR = [name for name in EXPECTED if "-add-dir-" in name and "-cut-" not in name]
+ADD_DIR_OWN = [name for name in ADD_DIR if "-first-of-two-" not in name]
+QUESTION = ("This session hasn't worked here before. Is this a directory you created or one "
+            "you trust?")
+TERMS = ("Claude Code'll be able to read, edit, and execute files here. Your answer holds "
+         "for this session.")
+
+
+def add_dir_rows(*dir_rows: str, width: int = 120, on_option: bool = False) -> list[str]:
+    """The question's rows with `dir_rows` where it names the directory, its other text
+    wrapped to a pane `width` columns wide."""
+    no, yes = ("   ", " ❯ ") if on_option else (" ❯ ", "   ")
+    return [" Adding a new directory:", "", *dir_rows, "",
+            *(" " + row for row in textwrap.wrap(QUESTION, width - 2)),
+            *(" " + row for row in textwrap.wrap(TERMS, width - 2)), "", " Learn more", "",
+            no + "No, start without it", yes + "Yes, add it", "",
+            " enter to confirm · esc to exit"]
+
+
+def wrapped(path: str, width: int) -> list[str]:
+    """`path` as Claude Code draws it in a pane `width` columns wide: one column in, and
+    broken at the last column but one."""
+    step = width - 2
+    return [" " + path[i:i + step] for i in range(0, len(path), step)]
+
+
+def own_match(*dir_rows: str, width: int = 120, own: tuple[str, ...] = (OWN_DIR,), **kw):
+    rows = add_dir_rows(*dir_rows, width=width)
+    return match(CLAUDE_ADD_DIR.for_dir(*own), dialog(*rows, width=width), width, **kw)
+
+
+@pytest.mark.parametrize("name", ADD_DIR_OWN)
+def test_each_add_dir_capture_fully_matches_for_its_own_directory_alone(name):
+    text, width = fixture(name), width_of(name)
+    held = match(CLAUDE_ADD_DIR.for_dir(OWN_DIR), text, width)
+    assert held.full and held.names_own is True, held.why
+    assert held.option - held.marked == (0 if "on-option" in name else 1)
+    for other in (OTHER_DIR, OWN_DIR[:-1], OWN_DIR + "0", OWN_DIR + "/", OWN_DIR.upper()):
+        held = match(CLAUDE_ADD_DIR.for_dir(other), text, width)
+        assert held.present and not held.full and held.names_own is False, other
+        assert OWN_DIR in held.why
+
+
+@pytest.mark.parametrize("kind", ["plain", "ansi"])
+def test_two_added_directories_are_asked_about_one_screen_each(kind):
+    first, second = (fixture(f"claude-2.1.357-add-dir-{which}-of-two-120x40.{kind}.txt")
+                     for which in ("first", "second"))
+    held = match(CLAUDE_ADD_DIR.for_dir(OWN_DIR), first, 120)
+    assert held.present and held.names_own is False and repr(OTHER_DIR) in held.why
+    assert OWN_DIR not in first and OTHER_DIR not in second
+    assert match(CLAUDE_ADD_DIR.for_dir(OWN_DIR), second, 120).full
+
+
+@pytest.mark.parametrize("name", [name for name in ADD_DIR if ".plain." in name])
+def test_the_add_dir_plain_and_colour_captures_give_one_region(name):
+    ansi = name.replace(".plain.", ".ansi.")
+    assert region(fixture(name), width_of(name)) == region(fixture(ansi), width_of(name))
+
+
+def test_the_unbound_add_dir_screen_is_read_and_never_fully_matches():
+    held = match(CLAUDE_ADD_DIR, dialog(*add_dir_rows(" " + OWN_DIR), width=120), 120)
+    assert held.present and not held.full and held.names_own is None
+    assert held.why == (f"it names {OWN_DIR!r}, and was given no directory to be answered "
+                        "for")
+
+
+@pytest.mark.parametrize("width", [120, 80, 70, 60, 50, 41])
+def test_a_wrapped_own_directory_is_put_together_from_its_rows(width):
+    rows = wrapped(OWN_DIR, width)
+    assert (len(rows) > 1) is (width < len(OWN_DIR) + 2)
+    assert own_match(*rows, width=width).full
+
+
+@pytest.mark.parametrize("dir_rows", [
+    [" " + OTHER_DIR],
+    [" " + OWN_DIR, " " + OTHER_DIR],
+    [" " + OTHER_DIR, " " + OWN_DIR],
+    [" " + OWN_DIR, "", " " + OTHER_DIR],
+    [" " + OWN_DIR, " " + OWN_DIR],
+    [" " + OWN_DIR + ", " + OTHER_DIR],
+    [" " + OWN_DIR + " and 1 more"],
+    [" - " + OWN_DIR],
+    [" " + OWN_DIR[:60] + "…"],
+    [" …" + OWN_DIR[30:]],
+    [" ~" + OWN_DIR[len("/home/you"):]],
+    [" " + OWN_DIR + "-2"],
+    [" " + OWN_DIR + "/skills"],
+    [" " + OWN_DIR.replace("0f1e2d3c", "0f1e2d3d")],
+    [" " + OWN_DIR.rsplit("/", 1)[0]],
+    # Broken before the pane's edge, so the rows may be two names.
+    [" " + OWN_DIR[:40], " " + OWN_DIR[40:]],
+    [],
+], ids=lambda rows: " | ".join(rows)[:60] or "none")
+def test_any_other_name_is_not_the_own_directory(dir_rows):
+    held = own_match(*dir_rows)
+    assert held.present and not held.full and held.names_own is False
+    assert "not exactly the directory it may be answered for" in held.why
+
+
+@pytest.mark.parametrize("change", [
+    lambda rows: [*rows[:-1], rows[-1][:-1]],                  # its end cut away
+    lambda rows: rows[:-1],                                    # its last row cut away
+    lambda rows: rows[1:],                                     # its first row cut away
+    lambda rows: [rows[0], "", *rows[1:]],                     # a blank row inside it
+    lambda rows: [*rows, " more"],                             # a row left over
+    lambda rows: [rows[0][:-1], *rows[1:]],                    # a character missing
+], ids=["end", "last-row", "first-row", "blank", "left-over", "character"])
+def test_a_wrapped_name_that_is_not_whole_is_not_the_own_directory(change):
+    held = own_match(*change(wrapped(OWN_DIR, 60)), width=60)
+    assert held.present and not held.full and held.names_own is False
+
+
+def test_a_row_that_starts_as_a_path_is_a_name_of_its_own():
+    """A name broken right before a `/` reads the same as two directories, the first
+    filling its row, so it is not read for sure."""
+    rows = wrapped(OWN_DIR, 40)
+    assert rows[1].startswith(" /launch-")
+    held = own_match(*rows, width=40)
+    assert held.present and held.names_own is False
+
+
+def test_a_name_with_a_space_at_the_wrap_is_not_read_for_sure():
+    spaced = "/home/you/a-cache-folder-with-a-long-name of mine/launch-1"
+    head, tail = spaced.split(" ", 1)
+    assert own_match(" " + spaced, own=(spaced,)).full
+    for width in (len(head) + 2, len(head) + 3):
+        held = own_match(" " + head, " " + tail, width=width, own=(spaced,))
+        assert held.present and held.names_own is False
+
+
+def test_a_screen_bound_to_two_spellings_takes_either_and_no_third():
+    linked = "/mnt/data/cache/launch-1"
+    for shown, full in ((OWN_DIR, True), (linked, True), (OTHER_DIR, False)):
+        assert own_match(" " + shown, own=(OWN_DIR, linked)).full is full
+
+
+def test_copy_mode_is_no_full_match_and_still_says_whose_directory_it_names():
+    held = own_match(" " + OWN_DIR, in_mode=True)
+    assert not held.full and held.names_own is True and "copy mode" in held.why
+
+
+@pytest.mark.parametrize("name", ADD_DIR)
+def test_a_conversation_that_quotes_the_add_dir_question_does_not_match(name):
+    quoted = region(fixture(name), width_of(name))
+    box = ["─" * 120, "❯ ", "─" * 120, "  ? for shortcuts"]
+    in_reply = ["⏺ The screen read:", *quoted, "", *box]
+    in_fence = ["⏺ It is stuck:", "  ```text", *("  " + row for row in quoted), "  ```", *box]
+    in_prompt = ["⏺ Done.", "─" * 120, "❯ It said:", *quoted, "─" * 120,
+                 "  ? for shortcuts"]
+    for rows in (in_reply, in_fence, in_prompt):
+        text = "\n".join([*rows, ""])
+        assert find([CLAUDE_ADD_DIR.for_dir(OWN_DIR, OTHER_DIR), *SCREENS], text, 120) is None
+
+
+def test_the_add_dir_question_and_the_other_claude_screens_never_match_each_other():
+    for name in EXPECTED:
+        text, width = fixture(name), width_of(name)
+        assert match(CLAUDE_ADD_DIR, text, width).present is (name in ADD_DIR), name
+        if name in ADD_DIR:
+            assert not any(match(screen, text, width).present for screen in SCREENS
+                           if screen is not CLAUDE_ADD_DIR), name
+
+
+def test_a_screen_is_bound_only_where_it_names_a_directory():
+    bound = CLAUDE_ADD_DIR.for_dir(OWN_DIR)
+    assert bound != CLAUDE_ADD_DIR and bound.name == CLAUDE_ADD_DIR.name
+    assert bound == CLAUDE_ADD_DIR.for_dir(OWN_DIR) and CLAUDE_ADD_DIR.own_dirs == ()
+    assert bound.to_json()["own_dirs"] == [OWN_DIR]
+    assert bound.to_json()["named_dir"] == {"after": "Adding a new directory:",
+                                            "before": "This session hasn't worked"}
+    assert CLAUDE_TRUST_DIR.to_json()["named_dir"] is None
+    assert CLAUDE_ADD_DIR.for_dir(r"C:\Users\you\launch-1").own_dirs
+    with pytest.raises(ValueError, match="names a directory"):
+        CLAUDE_TRUST_DIR.for_dir(OWN_DIR)
+    with pytest.raises(ValueError, match="takes the directory's path"):
+        CLAUDE_ADD_DIR.for_dir()
+    for bad in ("", "launch-1"):
+        with pytest.raises(ValueError, match="absolute"):
+            CLAUDE_ADD_DIR.for_dir(bad)
+
+
 def test_the_trust_screen_keeps_its_older_phrases_first_in_its_json():
     found = CLAUDE_TRUST_DIR.to_json()
     assert found["phrases"] == ["Accessing workspace:", "Enter to confirm"]
@@ -978,6 +1182,7 @@ def test_the_api_re_exports_the_screens():
     assert api.AGY_FILE_ACCESS is AGY_FILE_ACCESS
     assert api.AGY_QUOTA is AGY_QUOTA
     assert api.AGY_TRUST_DIR is AGY_TRUST_DIR
+    assert api.CLAUDE_ADD_DIR is CLAUDE_ADD_DIR
     assert api.CLAUDE_TRUST_DIR is CLAUDE_TRUST_DIR
     assert api.CLAUDE_DEV_CHANNELS is CLAUDE_DEV_CHANNELS
     assert api.CLAUDE_EXIT_DIALOG is CLAUDE_EXIT_DIALOG

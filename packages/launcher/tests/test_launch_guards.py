@@ -341,7 +341,7 @@ CHROME_HINT = ("answer Claude Code's Claude-in-Chrome question once in a termina
 
 def test_the_three_screens_are_on_the_startup_list_with_no_setting():
     assert [name for key, name in startup.SCREENS["claude"] if key is None] == \
-        list(NEVER_ANSWERED)
+        [startup.ADD_DIR_SCREEN, *NEVER_ANSWERED]
     on = {key: True for key, _ in startup.SCREENS["claude"] if key is not None}
     for entry in startup.listed("claude", fake, on):
         assert entry.answer is (entry.setting is not None), entry.name
