@@ -1,0 +1,24 @@
+{
+  "tip": "00b3a9851e0439fc388eb2725c4fab11edb858a2",
+  "base": "62764a45c7ede68e60cc1225edb64fc417095535",
+  "command": "uv run --locked moxi-dev check --base 62764a45c7ede68e60cc1225edb64fc417095535",
+  "exit": 1,
+  "packages": {
+    "usage": "passed",
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/usage/tests/test_browser_frame.py::test_the_page_keeps_the_contract_in_text_tokens"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "usage": 3,
+    "launcher": 1
+  },
+  "duration_s": 2832,
+  "failure_text": {
+    "packages/usage/tests/test_browser_frame.py::test_the_page_keeps_the_contract_in_text_tokens": ">           assert any(f\"/m/usage/api/{read}\" in url for url in check.requests), (read, check.requests)\nE           AssertionError: ('readings?', ['http://127.0.0.1:44525/m/usage/page.js', 'http://127.0.0.1:44525/m/usage/api/limits', 'http://127.0.0....0.1:44525/m/launcher/api/running', 'http://127.0.0.1:44525/m/usage/api/models?since=2026-11-24&until=2026-12-23', ...])\nE           assert False\nE            +  where False = any(<generator object test_the_page_keeps_the_contract_in_text_tokens.<locals>.<genexpr> at 0x7f5e416b2260>)\n\n\ntests/test_browser_frame.py:192: AssertionError"
+  },
+  "notes": "All static steps passed; usage had 1 failure (browser frame test missing the readings? request) that passed on its rerun alone, launcher passed. git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 linked as 1248."
+}
