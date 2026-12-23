@@ -34,6 +34,11 @@
   job log too, under the account whose source root its launch's own environment gives
   (usage's `observed_account`, interface 17). This only watches: the launch is what it
   would be without usage, and a usage fault is kept on the run as `usage_error`.
+- Antigravity has an `acp` mode for turns' shared ACP host, which takes its model, effort,
+  mode and extra folders. A launch that names no mode runs in `default`, where commands
+  ask, and a replay keeps the mode it ran in. A start posture is recorded as not applied,
+  and a launch that brings instructions is refused. Its sandbox, skip-permissions and
+  settings rows are refused there when chosen.
 - Every launch and queued job now gets a scratch folder of its own under `<launcher cache
   dir>/scratch`, made last before its harness or command starts and named in
   `MOXI_LAUNCHER_SCRATCH`; Claude Code, Codex and Antigravity also get it as an added

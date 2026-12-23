@@ -172,6 +172,39 @@ installed one. `moxi doctor turns` checks each registered ACP profile's command 
 version, shows the selected protocol of a live host, and warns when an agent is still
 running after its host has gone. The doctor never stops that process.
 
+turns ships an ACP profile for Antigravity (`agy acp`, tested on 1.6.1). The host turns
+agy's self-update off, sets the model, thinking level and mode as session options, and sets
+them again after a load, a resume or a clear, which put them back to agy's defaults.
+Antigravity gets no Moxi start context, instructions or per-prompt context, since turns
+has no public channel for them; a launch that brings instructions is refused.
+
+While a call-step guard is on, turns guards Antigravity with a hook of its own. The host
+adds one folder to the session with `--add-dir`, made for that launch and removed when it
+ends, holding `.agents/hooks.json` with a `SessionStart` and a `PreToolUse` hook under a
+name made new for each launch, and the small programs they run, which ask the host as the
+other hook harnesses do. Nothing is written into your settings or the project's, and your
+own settings, deny rules, hooks and MCP servers all stay. The hook sees every tool agy
+1.6.1 has, whether agy asks about the call or not and whatever mode or allow rule is set,
+so no mode or setting refuses a launch. A refusal stops the call; no answer leaves it to
+agy's own asks. A subagent's calls come to the same hook. The removal guard does
+not read the script inside `run_workflow`, nor text typed into a running shell
+(`manage_task` with `send_input`), and `guards.no_nested_agents` declares no Antigravity
+call, so it stops no subagent there. The host says all three in one line when it starts,
+and the doctor's row for the guards says them too.
+
+The model sees the hook's folder in its workspace. The host refuses a file edit into it,
+and before every prompt compares each file in it with what it wrote; a file gone or changed
+ends the session's work as a lost hook. A shell command could still rewrite the hook or
+switch it off by its name within one turn: the guards guide an agent, they are no wall. An
+Antigravity that doesn't run the hook at all is found at the first call, when no hook was
+heard. Moxi answers a permission request itself only when a guard refuses or approves it; a
+bare shell start that no guard refuses waits for you.
+
+A message sent while Antigravity works joins that work, but agy ends the first turn at
+once and gives no sign that it took the message in. The message therefore reads held, and
+the rest of the work is the turn it opens. Background commands aren't reported, so a
+session reads idle once its turn ends. These were checked on Linux, not macOS or Windows.
+
 turns ships an ACP profile for Grok Build (`grok agent --no-leader stdio`, tested on
 1.0.116). The host starts it with Grok's own update off. Grok's private extension layer
 carries questions, mid-turn steering, subagents, background tasks and its idle notice. Client
@@ -247,8 +280,8 @@ tool call or new usage, its sender is told that the agent gave no answer to it. 
 drops a text that starts with `/` and names no command this way. A resumed session's first
 prompt can be missed here, when its agent repeats an old usage reading the host never saw.
 
-turns ships five ACP profiles: GitHub Copilot CLI's, Codex's, Grok Build's, OpenCode's and
-Muse Code's.
+turns ships six ACP profiles: Antigravity's, GitHub Copilot CLI's, Codex's, Grok Build's,
+OpenCode's and Muse Code's.
 GitHub Copilot CLI runs as `copilot --acp` (tested on 1.0.129). For each launch turns
 writes a plugin folder of its own and names it with `--plugin-dir`, beside your hooks and
 the project's. Those hooks judge every tool call before it runs, a subagent's and an MCP

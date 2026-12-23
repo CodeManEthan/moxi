@@ -506,9 +506,12 @@ now, never dropped. So are `keep_warm` on and `recycle_on_expiry` set, on every 
 turns' ACP host doesn't tell cache where the session is kept, so nothing would keep it warm
 or recycle it. From your `[defaults]` either is left out with a warning and the launch goes
 on, and a resume or relaunch leaves out, with the same warning, one its row holds.
-A harness with an `acp` mode in its catalog (Codex, OpenCode, Copilot,
-Grok and Muse) has its other rows checked against it: one you chose that the mode doesn't take is
-refused, and one that is only a default is left out and recorded on the launch.
+A harness with an `acp` mode in its catalog (Antigravity, Codex, OpenCode, Copilot, Grok
+and Muse) has its other rows checked against it: one you chose that the mode doesn't take
+is refused, and one that is only a default is left out and recorded on the launch.
+Antigravity's takes the model, effort, mode and extra folders. With no mode chosen it runs
+in agy's `default`, where commands ask; any other mode needs `--off-posture`. It takes no
+instructions, and its start posture is recorded as not applied.
 Grok's `acp` mode takes the folder and `permission_mode`, and
 keeps a `GROK_SANDBOX` you export. Its `permission_mode` takes `default`, `auto` or
 `bypassPermissions` over ACP, only when the preset or your flags choose it for the launch:

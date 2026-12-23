@@ -19,6 +19,18 @@
   guards the session runs now, the table it read at its last start, clear or compaction.
   The runner passes Claude Code's `isInteractive` on with each ready, and the `session`
   answer gives `window` and `guards` where they are known; `hello.json` leaves both out.
+- Antigravity can run under the shared ACP host (`agy acp`, tested on 1.6.1). A launch
+  that names no mode runs where commands, file writes and MCP calls ask. While a
+  call-step guard is on, the host adds a folder of its own to the session holding a hook
+  under a name new for each launch, so turns' guards judge every call, a subagent's
+  included, whatever the mode or the person's settings; the folder is removed with the
+  launch, a file edit into it is refused, and a hook file gone or changed is found before
+  the next prompt. A steer goes in as a prompt and reads held, then opens its own turn
+  without being sent twice or marking an active subagent done; `compact` goes as
+  `/compact`. The model, thinking level and mode are set again after each load, resume and
+  clear. It gets no Moxi start context, instructions or per-prompt context.
+- `moxi-turns-acp-host` takes `--model`, `--effort`, `--mode` and `--add-dir`. A value the
+  agent doesn't offer ends the launch and names what it offers.
 - `moxi turns cloud-hook enable --expect -` lets the guards decide in a Claude Code cloud
   session: it places the guards' hook in Claude Code's user settings, and seals the
   expectations on its stdin when the guards, settings and files there match them. `moxi

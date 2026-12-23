@@ -1,6 +1,9 @@
 # The Antigravity CLI flag catalog. One table per row, keyed by the launcher's name for
 # it; moxi_launcher.catalog documents the fields. Antigravity is a plain harness: the
 # general composer launches agy in a terminal or slot and may give it a first turn.
+# On the acp target turns' shared ACP host runs agy acp (compose/acp.py, mode acp), which
+# takes the model, the effort, the mode and the extra folders. A launch there that names no
+# mode runs in agy's `default`, where commands ask.
 # `moxi doctor` checks the rows against agy --help.
 
 [model]
@@ -11,7 +14,7 @@ fork = "copy"
 group = "model"
 label = "Model"
 flag = "--model"
-modes = ["interactive"]
+modes = { interactive = "--model", acp = { flag = "" } }
 
 [effort]
 type = "enum"
@@ -22,7 +25,7 @@ fork = "copy"
 group = "model"
 label = "Effort / reasoning"
 flag = "--effort"
-modes = ["interactive"]
+modes = { interactive = "--effort", acp = { flag = "" } }
 
 [mode]
 type = "enum"
@@ -35,7 +38,7 @@ group = "access"
 sub = "Mode"
 label = "Mode"
 flag = "--mode"
-modes = ["interactive"]
+modes = { interactive = "--mode", acp = { flag = "" } }
 
 [terminal_sandbox]
 type = "bool"
@@ -72,7 +75,7 @@ group = "access"
 sub = "Reach"
 label = "Extra folders"
 flag = "--add-dir"
-modes = ["interactive"]
+modes = { interactive = "--add-dir", acp = "--add-dir" }
 
 [settings]
 type = "string"
@@ -114,6 +117,10 @@ targets = ["terminal", "slot"]
 prompt = "flag"
 prompt_flag = "--prompt-interactive"
 
+[catalog.modes.acp]
+words = "agy acp"
+targets = ["acp"]
+
 [catalog.help.agy]
 command = ["agy", "--help"]
 modes = ["interactive"]
@@ -122,4 +129,16 @@ others = [
   "--input-format", "--json-schema", "--log-file", "--new-project", "--output-format",
   "--print", "--print-timeout", "--project", "--prompt",
   "--remote-agent", "--remote-control", "--resume", "-c", "-i", "-p", "-r",
+]
+
+# The host sets the model, the effort and the mode as ACP session options, so agy acp has
+# no flag for them.
+[catalog.help.acp]
+command = ["agy", "acp", "--help"]
+modes = ["acp"]
+others = [
+  "--agent", "--app-data-dir", "--dangerously-skip-permissions", "--disable-telemetry",
+  "--gemini-dir", "--help", "--ide-mcp-port", "--include-default-customizations",
+  "--log-file", "--login", "--process-per-session", "--sandbox", "--stdio", "--worker",
+  "-h",
 ]
