@@ -165,9 +165,9 @@ def seat_answer(name: str, scope: str, launch, *, load=None) -> SeatAnswer:
                     exc)
         try:
             answer = ask(name, scope, None)
-        except Exception as again:  # noqa: BLE001 - a failure here never refuses a bind
+        except Exception as again_exc:  # noqa: BLE001 - a failure here never refuses a bind
             log.warning("the launcher's presets can't be read at the bind of %s: %s",
-                        qualify(name, scope), again)
+                        qualify(name, scope), again_exc)
             return PLAIN
         if answer is None or not answer.seats:
             return PLAIN
