@@ -310,8 +310,8 @@ None of them holds an act's id.
 **How long building takes.** Each line of the board also serves `building`, `{started_at,
 handed_over_at}`, of its stage's open build, null on a line with no stage, no build or a
 build that ended; and the board serves `usual`, by repo key, `{low_s, high_s, builds,
-needed}`, how long building usually takes in each repo. rounds works both out from the
-logs, with no setting:
+needed, guess}`, how long building usually takes in each repo. rounds works both out
+from the logs, with no setting:
 
 - A build starts at its builder's first claim: the first `build.claimed` in the role of
   the flow's `build` step. It is handed over at the first of these after its
@@ -331,9 +331,25 @@ logs, with no setting:
   minutes below an hour, to 15 minutes below 10 hours, else to an hour, each end by its
   own value, the low end never under a minute. Until then both ends are null; `builds` says how many times there are and
   `needed` how many it takes. Every repo a build on record names has an entry.
+- Until a repo has 20, a small one gets a guess while one of its builds is with its
+  builder: a repo that tracks fewer than 1,000 files at its target's head shows 5 minutes
+  to 45 minutes, with `guess` true. The range comes from 93 builds of 12 projects of 15 to
+  715 files; the line at 1,000 files is chosen, not found. A larger repo, or one whose
+  files can't be counted (no commit yet, not on disk, git failing), keeps both ends null.
+  Each commit is counted once while the page server runs.
 
 The index keeps each build's span, so a closed round's times are read without folding its
 log.
+
+**What the page says.** Under each open build's line rounds' page says, in words: while
+its builder has it, when the builder started and how long building usually takes in
+its project (`B2 started 20m ago, usually built in 10m to 2h 30m`), the guess
+(`a guess: built in 5m to 45m`) or `usual time not known yet`; once handed over, only
+`B2 started 3h ago`; with no start on record, `B2 commissioned 3h ago, no start
+recorded`. A build past its range reads the same, with no mark. No finish time is given.
+The line's title says what the range is made from. On the phone the list shows up to
+three builds' words under each round, then how many more, and a round's sheet shows
+every one. The round block other pages place shows them under its lines too.
 
 **A stage's facts on the board.** Each line also serves its stage's `repo`, the child
 round it stands for (under the key round, null for a build of this round), its `after`, its `needs` each as

@@ -22,8 +22,9 @@ words keeping their line break; a sent correction recorded with who recorded it;
 correction of a closed round's ruling finding what replaced it; an older ended round's
 ruling outside the recent strip, from its card and its older address, offering its
 correction; a new question without a reload; the strip's way back to a line a filter
-hides; a closed round's card; the phone layout at 390 px; and each step's times, on the
-board, the strip, a step's record and the phone."""
+hides; a closed round's card; the phone layout at 390 px; each step's times, on the
+board, the strip, a step's record and the phone; and each open build's words, under its
+line at desk width with the board no wider, and on the phone."""
 
 from __future__ import annotations
 
@@ -565,6 +566,108 @@ def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, times_
     assert panel.evaluate(ELLIPSES) == []
 
 
+#: A round of four open builds, one in each state its words tell: being built, handed
+#: over, with no start on record, and being built again.
+USUAL_ROUND = "kestrel/usual-times"
+USUAL_WORDS = {"B1": "B1 started 20m ago, usual time not known yet",
+               "B2": "B2 started 1h ago",
+               "B3": re.compile(r"^B3 commissioned .* ago, no start recorded$"),
+               "B4": "B4 started 5m ago, usual time not known yet"}
+
+
+def seed_usual(own) -> None:
+    """`USUAL_ROUND` under `own`'s home, its builds' claims at known times before now."""
+    now = time.time()
+    with page_kit.under(own):
+        home = page_kit.shell_home(own)
+        page_kit.add_project("kestrel", home / "kestrel-notes")
+        opening.open_round(USUAL_ROUND, description="a round with its builds' times",
+                           by="planner", flow="full")
+        rounds_dir = home / "kestrel-notes" / "rounds" / "usual-times"
+        page_kit.design(rounds_dir, USUAL_ROUND, "".join(
+            page_kit.stage(stage) for stage in ("B1", "B2", "B3", "B4", "B5")))
+        for stage in ("B1", "B2", "B3", "B4"):
+            page_kit.append(rounds_dir, "build.commissioned", stage=stage, repo="kestrel",
+                            branch=f"branch-{stage.lower()}", base=page_kit.BASE,
+                            target="main", builder="builder-1", build="0123456789abcdef",
+                            worktree="/w/" + stage)
+
+        def claim(stage: str, role: str, minutes_ago: int) -> None:
+            log.append(log.round_log(rounds_dir), "build.claimed", {
+                "stage": stage, "build": "0123456789abcdef", "role": role, "harness": None,
+                "session": None, "act": "a" * 16, "sole": False},
+                by="lead", at=log.stamp(now - minutes_ago * 60 - 30))
+
+        claim("B1", "builder", 20)
+        claim("B2", "builder", 60)
+        claim("B2", "checker", 30)
+        claim("B4", "builder", 5)
+
+
+#: Each round box's open builds' words rows, each with whether it follows its own build's
+#: line in the box.
+USUAL_ROWS = """(panel) => [...(panel.shadowRoot ?? panel).querySelectorAll('.box .usualin')].map((one) => {
+  const row = one.parentElement, line = row.previousElementSibling;
+  const box = one.getBoundingClientRect(), above = line.getBoundingClientRect();
+  return { stage: one.dataset.usual, text: one.textContent.trim(),
+           under: line.classList.contains('line') && line.querySelector('.stagecell .stage')?.textContent === one.dataset.usual
+             && box.top >= above.bottom - 0.5 && row.parentElement.classList.contains('box') };
+})"""
+#: The board's grid columns and its least width, as drawn and with the words rows hidden.
+USUAL_WIDTHS = """(panel) => {
+  const root = panel.shadowRoot ?? panel;
+  const inner = root.querySelector('.board .inner');
+  const measure = () => {
+    inner.style.width = 'min-content';
+    const least = inner.getBoundingClientRect().width;
+    inner.style.width = '';
+    return { least, columns: getComputedStyle(inner).gridTemplateColumns };
+  };
+  const shown = measure();
+  root.querySelectorAll('.usual').forEach((one) => { one.style.display = 'none'; });
+  const hidden = measure();
+  root.querySelectorAll('.usual').forEach((one) => { one.style.display = ''; });
+  return { shown, hidden };
+}"""
+
+
+def test_an_open_builds_words_show_under_its_line_and_widen_nothing(ui_shells,
+                                                                     ui_shell_options,
+                                                                     times_page):
+    own = ui_shells(**ui_shell_options)
+    seed_usual(own)
+    page = times_page(own, viewport={"width": 1440, "height": 900})
+    panel = open_panel(page)
+    box = panel.locator(f'.box[data-box="{USUAL_ROUND}"]')
+    expect(box.locator(".usualin")).to_have_count(4)
+    for stage, words in USUAL_WORDS.items():
+        expect(box.locator(f'.usualin[data-usual="{stage}"]')).to_have_text(words)
+    rows = panel.evaluate(USUAL_ROWS)
+    assert [one["stage"] for one in rows] == ["B1", "B2", "B3", "B4"], rows
+    assert all(one["under"] for one in rows), rows
+    widths = panel.evaluate(USUAL_WIDTHS)
+    assert widths["shown"] == widths["hidden"], widths
+    # Its words are text in reading order, with no live region of their own.
+    assert box.locator('[aria-live]').count() == 0
+    # The key says it as text.
+    panel.get_by_role("button", name="Key").click()
+    expect(popover(panel)).to_contain_text("how long building usually takes")
+
+    phone = times_page(own, viewport={"width": 390, "height": 844})
+    phone.goto("/m/rounds/")
+    found = phone.locator("#moxi-panel > moxi-rounds-page")
+    roundbox = found.locator(f'.roundbox[data-box="{USUAL_ROUND}"]')
+    expect(roundbox.locator(".usual")).to_have_count(4)
+    expect(roundbox.locator(".usual").nth(0)).to_have_text(USUAL_WORDS["B1"])
+    expect(roundbox.locator(".usual").nth(3)).to_have_text("and 1 more build")
+    assert phone.evaluate("document.documentElement.scrollWidth") <= 390
+    roundbox.locator(".sheetbtn").click()
+    sheet = found.locator(".sheet")
+    expect(sheet.locator(".usual")).to_have_count(4)
+    expect(sheet.locator(".usual").nth(3)).to_have_text(USUAL_WORDS["B4"])
+    assert phone.evaluate("document.documentElement.scrollWidth") <= 390
+
+
 #: Rounds on the full flow shaped as a busy operator's are, in three projects: names and
 #: branches of the length theirs run to and a little longer, rounds of four to six
 #: stages, and one round whose where it is holds four codes, its questions and builds in
@@ -783,10 +886,14 @@ LINE_BOXES = """(lines) => lines.map((line) => {
     .map((one) => one.getBoundingClientRect()).filter((box) => box.height > 0)
     .map((box) => ({ top: box.top, bottom: box.bottom }));
   const box = line.getBoundingClientRect();
-  return { top: box.top, bottom: box.bottom, heres: boxes(".here"), words: boxes(".word") };
+  // An open build's words row: its words are its text.
+  const text = line.classList.contains("usual") ? [line.querySelector(".usualin").getBoundingClientRect()]
+    .map((one) => ({ top: one.top, bottom: one.bottom })) : null;
+  return { top: box.top, bottom: box.bottom, heres: boxes(".here"), words: text ?? boxes(".word") };
 })"""
 
-#: The least clear space between a line's ▼ and the step words of the line above.
+#: The least clear space between a line's ▼ and the step words of the line above, or the
+#: words of the open build above it.
 CLEAR = 3
 
 
@@ -810,7 +917,7 @@ def test_a_current_steps_mark_stays_clear_of_the_line_above(ui_shells, ui_shell_
     panel = open_panel(times_page(own))
     expect(panel.locator(f'moxi-ui-rail[data-round="{tally}"]')).to_have_count(3)
     expect(panel.locator(f'moxi-ui-rail[data-round="{tally}"] .here')).to_have_count(3)
-    lines = panel.locator(".line").evaluate_all(LINE_BOXES)
+    lines = panel.locator(".line, .usual").evaluate_all(LINE_BOXES)
     checked = 0
     for upper, lower in zip(lines, lines[1:]):
         if abs(upper["bottom"] - lower["top"]) > 0.5 or not upper["words"]:
@@ -819,7 +926,7 @@ def test_a_current_steps_mark_stays_clear_of_the_line_above(ui_shells, ui_shell_
         for here in lower["heres"]:
             assert here["top"] >= lowest + CLEAR, (upper, lower)
             checked += 1
-    # The tally's three lines alone give two such pairs.
+    # The tally's three lines alone give two such pairs, each under its build's words.
     assert checked >= 2, lines
 
 def test_a_rounds_card_and_the_key_open(shell, ui_page):
