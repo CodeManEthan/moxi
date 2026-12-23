@@ -3,7 +3,7 @@ the launcher's real page server: the name the shipped template gives, which a mo
 leaves as it is; a name typed over it, a change that reaches the launch; the template's
 editor rendering each edit unsaved, refusing a template the page server would refuse, and
 saving through the shell's own settings route, after which the next read names the saved
-template; a folder inside a project named, and its template kept, as that project's; and
+template; the editor opened before the name is read, which opens on the template once it is; a folder inside a project named, and its template kept, as that project's; and
 the save refused on a shell started with the template's key locked.
 
 The shell's clock is real, so a name holding the date is matched by the minutes about now
@@ -304,3 +304,34 @@ def test_on_a_shell_started_with_the_template_locked_the_save_is_refused_in_the_
     ui_times.check(piece)
     written_file = locked_shell.config_file("launcher")
     assert not written_file.exists() or "<project>-locked" not in written_file.read_text()
+
+
+
+def test_the_editor_opened_before_the_name_is_read_opens_on_the_template_once_it_is(
+        page, work_dir, unsaved):
+    # The name's reads are held until the caret is pressed, as on a slow page server.
+    held = []
+    released = False
+
+    def hold(route):
+        if released:
+            route.continue_()
+        else:
+            held.append(route)
+    page.route(re.compile(r"/m/launcher/api/name\?"), hold)
+    piece = kit.open_home(page)
+    panel = name_row(piece)
+    for _ in range(200):
+        if held:
+            break
+        page.wait_for_timeout(100)
+    assert held, "the panel asked for no name in 20 s"
+    caret = panel.get_by_role("button", name="Edit the name template")
+    caret.click()
+    expect(caret).to_have_attribute("aria-expanded", "true")
+    released = True
+    for route in held:
+        route.continue_()
+    found = panel.locator("[data-editor]")
+    expect(found.locator(".tok")).to_have_text(["date", "time", "project", "agent"])
+    expect(written(found)).to_have_value(SHIPPED)

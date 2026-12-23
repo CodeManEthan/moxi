@@ -21,6 +21,7 @@ import launcher_page_kit as kit
 from moxi_launcher import presets
 
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+fetch_read = _copying.fetch_read
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
@@ -88,7 +89,7 @@ class Cloud:
         page.route(CLOUD_NOTES, self._notes)
 
     def _targets(self, route) -> None:
-        answer = route.fetch()
+        answer = fetch_read(route)
         route.fulfill(response=answer, json={**answer.json(), "cloud_offered": self.offered,
                                              "cloud_notes_offered": self.notes})
 

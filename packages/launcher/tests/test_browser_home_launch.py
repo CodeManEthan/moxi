@@ -28,6 +28,7 @@ import launcher_page_kit as kit
 from moxi_launcher import presets, store, targets
 
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+fetch_read = _copying.fetch_read
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
@@ -826,7 +827,7 @@ def test_a_reading_is_as_old_as_its_asking_so_a_press_after_a_slow_answer_reads_
         if held:
             route.continue_()
         else:
-            held.append((route, route.fetch()))
+            held.append((route, fetch_read(route)))
 
     ui_page.route(f"**{TARGETS}", hold_first)
     ui_page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
