@@ -38,8 +38,9 @@ opens a browser, takes a profile's mutex or writes a profile's state.
   session Moxi's launcher didn't start, can't open a profile.
 - open: `ok` when both a person's open and an agent's may go ahead; `off` saying that a
   person's open is available and an agent's is refused, naming each piece it still waits
-  for in this version (`launch.NOT_BUILT`) and a separate display it can't have (on
-  macOS, `display_mac.REASON`). Starts nothing and asks no session.
+  for in this version (`launch.NOT_BUILT`), what the watch of an agent's pages lacks
+  in this install (`watch.ready`) and a separate display it can't have (on macOS,
+  `display_mac.REASON`). Starts nothing and asks no session.
 - places: `ok` naming the account's config, state and data folders; `warn` naming each
   one this process's environment moves, with the fact that browsers doesn't use moved
   folders in this version and refuses acts and opens until the variables are unset.
@@ -56,7 +57,7 @@ from collections.abc import Iterator
 from moxi import files
 from moxi.doctor import Row
 
-from . import audit, display, engines, guard, holds, launch, lock, stores
+from . import audit, display, engines, guard, holds, launch, lock, stores, watch
 from .places import Places, PlacesError, moved, of_account
 from .records import RecordError
 
@@ -224,6 +225,9 @@ def check_display(places: Places, policy) -> Row:
 
 def check_open(places: Places, policy) -> Row:
     missing = launch.not_built()
+    problem = watch.ready(places, None)
+    if problem:
+        missing.append(problem)
     found = display.status(places)
     if not found.available:
         missing.append(found.detail)

@@ -81,6 +81,10 @@ with a turns too old to ask, when the lookup fails, or when no session answers (
 detached from its session's processes among them), the caller is unplaced, and it counts
 as an agent with no session. No session found is not proof that a person asked.
 
+An agent's open record and its audit lines carry its comms name, which comms proves for
+the session that holds it. Without comms, or with no answer within 3 seconds, the name
+is `unknown`.
+
 ## Person acts
 
 Some acts are the person's alone: adding, retiring or clearing a profile, recording a
@@ -120,17 +124,27 @@ waits for no gap.
 
 An agent's open also needs the profile-open guard on and covering its session (see The
 profile-open guard), and, in this version still missing, the check of the network this
-computer is on and the watch of the agent's pages, and a separate display (none on
-macOS). Its refusal names each, and the command you run to open the profile yourself.
+computer is on, and a separate display (none on macOS). Its refusal names each, and the
+command you run to open the profile yourself.
+
+An agent's first open of a profile whose store is signed in pins the store's accounts.
+Each later agent open, and turns' `stop` of a session with the profile open, compares
+the store's accounts with the pins: an account they don't name, added or put in place of
+one, holds the profile, and closes a browser it has open. An account signed out holds
+nothing. `stop` gives up the check after half a second when the profile's mutex is busy
+and leaves it for the next open; it never closes a healthy browser for anything else.
+When you clear that hold, the accounts the store holds then are pinned. Pins that can't
+be read refuse an agent's open.
 
 The browser is started as the binary itself, never through a driver, with browsers' own
 switches only: the store and its one `Default` profile folder, no first-run or
 default-browser prompt, the automation feature off (`--enable-automation` is never
 passed), the profile's `password_store` on Linux, its `extra_args` and the URL. An
 agent's open adds a debugging port the browser picks, which is its endpoint; yours
-passes none. A `--password-store` in `extra_args` is refused when it differs from the
-profile's `password_store`, or is `basic` for a signed-in store whose `password_store`
-isn't. The browser gets no proxy variable, and an agent's browser no display variable of
+passes none. An agent's browser starts on a blank page and loads the URL only once the
+watch of its pages is on. A `--password-store` in `extra_args` is refused when it
+differs from the profile's `password_store`, or is `basic` for a signed-in store whose
+`password_store` isn't. The browser gets no proxy variable, and an agent's browser no display variable of
 whoever ran the command.
 
 Each open has a small process of its own that starts the browser and stays with it, so
@@ -149,7 +163,10 @@ Set them with `moxi config set browsers KEY VALUE`, or edit browsers' config fil
 `moxi config browsers check` reads the file as browsers does. Every key is read at each use.
 
 - `guard.profile_open` (off): the switch of the profile-open guard, which turns enforces.
-- `notify.to`: the comms name a hold on a profile is sent to; empty sends nothing.
+- `notify.to`: the comms name a hold on a profile is sent to; empty sends nothing. Once a
+  hold is written, browsers sends one notice through comms under its own name,
+  `browsers`, naming the reason and the clear command. Without comms nothing is sent,
+  and a send that fails changes nothing.
 - `deny.urls` and `challenge.urls`: URL patterns added to the built-in lists of pages
   agents may not open and of challenge pages. Config adds to those lists; it can't
   shorten them.
@@ -178,6 +195,32 @@ another profile or inside another's, and an `extra_args` entry browsers never pa
 
 A switch is refused in any spelling the browser reads.
 
+## The watch of an agent's pages
+
+Before an agent's browser is answered ready, browsers attaches to its DevTools endpoint
+and holds every page the browser asks for until it is judged: the first page and every
+later one, in every tab, popup, browser context and frame, a tab a driver opens
+included, and a driver's own interception doesn't get ahead of it. Only documents are
+judged, never scripts or images. The deny and challenge lists count for the page and
+every frame in it; the profile's sites count for the page only, since ordinary pages
+embed other sites. Each step of a redirect is judged, and the steps count as one
+navigation.
+
+- A challenge page fails, holds the profile and closes the browser.
+- A denied page, or a page outside the profile's sites, fails with a refused `navigate`
+  line in the audit; the browser stays.
+- A page past the profile's `navigations_max` in this open is refused.
+- A page inside the profile's least gap waits for it, up to 60 seconds, on the same clock
+  `open` uses; a longer wait is refused.
+- Every allowed page gets a `navigate` line.
+
+An address that changes with no request, such as a history change in the page or a page
+shown again from the back/forward cache, is judged when the browser reports it: a denied
+one sends its tab to a blank page, after it was drawn for a moment. A watch that loses
+the browser, or a browser that refuses it, closes the browser. The watch can't tell
+which DevTools client asked for a page, nor see a challenge drawn in a page with no
+address of its own. Your own open is not watched.
+
 ## Records
 
 An open's record holds its generation, its phase (opening, live or closing), the
@@ -190,7 +233,7 @@ record that doesn't hold to its shape is refused, never taken as a good one.
 ## State
 
 browsers' state folder holds the audit, the accounts you accepted as signed in by hand,
-each profile's hold file, mutex and open record,
+each profile's pinned accounts, each profile's hold file, mutex and open record,
 the damaged files a repair kept, the record of a repair owed or unfinished, and a private
 folder for each separate display. Every change
 to a profile's state happens under that profile's mutex, and the audit's mutex is taken

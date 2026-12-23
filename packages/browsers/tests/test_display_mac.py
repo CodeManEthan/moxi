@@ -52,7 +52,7 @@ def test_the_doctors_open_row_on_macos_names_the_missing_display(account_places,
     monkeypatch.setattr(display, "system_module", lambda system=None: display_mac)
     row = doctor.check_open(account_places, None)
     assert row.state == "off" and row.detail.endswith(display_mac.REASON)
-    assert all(launch.NOT_BUILT[kind] in row.detail for kind in ("network", "watch"))
+    assert launch.NOT_BUILT["network"] in row.detail
 
 
 @MAC

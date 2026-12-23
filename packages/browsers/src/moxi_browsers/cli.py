@@ -39,6 +39,7 @@ error, 3 refused, 75 a profile's mutex was busy.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import json
 import os
@@ -431,7 +432,9 @@ def _open(args) -> int:
         if session.pid is None:
             raise Refusal(f"turns gives no process of session {session.session}, which "
                           "an agent's open lives no longer than; nothing was opened")
-        who = audit.Who(by=audit.UNKNOWN, session=session.session, harness=session.harness)
+        comms = caller.comms_name()
+        who = audit.Who(by=comms or audit.UNKNOWN, session=session.session,
+                        harness=session.harness)
     policy = settings.read_at(found)
     profile = _profile(policy, name)
     if profile.retired:
@@ -473,7 +476,7 @@ def _open(args) -> int:
     env = launch.browser_env(os.environ, agent=agent)
     command = proc.identity(os.getpid())
     owner = (records.Owner("person") if not agent else records.Owner(
-        "agent", session=session.session, harness=session.harness,
+        "agent", session=session.session, harness=session.harness, comms=comms,
         session_proc=proc.identity(session.pid)))
     if agent and owner.session_proc is None:
         raise Refusal(f"session {session.session}'s process, pid {session.pid}, has "
@@ -485,6 +488,8 @@ def _open(args) -> int:
         shut = holds.refusal(found, name)
         if shut:
             raise Refusal(f"{shut}. Nothing was opened")
+        if agent:
+            _account_check(found, name, profile.store_dir, who)
         record, _ = lock.examine(found, name)
         if (agent and record is not None and record.phase == "live"
                 and record.owner.session == session.session and lock.owner_alive(record)):
@@ -509,7 +514,7 @@ def _open(args) -> int:
         try:
             supervisor = launch.start_supervisor(
                 found, name=name, generation=generation, argv=argv, env=env, owner=owner,
-                command=command, approval=who.approval)
+                command=command, approval=who.approval, url=url if agent else "")
             lock.publish(found, dataclasses.replace(opened, supervisor=supervisor))
             ready = launch.await_ready(found, name, generation, supervisor)
         except launch.LaunchFailed as exc:
@@ -534,6 +539,28 @@ def _open(args) -> int:
             launch.mark_open(found, name)
     _say_open(profile, ready.endpoint, url, reused=False)
     return codes.OK
+
+
+def _account_check(found: places.Places, name: str, store, who: audit.Who) -> None:
+    """An agent's open, under the profile's mutex: the first signed-in one pins the
+    store's accounts, and a later one whose store holds an account the pins don't name
+    holds the profile, ends an open of it and is refused."""
+    try:
+        change = stores.account_change(found, name, store)
+    except stores.StoreUnreadable as exc:
+        raise Refusal(f"profile {name}'s pinned accounts can't be read ({exc}); the person "
+                      "looks at the file. Nothing was opened") from None
+    if not change:
+        return
+    with contextlib.suppress(holds.NotLogged):
+        holds.hold(found, name, change, who)
+    now = lock.read_open(found, name)
+    if now is not None:
+        lock._end_recorded(now)  # noqa: SLF001 - the same ending recovery does
+        lock.release(found, name, now.generation)
+    raise Refusal(f"profile {name} is held: {change}. The person looks at its accounts, "
+                  f"then lifts the hold with: {holds.CLEAR_COMMAND.format(name=name)}. "
+                  "Nothing was opened")
 
 
 def _pace_left(found: places.Places, name: str, gap: float) -> float:
@@ -653,7 +680,25 @@ def _clear(args) -> int:
         print(f"cleared {len(cleared)} hold{'' if len(cleared) == 1 else 's'} on "
               f"profile {profile.name}: "
               + "; ".join(one.reason or one.hold for one in standing))
+        if cleared and any(one.reason.startswith(stores.ACCOUNT_REASON) for one in standing):
+            _pin_accepted(found, profile, who)
     return codes.OK
+
+
+def _pin_accepted(found: places.Places, profile, who: audit.Who) -> None:
+    """A clear of an account hold pins the accounts the store holds now, which the person
+    accepted by it."""
+    store = stores.read(profile.store_dir)
+    if store.state != stores.READABLE:
+        print(f"profile {profile.name}'s store can't be read ({store.problem}); its pinned "
+              "accounts are left as they were")
+        return
+    with lock.profile_mutex(found, profile.name):
+        pinned = stores.pin(found, profile.name, store.accounts)
+        audit.append(found, audit.line("clear", "done", who, profile=profile.name,
+                                       detail={"pinned": [one.gaia for one in pinned]}))
+    print(f"pinned to {profile.name}: "
+          + (", ".join(one.shown() for one in pinned) or "no account"))
 
 
 # -- audit and repair-audit ------------------------------------------------------------

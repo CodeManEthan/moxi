@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- The watch of an agent's pages: an agent's browser starts on a blank page, and before
+  it is answered ready browsers attaches to it and judges every document it asks for, in
+  every tab, popup, browser context and frame, against the deny and challenge lists and,
+  for the page itself, the profile's sites. A challenge holds the profile and closes the
+  browser; a denied page or one off the sites fails with a refused `navigate` line;
+  `navigations_max` and the least gap count, on `open`'s clock. A lost watch closes the
+  browser. The doctor's open row names what the watch lacks. `websockets` is now a
+  dependency.
+- Account pins: an agent's first signed-in open pins the store's accounts, and a later
+  agent open or turns' `stop` that finds an account the pins don't name holds the
+  profile and closes its browser. Clearing that hold pins what the store holds then.
+- A hold sends one notice through comms, under `browsers`, to `notify.to`. An agent's
+  open record and audit lines carry its comms name, or `unknown` without comms.
 - `open` and the deny list read an address as the browser does: an http or https
   address that could be read two ways (a backslash, a user part, an escape or other
   letters in the host, a space or a control character, no `//` after the scheme) is
@@ -13,8 +26,8 @@
   proxy variable and no debugging port, and a small process of the open's own stays with
   it, so it outlives the command and its profile is released when it ends. An agent's
   `open` is refused in this version, naming what it still waits for: the profile-open
-  guard on and covering its session, the check of the network, the watch of its pages,
-  and on macOS a separate display. A `--password-store` in `extra_args` that the store can't use is refused at
+  guard on and covering its session, the check of the network, and on macOS a separate
+  display. A `--password-store` in `extra_args` that the store can't use is refused at
   open. When an agent's session ends, turns tells browsers, which closes its browser.
   `repair-audit` closes every agent's browser first. The doctor gains an open row.
 - The profile-open guard, `browsers.profile-open`, which turns runs while

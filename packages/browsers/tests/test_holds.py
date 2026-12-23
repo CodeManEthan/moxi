@@ -228,3 +228,82 @@ def test_after_a_repair_every_profile_is_held_until_its_own_clear(account_places
     holds.clear(account_places, "work", [done.holds["work"]], person())
     assert holds.refusal(account_places, "work") == ""
     assert holds.refusal(account_places, "other")
+
+
+class Teller:
+    """A stand-in for comms' API: records each `tell`, answers `state`, or raises."""
+
+    def __init__(self, found, *, state="sent", fails=False):
+        self.found, self.state, self.fails, self.told = found, state, fails, []
+
+    def tell(self, name, sender, **kw):
+        self.told.append({"name": name, "sender": sender, **kw,
+                          "filed": [one.hold for one in holds.read_file(self.found, "work")]})
+        if self.fails:
+            raise RuntimeError("comms is down")
+        return type("Told", (), {"state": self.state})()
+
+
+def notify_to(found, target):
+    found.config_file.parent.mkdir(parents=True, exist_ok=True)
+    found.config_file.write_text(f"[notify]\nto = \"{target}\"\n", encoding="utf-8")
+
+
+def test_a_hold_sends_one_notice_once_written(account_places, monkeypatch):
+    from moxi_browsers import caller
+
+    teller = Teller(account_places)
+    monkeypatch.setattr(caller, "comms_api", lambda: teller)
+    notify_to(account_places, "operator")
+    held = holds.hold(account_places, "work", "a captcha", WATCH)
+    [told] = teller.told
+    assert (told["name"], told["sender"], told["to"]) == (holds.NOTICE_NAME,
+                                                         holds.NOTICE_NAME, ("operator",))
+    assert told["key"] == ("hold", "work", held.hold)
+    assert "a captcha" in told["text"] and "moxi browsers clear work" in told["text"]
+    assert told["filed"] == [held.hold]
+
+
+def test_no_target_or_no_comms_sends_nothing(account_places, monkeypatch):
+    from moxi_browsers import caller
+
+    teller = Teller(account_places)
+    monkeypatch.setattr(caller, "comms_api", lambda: teller)
+    held = holds.hold(account_places, "work", "x", WATCH)
+    assert teller.told == [] and holds.notify(account_places, "work", held) == ""
+    notify_to(account_places, "operator")
+    monkeypatch.setattr(caller, "comms_api", lambda: None)
+    assert holds.notify(account_places, "work", held) == ""
+    account_places.config_file.write_text("[notify\n", encoding="utf-8")
+    monkeypatch.setattr(caller, "comms_api", lambda: teller)
+    assert holds.notify(account_places, "work", held) == "" and teller.told == []
+
+
+def test_a_send_that_fails_changes_nothing(account_places, monkeypatch):
+    from moxi_browsers import caller
+
+    teller = Teller(account_places, fails=True)
+    monkeypatch.setattr(caller, "comms_api", lambda: teller)
+    notify_to(account_places, "operator")
+    held = holds.hold(account_places, "work", "x", WATCH)
+    assert len(teller.told) == 1 and ids(account_places) == [held.hold]
+    assert holds.notify(account_places, "work", held) == "raised: comms is down"
+    teller.fails, teller.state = False, "held"
+    assert holds.notify(account_places, "work", held) == "held"
+
+
+def test_a_hold_whose_line_cant_be_written_still_sends_its_notice(account_places,
+                                                                 monkeypatch):
+    from moxi_browsers import caller
+
+    teller = Teller(account_places)
+    monkeypatch.setattr(caller, "comms_api", lambda: teller)
+    notify_to(account_places, "operator")
+
+    def broken(*args, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(audit.files, "append_record", broken)
+    with pytest.raises(holds.NotLogged):
+        holds.hold(account_places, "work", "x", WATCH)
+    assert len(teller.told) == 1 and teller.told[0]["filed"]
