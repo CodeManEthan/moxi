@@ -1266,6 +1266,12 @@ def test_every_group_and_rounds_leg_bound_fits_inside_its_job_limit():
             assert bound is not None and int(bound.group(1)) <= limit
 
 
+def test_the_linux_job_has_room_for_a_whole_run():
+    # A whole run's check takes the linux job 56 to 58 minutes on GitHub's runner, and a
+    # slow runner has cut it at 60.
+    assert int(setting(jobs("ci.yml")["linux"], "timeout-minutes")) >= 90
+
+
 def test_every_group_and_rounds_job_uploads_a_cut_run_s_evidence():
     for job in ("other", "rounds-windows", "rounds-macos"):
         uploads = [step for step in steps(jobs("ci.yml")[job])
