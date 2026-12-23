@@ -27,8 +27,9 @@ the order the flows list them, `verify-build`, `finish`), then `ratify`, `retro`
   of its stage is open; its record lists the open ids.
 - `failed`: not settled, and the design's newest verdict for its current version sent
   it back; the check's newest run at the build's tip failed, or CI's newest read
-  there is red; the build's newest verdict sent it back; a command step's newest run
-  at the tip failed.
+  there is red; every place the project names for its checks that fits the build is used up
+  at the tip (word `used up`); the build's newest verdict sent it back; a command step's
+  newest run at the tip failed.
 - `owed`: the step is ready; `close` while a due switch step the lead owes is open
   (word `switch`), else while a rejected decision's fix is owed (word `fix`).
 - `waiting`: the step is waiting.
@@ -127,6 +128,9 @@ GROUPS = (YOURS, STUCK, WRAPPING, MOVING)
 
 #: The phrase's weights: the operator's items, what went wrong, what waits, what moves.
 BAD, WAITS, MOVES, QUIET = "bad", "waits", "moves", "quiet"
+
+#: A failed check's word where no place is left to run it.
+USED_UP = "used up"
 
 #: How many acts the strip holds.
 STRIP_SIZE = 10
@@ -335,6 +339,13 @@ def staffed(part_: Part, stage: str | None,
     return known.of(part_.name, build), known.started_in(part_.name, build)
 
 
+def _places_left(part_: Part, stage: str):
+    """What the check of the stage has left of its project's places at the tip, once one of
+    them cut it there (`check_places.PlacesLeft`); else None."""
+    seen = (part_.seen or {}).get(stage)
+    return None if seen is None else seen.places_left
+
+
 def _run_failed(part_: Part, stage: str, step: str) -> bool:
     build, head = _build(part_, stage), _head(part_, stage)
     if build is None or head is None:
@@ -379,6 +390,9 @@ def _failed(part_: Part, step: steps.Step) -> str | None:
     if step.stage is None:
         return None
     if step.step == steps.CHECK:
+        left = _places_left(part_, step.stage)
+        if left is not None:
+            return USED_UP if left.is_used_up else None
         if _run_failed(part_, step.stage, checking.CHECK):
             return "failed"
         if _ci_at_head(part_, step.stage) == ci.RED:
@@ -757,6 +771,10 @@ def phrase(part_: Part, found: Mapping, items: Items, *,
                 code = _code(None if stage is not None else one, "CI", "red")
                 made.append(_part(f"CI {name + ' ' if name else ''}red on {one}",
                                   code, BAD))
+            elif got["word"] == USED_UP:
+                code = _code(None if stage is not None else one, "check", USED_UP)
+                made.append(_part(f"every place for the check of {one} is used up: "
+                                  f"{_places_left(part_, one).causes}", code, BAD))
             elif got["word"] == "back":
                 made.append(_part(f"{one} sent back",
                                   _code(None if stage is not None else one, "back"), BAD))

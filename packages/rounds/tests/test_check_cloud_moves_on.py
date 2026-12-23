@@ -16,11 +16,17 @@ from test_check_cloud_choice import (  # noqa: F401 -- a fixture
     line,
     nothing_held,
     over,
+    packages,
     place,
     the_run,
 )
 from test_check_driver import build_lock
-from test_check_in_cloud import ROUND, configure, events  # noqa: F401 -- a fixture
+from test_check_in_cloud import (  # noqa: F401 -- a fixture
+    ROUND,
+    check_step,
+    configure,
+    events,
+)
 from test_check_in_cloud_send import (  # noqa: F401 -- fixtures
     WAIT_S,
     answer,
@@ -33,6 +39,7 @@ from test_check_in_cloud_send import (  # noqa: F401 -- fixtures
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 
 from moxi_rounds import (
+    api,
     check_driver,
     check_line,
     check_places,
@@ -119,6 +126,42 @@ def test_a_cloud_that_is_the_only_place_is_used_up_as_any_place(
         assert "cloud_check's packages_max" in said and "--again" in said
     assert by_cause(place) == [("cloud", cause)] * times
     assert len(place.cloud.fires) == times and nothing_held()
+
+
+@pytest.mark.parametrize("ends, cause", ENDS)
+def test_a_sessions_cut_keeps_the_pick_of_the_check_that_waited_for_it(
+        place, ends, cause):  # noqa: F811 -- the fixture's value
+    place.set(CLOUD_FIRST, pick=packages("one", "two"))
+    place.on_sleep = at_sleep(1, lambda: ends(place))
+    assert place.run().passed
+    [cut] = cuts(place)
+    assert (cut["cause"], cut["pick"], cut["pick_folder"]) == (cause, ["one", "two"], "{name}")
+
+
+@pytest.mark.parametrize("options", [{"wait_for_result": False}, {}],
+                         ids=["plain", "--wait"])
+def test_a_sessions_cut_found_before_the_pick_is_read_names_none(
+        place, options):  # noqa: F811 -- the fixture's value
+    place.set(CLOUD_FIRST, pick=packages("one"))
+    a_session_goes(place)
+    unfinished(place)
+    place.run(**options)
+    [cut] = cuts(place)
+    assert "pick" not in cut and "pick_folder" not in cut
+
+
+def test_a_fresh_session_asked_for_at_a_used_up_tip_is_a_place_left(place):  # noqa: F811
+    place.set('["cloud"]')
+    place.on_sleep = at_sleep(1, lambda: unusable(place))
+    with pytest.raises(check_places.AllUsedUp):
+        place.run()
+    assert not api.check_due(ROUND, "B1")["due"]
+    place.run(wait_for_result=False, ask_again=True)
+    assert api.check_due(ROUND, "B1")["due"]
+    place.sleeps.clear()
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().state == "green"
+    assert api.check_due(ROUND, "B1")["reason"] == "check-passed-at-tip"
 
 
 def test_a_cloud_that_gave_nothing_once_is_asked_again_after_the_machines(place):  # noqa: F811
@@ -296,9 +339,26 @@ def test_a_plain_check_records_the_cut_and_goes_on_to_no_other_place(
     said = capsys.readouterr().out
     assert "in a cloud session: unfinished" in said and "recorded as" in said
     assert by_cause(place) == [("cloud", cause)] and place.runs() == []
+    [way_on] = [one for one in said.splitlines() if one.startswith("  next: ")]
+    assert "B1 --wait goes on with " in way_on and "this machine" in way_on
+    assert "--again" not in said and "--local" not in said
     assert cloud_send.Sessions("proj-a").others("", wait_s=WAIT_S) == 0
     # The cut has its end, so the next one asks the places left.
     assert main(["check", ROUND, "B1"]) == 0 and the_run(place)["place"] == "here"
+
+
+def test_a_plain_check_that_records_the_last_cut_names_the_ways_past_it(
+        place, capsys):  # noqa: F811 -- the fixture's value
+    place.set('["cloud"]')
+    a_session_goes(place)
+    unusable(place)
+    assert main(["check", ROUND, "B1"]) == 1
+    said = capsys.readouterr().out
+    assert "B1 --again, then " in said and "B1 --local runs" in said
+    assert "goes on" not in said
+    [owed] = check_step(place.path).owes
+    assert "is used up" in owed and "the cloud: unusable (" in owed
+    assert "--again and then moxi rounds check --wait" in owed and "in the cloud:" not in owed
 
 
 # -- a cloud that can't be sent the check --------------------------------------------------------

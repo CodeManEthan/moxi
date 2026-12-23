@@ -3152,10 +3152,13 @@ def _cloud_checked(ran, args, out) -> int:
               f"read: no result that can be used; {how} as {cause}", file=out)
         for line in ran.why:
             print(f"  why: {line}", file=out)
-        print(f"  next: {again} --again, then {again} --wait, for a fresh session",
-              file=out)
-        print(f"  or: {again} --local runs the build's scoped check here, and its pass "
-              "meets the check", file=out)
+        if ran.left is not None and not ran.left.is_used_up:
+            print(f"  next: {ran.left.way_on(again)}", file=out)
+        else:
+            print(f"  next: {again} --again, then {again} --wait, for a fresh session",
+                  file=out)
+            print(f"  or: {again} --local runs the build's scoped check here, and its pass "
+                  "meets the check", file=out)
     else:
         recorded = ran.ran
         how = "recorded before" if ran.already else "recorded"

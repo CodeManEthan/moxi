@@ -72,13 +72,17 @@ class Ends(Places):
         self.play.write_text(SCRIPT, encoding="utf-8")
 
     def set(self, places: str | None, *, first: str = "", second: str = "",
-            more: str = "", timeout_s: float = 60) -> None:
+            more: str = "", timeout_s: float = 60, pick: str | None = None) -> None:
         assert self.first.table and self.second.table
         homes = {"first": str(self.first.home), "second": str(self.second.home)}
         words = shlex.join([PY, str(self.play), str(self.plans), json.dumps(homes)])
+        table = [f"command = {json.dumps(words)}", f"timeout_s = {timeout_s}"]
+        if pick is not None:
+            table += [f"scoped = {json.dumps(words + ' {base}')}",
+                      f"pick = {{ command = {json.dumps(shlex.join([PY, '-c', pick]))} }}"]
+            more = 'land = "queue"\n' + more
         self.write_config(
-            f"[projects.proj-a]\n"
-            f"check = {{ command = {json.dumps(words)}, timeout_s = {timeout_s} }}\n"
+            f"[projects.proj-a]\ncheck = {{ {', '.join(table)} }}\n"
             + ("" if places is None else f"check_places = {places}\n") + more
             + f"[projects.proj-a.lanes.first]\n{first}\n"
               f"[projects.proj-a.lanes.second]\n{second}\n")

@@ -28,9 +28,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import (board, brake, builds, check_line, checking, drift, flows, folders, index, leads,
-               log, model_tiers, next_step, places, questions, report_block, showing,
-               step_workers, steps)
+from moxi import exit as exits
+
+from . import (board, brake, builds, check_line, check_places, checking, cloud_check, drift,
+               flows, folders, index, leads, log, model_tiers, next_step, places,
+               questions, report_block, showing, step_workers, steps)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, Refused, RoundsError, Unmet, Unreadable
@@ -245,7 +247,9 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
     - `check-passed-at-tip`: the run that decides at the build's tip
       (`checking.deciding`) passed, and its green still counts (`checking.met`);
     - `check-failed-at-tip`: that run failed, or only runs that were cut are there
-      (`run` is it, or the newest of those);
+      (`run` is it, or the newest of those). In a project that names its check places the
+      check goes on after a cut, so this is given only once every place that fits is used
+      up at the tip (`check_places.places_left`), and `run` is the newest cut;
     - `check-not-ready`: `next` reads the stage's check step as other than ready;
     - `check-in-line`: a ticket of the machine's check line, waiting or holding a
       place, names the round, the stage and the check;
@@ -260,8 +264,9 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
     worktree, `lead` the round's lead's name and `tip` the branch's tip, each None where
     it can't be read; `run` is the run at the tip a reason names, as `{"n", "exit",
     "log"}` (the run's event number, its exit code, None for a run ended at its time
-    limit, and its output file), else None. A green here by a command the project no
-    longer declares is no reason. A pass by CI is one whatever it read, and for a build
+    limit, and its output file), else None. A cut that used up the last place for another
+    cause has the exit code of the check that recorded it, 1. A green here by a command the
+    project no longer declares is no reason. A pass by CI is one whatever it read, and for a build
     checked by CI any pass at the tip is. `early` is true with `check-waits-verdict`
     where the table's `precheck_before_verdict` names any part, and false on every
     other answer. Takes no lock and writes nothing.
@@ -299,6 +304,11 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
         pass
     tip = said["tip"]
 
+    left = check_places.places_left(state, stage, name=found.name, settings=settings,
+                                    tip=tip)
+    if left is not None and left.is_used_up:
+        said["run"] = _cut_said(left.newest)
+        return not_due(CHECK_FAILED_AT_TIP, left.why)
     at_tip = ([] if tip is None else
               [one for one in checking.runs(state, stage, steps.CHECK)
                if one.get("commit") == tip])
@@ -307,7 +317,9 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
         run = next((one for one in reversed(at_tip) if one.get("exit_code") == 0), None)
     else:
         run = checking.decides(at_tip, tip=tip)
-    run = at_tip[-1] if run is None and at_tip else run
+    if run is None and at_tip and (
+            by_ci or check_places.order(settings, build.repo) is None):
+        run = at_tip[-1]
     seen = None
     if run is not None and run.get("exit_code") == 0:
         its = None
@@ -371,6 +383,14 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
 def _run_said(run: dict) -> dict:
     """A `check.ran` as `check_due` names it: its event number, exit code and output."""
     return {"n": run["n"], "exit": run.get("exit_code"), "log": _log_of(run)}
+
+
+def _cut_said(cut: dict) -> dict:
+    """A `check.unfinished` as `check_due` names it: with no exit code where the time limit
+    ended it, else that of the check command it ended."""
+    ended_by_time = cloud_check.cut_cause(cut) == cloud_check.TIME
+    return {"n": cut["n"], "exit": None if ended_by_time else exits.ERROR,
+            "log": _log_of(cut)}
 
 
 def _log_of(run: dict) -> str | None:

@@ -89,7 +89,9 @@ def read_sent(one: cloud_send.Checked) -> cloud_check.CloudChecked | None:
         done = one._record()
         if done is not None:
             cloud_send.Sessions(one.repo, one.env, one.say).remove(done.branch)
-            return replace(done, sends=True)
+            return replace(done, sends=True, left=check_places.places_left(
+                one.read_log(), one.stage, name=one.name, settings=one.settings,
+                tip=done.commit))
     limit_s = float(one.table()["wait_s"])
     why = f"no result yet, {found.passed_s:.0f} s of {limit_s:g} s passed"
     return cloud_check.CloudChecked(

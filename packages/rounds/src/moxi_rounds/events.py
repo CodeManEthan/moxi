@@ -366,10 +366,11 @@ TYPES = _types(
     # (`result_exit`), the last two None where there was none, and ends the request; one
     # without `place` and `cause` is a session whose result said that the check didn't run
     # to its end. For a machine those three are None: it ends no request, and names the
-    # run's `output` file, and `full` as `check.ran` does.
+    # run's `output` file, and `full` as `check.ran` does. `pick` and `pick_folder` are as
+    # in `check.ran`, on a cut of a check that had read its pick.
     EventType("check.unfinished",
               ("stage", "commit", "merge_base", "branch", "result_commit", "result_exit",
-               "why", "place", "cause", "output", "full"),
+               "why", "place", "cause", "output", "full", "pick", "pick_folder"),
               required=("stage", "commit", "merge_base", "branch", "result_commit", "why")),
     EventType("ci.read",
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",

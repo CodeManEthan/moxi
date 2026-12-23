@@ -40,7 +40,9 @@ ended, why (`workers`; another open round's claim can move a worker, so those ro
 logs are read when one of this round's claims has a known agent), the newest run of its
 repo's check, of each command step of the user's own and of the local part of a check by
 CI, its newest read of CI, its open request for a check in a cloud session
-(`check_request`) or its check there that didn't finish (`check_unfinished`), and, while
+(`check_request`) or its check there that didn't finish (`check_unfinished`), in a project
+that names its check places what cut the check at the tip and which places it has left
+(`check_places`), and, while
 it is open, its state as read from git now (`open_builds`): whether it is idle, the builds it shares commits with, or what kept it from being read;
 and, once a report of it is recorded, how far the target moved under it since and
 whether that owes a re-check (`drift`). Each build lists what its finish left behind
@@ -559,7 +561,7 @@ def _builds(found: Shown) -> list:
                    if run is not None],
                "ci": ci_read(found.state, one),
                "check_request": None,
-               "check_unfinished": None,
+               "check_unfinished": None, "check_places": None,
                "verdict": build_verdict(found.state, one),
                "findings": [finding.data()
                             for finding in findings.of_build(found.state, one)],
@@ -594,6 +596,9 @@ def _builds(found: Shown) -> list:
                                  f"{one.stage} --record PTR")
             row["drift"] = _drift(found, one, now.status)
             row["finish"] = finish_actions_of(found.state, one, data["head"])
+            row["check_places"] = check_places_left(
+                found.state, one.stage, name=found.name, tip=data["head"],
+                settings=found.settings)
         elif one.ended is None:
             row["problem"] = {"reason": f"the repo {one.repo} could not be read",
                               "fix": "moxi projects list"}
@@ -740,6 +745,20 @@ def check_unfinished_line(one: dict) -> str:
             f"on {one['branch']}: {one['why']}")
 
 
+def check_places_left(state: states.State, stage: str, *, name: str, tip: str | None,
+                      settings=None) -> dict | None:
+    """What the check of the stage's build has left at `tip` of the places its project
+    names (`check_places.places_left`), as data, with `why` and what goes on from there
+    (`way_on`) in words; None where no place cut it there or a whole check counts."""
+    from . import check_places
+
+    left = check_places.places_left(state, stage, name=name, tip=tip,
+                                    settings=own.load() if settings is None else settings)
+    return None if left is None else {
+        **left.data(), "why": left.why,
+        "way_on": left.way_on(f"moxi rounds check {name} {stage}")}
+
+
 def check_request_line(asked: dict) -> str:
     """An open request in words: `check asked of a cloud session at 81c7f5b on
     claude/cloud-check-a-b1-81c7f5b2, its result not read yet`."""
@@ -864,7 +883,9 @@ def _build_lines(listed: list) -> list[str]:
                 lines.append(f"    {check_line(run)}, {_run_source(run)}")
         if one.get("check_request") is not None:
             lines.append(f"    {check_request_line(one['check_request'])}")
-        if one.get("check_unfinished") is not None:
+        if one.get("check_places") is not None:
+            lines.append(f"    {one['check_places']['why']}; {one['check_places']['way_on']}")
+        elif one.get("check_unfinished") is not None:
             lines.append(f"    {check_unfinished_line(one['check_unfinished'])}")
         if one.get("ci") is not None:
             lines.append(f"    {ci_line(one['ci'])}")
@@ -1549,6 +1570,6 @@ __all__ = ["ci_line", "Shown", "Section", "SECTIONS", "show", "data", "as_json",
            "finding_line", "drift_line", "step_lines", "version_lines", "thread_line",
            "verdict_lines", "history_of", "repair_of", "repair_line", "check_run",
            "check_request", "check_request_line",
-           "check_unfinished", "check_unfinished_line",
+           "check_places_left", "check_unfinished", "check_unfinished_line",
            "ci_read", "build_verdict", "command_steps", "finish_actions_of", "kept_of",
            "kept_line"]

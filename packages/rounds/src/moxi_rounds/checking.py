@@ -873,7 +873,9 @@ def seen_of(state: states.State, name: str, *, settings,
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
             shares=tuple(now.shares), ratify=ratify, private=private,
             first_commit_at=first_at, head_at=head_at, check_from_at=check_at,
-            render=render, systems=system_check.now_of(settings, build.repo))
+            render=render, systems=system_check.now_of(settings, build.repo),
+            places_left=check_places.places_left(state, build.stage, name=name,
+                                                 settings=settings, tip=head))
     return found
 
 
@@ -1991,6 +1993,8 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
                                      again=waiting.again + (" --full" if full else ""))
             found.pick, found.pick_dir = picked
             looks[0].pick, looks[0].pick_dir = picked
+            if cloud is not None:
+                cloud.checked.pick = _pick_fields(found)
             if choice is not None:
                 found.choice, found.lanes = choice, choice.lanes
                 found.cloud = cloud if choice.cloud else None
@@ -2021,7 +2025,7 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
             "stage": stage, "commit": before.tip, "merge_base": before.merge_base,
             "branch": None, "result_commit": None, "result_exit": None,
             "place": place, "cause": cut[0], "why": cut[1],
-            "output": places.contract_home(output),
+            "output": places.contract_home(output), **_pick_fields(before),
             **({"full": True} if before.full else {})})
 
     def event(view, result):

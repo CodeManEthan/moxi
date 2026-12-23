@@ -34,12 +34,14 @@ def asked(built) -> dict:  # noqa: F811 -- a fixture's value
 
 
 def cut(built, place: str, cause: str = cloud_check.TIME, **fields) -> dict:  # noqa: F811
-    """What a machine's check that gave no result leaves on record at the tip of B1."""
+    """What a machine's check that gave no result leaves on record at the tip of B1, one on
+    a lane with the pick its check had read."""
+    picked = {} if place == "here" else {"pick": ["one"], "pick_folder": "{name}"}
     return log.append(built.path, cloud_check.UNFINISHED_EVENT, {
         "stage": "B1", "commit": built.tree.rev(), "merge_base": built.repo.rev("main"),
         "branch": None, "result_commit": None, "result_exit": None, "place": place,
         "cause": cause, "why": "it ran past its time limit", "output": "check-1.log",
-        **fields}, by="coder")
+        **picked, **fields}, by="coder")
 
 
 def shown() -> tuple[dict, str]:

@@ -33,6 +33,12 @@ one such cut is asked once more, after every other place, and is used up by the 
 ends with: worth running again where some place may take the check later; else refused
 where the cloud needs a person; else `AllUsedUp`.
 
+`places_left` says the same of a tip from the log and the settings, for whoever reads a
+round: which places cut its check, and which fit it and are not used up. It runs no pick:
+it goes by the newest one that a cut there has on record, and with none every place fits.
+Such a tip may read as having a place left where the check, which runs its pick, finds
+none.
+
 **The newest cloud request** (`by_request`) comes before the places, where the cloud is
 one of them. By its state (`cloud_send.standing`) the check does the first of these that
 fits (`CloudStep.act`):
@@ -233,15 +239,140 @@ def is_used_up(cuts: Sequence[Mapping]) -> bool:
         cloud_check.cut_cause(one) in cloud_check.MAY_BE_CHANCE for one in cuts)
 
 
+def causes(cuts: Sequence[Mapping]) -> str:
+    """The cause of each of a place's `cuts`, in words: `lost, then killed`."""
+    from . import cloud_check
+
+    return ", then ".join(cloud_check.cut_cause(one) for one in cuts)
+
+
 def cut_words(cuts: Sequence[Mapping]) -> str:
     """The cause of each of a place's `cuts`, and why the newest gave no result and where
     its output is."""
-    from . import cloud_check
-
     newest = cuts[-1]
     where = newest.get("output") or newest.get("branch")
-    return (", then ".join(cloud_check.cut_cause(one) for one in cuts)
-            + f" ({newest.get('why')}" + (f"; see {where}" if where else "") + ")")
+    return (f"{causes(cuts)} ({newest.get('why')}" + (f"; see {where}" if where else "")
+            + ")")
+
+
+@dataclass(frozen=True)
+class PlacesLeft:
+    """What a check has left of its project's places at the `tip` some of them cut it at:
+    those `cuts` by place (`cuts_at`), the places that fit it (`fits`) and the project's
+    whole list (`listed`), both in order. `full` says it is the full check, and `again` that
+    a person's request for a fresh session (`--again`) is open there, which the check takes
+    to the cloud whatever is used up."""
+
+    tip: str
+    cuts: Mapping[str, tuple[dict, ...]]
+    fits: tuple[str, ...]
+    listed: tuple[str, ...]
+    full: bool = False
+    again: bool = False
+
+    @property
+    def left(self) -> tuple[str, ...]:
+        """The places the check may still go to, in order: those that fit and are not used
+        up."""
+        if self.again:
+            return (own.PLACE_CLOUD,)
+        return tuple(one for one in self.fits
+                     if one not in self.cuts or not is_used_up(self.cuts[one]))
+
+    @property
+    def is_used_up(self) -> bool:
+        """Whether every place that fits is used up, so a check there runs nothing."""
+        return bool(self.fits) and not self.left
+
+    @property
+    def newest(self) -> dict:
+        """The newest of the cuts."""
+        return max((one for of_place in self.cuts.values() for one in of_place),
+                   key=lambda one: one["n"])
+
+    @property
+    def said(self) -> tuple[str, ...]:
+        """The places the words name: once all that fit are used up those, else each one
+        that cut the check."""
+        return self.fits if self.is_used_up else tuple(self.cuts)
+
+    @property
+    def causes(self) -> str:
+        """Each place with its causes alone: `this machine: time; lane far: lost`."""
+        return "; ".join(f"{named(one)}: {causes(self.cuts[one])}" for one in self.said)
+
+    @property
+    def why(self) -> str:
+        """What happened, in a line: each place, its causes and where its output is."""
+        each = "; ".join(f"{named(one)}: {cut_words(self.cuts[one])}" for one in self.said)
+        return ("every place that fits the check is used up" if self.is_used_up
+                else "the check gave no result") + f" at {self.tip[:12]}: {each}"
+
+    def way_on(self, command: str) -> str:
+        """How the bare check `command` goes on with the places left, or where none is, how
+        a person runs it all the same."""
+        if self.is_used_up:
+            return ("to run it there all the same: "
+                    + ", or ".join(_by_hand(command, self.listed, full=self.full)))
+        if self.full:
+            command += " --full"
+        elif own.PLACE_CLOUD in self.listed:
+            command += " --wait"
+        places = ", ".join(named(one) for one in self.left)
+        return f"{command} goes on" + (f" with {places}" if places else "")
+
+    def data(self) -> dict:
+        """It as a reader's data: each place that cut the check, with the causes and the
+        newest cut's line in the log, why and output or branch; and the places left."""
+        from . import cloud_check
+
+        return {"commit": self.tip, "used_up": self.is_used_up, "left": list(self.left),
+                "places": [{"place": place, "used_up": is_used_up(cuts),
+                            "causes": [cloud_check.cut_cause(one) for one in cuts],
+                            **{key: cuts[-1].get(key)
+                               for key in ("n", "why", "output", "branch", "at")}}
+                           for place, cuts in self.cuts.items()]}
+
+
+def places_left(state: states.State, stage: str, *, name: str, settings,
+                tip: str | None, full: bool = False) -> PlacesLeft | None:
+    """What the check of the stage's build in the round `name` has left of its project's
+    places at `tip`, with `full` its full check. None where the project names none, where no
+    place cut the check there, and where a whole check on record still counts there
+    (`on_record`). It reads the log and the settings, and runs no pick (the module's
+    docstring)."""
+    from . import builds, cloud_check
+
+    build = builds.current(state, stage)
+    listed = None if build is None else order(settings, build.repo)
+    if listed is None:
+        return None
+    cuts = cuts_at(state, stage, tip=tip, full=full)
+    if not cuts or on_record(state, stage, name=name, tip=tip, settings=settings) is not None:
+        return None
+    newest_first = sorted((one for of_place in cuts.values() for one in of_place),
+                          key=lambda one: one["n"], reverse=True)
+    pick = next((one["pick"] for one in newest_first if isinstance(one.get("pick"), list)),
+                None)
+    asked = None if full else cloud_check.open_request(state, stage)
+    again = (asked is not None and asked.get("commit") == tip
+             and asked.get(AGAIN) is True and own.PLACE_CLOUD in listed)
+    return PlacesLeft(tip=tip, cuts=cuts, listed=listed, full=full, again=again,
+                      fits=fitting(settings, build.repo, pick, full=full).places)
+
+
+def _by_hand(command: str, listed: Sequence[str], *, full: bool) -> list[str]:
+    """The ways to run the bare check `command`, whose project's places are `listed`,
+    whatever is used up: at a place named by hand. A lane and `--again` are named only
+    where the list has one or the cloud, since the command refuses them otherwise."""
+    if full:
+        command += " --full"
+    ways = [f"{command} --urgent" if full else f"{command} --local"]
+    if any(one not in (own.PLACE_HERE, own.PLACE_CLOUD) for one in listed):
+        ways.append(f"{command} --lane NAME")
+    if own.PLACE_CLOUD in listed and not full:
+        ways.append(f"{command} --again and then {command} --wait")
+    return ways
 
 
 class AllUsedUp(RoundsError):
@@ -408,13 +539,7 @@ class Choice:
             else f"{named(one)} by {limits} in [projects.{repo}.lanes.{one}]"
             for one in self.fitting.places if not (full and one == own.PLACE_HERE)]
         listed = [*self.fitting.places, *(one.place for one in self.fitting.passed_over)]
-        if full:
-            command += " --full"
-        ways = [f"{command} --urgent" if full else f"{command} --local"]
-        if any(one not in (own.PLACE_HERE, own.PLACE_CLOUD) for one in listed):
-            ways.append(f"{command} --lane NAME")
-        if own.PLACE_CLOUD in listed and not full:
-            ways.append(f"{command} --again and then {command} --wait")
+        ways = _by_hand(command, listed, full=full)
         return AllUsedUp(
             f"every place that fits this check is used up at this tip: {self.words()}",
             "look at what ended it there. "
@@ -508,12 +633,14 @@ __all__ = [
     "NOT_PACKAGES",
     "PACKAGES_MAX",
     "PassedOver",
+    "PlacesLeft",
     "RECORDS",
     "USED_UP",
     "WAITS",
     "WEIGHS",
     "any_order",
     "by_request",
+    "causes",
     "cut_words",
     "cuts_at",
     "fitting",
@@ -522,6 +649,7 @@ __all__ = [
     "none_fits",
     "on_record",
     "order",
+    "places_left",
     "why_not_lane",
     # keep-sorted end
 ]

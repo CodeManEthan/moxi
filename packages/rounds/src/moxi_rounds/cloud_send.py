@@ -672,6 +672,9 @@ class Checked:
         self._refused: tuple[int, float] | None = None
         self._said: set[object] = set()
         self._waiting_words: str | None = None
+        #: What the record of a cut says of the check's pick (`checking._pick_fields`),
+        #: empty until the check has read one.
+        self.pick: Mapping = {}
 
     # -- the install ---------------------------------------------------------------------
 
@@ -1381,7 +1384,7 @@ class Checked:
                 home=folders.Home(self.where.project, self.where.rounds_dir),
                 slug=self.where.slug, again=False, wait_s=self.lock_wait_s, at=self.at,
                 env=self.env, say=self.say, picked={at}, if_due=False, pinned=at,
-                cut=self._cut if self.among_places else None)
+                cut=self._cut if self.among_places else None, pick=self.pick)
         return done if done.ran is not None else None
 
     # -- asking afresh -----------------------------------------------------------------
