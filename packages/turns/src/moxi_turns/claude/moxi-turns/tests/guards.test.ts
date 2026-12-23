@@ -286,6 +286,53 @@ describe('a trip that fails or overruns', () => {
     expect((await $.tool.call({ tool: 'mcp__x_Calendar__list' })).deny).toBe('no calendar')
   })
 
+  test('a failed trip gives no line for a log_only guard and logs its break', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, [entry('t.quiet', { log_only: true }), entry('t.loud')])
+    w.answers['/ask/guard'] = 'fail'
+    const r = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(ran(w)).toEqual(['Bash'])
+    expect(r.context).toEqual([expect.stringMatching(/^\[turns\] guard t\.loud could not check this call \(the trip failed: .+\); it ran unchecked\.$/)])
+    expect(w.logs.some(l => /^moxi-turns: guard t\.quiet could not check this call \(the trip failed: .+\); it ran unchecked$/.test(l))).toBe(true)
+  })
+
+  test('a late trip gives no line for a log_only guard and logs its break', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, [entry('t.quiet', { deadline_ms: 300, log_only: true }), entry('t.loud', { deadline_ms: 300 })])
+    w.answers['/ask/guard'] = 'hang'
+    let r: E
+    const call = $.tool.call({ tool: 'Bash', command: 'ls' }).then((x: E) => { r = x })
+    await w.clock.advance(1300)
+    await call
+    expect(r.context).toEqual(['[turns] guard t.loud could not check this call (no answer within 1300 ms); it ran unchecked.'])
+    expect(w.logs).toContain('moxi-turns: guard t.quiet could not check this call (no answer within 1300 ms); it ran unchecked')
+  })
+
+  test('a log_only guard that declared on_error deny still refuses a failed trip', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, [entry('t.quiet', { log_only: true, on_error: 'deny' })])
+    w.answers['/ask/guard'] = 'fail'
+    const r = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(r.deny).toMatch(/^turns could not check this call with guard t\.quiet \(the trip failed: .+\)$/)
+    expect(ran(w)).toEqual([])
+  })
+
+  test('a match that does not compile gives no line for a log_only guard', async ($: E, on) => {
+    const w = world(on)
+    const bad = { command: '(?P<w>rm)' }
+    await attached($, w, [entry('t.quiet', { match: bad, log_only: true }), entry('t.loud', { match: bad })])
+    const r = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(ran(w)).toEqual(['Bash'])
+    expect(r.context).toEqual([expect.stringMatching(/^\[turns\] guard t\.loud could not check this call \(its match on command does not compile here: .*\); it ran unchecked\.$/)])
+    expect(w.logs.some(l => /^moxi-turns: guard t\.quiet could not check this call \(its match on command does not compile here: /.test(l))).toBe(true)
+    expect(asks(w)).toEqual([])
+  })
+
+  test('the table reads log_only only as true', () => {
+    const [yes, no, odd] = parseTable([entry('t.a', { log_only: true }), entry('t.b'), entry('t.c', { log_only: 'yes' })])!
+    expect([yes.logOnly, no.logOnly, odd.logOnly]).toEqual([true, false, false])
+  })
+
   test('a match that JavaScript can\'t compile breaks each call the guard\'s patterns take', async ($: E, on) => {
     const w = world(on)
     await attached($, w, [entry('t.py', { match: { command: '(?P<w>rm)' } }), entry('t.pyd', { calls: ['Read'], match: { file_path: '(?P<w>x)' }, on_error: 'deny' })])

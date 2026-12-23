@@ -68,6 +68,15 @@ def codex_not_asked(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def grok_not_found(monkeypatch):
+    """turns finds no Grok program, so no test starts the `grok` the machine has on PATH
+    or in its Grok folder. A test that wants one sets `grok_user.find_program`."""
+    from moxi_turns import grok_user
+
+    monkeypatch.setattr(grok_user, "find_program", lambda env=None: None)
+
+
+@pytest.fixture(autouse=True)
 def no_launcher_stamp(monkeypatch):
     """No test runs as a session the launcher stamped, though the suite may itself be run
     by one, so a Codex table has its plain-shell check only where a test sets the

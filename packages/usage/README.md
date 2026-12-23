@@ -278,6 +278,51 @@ plan harness with no reader or a main window that reader does not give. It reads
 `rule(rule)` reads the same shape and raises `RuleError` at the first problem. `room()`
 checks a rule the same way whether it gets a mapping or a `Rule`.
 
+### A floor of usage points
+
+A rule may also set `min_usage_points_left`, the usage points of a window's 100 that
+must be left after the job, and `when_usage_points_unknown` (`wait`, the default, or
+`go`):
+
+```toml
+marks = [{ window = "5h", percent = 90 }]
+min_usage_points_left = 5
+when_usage_points_unknown = "wait"
+```
+
+`room(harness, rule, work=LABEL)` checks the floor on every plan window of the account.
+The job's predicted share is the high size of the work label's profile for that harness
+(never another harness's), at the window's conservative rate. The job fits a window when
+the usage points left, less that share, stay at or above the floor. A window it doesn't
+fit refuses the entry (`usage-points`), and so does a mark that is over; marks still read
+the window as it stands and add no share. The answer keeps every window as
+`floor_windows` and the deciding one as `floor_window`: points left, predicted share,
+what is left after, their labels, and the rate's age when it is the last known one.
+
+An entry with a floor waits while one of these holds on a window the floor applies to,
+unless it sets `when_usage_points_unknown = "go"` (reason `usage-points-unknown`; the
+marks' `when_unknown` never admits it):
+
+- The account's reading is stale or missing. The next reading of the account clears it.
+  A Claude account is read only through a live session there, so an idle one waits until
+  a session runs on it, even when its rate is known.
+- The harness has no profile for the work label: it ended no such job in the last 30
+  days. One ended job clears it, from an entry with no floor or with `go`.
+- The profile holds a job on a model with no price. The model's price clears it at once,
+  from the model table or a `[[model]]` row.
+- The profile holds a job with no recorded tokens. It clears when the last such job is
+  more than 30 days old; the answer gives the day.
+
+A missing rate holds nothing back. A window whose last two days of readings give no rate
+is checked at its last known rate, worked out again from the readings kept
+(`limits.history_days`) inside the current plan epoch, and the answer says how old it is.
+A window with no rate ever known takes no part in the floor, whatever its reading or the
+profile says, and the answer says so; with no other window and no marks the reason is
+`no-rate`, with room. That is every Antigravity window, every OpenCode and Pi entry (no
+usage reader), any account whose plan is incomplete (for Muse and Grok, until a
+`[[usage_account]]` row gives the plan), and every window after a plan change until the
+new plan's first rate. Its percentage marks still hold the entry.
+
 `moxi usage room` prints the answer. See Commands.
 
 ## Notices
@@ -1007,13 +1052,17 @@ launcher handoff dir` nor `moxi launcher relaunch --self`; the queue already sup
 the exact hand-off file and owns the way out. The self-relaunch mode and its configurable
 words are unchanged.
 
-When the stop can't check a call, its judge raises, and turns runs the call with one line
-to the model: `[turns] guard usage.stop could not check this call (it raised ...); it
-ran unchecked.`, the reason in the brackets. It raises when the session's record isn't
-found or doesn't read, when a mark can't be worked out (no price and no estimate, a
-price row that gives none, a request that doesn't say its input tokens), when a latch
-that is there can't be read, and on any other fault; the log says so once per kind and
-process. A fault that lasts lasts all session, so that line comes on every call. A latch
+When the stop can't check a call, its judge raises, and turns runs the call. The session
+reads nothing about it: usage's guards file names the stop in `LOG_ONLY_BREAKS`, so the
+reason goes to turns' log and to `moxi doctor turns`, which clears it once the stop checks
+a call again. (A turns older than this tells the model in one line.) A check that turns'
+plugin in Claude Code can't send, or gets no answer to in time, is only in Claude Code's
+debug log. The judge raises when the
+session's record isn't found or doesn't read, when a mark can't be worked out (no price
+and no estimate, a price row that gives none, a request that doesn't say its input
+tokens), when a latch that is there can't be read, and on any other fault; the log says
+so once per kind and process. A fault that lasts lasts all session, so every call runs
+unchecked. A latch
 already written keeps refusing with the record gone or usage's config unreadable (in its
 shipped words), and a session that passed its mark is refused even when its latch can't
 be written. A session whose launch set no stop mark, one not past its mark, a record
@@ -1093,14 +1142,17 @@ repository outside its working directory and `ceiling.work_roots`. It still can'
 push or run another command that way. If a later Codex passes the directory, the guard
 holds it to the same rule.
 
-When the ceiling can't check a subagent's call, its judge raises, and turns runs the call
-with one line to the model: `[turns] guard usage.ceiling could not check this call (it
-raised ...); it ran unchecked.`, the reason in the brackets. It raises when usage's
+When the ceiling can't check a subagent's call, its judge raises, and turns runs the call.
+The agent reads nothing about it: usage's guards file names the ceiling in
+`LOG_ONLY_BREAKS`, so the reason goes to turns' log and to `moxi doctor turns`. (A turns
+older than this tells the model in one line.) As with the stop, a check that turns' plugin
+in Claude Code can't send, or gets no answer to in time, is only in Claude Code's debug
+log. The judge raises when usage's
 config doesn't read, when the session's or the agent's record can't be found or read,
 when a scope's mark can't be worked out (no price and no estimate, a price row that gives
 none or doesn't read), when a hard marker that is there can't be read, and on any other
 fault; the log says so once per kind and process. A fault that lasts lasts all session,
-so that line comes on every one of the agent's calls. An agent already refused stays
+so every one of the agent's calls runs unchecked. An agent already refused stays
 refused when its record can't be read: this process's memory shows it, or the marker of
 `ceiling.hard_tokens` on disk. A scope's marker is named by a mark that only the record
 gives, so a new process refuses by it once the record reads. An agent the record shows past
@@ -1113,7 +1165,7 @@ disk.
 
 The guard waits up to 2 seconds for a check. With `ceiling.scopes` a new process reads the
 agent's whole record, which takes about that long at 80 MB; past the limit the call runs
-unchecked, with turns' line. Without scopes only the end of the record is read, whatever its
+unchecked, with the reason in turns' log. Without scopes only the end of the record is read, whatever its
 size.
 
 ## Settings
@@ -1222,7 +1274,9 @@ until it has.
         [--no-pull] [--no-pass] [--json]
     moxi usage points jobs [--work LABEL] [--since WHEN] [--json]
     moxi usage room HARNESS [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
-        [--wrap WINDOW=PERCENT]... [--when-unknown wait|go] [--no-pull] [--json]
+        [--wrap WINDOW=PERCENT]... [--when-unknown wait|go]
+        [--min-usage-points-left POINTS] [--when-usage-points-unknown wait|go]
+        [--work LABEL] [--no-pull] [--json]
     moxi usage context SESSION [--harness H] [--agent ID] [--json]
     moxi usage restart-point [SESSION [--agent ID] [--harness H]] [--json]
     moxi usage marks [SESSION] [--harness H] [--json]
@@ -1249,7 +1303,8 @@ account); both are null otherwise.
 then a table for any other length with the accounts that have it. Its columns are the
 account, harness and plan, used and left points, burn per hour, fill time and the
 evidence: the reading's age, reset and provider pace, and the rate's state, intervals and
-movement with its reasons. Every number shows one decimal and its labels; a figure a rate
+movement with its reasons. Every number shows one decimal and its labels, and a share
+above zero that rounds to 0.0 shows as `under 0.1` (JSON keeps the full figure); a figure a rate
 isn't ready for shows the rate's state, and an unknown one `?` with why. `jobs` prints a
 line per work label and harness: its typical job's cost and the low-to-high range on every
 window of every account (`Work 7d typical 4.3 of 100 (range 2.1-7.0)`), or `?` with why,

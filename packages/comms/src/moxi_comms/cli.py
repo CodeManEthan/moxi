@@ -310,6 +310,13 @@ def cmd_agents(args, ctx: Context) -> int:
     finally:
         client.close()
     ctx.say(render_agents(info, seats=getattr(args, "seats", False), now=ctx.clock()))
+    # A session that takes mail into its terminal itself: why its mail waits, in its
+    # session's words, while some does (queued, or pushed and not taken).
+    waiting = info.get("waiting") or {}
+    for b in info.get("bindings") or ():
+        reason = b.get("unsent_reason")
+        if reason and (b.get("qualified") in waiting or b.get("handed")):
+            ctx.say(f"unsent: {b['qualified']}: its session's words: {reason}")
     return moxi_exit.OK
 
 
@@ -1418,9 +1425,10 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                          "MOXI_COMMS_BACKEND, then the config file, then local)")
     sub = ap.add_subparsers(dest="verb", required=True)
 
-    # `acp`, `claude`, `codex`, `opencode` and `pi` are the wrappers (`adapters/acp_wrapper.py`,
-    # `adapters/session.py`, `adapters/codex_wrapper.py`, `adapters/opencode_wrapper.py`,
-    # `adapters/pi_wrapper.py`), each with a parser of its own;
+    # `acp`, `claude`, `codex`, `opencode`, `pi` and `terminal` are the wrappers
+    # (`adapters/acp_wrapper.py`, `adapters/session.py`, `adapters/codex_wrapper.py`,
+    # `adapters/opencode_wrapper.py`, `adapters/pi_wrapper.py`, and `acp_wrapper.py` again
+    # for `terminal`), each with a parser of its own;
     # `main` hands it every argument after the verb. Listed here so `--help` names them.
     sub.add_parser("acp", add_help=False,
                    help="start an ACP session with a comms identity, through turns' "
@@ -1444,6 +1452,11 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                         "turns' OpenCode host (`opencode --help` for its options). The "
                         "options of `moxi comms` itself, such as --backend, do not apply "
                         "to it")
+    sub.add_parser("terminal", add_help=False,
+                   help="start a tool in this terminal with a comms identity, through "
+                        "turns' terminal host, its own command line after -- "
+                        "(`terminal --help` for its options). The options of `moxi "
+                        "comms` itself, such as --backend, do not apply to it")
 
     s = sub.add_parser("send", help="message an identity by name")
     s.add_argument("to", help="name, or a comma-separated list (one post, one thread)")
@@ -1774,6 +1787,9 @@ def main(argv=None, ctx: Context | None = None, *, prog: str = PROG) -> int:
     if argv[:1] == ["pi"]:
         from .adapters import pi_wrapper
         return pi_wrapper.main(argv[1:], prog=f"{prog} pi")
+    if argv[:1] == ["terminal"]:
+        from .adapters import acp_wrapper
+        return acp_wrapper.terminal_main(argv[1:], prog=f"{prog} terminal")
     args = build_parser(prog).parse_args(argv)
     ctx = ctx or Context(backend=getattr(args, "backend", None))
     try:

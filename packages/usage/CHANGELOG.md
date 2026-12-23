@@ -8,6 +8,13 @@
   refusing a call whose two differ; `read_file` and Antigravity tools spelled as another
   harness's are refused. The ceiling doesn't cover Grok, whose subagents sessions doesn't
   list.
+- A limit rule may set `min_usage_points_left` and `when_usage_points_unknown`:
+  `room(..., work=LABEL)` refuses a job whose predicted share would leave a window under
+  the floor (`usage-points`), waits where it can't be told (`usage-points-unknown`) and
+  says what clears it, uses a window's last known rate in the plan epoch when the last
+  two days give none, and leaves the floor off a window with no rate ever known.
+  `moxi usage room` takes `--min-usage-points-left`, `--when-usage-points-unknown` and
+  `--work`. A share above zero that rounds to 0.0 prints as `under 0.1`.
 - `finish_job` runs no index pass for a run with no session id: it has nothing to join,
   and the pass could wait up to `index.wait_s` for another one to end. Its result is
   the same, and the next pass indexes what the run wrote.
@@ -32,8 +39,10 @@
   `[[notice]]` kind, `unscheduled-reset`, to the recipients its row names; with no such
   row nobody is told.
 - The worker ceiling and the stop raise when they can't check a call, where they let it
-  run with nothing said: turns still runs it, with one line telling the model the guard
-  could not check it and why. Each raises when a session's or an agent's record isn't
+  run with nothing said: turns still runs it, and the session reads nothing of it, since
+  the guards file names both in `LOG_ONLY_BREAKS`; the reason is in turns' log and
+  `moxi doctor turns`. A turns that doesn't read the name tells the model in one line.
+  Each raises when a session's or an agent's record isn't
   found or doesn't read, when a mark can't be worked out, and when a marker or latch that
   is there can't be read, and the ceiling also when usage's config doesn't read (the stop
   keeps its shipped words); the log says so once per kind and process. A refusal already

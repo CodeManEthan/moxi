@@ -131,7 +131,13 @@ Room (under interface 6; `moxi_usage.limits`, and `windows` from `moxi_usage.win
   left to the rule's `when_unknown` (`wait` or `go`). `wrap` is true when a wrap mark
   is over, by that same test. `pull` is as in `limits()`. A harness with no reader, or
   a main window its reader does not give, answers `no-reader` and is not an error. A
-  mapping whose shape `rule()` refuses raises `RuleError`.
+  mapping whose shape `rule()` refuses raises `RuleError`. A rule may set
+  `min_usage_points_left` (0 to 100) and `when_usage_points_unknown` (`wait` or `go`);
+  with `work=LABEL` the floor is checked on each plan window of the account, as the
+  README's "A floor of usage points" says: reason `usage-points` when the job's
+  predicted share would leave a window under it, `usage-points-unknown` when a window
+  can't be told, `no-rate` for a floor alone on no window with a rate ever known. The
+  `Room` carries `floor_windows` and the deciding `floor_window`.
 * `rule(mapping)`: the `Rule` a mapping describes. Raises `RuleError`, naming the key.
 * `check_rule(harness, mapping)`: every problem with the rule's shape, and a harness
   with no reader or a main window its reader does not give. It reads no reading.

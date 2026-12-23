@@ -1,11 +1,11 @@
-"""comms' interfaces 2 through 9 and 11: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 11: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
 plus granted senders and the teller (all below). Interfaces 5 through 7 add the queue
 owner route, alert heads-ups and the operator tell. Interface 8 adds the linked-chat
-read and `operator_words`, and interface 9 adds `replies_to`. This version doesn't offer
-interface 10. Interface 11 is interface 9 plus the person mark: `attributed`'s `person`
-and `keeps_person_mark()`. A module for which comms is optional loads the interface it
-needs to tell an older comms without it.
+read and `operator_words`, and interface 9 adds `replies_to`. Interface 10 is interface
+9 plus the terminal wrapper: `TERMINAL_WRAPPER`. Interface 11 is interface 9 plus the
+person mark: `attributed`'s `person` and `keeps_person_mark()`. A module for which comms
+is optional loads the interface it needs to tell an older comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
@@ -243,6 +243,10 @@ every other refusal and comms' `unknown` end the send.
   `Agent`, `Owner` and `RosterRow` carry both lists, read from the claim files.
 * `CODEX_RESUME`: True when the Codex wrapper, `moxi comms codex --name N`, takes
   `--resume THREAD_ID`; a comms without it has no resume.
+* `TERMINAL_WRAPPER` (interface 10): True when `moxi comms terminal` takes `--harness`,
+  `--name`, scope and director flags and the tool's command line after `--`, and starts
+  the tool in the person's own terminal through turns' terminal host. Which tools that
+  host knows is turns' to say. A comms without it has no terminal wrapper.
 * `WRAPPERS`: a frozenset of harness names, `{"codex", "opencode"}`: the harnesses
   whose comms wrapper takes `--name`, scope and director flags, and turns' host flags.
   A launcher treats a comms without it as offering only the Codex wrapper.
@@ -261,7 +265,7 @@ every other refusal and comms' `unknown` end the send.
   the wrapper would refuse, and for a harness `HEADLESS` doesn't name. Its `cold_gap` says whether the rule warns that mail sent
   once the cache is cold waits for the name's next holder.
 * `BIND_WAIT`: the longest a wrapper the launcher starts waits for its bind, in seconds,
-  read from the wrappers' own waits.
+  read from the wrappers' own waits, the ACP and terminal wrapper's included.
 * `DaemonError`, `DaemonOffline`: what a read raises when the daemon refuses or is down.
 * `moxi_comms.api.tokens`: the token store the box's own consumers read.
 """
@@ -299,6 +303,7 @@ from .. import sending as _sending
 from .. import teller as _teller
 from .. import wire as _wire
 from .. import words as _words
+from ..adapters import acp_wrapper as _acp_wrapper
 from ..adapters import codex_wrapper as _codex_wrapper
 from ..adapters import opencode_wrapper as _opencode_wrapper
 from ..adapters import session as _claude_wrapper
@@ -316,11 +321,15 @@ from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 9, and 11).
+#: The newest interface this module is (it offers 2 through 11).
 INTERFACE = 11
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
+
+#: `moxi comms terminal` takes `--harness`, `--name`, scope and director flags and the
+#: tool's command line after `--` (interface 10).
+TERMINAL_WRAPPER = True
 
 #: The harnesses whose wrapper takes `--name`, scope and director flags, and turns'
 #: host flags.
@@ -340,6 +349,7 @@ ENDS_ON_BIND_TIMEOUT = frozenset({
 
 #: The longest the hosted wrappers wait for their bind, in seconds.
 BIND_WAIT = max(
+    _acp_wrapper.READY_WAIT_S,
     _claude_wrapper.READY_WAIT,
     _codex_wrapper.READY_WAIT,
     _opencode_wrapper.READY_WAIT,
@@ -1564,7 +1574,8 @@ __all__ = [
     "delivered_messages",
     "ring_chat",
     "RINGING_STATES",
-    "Recipient", "Refusal", "CODEX_RESUME", "WRAPPERS", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
+    "Recipient", "Refusal", "CODEX_RESUME", "TERMINAL_WRAPPER", "WRAPPERS",
+    "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
     "session", "session_of", "caller_identity", "roster", "owner", "Roster", "Agent",
     "Standing", "Waiting", "Owner", "roster_rows", "RosterRow", "CacheFact",

@@ -15,7 +15,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_launcher import module, queue, queue_store, queued_check, round_step, store, tick
+from moxi_launcher import (module, queue, queue_store, queued_check, round_step,
+                           step_result, store, tick)
 from test_round_step import Refused, Rounds
 from test_tick import Launcher, Teller, Usage, end_row, write_rotation
 
@@ -334,7 +335,9 @@ def test_a_job_with_no_round_step_queues_none(brief, tmp_path, rounds, check):
         "plain", queued_check.NOT_QUEUED) == []
 
 
-def test_a_build_jobs_other_steps_queue_none(brief, tmp_path, rounds, check):
+def test_a_build_jobs_other_steps_queue_none(brief, tmp_path, rounds, check, monkeypatch):
+    # A rounds without `launch_results`: a run that never claimed its step ends done.
+    monkeypatch.setattr(step_result, "rounds_api", lambda: None)
     queue.add(queue.Asked(brief_file=str(brief), caller_cwd=str(tmp_path), job_id="v",
                           round="p/r", stage="B2", step="land", harness="claude"))
     run_tick(rounds, check)
@@ -627,8 +630,9 @@ def test_a_rounds_api_without_reading_ticks_in_no_block(tmp_path):
 
 class Stage:
     """rounds' read API at interface 12 for one stage, following a small state: its
-    branch's tip, the tips whose verification counts, whether a finding is open, and the
-    check's runs at each tip. `check_due` reads them in rounds' order; `ran` is what the
+    branch's tip, the tips whose verification counts, whether a finding is open, the
+    check's runs at each tip, and the launches that recorded a verdict. `check_due` reads
+    them in rounds' order, `launch_results` answers for the launches; `ran` is what the
     early job's or the check job's run does to them."""
 
     def __init__(self, cwd, *, wait: bool = True, early: bool = True,
@@ -640,6 +644,7 @@ class Stage:
         self.commit()
         self.verdicts: set[str] = set()
         self.finding = False
+        self.recorded: dict[str, dict] = {}
         self.runs: dict[str, list[int]] = {}
         self.no_tip = False
         self.lead: str | None = LEAD
@@ -655,10 +660,25 @@ class Stage:
         """Whether a verdict counts at the tip, or none is waited for."""
         return not (self.wait and self.verify) or self.tip in self.verdicts
 
-    def verified(self, *, publishable: bool) -> None:
+    def verified(self, *, publishable: bool, launch: str) -> None:
+        """A verdict recorded at the tip from inside `launch`."""
         if publishable:
             self.verdicts.add(self.tip)
         self.finding = not publishable
+        self.recorded[launch] = {
+            "round": "p/r", "stage": "B2", "step": queued_check.VERIFY,
+            "claimed": {"n": 1, "at": store.now()},
+            "result": {"kind": "build", "pass": "full",
+                       "verdict": "publishable" if publishable else "fold-first",
+                       "report": "r.md", "n": 2, "at": store.now()}}
+
+    def launch_results(self, launches, since=None, steps=None) -> dict:
+        found = {launch: {"round": mark["round"], "stage": mark["stage"],
+                          "step": mark["step"], "claimed": None, "result": None}
+                 for launch, mark in (steps or {}).items()
+                 if mark["step"] == queued_check.VERIFY}
+        return found | {launch: self.recorded[launch] for launch in launches
+                        if launch in self.recorded}
 
     def answer(self, name: str = "p/r", stage: str = "B2") -> dict:
         tip = None if self.no_tip else self.tip
@@ -721,7 +741,8 @@ class World:
         for _ in range(times):
             self.at += timedelta(seconds=step_s)
             done = tick.tick(room_api=Usage(), teller=self.teller, launch=Launcher(),
-                             rounds_api=self.rounds, check_api=self.check_api, at=self.at)
+                             rounds_api=self.rounds, check_api=self.check_api, at=self.at,
+                             result_api=self.stage)
             self.ticks += 1
         return done
 
@@ -748,7 +769,8 @@ class World:
                                             "at": store.now()},
                             request_id=job.request_id)
             row = store.get(conn, job.request_id)
-            settled = tick.settle(conn, job, row, tick.end_of(conn, row), room_api=None)
+            settled = tick.settle(conn, job, row, tick.end_of(conn, row), room_api=None,
+                                  result_api=self.stage)
         finally:
             conn.close()
         assert settled is not None
@@ -776,7 +798,7 @@ class World:
             ended = self.run_ends(job_id, 1)
             assert ended.state == "failed"
             return ended
-        self.stage.verified(publishable=publishable)
+        self.stage.verified(publishable=publishable, launch=find(job_id).request_id)
         ended = self.run_ends(job_id, 0)
         assert ended.state == "done", ended.reason
         return ended

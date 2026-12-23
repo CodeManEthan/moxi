@@ -2,10 +2,28 @@
 
 ## Unreleased
 
-- The Claude Code runner is 0.3.18, so that `moxi install turns` updates an installed copy.
+- A module's guard file may name guards in `LOG_ONLY_BREAKS`, beside `GUARDS`: when such a
+  guard can't check a call, the agent reads no line about it, on any harness and in a
+  cloud session, and the reason goes to turns' log and `moxi doctor turns`. The table's
+  entries carry `log_only`; a runner that gets none gives the line as before. Every other
+  guard, a file of your own among them, keeps its line, and `on_error = "deny"` still
+  refuses. Claude Code's runner and Pi's extension leave out the lines they make
+  themselves for such a guard (a failed or late trip, a `match` that doesn't compile
+  there) and write the reason to their own log.
+- The Claude Code runner is 0.3.19, so that `moxi install turns` updates an installed copy.
   An older copy doesn't pass on whether a person is at the prompt, and `Session.window` is
   None there.
 
+- turns now guards Grok in a terminal: `moxi install turns` places a `PreToolUse` hook
+  (`moxi-turns.json` and its `moxi-turns.sh`, or `moxi-turns.cmd` on Windows) in Grok's
+  hooks folder that runs the ping with `--harness grok`, naming the tools of every
+  available guard, on or off. When the ping can't run, a call is refused only while the
+  guards record says a refusing guard was on. Each refusal made because Moxi's guards
+  can't run names the one file to delete first, and deleting it works at the next call, in
+  an open session too. Grok's ACP
+  host sets `MOXI_TURNS_GROK_HOST`, under which only a guard's own refusal stops a call.
+  `moxi uninstall turns` takes the hook out, `turns.grok_points` answers the launcher, and
+  doctor gains `Grok hook` and `Grok hook runs` rows.
 - turns no longer writes `unified_exec_tty = false` under `[features]` in your Codex config,
   and asks Codex nothing about it. `moxi install turns` takes that line out of every file on
   turns' record (`codex-terminal-shells.json`), whatever the guards, with its `[features]`

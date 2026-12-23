@@ -10,6 +10,17 @@
   read makes the judge raise, so the call runs with turns' line that it was not checked.
   `named_under` reads the same tools, and with `strict` raises ValueError for that
   `read_file`.
+- A press on one of a session page's buttons or links, a subagent in the Subagents list
+  or a chip in the dock, still counts when the dock grows over it before the press comes
+  up, as when comms' message box or rounds' answers arrive in it: the page clicks it if
+  the pointer came up inside the box it went down on. It did nothing before, since the
+  browser's click went to whatever held both points. A press dragged off the box still
+  counts for nothing.
+- A question listed under two running sessions' names, who asked it and its round's
+  lead, raises its toast in the other session when it first shows there, also when the
+  read that found it in the session shown read the other one just before it arrived.
+  Before, that question raised no toast at all; the count still went up.
+
 - Interface 19 adds `copy_cut_session(cut_list, session, *, work_dir, env=None)`: a
   session's entries of a cut list, each up to its byte and checked against its hash,
   copied under a new id into the live home the harness has in `env`, where Claude Code,
