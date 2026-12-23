@@ -133,10 +133,19 @@ commands:
   for a page signed in there: turning one on is for the person at the keyboard. The
   refusal names `moxi services enable <module>/<name>`, which asks the operator's
   approval, when services is installed and can turn the unit on; else, as for a daemon's
-  login switch, it says the operator turns it on at their own terminal. Run
-  inside an agent's session, a `set` or `unset` is refused too for any other change a
-  module keeps for that person, which its announcement's `CONFIG_FENCE` names: a function given the module's settings as they stand and as the change would
-  leave them, which returns what only the person may do, in words, or None.
+  login switch, it says the operator turns it on at their own terminal. A change a
+  module keeps for the operator is judged on every way of writing it (`set`, `--add`,
+  `--remove`, `unset`, `answer`, and a table's row): the module's announcement names it in
+  `CONFIG_FENCE`, a function given the module's settings as they stand and as the change
+  would leave them, which returns what only the operator may do, in words, or None (for a
+  table's row, its hook's `person_only` with `preview`, and a `change` that takes `base`).
+  At the person's own terminal, or on the Settings page signed in there, such a change is
+  made at once. From any other run nothing is written: the operator is asked for exactly
+  that change through the launcher's shared approval (exit 75), and once they say yes the
+  same command with `--request ID` makes it once, over the file as it was judged; a file
+  changed in between is refused and the yes given back. Without the launcher, with no door
+  to the operator, or where the fence can't be read, it is refused (exit 3) with the
+  command for the operator to run at their own terminal.
 - Each key that is one of the module's install questions carries `install` in `show
   --json`: the question, whether it is answered and whether it is suggested on. A key
   counts as answered when an install recorded it or the config file sets it, the same

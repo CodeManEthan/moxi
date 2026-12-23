@@ -25,6 +25,8 @@
 // - A row opened draws its labelled lines (`opened-model.ts`) from its own read,
 //   `/api/row`, and slots' server's `/api/ends`; then, once those reads have answered, its
 //   foot's acts and a Moxi row's links, so a line those answers add never moves them.
+//   The rows under it do move then, so a press on a button or link that came up off it,
+//   inside the box it went down on, still counts (`press.ts`).
 // - The acts (`acts-model.ts`), at the desk: at most one on the closed row's line, the
 //   rest in the opened row's foot, by the row's cause and kind. A press is a plain
 //   `/api/act` with a job key minted for it; while its job runs the row's fact says what
@@ -83,6 +85,7 @@ import type { Line, One, Opened } from "./opened-model.ts";
 import { outcomeSaid, statusLost, statusSaid } from "./views.ts";
 import type { Said } from "./views.ts";
 import { PANEL_WIDTH_PX } from "./panel.ts";
+import { keepPresses } from "./press.ts";
 import { addRefused } from "./panel-model.ts";
 import type { addBody, Way } from "./panel-model.ts";
 
@@ -299,6 +302,8 @@ export class ServicesPage extends LitElement {
   #rows: Feed<Rows> | null = null;
   #projects: Feed<Projects> | null = null;
   #stop: (() => void) | null = null;
+  /** Stops watching the page's presses (`press.ts`). */
+  #presses: (() => void) | null = null;
   #job: Job | null = null;
   #jobTimer: ReturnType<typeof setTimeout> | undefined;
   /** An act is being sent, or its confirm sheet is open. */
@@ -358,6 +363,7 @@ export class ServicesPage extends LitElement {
       void this.#projects.refresh();
     }
     document.addEventListener("visibilitychange", this.#shown);
+    this.#presses = keepPresses(this);
   }
 
   disconnectedCallback(): void {
@@ -373,6 +379,8 @@ export class ServicesPage extends LitElement {
     this.#waited.stop();
     clearTimeout(this.#reloadTimer);
     document.removeEventListener("visibilitychange", this.#shown);
+    this.#presses?.();
+    this.#presses = null;
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {

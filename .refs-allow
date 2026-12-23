@@ -1,3 +1,4 @@
+packages/browsers/src/moxi_browsers/display_windows.py	SwitchDesktop	the Windows API function that makes a desktop the one on the screen
 packages/cache/tests/test_codex_clock.py	revert_thread.rs	a source file of Codex, the program whose rollout files the test reads
 packages/comms/src/moxi_comms/adapters/codex_roster.py	network.unix_sockets	a key of Codex's sandbox config
 packages/comms/src/moxi_comms/mcp/listen.py	SD_LISTEN_FDS_START	systemd's constant for the first descriptor it passes a socket-activated service

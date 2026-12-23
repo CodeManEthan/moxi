@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `moxi usage` reads the launch's `usage_cli` level (`MOXI_USAGE_CLI`) before it runs a
+  command: `off` refuses every one, `own` admits only `context`, `restart-point`, `marks`,
+  `requests` and `terms --session` naming the agent's own session (as the launcher's
+  launch log holds it), and `all` every one; a refusal prints one line and exits 3. A run
+  without the stamp, the user's own terminal included, is not limited. Interface 16 adds
+  `CLI_ENV`, `CLI_OFF`, `CLI_OWN` and `CLI_ALL`. Texts that tell their reader to run
+  `moxi usage index` or `moxi usage prices update` name the user at their own terminal
+  where the reader would be refused it. Once this is installed, an agent the launcher
+  starts is refused `moxi usage` unless its launch sets `usage_cli`.
 - The worker ceiling covers Antigravity's subagents. Past the hard mark its allowlist
   reads Antigravity's `run_command` as `Bash` and `write_file` and `edit_file` as `Write`
   and `Edit`, by the fields turns adds or else Antigravity's own (`CommandLine`, `Path`),
@@ -37,7 +46,7 @@
   sessions root belongs to, with no home variable, or None when the root is no one
   account's or the launch stamps another account. The launcher uses it to log a queued
   run that selects no account under that account, so every queued run of a harness
-  usage reads has a job row. This version does not offer interface 16.
+  usage reads has a job row.
 - `MOXI_USAGE_WARN_AT` and `MOXI_USAGE_CROSSING_AT` take a percent of the context window,
   `<n>%` with n from 1 to 90, besides `1x`, `1.5x` and `2x`: it fires when `moxi usage
   context` reads that percent, for the main session only (an agent's notice is then at

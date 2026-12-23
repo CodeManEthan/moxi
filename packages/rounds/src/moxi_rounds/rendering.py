@@ -390,7 +390,8 @@ def _rulings(shown_as: dict) -> list[str]:
         said = one["rules"] if one["text"] is None else one["text"]
         lines += _item(f"{one['id']}: {said}")
         for line in [*answering.lines(one["said"], one["answers"],
-                                      said_from=one.get("said_from")),
+                                      said_from=one.get("said_from"),
+                                      widens=one.get("widens", ())),
                      *_ruling_facts(one, kind=True)]:
             lines += _item(line, indent="  ")
     return lines
@@ -605,7 +606,8 @@ def rulings(project: str, project_events: Iterable[dict]) -> str:
         lines += ["", f"## {one['id']}{f' ({marks[0]})' if marks else ''}", "",
                   *_lines(one["rules"] if one["text"] is None else one["text"]), ""]
         for line in answering.lines(one["said"], one["answers"],
-                                    said_from=one.get("said_from")):
+                                    said_from=one.get("said_from"),
+                                    widens=one.get("widens", ())):
             lines += _item(line)
         if one["answers"] is not None:
             # The question it answers is named on its own line.

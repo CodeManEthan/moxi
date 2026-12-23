@@ -462,7 +462,9 @@ def shared_temp_roots(env: Mapping[str, str], where: Places) -> list[str]:
 
 
 def _check_basetemp(basetemp: str, env: Mapping[str, str], where: Places) -> None:
-    """Refuse an explicit basetemp that could clear shared pytest temp."""
+    """Refuse an explicit basetemp that could clear shared pytest temp, or the folder of
+    a pytest run still in progress (`_live_basetemp`), which pytest would empty under
+    that run."""
     alternative = ("leave --basetemp off, or give it a fresh directory belonging only "
                    "to this run")
     roots = shared_temp_roots(env, where)
@@ -479,6 +481,53 @@ def _check_basetemp(basetemp: str, env: Mapping[str, str], where: Places) -> Non
             root = os.path.dirname(parent)
             raise TempError(f"--basetemp {basetemp} is pytest's shared container under "
                             f"{root}; {alternative}")
+    live = _live_basetemp(basetemp, env, where)
+    if live is not None:
+        path, pid = live
+        if _same_path(basetemp, str(path)):
+            raise TempError(f"--basetemp {basetemp} is the folder of the pytest run in "
+                            f"progress as process {pid}; {alternative}")
+        raise TempError(f"--basetemp {basetemp} is inside {path}, the folder of the pytest "
+                        f"run in progress as process {pid}; {alternative}")
+
+
+def _live_basetemp(basetemp: str, env: Mapping[str, str],
+                   where: Places) -> tuple[Path, int] | None:
+    """The numbered pytest basetemp that is `basetemp` or holds it, and the process its
+    `.lock` names, where that process still runs and is neither this process nor one of
+    its ancestors; else `None`. The basetemps looked at are those in pytest's
+    containers under the shared roots, and each folder above `basetemp` shaped as one
+    (`pytest-of-<user>/pytest-<N>`). A test of a run that starts pytest inside the run's
+    own folder descends from the run, and is let through."""
+    candidates = [path for parent in basetemp_parents(
+        where, env.get(TEMPROOT_ENV) or None, all_shared=True)
+        for path in _numbered_basetemps(Path(parent))]
+    current = Path(os.path.realpath(basetemp))
+    for above in (current, *current.parents):
+        if BASETEMP_NAME.fullmatch(above.name) and above.parent.name.startswith("pytest-of-"):
+            candidates.append(above)
+    own = None
+    for path in candidates:
+        if not _contains_path(str(path), basetemp):
+            continue
+        pid = _lock_pid(path)
+        if pid is None or not _pid_runs(pid):
+            continue
+        if own is None:
+            own = _own_line()
+        if pid not in own:
+            return path, pid
+    return None
+
+
+def _own_line() -> set[int]:
+    """This process's id and its ancestors'."""
+    found = {os.getpid()}
+    try:
+        found |= {parent.pid for parent in psutil.Process().parents()}
+    except psutil.Error:
+        pass
+    return found
 
 
 def choose(env: Mapping[str, str], *, basetemp: str | None = None, workers: int = 1,

@@ -1,4 +1,5 @@
 import subprocess
+import weakref
 from pathlib import Path
 
 import pytest
@@ -286,6 +287,30 @@ def test_main_comparison_reports_a_move_and_a_row_at_the_new_place_clears_it(tmp
     clearing = row("packages/p/src/p/moved.py", "-", "name", "old", "new")
     renames = table(tmp_path, original, clearing)
     assert rename.run(root, renames, dry_run=True, main_ref=main_ref) == 0
+
+
+def test_each_reading_of_the_tree_is_let_go_before_the_next_is_built(tmp_path, monkeypatch):
+    path = "packages/p/src/p/impl.py"
+    root = repo(tmp_path, {path: "def old(value):\n    return value\n",
+                           "packages/q/src/q/use.py": "from p.impl import old\nold(1)\n"})
+    main_ref = git(root, "rev-parse", "HEAD").strip()
+    rows = rename.read_table(table(tmp_path, row(path, "-", "name", "old", "fresh")))
+    made: list[weakref.ref] = []
+    alive_when_built: list[int] = []
+    build = rename.Project.__init__
+
+    def counted(self, *args, **kwargs):
+        alive_when_built.append(sum(ref() is not None for ref in made))
+        made.append(weakref.ref(self))
+        build(self, *args, **kwargs)
+
+    monkeypatch.setattr(rename.Project, "__init__", counted)
+    reading = rename.read(root, rows, main_ref=main_ref)
+    assert reading.states == ["to apply"] and "def fresh" in reading.texts[path]
+    # The first reading, the one after the row applies, main's and the one leftovers
+    # are read from.
+    assert len(made) == 4
+    assert alive_when_built == [0, 0, 0, 0]
 
 
 def test_main_comparison_says_when_it_did_not_run(tmp_path, capsys):

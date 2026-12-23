@@ -201,12 +201,15 @@ TYPES = _types(
     # holds the operator's words, and the ask they answered; `said_from` says where
     # they came from, `message` (copied from the comms message of `record`) or `typed`
     # (by whoever recorded it), and is absent from a line written before it was kept.
-    # `tags` are the ruling's index words, written only when it has some.
+    # `tags` are the ruling's index words, written only when it has some. `widens`
+    # lists the entries of `widening_words` the sentence holds and neither the
+    # operator's words nor the ask hold (`widening`), or that the ruling an answer by
+    # `answered_by` copies held; written only when there is one.
     EventType("ruling.recorded",
               ("id", "text", "record", "reason", "scope", "stages", "kind", "rules",
                "chose", "question", "state", "until", "blocks", "covers", "supersedes",
                "revokes", "moved_to", "was", "flow", "steps", "build", "head",
-               "settlement", "answered_by", "said", "said_from", "tags"),
+               "settlement", "answered_by", "said", "said_from", "tags", "widens"),
               required=("id", "record", "kind")),
     # A ruling's tags were set: the ruling's `id` and its `tags` from then on, an empty
     # list for none. Tags are an index, not the operator's words, so the event carries

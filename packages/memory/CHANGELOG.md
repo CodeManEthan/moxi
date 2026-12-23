@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A snapshot's cut list is the file `sessions.jsonl` and a sandboxed run's canary the file
+  `run.id`, since Claude Code shows a sandboxed seat's agent the paths its sandbox denies
+  or opens back and the old names, `cut-list.jsonl` and `canary`, said that a test was
+  running. Snapshots are cut in format 2. One of format 1 is read as before, its list
+  under the old name, by `list`, `show`, `check` and a seat without the sandbox; a
+  sandboxed seat refuses it, before it makes the run folder, with the fix
+  `moxi memory snapshot add NAME --like NAME --replace`. A memory command that finds
+  itself outside a seat's sandbox no longer names the canary in its refusal.
 - The snapshot-read guard covers Grok and Antigravity: every call of either is read in a
   seat, a tool it doesn't name by its input. Their file tools aren't read for a loopback
   address, and Antigravity's `write_file` and `edit_file` are refused under the snapshot

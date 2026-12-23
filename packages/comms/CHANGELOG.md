@@ -11,6 +11,12 @@
   `SendResult.replies_until` and a told send's `replies_until` say that the mark was
   kept; None on a message that posted means it takes no replies. Every
   other reply to a send-only name is refused as before. The store moves to schema 12.
+- A Stop holds the turn for a debt the session was just handed even when the daemon reads
+  the Stop's `owed` query before the `injected` that put the message in. The query went
+  on a connection of its own and could be read first; the daemon then counted the message
+  undelivered and let the turn end with no reminder and nothing recorded. The query now
+  names the highest id the adapter put in (`through`), and the daemon counts nothing at
+  or below it undelivered.
 - `moxi comms acp` takes `--model`, `--effort`, `--add-dir` (repeatable) and
   `--off-posture`, and hands them to turns' ACP host as given; `--dry-run` prints them.
   Each `--agent-arg` reaches the host as one word, `--agent-arg=WORD`, so a word that

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `rule` flags a `--text` sentence that holds an entry of the new
+  `defaults.widening_words` setting (scope and time words such as `standing` and
+  `from now on`) that neither the operator's words nor the ask hold: the ruling is
+  recorded with them as `widens` and one warning; `--answered-by` carries them.
+  `Recorded as`, `show`, the round note and `rulings.md` print a `widens:` line.
+- `moxi rounds next` reads the launcher's queue once for a round with an open build:
+  each group of such a stage lists the open queue jobs of its step and those that
+  failed since the build's commission (`jobs`; `queue: job X running`), an open `fix`
+  job makes `verify-build` wait, and a stage whose check waits while its re-check is
+  ready gets a group for each, which `queue_work` now gives. Without the launcher, or
+  where it can't be read, `next` says `queue: not read (...)` once and nothing else
+  changes. Interface 13 adds `next_line(name, stage=None)`, one line of what is next
+  and who must act. The notice pass reads the queue through the same reader.
 - rounds' page says under each open build's line when its builder started and how long
   building usually takes in its project, from rounds' own logs: `usually built in` a
   repo's range once it has 20 build times, else for a project that tracks fewer than

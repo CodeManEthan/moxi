@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 to 12: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 13: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
@@ -98,6 +98,13 @@ launcher's queue:
 
 Interface 12 adds to interface 4's call, for a queue that waits for a build's verdict:
 `check_due` may answer `check-waits-verdict`, and every answer carries `early`.
+
+Interface 13 adds one call for whoever puts what is next in a line of its own, such as
+a notice:
+
+- `next_line(name, stage=None)`: one line of what is next for a stage of a round, or
+  for the round's own step, made from `moxi rounds next`'s group of it with the
+  launcher's queue read, and who must act (`none`, `operator` or `lead`).
 
 A read never writes: no log, no generated file, and not the index either, the one
 exception being `make_step_scratch`, which makes a step's scratch folder and its
@@ -430,6 +437,31 @@ def check_due(name: str, stage: str) -> dict:
 
 
 @_one_read
+def next_line(name: str, stage: str | None = None) -> dict:
+    """One line of what is next for `stage` of the round `name`, or with `stage` None for
+    the round's own step it is at (interface 13), made from `moxi rounds next`'s group of
+    it, with the launcher's queue read once.
+
+    Returns `{"line", "step", "state", "needs", "driver"}`. `line` is one line, such as
+    `next: B3 verify-build ready: job x-1 running` or `next: B3 check waiting: <why>`,
+    with an unread queue said at its end; `next: the round is closed` for a round that
+    ended, `next: B3 left the plan` for a stage out of the plan, `next: B3 finished` for
+    a finished stage with no switch due. `step` and `state` are the group's, None where
+    the line names no step. `needs` says who must act: `none` only where an open queue
+    job carries the step (one waiting behind another counts) or the stage is finished
+    with nothing due; `operator` for a question or switch that is the operator's;
+    `lead` for everything else, a queue that can't be read included. `driver` is false.
+    Runs no trial merge and writes nothing.
+
+    Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
+    `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read.
+    """
+    from . import next_step
+
+    return next_step.next_line(name, stage)
+
+
+@_one_read
 def levels() -> list[dict]:
     """The urgency levels `[levels]` configures, in order (interface 11): each
     `{"name", "order", "runs", "plain", "asks", "doc"}`. Takes no lock and writes
@@ -588,6 +620,7 @@ __all__ = [
     "launch_results",
     "levels",
     "make_step_scratch",
+    "next_line",
     "operator_items",
     "questions",
     "queue_work",

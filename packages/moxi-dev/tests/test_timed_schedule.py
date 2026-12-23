@@ -477,6 +477,17 @@ RECORD = ('[machines.host-b]\nreach = "none"\nos = "windows"\n'
           '[machines.box-c]\nhost = "box-c"\nos = "linux"\n')
 
 
+@pytest.fixture
+def needs_machines():
+    """Skip a test of the check `--take` makes against the machines record where the
+    machines module, an extra of moxi-dev, doesn't load: without it there is no check."""
+    from moxi import modules
+
+    found = modules.load("machines", interface=1)
+    if not found.ok:
+        pytest.skip(f"needs the machines module, moxi-dev's machines extra: {found.reason}")
+
+
 @pytest.mark.parametrize("name", ["host-b", "HOST-B", "box-c"])
 def test_take_naming_a_recorded_machine_is_accepted_whatever_its_reach(
         clone, env, fakes, tmp_path, name):
@@ -487,7 +498,7 @@ def test_take_naming_a_recorded_machine_is_accepted_whatever_its_reach(
 
 
 def test_take_naming_a_machine_the_record_lacks_exits_2_and_writes_nothing(
-        clone, env, fakes, tmp_path, capsys):
+        clone, env, fakes, tmp_path, capsys, needs_machines):
     write_machines(RECORD)
     results = tmp_path / "results"
     results.mkdir()
@@ -501,7 +512,7 @@ def test_take_naming_a_machine_the_record_lacks_exits_2_and_writes_nothing(
 
 
 def test_take_with_the_record_unreadable_exits_2_with_its_reason(
-        clone, env, fakes, tmp_path, capsys):
+        clone, env, fakes, tmp_path, capsys, needs_machines):
     write_machines('[machines.host-b]\nos = "plan9"\n')
     results = tmp_path / "results"
     results.mkdir()

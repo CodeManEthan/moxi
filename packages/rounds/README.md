@@ -76,7 +76,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds fix group PROJECT [--open]` | the groups the list would make, and each waiting fix left out with why; with `--open`, make them: one round each in the flow `fix`, its note of the fixes, and its one stage commissioned |
 | `moxi rounds fix back PROJECT NAME --reason TEXT` | send a fix of a group back to wait, before the group's build has finished |
 | `moxi rounds fix off PROJECT NAME --reason TEXT` | take a waiting fix off the list |
-| `moxi rounds next [ROUND] [--json]` | what is done next: the step the round is at, then the first step not done of each other stage and each other step of the round's own that is ready, each with who does it, what they read, the command that completes it and what it waits for; with no round, in a build's worktree, the round of the open build on the branch checked out there |
+| `moxi rounds next [ROUND] [--json]` | what is done next: the step the round is at, then the first step not done of each other stage (and a stage's re-check that is ready while its check waits) and each other step of the round's own that is ready, each with who does it, what they read, the command that completes it and what it waits for, and for a stage with an open build the launcher's queue jobs of its step; with no round, in a build's worktree, the round of the open build on the branch checked out there |
 | `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered] [--since WHEN] [--json]` | show each queue project's queue, its lander, a pause, the running batch, members and unresolved notice sources; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, explicitly resolve every listed notice by appending dropped records without deleting the log; under each queue, how many of the repo's builds aren't completed, started or not, and in how many rounds, the started ones by step, and how many are new, landed and dropped since `--since` (6 hours back by default); `--json` prints those figures alone, as data (see Builds not completed) |
 | `moxi rounds line --first ROUND STAGE [--as NAME]` | raise a waiting check ticket's priority above its peers, the tickets of its own level and rank, and record who set it; while a part of that build's pre-check holds a place, its run's next ticket takes the priority, and where none follows the raise is refused |
 | `moxi rounds line --hold REPO --name NAME [--workers N] [--wait-s S] -- COMMAND...` | run a command of your own in one place of the machine's check line, in this folder, and exit as it did; with `--wait-s`, give up after that many seconds in line, with nothing run and exit code 3 (see The machine's check lock) |
@@ -479,6 +479,23 @@ setting gives it: the one name, or each harness with its model where they differ
 command that meets it. After the step come warnings, which hold up nothing: a design
 edited since it was frozen, or a trace row gone stale. `next` records nothing, and
 `next --json` gives the same as data.
+
+For a stage with an open build, `next` reads the launcher's queue once, from the
+commission of the round's oldest open build, and each group of the stage lists the
+queue jobs of its step (`jobs` in the data): `queue: job X running`, with the job's own
+state word, for each open one, and `queue: job Y failed at <time>` for each that failed
+since the build was commissioned; the `verify-build` group lists the jobs of the step
+`fix` too, marked `(fix)`. A job of a step's own is no wait of it: the step reads ready
+while its job waits, is held or runs. An open `fix` job holds the re-check back: the
+`verify-build` group waits for it, with `moxi launcher queue show JOB` as the fix, until
+the job ends, whatever the fixer has committed. In a flow with a step of your own called
+`fix`, a job of that step is no fixer's: it neither holds the re-check back nor is
+listed under it. Where the launcher is not installed,
+`next` says once `queue: not read (the launcher is not installed)`, and where it can't
+be read (busy, too old or failing) `queue: not read (<why>)`; nothing else changes, and
+neither is an error. A round with no open build asks the launcher nothing. While a
+stage's check waits on findings and its re-check reads ready, as after a fix is
+committed, the stage gets a group for each.
 A builder runs `moxi rounds next` with no round from the build's worktree: the open
 build on the branch checked out there, in the project the folder is in, names the
 round.
@@ -1953,6 +1970,20 @@ commission block and `next`'s `changed since your block` lines (`next --json` ca
 `said_from` with each), the questions export, and the Rounds page, which shows `said`
 without the mark. `search --json` carries `said_from` beside each hit's `said`.
 
+**Words that widen a ruling.** A sentence given with `--text` is checked for the entries
+of `defaults.widening_words` (a project's own `widening_words` replaces it) that it holds
+and neither the operator's words nor the ask holds: the question's, decision's or
+switch's sentence and the option chosen. An entry is a word or short phrase, matched as
+whole words with case and accents aside, so `standingly` doesn't match `standing`. The
+ruling is recorded all the same, with the entries in its event as `widens`, and `rule`
+prints one warning naming them and the fix: correct the ruling with `--supersedes` if
+the operator did not say it, or ask which reading is meant. An answer by
+`--answered-by` carries the earlier ruling's `widens` and warns again, naming that
+ruling. A pick by `--chose` alone isn't checked. `Recorded as`, `show` (`show --json`
+as `widens`, empty for none), the round note and `rulings.md` print
+`widens: <entries> (not in the operator's words or the ask)` under the ruling. An empty
+list turns the check off. An older rounds reads such an event and shows no such line.
+
 ### Tags
 
 A ruling or a question can carry tags: short index words its recorder chooses, so a
@@ -3193,6 +3224,8 @@ notice waits for a later lander to retry it, and no stall is found or told.
 When the launcher, a repo's merge queue, a round's log or git can't be read, the pass
 neither tells nor ends a row that depends on it, and says so on its error output. No
 launcher installed means there are no jobs to read, and the rest of the rule holds.
+The pass reads the queue through the same reader as `moxi rounds next`, which ties a
+job to work by the round and stage it records, else by its folder.
 A launcher older than interface 7 is treated as unreadable. A job's folder or a
 session's folder is the work's place by the core's path rule: symlinks resolved, and
 case folded on macOS and Windows.
@@ -3747,6 +3780,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.small_fixes_most` | `10` | the most small fixes one group holds; at least 1 |
 | `defaults.small_fixes_least` | `3` | the least small fixes a group is made with, until its oldest has waited `small_fixes_days`; at least 1, and no more than `small_fixes_most` as each project reads the two |
 | `defaults.small_fixes_days` | `7` | the days the oldest waiting fix of a package waits before a group of fewer is made; 0 makes one of what waits at once |
+| `defaults.widening_words` | `["standing", "always", "never", "every time", "each time", "from now on", "without asking", "on its own", "permanently", "for good"]` | words and short phrases a ruling's `--text` sentence is flagged for when neither the operator's words nor the ask hold them; flagged, never refused; `[]` turns the check off (see Words that widen a ruling) |
 | `defaults.start_when_ready` | `false` | commission every stage by itself once what it waits for has finished, and tell the round's lead (see the self-start, under Stages) |
 | `defaults.ready_notice_days` | `7` | days a stage may read ready with nobody on it before the ready list names it, once; 0 through 90, where 0 sends no list and the list of rounds still shows the stage (see the ready list, under the round notice timer) |
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
@@ -5868,6 +5902,20 @@ where the table's `precheck_before_verdict` names any part, and false on every o
 answer, a due one included. With `wait_for_verdict` off or left out every answer reads
 as before, `early` false. A launcher reading interface 4 takes the new reason as any
 other that isn't due.
+
+Interface 13 adds `next_line(name, stage=None)`, one line of what is next for a stage,
+or with no stage for the round's own step it is at, made from `moxi rounds next`'s group
+of it with the launcher's queue read once: `{"line", "step", "state", "needs",
+"driver"}`. `line` reads like `next: B3 verify-build ready: job x-1 running` or `next:
+B3 check waiting: <why>`, folded to one line, with an unread queue said at its end;
+`next: the round is closed`, `next: B3 left the plan` and `next: B3 finished` say the
+rest. Of a stage's groups it says the first that is ready, else the first with an open
+job of its own step, else the first that lists any open job, else the first. `needs` says who must act: `none` only where an open queue job
+carries the step (one that waits behind another counts) or the stage is finished with
+no switch due; `operator` for a question or a switch that is the operator's; `lead`
+for everything else, a step nothing carries and a queue that can't be read included.
+`driver` is false. It runs no trial merge and writes nothing; bad arguments, an
+unknown round and a log that can't be read raise as `check_due` does.
 
 A call never writes, the index included, `make_step_scratch` apart. A round whose log can't be read is returned as
 unreadable, with the file and the line, and is never left out. What a command refuses,

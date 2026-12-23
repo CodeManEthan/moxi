@@ -946,11 +946,25 @@ def test_a_fix_to_something_broken_is_built_from_any_projects_round(
 
 @pytest.fixture
 def agent(monkeypatch):
-    """The core's agent test: names the harness it is told, none until then."""
-    from moxi import terminal
+    """The core's agent test: names the harness it is told, none until then; the person
+    test passes while it names none. The core finds no launcher to ask the operator
+    through, so an agent's change the fence names is refused, not asked."""
+    from types import SimpleNamespace
+
+    from moxi import modules, terminal
 
     found = {"harness": None}
+    load = modules.load
+
+    def no_launcher(name, **kwargs):
+        if name == "launcher":
+            return SimpleNamespace(state="absent", api=None,
+                                   reason="the launcher is not installed")
+        return load(name, **kwargs)
+
     monkeypatch.setattr(terminal, "agent", lambda *a, **k: found["harness"])
+    monkeypatch.setattr(terminal, "person", lambda *a, **k: found["harness"] is None)
+    monkeypatch.setattr(modules, "load", no_launcher)
     return found
 
 
@@ -987,8 +1001,8 @@ def test_an_agent_cannot_take_the_rule_off_and_the_person_can(
     assert cli.main(["config", *argv]) == 3
 
     said = capsys.readouterr().err
-    assert whose in said and "is for the person at the keyboard" in said
-    assert "inside an agent session (claude)" in said
+    assert whose in said and "is for the operator, and nothing can ask them" in said
+    assert "(the launcher is not installed)" in said
     assert file.read_bytes() == before
     agent["harness"] = None
     assert cli.main(["config", *argv]) == 0

@@ -431,9 +431,9 @@ def test_the_queue_stop_stamps_its_mark_way_out_and_hand_off_file():
     handoff = str(Path("/state/queue/j/1.md"))
     assert common.option_stamps(QUEUED, queue_stop=handoff) == {
         "MOXI_USAGE_STOP_AT": "1.5x", "MOXI_USAGE_STOP_WAY_OUT": "queue",
-        "MOXI_USAGE_STOP_HANDOFF": handoff}
+        "MOXI_USAGE_STOP_HANDOFF": handoff, "MOXI_USAGE_CLI": "off"}
     # Without the queue's file the same values stamp no stop: they relaunch nothing.
-    assert common.option_stamps(QUEUED) == {}
+    assert common.option_stamps(QUEUED) == {"MOXI_USAGE_CLI": "off"}
 
 
 def test_a_usage_without_the_queue_stop_gets_no_queue_stamps(monkeypatch):

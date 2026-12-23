@@ -127,6 +127,16 @@ def test_the_manifest_says_what_was_cut_and_holds_no_record_text():
     assert head["cut_list"] == 1 and head["at"] == at
 
 
+def test_a_new_snapshot_holds_its_cut_list_as_sessions_jsonl_in_format_2():
+    added = snapshot.add(ask())
+    held = os.listdir(added.path)
+    assert "sessions.jsonl" in held and "cut-list.jsonl" not in held
+    assert manifest(added)["format"] == 2
+    with open(added.path / "config" / "sessions" / "config.toml", "rb") as fh:
+        assert tomllib.load(fh)["cut_list"] == str(added.path / "sessions.jsonl")
+    assert snapshot.cut_list_file(added.path) == added.path / "sessions.jsonl"
+
+
 def test_a_cut_that_fails_removes_its_part_and_its_lock(monkeypatch):
     def broken(*_a, **_kw):
         raise OSError("disk full")

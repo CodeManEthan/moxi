@@ -2773,6 +2773,56 @@ moxi	packages/moxi/src/moxi/_guard_impl.py	return "HOME" if env.get("HOME") else
 moxi	packages/moxi/src/moxi/_guard_impl.py	if env.get(f"{prefix}HOME"):	keep	HOME	HOME
 moxi	packages/moxi/src/moxi/_guard_impl.py	return f"{prefix}HOME"	keep	HOME	HOME
 moxi	packages/moxi/src/moxi/paths.py	the account's home in the user database (never `HOME`) and, on Linux, logind's	keep	HOME	HOME
+moxi	packages/moxi/tests/test_config_fence.py	monkeypatch.setenv("HOME", str(tmp_path))	keep	HOME	HOME
+moxi	packages/moxi/tests/test_config_fence.py	"set": (("set", "demo", "name", "x"), "name"),	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	"add": (("set", "demo", "programs", "--add", "x"), "programs"),	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	"remove": (("set", "demo", "programs", "--remove", "y"), "programs"),	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	"row-set": (("set", "demo", "rows.backup", "tar"), "rows.backup"),	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	seed(d, capsys, "set", "demo", "name", "first")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	seed(d, capsys, "set", "demo", "programs", "--add", "y")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	seed(d, capsys, "set", "demo", "rows.backup", "old")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	run(capsys, "config", "set", "demo", "name", "a b")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, out, _ = run(capsys, "config", "set", "demo", "name", "x", "--json")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert answer["fix"] == shown("moxi", "config", "set", "demo", "name", "x",	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert run(capsys, "config", "set", "demo", "name", "x")[0] == 75	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	_, _, err = run(capsys, "config", "set", "demo", "name", "x")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	_, _, err = run(capsys, "config", "set", "demo", "name", "y")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "name", "x", "--by", "ui")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert shown("moxi", "config", "set", "demo", "name", "x", "--by=ui") in err	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert run(capsys, "config", "set", "demo", "name", "x", "--by", "ui")[0] == 0	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert run(capsys, "config", "set", "demo", "other", "x")[0] == 0	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert run(capsys, "config", "set", "demo", "rows.mode", "a")[0] == 0	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "other", "x", "--request", "R9")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "local.retain_days", "many")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert run(capsys, "config", "set", "demo", "rows.backup", "tar")[0] == 0	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	run(capsys, "config", "set", "demo", "name", "x")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert run(capsys, "config", "set", "demo", "name", "x", "--request", "R1")[0] == 0	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	seed(demo, capsys, "set", "demo", "name", "back")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "name", "x", "--request", "R1")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	(("set", "demo", "name", "y"), "it was for another change"),	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	(("set", "demo", "programs", "--add", "x"), "it was for another change"),	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	seed(demo, capsys, "set", "demo", "name", "moved")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	run(capsys, "config", "set", "demo", "rows.backup", "tar")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "rows.backup", "tar",	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "name", "x", "--request", "R7")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	run(capsys, "config", "set", "demo", "name", "refused")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "name", "refused",	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "name", "x")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	_not_asked(err, "moxi", "config", "set", "demo", "name", "x")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "name", "--", "-x")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert run(capsys, "config", "set", "demo", "programs", "--add=-x")[0] == 75	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "name", "boom")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert run(capsys, "config", "set", "demo", "name", "boom")[0] == 0	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "rows.backup", "tar")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	seed(demo, capsys, "set", "demo", "name", "first")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	found = config.judged("demo", "name", "set", "x")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert config.judged("demo", "other", "set", "x").words is None	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	row = config.judged("demo", "rows.backup", "set", "tar")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	argv = ["moxi", "config", "set", "demo", "name", "it's \"q\" $HOME"]	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	plain = ["moxi", "config", "set", "demo", "name", "it's $HOME", "--add=a b"]	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	quoted = ["moxi", "config", "set", "demo", "name", 'say "hi" \\']	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "name", "a 'b'", "--by", "me")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert err.rstrip().endswith(shown("moxi", "config", "set", "demo", "name", "a 'b'",	keep	set	set
 moxi	packages/moxi/tests/test_unfenced.py	DROPPED = frozenset({"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE",	keep	HOME	HOME
 moxi	packages/moxi/tests/test_unfenced.py	return {"HOME": str(home), paths.ANCHOR_HOME_ENV: str(home)}	keep	HOME	HOME
 moxi	packages/moxi/tests/test_unfenced.py	places = _guard.places_of({"HOME": str(home)}, account=False)	keep	HOME	HOME
@@ -4458,6 +4508,7 @@ rounds	packages/rounds/src/moxi_rounds/queue_file.py	for line, event in enumerat
 rounds	packages/rounds/src/moxi_rounds/queue_file.py	key = (event.get("round"), event.get("stage"))	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/queue_file.py	members=tuple((str(one["round"]), str(one["stage"]), str(one["tip"]))	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/queue_file.py	name=str(event.get("round")), stage=str(event.get("stage")),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/queue_read.py	recorded_round = field(job, "round")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/queue_view.py	return (f"last landing: {landed.get('round')} {landed.get('stage')} at "	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/readback.py	if time is not None), default=None)	keep	default	default
 rounds	packages/rounds/src/moxi_rounds/readback.py	"record": ruling.record, "said": ruling.said,	keep	record	record
@@ -5525,6 +5576,7 @@ rounds	packages/rounds/tests/test_queue_main.py	{"event": queue_file.LANDED, "ro
 rounds	packages/rounds/tests/test_queue_main.py	return {"event": queue_file.LANDED, "round": name, "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in green["covers"]] == [OTHER]	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in queue().main_at(third)["covers"]] == [THIRD]	keep	round	round
+rounds	packages/rounds/tests/test_queue_read.py	return {"job_id": job_id, "state": state, "work_dir": work_dir, "round": name,	keep	round	round
 rounds	packages/rounds/tests/test_ratify_step.py	"after": []}, actor="planner")	use	actor=	by=
 rounds	packages/rounds/tests/test_ratify_step.py	"build": "0123456789abcdef"}, actor="planner")	use	actor=	by=
 rounds	packages/rounds/tests/test_ratify_step.py	-	name	folder	round_dir
@@ -5753,6 +5805,7 @@ rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": "B1", 
 rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": None, "step": "design",	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": None, "step": "design", "role": "lead",	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": None, "step": "verify-design", "role": "checker",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	assert [row["round"] for row in api.queue_work()] == [	keep	round	round
 rounds	packages/rounds/tests/test_step_reports.py	actor="planner")	use	actor=	by=
 rounds	packages/rounds/tests/test_step_reports.py	built	name	folder	round_dir
 rounds	packages/rounds/tests/test_step_reports.py	folded	name	folder	round_dir
@@ -9135,6 +9188,8 @@ comms	packages/comms/src/moxi_comms/adapters/binding.py	`copy_injected` the (id,
 comms	packages/comms/src/moxi_comms/adapters/binding.py	"""An `injected` naming `high` goes out on this binding. A copy's text-less one	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/binding.py	"""After an `injected` naming `high` went out: the copy's (id, digest) whose	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/binding.py	text-less `injected` must go once more behind it, because the daemon keeps the	keep	injected	injected
+comms	packages/comms/src/moxi_comms/adapters/binding.py	`through` is the highest id the caller has reported `injected` on its binding	keep	injected	injected
+comms	packages/comms/src/moxi_comms/adapters/binding.py	that `injected`, and would count the message undelivered."""	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	"""`injected` for a digest whose high id is `high`, with its text, on the	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	connection now. When `high` is below a copy whose text-less `injected` went out	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	self.in_hand.injected(high)	keep	injected	injected
@@ -9145,14 +9200,23 @@ comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	client, binds, ident
 comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	tell = self.in_hand.injected(mid, copy_digest=digest)	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	client.notify("injected", {"identity": identity, "digest": digest})	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	client, binds = self._client, self.in_hand.binds	keep	_client	_client
+comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	reported `injected`, which the daemon may not have read yet."""	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/harness.py	text-less `injected` went out on this binding, that one goes once more behind	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/harness.py	self.in_hand.injected(through)	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/harness.py	daemon.notify("injected", {"identity": identity, "digest": behind[1]})	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/harness.py	answered copy is reported `injected` with no text, so `explain` and the reply	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/harness.py	tell = self.in_hand.injected(mid, copy_digest=digest)	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/harness.py	client.notify("injected", {"identity": identity, "digest": digest})	keep	injected	injected
+comms	packages/comms/src/moxi_comms/adapters/harness.py	reported `injected`, which the daemon may not have read yet."""	keep	injected	injected
+comms	packages/comms/src/moxi_comms/daemon.py	the asking adapter has reported `injected` on its binding: the query comes on a	keep	injected	injected
+comms	packages/comms/src/moxi_comms/daemon.py	connection of its own and may be read before that `injected` is.	keep	injected	injected
 comms	packages/comms/tests/test_cold_every_sender.py	monkeypatch.setenv("HOME", str(tmp_path / "home"))	keep	HOME	HOME
+comms	packages/comms/tests/test_harness_base.py	it before the port's `injected`: the query names the highest id put in."""	keep	injected	injected
+comms	packages/comms/tests/test_harness_base.py	assert port._daemon.frames[-1]["op"] == "injected"	keep	injected	injected
 comms	packages/comms/tests/test_harness_homes.py	home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(home)}	keep	HOME	HOME
+comms	packages/comms/tests/test_reply_enforcement.py	it before the `injected` the shim sent on its binding. The query names the highest	keep	injected	injected
+comms	packages/comms/tests/test_reply_enforcement.py	real = rig.daemon._methods["injected"]	keep	injected	injected
+comms	packages/comms/tests/test_reply_enforcement.py	monkeypatch.setitem(rig.daemon._methods, "injected", late)	keep	injected	injected
 launcher	packages/launcher/tests/test_codex_trust.py	home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(tree)}	keep	HOME	HOME
 launcher	packages/launcher/tests/test_harness_homes.py	home_name = "USERPROFILE" if core_paths._WINDOWS else "HOME"	keep	HOME	HOME
 launcher	packages/launcher/tests/test_harness_homes.py	return {"HOME": str(home), "USERPROFILE": str(home), **names}	keep	HOME	HOME
@@ -9459,7 +9523,13 @@ rounds	packages/rounds/src/moxi_rounds/exists.py	if stage.round is None and stag
 rounds	packages/rounds/src/moxi_rounds/exists.py	if stage.id in row.stages and stage.round is None and stage.repo]	keep	round	round
 rounds	packages/rounds/tests/design_kit.py	if isinstance(one, dict) and "repo" in one and "round" not in one	keep	round	round
 moxi	packages/moxi/src/moxi/cli.py	"""The refusal of a `set` or `unset` that only the person at the keyboard may make,	keep	set	set
+moxi	packages/moxi/src/moxi/cli.py	verb = "set" if op in ("add", "remove") else op	keep	set	set
+moxi	packages/moxi/src/moxi/cli.py	passed = _person_fence(args, "answer", "set", value, table=False)	keep	set	set
+moxi	packages/moxi/src/moxi/cli.py	if not table and op in ("set", "unset"):	keep	set	set
+moxi	packages/moxi/src/moxi/cli.py	elif op == "set":	keep	set	set
 moxi	packages/moxi/src/moxi/config.py	if module == names.HARNESS or op not in ("set", "unset"):	keep	set	set
+moxi	packages/moxi/src/moxi/config.py	if op not in ("set", "unset", "add", "remove"):	keep	set	set
+moxi	packages/moxi/src/moxi/config.py	if found.state != modules.PRESENT or op not in ("set", "unset") or not row:	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	@pytest.mark.parametrize("argv", [("set", "demo", "name", "x"), ("unset", "demo", "name")],	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	ids=["set", "unset"])	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	assert run(capsys, "config", "set", "demo", "name", "kept")[0] == 0	keep	set	set

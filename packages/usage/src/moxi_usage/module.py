@@ -23,7 +23,8 @@
 #: points: `usage_points`, `job_usage_points`, `usage_point_jobs` and their result types.
 #: Interface 15 is 14 plus the read-only stored sign-in reads: `signin_state`,
 #: `signin_states` and `SigninResult`.
-#: This version doesn't offer interface 16.
+#: Interface 16 is 15 plus `CLI_ENV`, the name of the launch's `usage_cli` level stamp,
+#: and its three words `CLI_OFF`, `CLI_OWN` and `CLI_ALL`.
 #: Interface 17 is 15 plus `observed_account`, the account a launch's own sessions root
 #: belongs to.
 #: Interface 18 is 15 plus `session_estimates` and its `SessionEstimate`: the models a
@@ -38,8 +39,8 @@
 #: Interface 22 is 15 plus `fetch_unknown_prices` and its `PriceFetch`: the price table
 #: fetched, at most once a day per model, for models it lacks.
 #: A caller that needs a name asks for the interface that adds it: a later number
-#: doesn't promise it, as 18 to 22 don't promise 17's name. One written against
-#: 1 still loads.
+#: doesn't promise it, as 17 to 22 don't promise 16's names. One written against 1
+#: still loads.
 INTERFACES = frozenset({
     1,
     2,
@@ -56,6 +57,7 @@ INTERFACES = frozenset({
     13,
     14,
     15,
+    16,
     17,
     18,
     19,
@@ -82,13 +84,17 @@ OPTIONAL = {
                "The connector extra brings it",
     "comms": "limit notices are delivered under usage's reserved name; without it each "
              "firing is recorded and sent to no one",
-    "launcher": "the store doctor compares the launcher's last queue observation; "
-                "without it the canonical usage store is still shown",
+    "launcher": "the store doctor compares the launcher's last queue observation, and "
+                "usage_cli = own reads the caller's own sessions from the launch log; "
+                "without it the canonical usage store is still shown, and own admits "
+                "only --help",
 }
 GATED = {}
-#: The launcher stamps these per launch; usage reads them in the session's listener.
+#: The launcher stamps these per launch; usage reads them in the session's listener, and
+#: `MOXI_USAGE_CLI` in its command line.
 INTERNAL_ENV = {
     "MOXI_USAGE_ACCOUNT": "launcher stamp: the usage account selected for this launch",
+    "MOXI_USAGE_CLI": "launcher stamp: the launch's usage_cli level, off, own or all",
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
     "MOXI_USAGE_SAFETY_AT": "launcher stamp: the machine's safety limit on context, a "
@@ -108,6 +114,7 @@ INTERNAL_ENV = {
 #: inherits.
 SESSION_ENV = {
     "MOXI_USAGE_ACCOUNT": "launcher stamp: the usage account selected for this launch",
+    "MOXI_USAGE_CLI": "launcher stamp: the launch's usage_cli level, off, own or all",
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
     "MOXI_USAGE_SAFETY_AT": "launcher stamp: the machine's safety limit on context, a "

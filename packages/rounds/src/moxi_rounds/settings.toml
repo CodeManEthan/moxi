@@ -361,6 +361,15 @@ read = "use"
 label = "Start a stage once what it waits for has finished"
 line = "Commissions the stage and tells its lead; queues it when a brief was given ahead."
 
+[defaults.widening_words]
+type = "list"
+items = "str"
+default = ["standing", "always", "never", "every time", "each time", "from now on", "without asking", "on its own", "permanently", "for good"]
+doc = "Words and short phrases that widen what a ruling says. A ruling recorded with --text whose sentence holds one (whole words, case and accents aside) that neither the operator's words nor the ask hold is recorded with it in widens, and rule prints a warning. It never refuses. Empty turns the check off."
+read = "use"
+label = "Words that widen a ruling"
+line = "Flagged in a ruling's sentence when the operator's words and the ask lack them. [] turns it off."
+
 [defaults.disposable]
 type = "list"
 items = "str"

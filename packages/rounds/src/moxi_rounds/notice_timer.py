@@ -36,23 +36,27 @@ stalls', under `["stalls", "ready", <told id>]`, with no heads-up.
 
 `moxi-rounds-notices --ready-list` (`ready_list`) prints the list a pass would send now
 and to whom, or else the next one and when it would go out, and writes nothing.
+
+The launcher's queue is read once a pass, through `queue_read`, the one reader of it in
+rounds, which also holds the rule that ties a job to a piece of work. A launcher that is
+not installed gives no jobs; one that can't be read leaves the pass telling nothing.
 """
 
 from __future__ import annotations
 
 import argparse
-import os
 import secrets
 import sys
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from moxi import accounts, modules, times
+from moxi import times
 
-from . import (builds, cut_notices, ending, flows, folders, gitreads, landed, leads, log, needs,
-               next_step, notices, on_hold, open_builds, places, queue_file, showing,
-               small_fixes, stages, starting, steps, switches, telling, versions, write)
+from . import (builds, cut_notices, ending, flows, folders, gitreads, landed, leads, log,
+               needs, next_step, notices, on_hold, open_builds, places, queue_file,
+               queue_read, showing, small_fixes, stages, starting, steps, switches, telling,
+               versions, write)
 from .gitreads import Snapshots
 from . import state as states
 from . import settings as own
@@ -318,19 +322,6 @@ def _send_told(comms, told: notices.ToldRow, *, interface: int):
         return None
 
 
-def _same_place(left, right) -> bool:
-    """Whether two paths are the same place by the core's path rule
-    (`moxi.accounts.path_key`): symlinks resolved, and case folded where the file
-    system folds it, macOS and Windows."""
-    if not left or not right:
-        return False
-    try:
-        return accounts.path_key(str(left)) == accounts.path_key(str(right))
-    except OSError:
-        return (os.path.normcase(os.path.abspath(str(left)))
-                == os.path.normcase(os.path.abspath(str(right))))
-
-
 def _later(left: str, right: str) -> bool:
     """Whether `left` is after `right`. Both are event stamps. An unreadable one is
     not later."""
@@ -339,22 +330,13 @@ def _later(left: str, right: str) -> bool:
 
 
 def _read_launcher(ended_since: str) -> tuple[tuple, tuple]:
-    """Open and lately ended queue jobs, and running launches. Empty when the
-    launcher is not installed. Raises `RoundsError` when it is installed and can't
-    be read, or is older than interface 7."""
-    if not modules.available("launcher"):
-        return (), ()
-    found = modules.load("launcher", interface=7)
-    if not getattr(found, "ok", False):
-        reason = getattr(found, "reason", "") or "it is older than interface 7"
-        raise RoundsError(f"the launcher can't be read ({reason})")
-    try:
-        api = found.api
-        return tuple(api.stage_jobs(ended_since)), tuple(api.running())
-    except UnfencedTest:
-        raise
-    except Exception as exc:
-        raise RoundsError(f"the launcher can't be read ({exc})") from exc
+    """Open and lately ended queue jobs, and running launches (`queue_read.read`).
+    Empty when the launcher is not installed. Raises `RoundsError` when it is installed
+    and can't be read, or is older than interface 7."""
+    found = queue_read.read(ended_since, launches=True)
+    if found.how == queue_read.UNREADABLE:
+        raise RoundsError(f"the launcher can't be read ({found.detail})")
+    return found.jobs, found.launches
 
 
 def _commit_time(repo: str, branch: str) -> int | None:
@@ -367,17 +349,9 @@ def _commit_time(repo: str, branch: str) -> int | None:
     return gitreads.Git(root).committed_at(commit)
 
 
-def _field(row, key: str):
-    if isinstance(row, Mapping):
-        return row.get(key)
-    return getattr(row, key, None)
-
-
-_ENDED_JOB = frozenset({"done", "failed", "removed"})
-
-
 def _open_job(job) -> bool:
-    return str(_field(job, "state") or "") not in _ENDED_JOB
+    """Whether `job` has not ended (`queue_read.is_open`)."""
+    return queue_read.is_open(job)
 
 
 @dataclass
@@ -546,19 +520,11 @@ def _stage_piece(shown, state, stage, lead, register, settings, *,
 
 
 def _job_of(job, piece: _Piece) -> bool:
-    """Whether `job` is a queue job of `piece`: by the round and stage it records,
-    or else by its folder being the work's place."""
-    recorded_round = _field(job, "round")
-    recorded_stage = _field(job, "stage")
-    if recorded_round or recorded_stage:
-        if recorded_round and recorded_round != piece.name:
-            return False
-        if piece.scope == notices.WHOLE:
-            recorded_step = _field(job, "step")
-            return recorded_stage in (None, "") and recorded_step in (None, "", piece.step)
-        return recorded_stage == piece.scope
-    work_dir = _field(job, "work_dir")
-    return any(_same_place(work_dir, one) for one in piece.places)
+    """Whether `job` is a queue job of `piece`, by `queue_read.tied`: by the round and
+    stage it records, or else by its folder being the work's place."""
+    return queue_read.tied(job, name=piece.name,
+                           stage=None if piece.scope == notices.WHOLE else piece.scope,
+                           step=piece.step, places=piece.places)
 
 
 def _apply_hand(piece: _Piece, jobs, launches, queues) -> str:
@@ -571,8 +537,8 @@ def _apply_hand(piece: _Piece, jobs, launches, queues) -> str:
         if _job_of(job, piece) and _open_job(job):
             return "held"
     for launch in launches:
-        cwd = _field(launch, "cwd")
-        if any(_same_place(cwd, one) for one in piece.places):
+        cwd = queue_read.field(launch, "cwd")
+        if any(queue_read.same_place(cwd, one) for one in piece.places):
             return "held"
     if queue is not None and piece.scope != notices.WHOLE:
         member = queue.member(piece.name, piece.scope)
@@ -629,7 +595,7 @@ def _touched(piece: _Piece, state, free_at: str, jobs, queue) -> bool:
             return True
     for job in jobs:
         if _job_of(job, piece) and not _open_job(job) and _later(
-                str(_field(job, "ended_at") or ""), free_at):
+                str(queue_read.field(job, "ended_at") or ""), free_at):
             return True
     if queue is not None and not isinstance(queue, Exception):
         for event in queue.events:
@@ -731,7 +697,8 @@ def _mark_held_jobs(by_key, hands, jobs, folded: notices.Book, *, settled,
             still.add((piece.name, piece.scope))
             continue
         own_jobs = _jobs_of(piece, jobs)
-        if own_jobs and all(str(_field(job, "state") or "") == "held" for job in own_jobs):
+        if own_jobs and all(str(queue_read.field(job, "state") or "") == "held"
+                            for job in own_jobs):
             still.add((piece.name, piece.scope))
             if (piece.name, piece.scope) not in open_held:
                 written.append(notices.append(

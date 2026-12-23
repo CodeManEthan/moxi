@@ -7,6 +7,12 @@
   ended; before, one being killed dropped out as soon as its environment read empty
   (Linux shows it so once the process has let go of its memory), so `run` could return
   while it still held its files and ports.
+- `moxi config set` (with `--add` and `--remove`), `unset` and `answer` of a setting a
+  module keeps for the operator (`CONFIG_FENCE`, or a table hook's new `person_only` and
+  `preview`) now ask the operator through the launcher's shared approval when the run isn't
+  theirs, and write nothing (exit 75); after a yes, `--request ID` makes that change once.
+  Before, only a run inside an agent's session was refused, and `--add`, `--remove` and a
+  table's row were not judged. A fence that can't be read now refuses the change.
 - `moxi.code`: asking for a Moxi package that isn't installed no longer makes `look`
   answer `unknown` for a minute. It is no sign of an update until this process loads a
   file of it. A launcher relaunch on an install without comms, projects or notes went

@@ -376,7 +376,7 @@ def _held(snapshot_dir: Path, index_env: Mapping[str, str]) -> set[str]:
 
     out: set[str] = set()
     try:
-        with open(snapshot_dir / snapshot.CUT_LIST, encoding="utf-8") as fh:
+        with open(snapshot.cut_list_file(snapshot_dir), encoding="utf-8") as fh:
             for raw in fh:
                 try:
                     entry = json.loads(raw)

@@ -52,7 +52,10 @@ package name stops it there, before any step runs. Then, in order:
    step also compares each member's `pyproject.toml` at the fork point (step 3) with the
    work tree: a change that alters a member's version or raises its floor on another
    member fails, unless it is that member's release, which dates the version in its
-   CHANGELOG. Each problem's line names the member, the field and the fix.
+   CHANGELOG; and it merges each member's CHANGELOG into the tip the change lands on
+   (`--target`, else the base's) as the landing will, so that a line the change adds
+   which would stand under a version the tip has released fails. Each problem's line
+   names the member, the field and the fix.
    Then the pronoun step (`moxi_dev.pronouns`): the text each package shows or ships
    (its Python string literals and docstrings, its web sources' strings and comments,
    its README, docs and bundled skills) names the operator neutrally. Each refused word
@@ -725,6 +728,14 @@ def fork_point(root: Path, base: str = "main") -> str:
                          f"({exc})") from exc
 
 
+def target_commit(root: Path, base: str = "main") -> str | None:
+    """The commit at the tip of `base`, or None when it names no commit here."""
+    try:
+        return _git(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}").strip()
+    except CheckError:
+        return None
+
+
 def changed_paths(root: Path, base: str = "main") -> list[str]:
     """Paths changed since HEAD left `base`, and in the working tree, sorted."""
     fork = fork_point(root, base)
@@ -1145,6 +1156,7 @@ def _signals_end_the_check() -> Iterator[None]:
 
 
 def check(root: Path, *, full: bool = False, base: str | None = None,
+          target: str | None = None,
           finding: Sequence[str] = (), static: bool = False,
           named: Sequence[str] = (), left_out: Sequence[str] = (),
           test_files: Sequence[str] = (), left_out_files: Sequence[str] = (),
@@ -1156,7 +1168,8 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
     Without `full` it runs the packages the change touches, with `with_dependents` those
     and every package that depends on one (`pick`). With `static`, run only the
     whole-tree static steps (`_Steps.static`), which start no test, so it chooses no temp
-    and sweeps nothing. `named` checks exactly those packages (`--package`), `left_out`
+    and sweeps nothing. `target` names the tip the change lands on, where that isn't
+    `base`'s. `named` checks exactly those packages (`--package`), `left_out`
     every package it would otherwise take but those (`--leave-out`); give at most one of
     them. `test_files` runs only those test files of the one package `named` names
     (`--test-file`), `left_out_files` all of its files but those (`--leave-out-test-file`);
@@ -1217,6 +1230,7 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
                                              chosen, members, result)
             steps = _Steps(root, members, workers, env, run, plan, result,
                            changed=changed, findings=findings, base=base or "main",
+                           target=target,
                            file_args=file_args,
                            with_dependents=with_dependents, is_named=given is not None,
                            probe=probe, suite_bound_s=bound_s,
@@ -1303,6 +1317,7 @@ class _Steps:
     changed: Sequence[str] | None = None      # None: --full
     findings: Sequence[str] = ()
     base: str = "main"
+    target: str | None = None                 # --target; None: the tip of `base`
     file_args: Sequence[str] = ()             # --test-file, --leave-out-test-file
     with_dependents: bool = False
     #: Whether `--package` named the packages: the web step then reads no changed paths.
@@ -1637,13 +1652,41 @@ class _Steps:
         self.result.tags = "fail" if hits else "pass"
         return not hits
 
+    def _landing(self, fork: str) -> tuple[str | None, str]:
+        """The commit at the tip the change lands on and where HEAD left it: `target`'s,
+        or the base's, said when `target` or its history can't be read here or its copy
+        here is older than the base."""
+        if self.target is not None:
+            tip = target_commit(self.root, self.target)
+            left = None
+            if tip is not None:
+                with contextlib.suppress(CheckError):
+                    left = fork_point(self.root, tip)
+            if tip is None:
+                why = "names no commit here"
+            elif left is None:
+                why = "shares no history with HEAD here"
+            elif left != fork and _git(self.root, "merge-base", left, fork).strip() == left:
+                why = "is older here than --base"
+            else:
+                return tip, left
+            print(f"moxi-dev check: --target {self.target} {why}, so CHANGELOG lines are "
+                  f"compared with --base {self.base} instead; a release cut on the target "
+                  f"since then is not seen", flush=True)
+        return target_commit(self.root, self.base), fork
+
     def release(self) -> bool:
         """The release step; where the check reads changed paths, it also compares each
-        member's version and floors with the fork point's."""
+        member's version and floors with the fork point's, and finds each CHANGELOG line
+        that would land under a version the tip it lands on has released."""
         from . import release  # here, not at the top: see the tag step
 
-        fork = None if self.changed is None else fork_point(self.root, self.base)
-        problems, exceptions = release.audit(self.root, fork=fork)
+        fork = target = target_fork = None
+        if self.changed is not None:
+            fork = fork_point(self.root, self.base)
+            target, target_fork = self._landing(fork)
+        problems, exceptions = release.audit(self.root, fork=fork, target=target,
+                                             target_fork=target_fork)
         for exception in exceptions:
             print(f"moxi-dev check: {exception.member}: operating-system classifier "
                   f"exception: {exception.reason}; pointer: {exception.pointer}", flush=True)
@@ -1862,6 +1905,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--base", metavar="REV",
                         help="count the changes since HEAD left REV, and compare the "
                              "durations with REV's records (default: main)")
+    parser.add_argument("--target", metavar="REV",
+                        help="the branch the change lands on, whose released CHANGELOG "
+                             "versions take no new line; for a --base that names the "
+                             "commit HEAD left it at (default: --base's own tip, which "
+                             "is also used when REV can't be read here)")
     parser.add_argument("--with-dependents", action="store_true",
                         help="check every package that depends on a touched one as well "
                              "(through a dependency group, only the package that "
@@ -2045,6 +2093,9 @@ def main(argv: list[str]) -> int:
     if args.with_dependents and (args.only or args.full or args.static):
         _parser().error("--with-dependents cannot be combined with --only, --full or "
                         "--static")
+    if args.target and (args.only or args.full or args.static or args.pick):
+        _parser().error("--target cannot be combined with --only, --full, --static or "
+                        "--pick")
     if args.package and (args.static or args.only or args.pick):
         _parser().error("--package cannot be combined with --static, --only or --pick")
     if args.ignore and not args.pick:
@@ -2145,9 +2196,9 @@ def _outer(root: Path, args: argparse.Namespace, argv: list[str],
     if why is not None:
         picked = args.package if args.with_dependents else []
         named = [] if args.with_dependents else args.package
-        result = check(root, full=args.full, base=args.base, finding=args.finding,
-                       with_dependents=args.with_dependents, named=named,
-                       left_out=args.leave_out, test_files=args.test_file,
+        result = check(root, full=args.full, base=args.base, target=args.target,
+                       finding=args.finding, with_dependents=args.with_dependents,
+                       named=named, left_out=args.leave_out, test_files=args.test_file,
                        left_out_files=args.leave_out_test_file, packages=picked, env=env)
         result.memory = f"not capped ({why})"
         print(result.line(), flush=True)
@@ -2199,9 +2250,9 @@ def _inner(root: Path, args: argparse.Namespace, unit: str) -> int:
     sampler = scope.Sampler(cgroup_dir).start()
     picked = args.package if args.with_dependents else []
     named = [] if args.with_dependents else args.package
-    result = check(root, full=args.full, base=args.base, finding=args.finding,
-                   with_dependents=args.with_dependents, named=named,
-                   left_out=args.leave_out, test_files=args.test_file,
+    result = check(root, full=args.full, base=args.base, target=args.target,
+                   finding=args.finding, with_dependents=args.with_dependents,
+                   named=named, left_out=args.leave_out, test_files=args.test_file,
                    left_out_files=args.leave_out_test_file, packages=picked)
     held = sampler.stop()
     if cgroup_dir is not None and unit.startswith("moxi-dev-check-"):
