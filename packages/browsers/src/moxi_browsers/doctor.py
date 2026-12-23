@@ -30,6 +30,10 @@ opens a browser, takes a profile's mutex or writes a profile's state.
   each open's display in use; `warn` when it can't, saying why and what would let it,
   for a recorded display that no longer runs or stays separate, and for a display
   folder no open record keeps, which nothing serves once its display has ended.
+- open: `ok` when both a person's open and an agent's may go ahead; `off` saying that a
+  person's open is available and an agent's is refused, naming each piece it still waits
+  for in this version (`launch.NOT_BUILT`) and a separate display it can't have (on
+  macOS, `display_mac.REASON`). Starts nothing and asks no session.
 - places: `ok` naming the account's config, state and data folders; `warn` naming each
   one this process's environment moves, with the fact that browsers doesn't use moved
   folders in this version and refuses acts and opens until the variables are unset.
@@ -48,7 +52,7 @@ from pathlib import Path
 from moxi import files
 from moxi.doctor import Row
 
-from . import audit, display, engines, holds, lock, stores
+from . import audit, display, engines, holds, launch, lock, stores
 from .places import Places, PlacesError, moved, of_account
 from .records import RecordError
 
@@ -214,6 +218,17 @@ def check_display(places: Places, policy) -> Row:
     return Row(MODULE, "display", "ok", detail)
 
 
+def check_open(places: Places, policy) -> Row:
+    missing = launch.not_built()
+    found = display.status(places)
+    if not found.available:
+        missing.append(found.detail)
+    if not missing:
+        return Row(MODULE, "open", "ok", "a person's open and an agent's are available")
+    return Row(MODULE, "open", "off", "a person's open is available; an agent's is "
+               "refused: " + "; ".join(missing))
+
+
 def check_profiles(places: Places, policy) -> Row:
     live = [one for one in policy.profiles if not one.retired]
     if not live:
@@ -308,6 +323,7 @@ CHECKS = (
     ("locks", check_locks),
     ("audit", check_audit),
     ("display", check_display),
+    ("open", check_open),
     ("places", check_places),
 )
 
@@ -318,6 +334,7 @@ __all__ = [
     "check_display",
     "check_holds",
     "check_locks",
+    "check_open",
     "check_places",
     "check_profiles",
     "check_stores",

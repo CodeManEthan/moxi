@@ -3,8 +3,8 @@
 `find()` asks turns' `find(pid=os.getpid())`, reached through `moxi.modules.load` at
 `TURNS_INTERFACE`, the lowest interface that offers it. turns walks up from this
 process and answers with the nearest session whose endpoint answers. That session is an
-`AgentSession`, its id and harness; the session object turns gives is closed before
-`find` returns.
+`AgentSession`, its id, harness and the harness's process id where turns knows it; the
+session object turns gives is closed before `find` returns.
 
 Anything else is an `Unplaced` caller, with the reason (`Unplaced.reason`, one of
 `UNPLACED_REASONS`) and the words of what was found:
@@ -52,6 +52,9 @@ class AgentSession:
     #: The session's id.
     session: str
     harness: str
+    #: The harness's process id, which an agent's open lives no longer than; None when
+    #: turns doesn't know it.
+    pid: int | None = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +86,7 @@ def find() -> AgentSession | Unplaced:
     try:
         session = session_obj.session_id
         harness = session_obj.harness
+        pid = getattr(session_obj, "pid", None)
     except UnfencedTest:
         raise
     except Exception as exc:  # noqa: BLE001 - an unread answer places no caller
@@ -93,7 +97,9 @@ def find() -> AgentSession | Unplaced:
     if not isinstance(session, str) or not session or not isinstance(harness, str) \
             or not harness:
         return Unplaced(LOOKUP_FAILED, "the session turns found names no id or harness")
-    return AgentSession(session=session, harness=harness)
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        pid = None
+    return AgentSession(session=session, harness=harness, pid=pid)
 
 
 def _close(session_obj) -> None:
