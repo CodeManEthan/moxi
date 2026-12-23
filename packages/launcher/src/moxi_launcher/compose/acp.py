@@ -26,8 +26,8 @@ since the host reads them again before each session it opens. `--needs-guards` g
 host for a launch the prompts-off grant let run in a mode where nothing asks, and for a
 resume or relaunch of one (its row's `needs_guards`), so the host ends it before any
 prompt when its session would read `interaction-guards`.
-Antigravity takes no standing instructions: its launch writes no instructions file,
-records its start posture as not applied, and is refused when it brings instructions.
+Antigravity's host puts the instructions file in the session's own `_meta` field for a
+client's instructions, so they reach no prompt's text.
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ from .common import Composition, Context, NotYet, PromptFile
 MODE = "acp"
 TARGET = "acp"
 #: The harnesses turns has no channel for instructions to.
-NO_INSTRUCTIONS = frozenset({"antigravity"})
+NO_INSTRUCTIONS: frozenset[str] = frozenset()
 #: The mode a launch that names none is started and recorded in, by harness.
 DEFAULT_MODES = {"antigravity": "default"}
 #: The recorded value that keeps a harness's own `mode` row, since `mode` records the

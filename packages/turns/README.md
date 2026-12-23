@@ -175,8 +175,13 @@ running after its host has gone. The doctor never stops that process.
 turns ships an ACP profile for Antigravity (`agy acp`, tested on 1.6.1). The host turns
 agy's self-update off, sets the model, thinking level and mode as session options, and sets
 them again after a load, a resume or a clear, which put them back to agy's defaults.
-Antigravity gets no Moxi start context, instructions or per-prompt context, since turns
-has no public channel for them; a launch that brings instructions is refused.
+Moxi's start context and a launch's instructions go in `_meta.antigravity.systemPrompt.append`,
+the field Google names for a client's instructions, on `session/new` and again on every
+resume, load and clear, and never in a prompt's text. agy says nothing back about the field,
+so the launch prints what it sent and its length, and the doctor's `ACP antigravity start
+context` row says where it goes and how long the start context can be; neither says agy read
+it. No per-prompt context rides an Antigravity prompt, since nothing agy returns names the
+sign-in method.
 
 While a call-step guard is on, turns guards Antigravity with a hook of its own. The host
 adds one folder to the session with `--add-dir`, made for that launch and removed when it

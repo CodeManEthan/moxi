@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Antigravity sessions take Moxi's start context and a launch's instructions in
+  `_meta.antigravity.systemPrompt.append`, on `session/new` and again on every resume,
+  load and clear, never in a prompt; a launch that brings instructions is no longer
+  refused. The host prints what it sent and its length, and the doctor's new
+  `ACP antigravity start context` row says where it goes and the start context's most
+  characters. A profile's `rules_meta_key` may name a nested `_meta` key, and its
+  `start_context` and `instructions` take `meta`, for text sent there on every open.
+
 - The Claude Code runner is 0.3.18, so that `moxi install turns` updates an installed copy.
   An older copy doesn't pass on whether a person is at the prompt, and `Session.window` is
   None there.

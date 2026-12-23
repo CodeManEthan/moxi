@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- An Antigravity launch on the `acp` target writes its identity block, instructions and
+  start posture into the host's instructions file, which turns sends in the session's
+  `_meta`, and is no longer refused for bringing instructions or records its posture as
+  not applied.
+
 - The watch tells a launch's directors, the policy's directors and `relaunch.fallback`
   (else the operator's comms copy, without a ring) once per launch and model when usage
   told the launch's newest session that its context marks are estimates for a model its
