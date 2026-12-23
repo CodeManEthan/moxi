@@ -3077,6 +3077,15 @@ a different limit, and Moxi cannot inspect OpenCode's sign-in. `presets check` w
 instead of refusing the entry. The room check selects the plan harness's compatible
 account; the launch still uses the entry's `usage_account`.
 
+The table may also set `min_usage_points_left`, the usage points of each window's 100
+that must be left after the job, and `when_usage_points_unknown = "wait" | "go"`. An
+entry with the floor passes the job's work label to usage, which predicts the job's share
+from that label's profile and decides; the queue does no point math. usage's README
+("A floor of usage points") says what makes such an entry wait and what clears it: among
+them, an idle Claude account waits over its stale reading until a session runs there.
+The floor doesn't apply to an `unlisted` launch, which has no readings: with no marks the
+entry has room there, reason `no-rate`.
+
 The settings, each a flag of `queue add`:
 
 | flag | default | what |
@@ -4018,6 +4027,18 @@ The setting
 `queue.wall_clock_cutoffs` (1 to 20, default 3) caps the cut-offs in a row: the one that
 reaches it ends the job `failed`, `wall-clock-loop`, told. `queue show` prints each run's
 bound, where it came from (`job` or `entry`) and when it ends by.
+
+**A run of a rounds step that records its own result.** A run that claims a rounds step
+which records its own result (a design or build re-check, a drift re-check, a retro, a
+step report) is read at each tick through rounds' `launch_results` (interface 10): a run
+whose claimed rounds step has its result recorded is ended and its job is done
+(`result-recorded`), its session ended as `queue remove --end` ends it and its tree a tick
+later if its harness still lives; a job `--keep-open` is marked and left open. Such a job
+is never run again, after a wall-clock cut or any other end. A run of such a step that
+ends where the queue would read it done without its result ends no-result: `failed`
+(`no-result`), told, its waiters held `after-failed`, and queued again only by hand
+(`queue add --again`). A job queued with `--round`/`--step` for such a step counts even
+when its run never claimed it; a job queued by hand that never claimed ends as before.
 
 **The tick.** The launcher's timer `queue`, whose command
 `moxi-launcher-queue` runs one tick every minute while the switch `queue.enabled` is on

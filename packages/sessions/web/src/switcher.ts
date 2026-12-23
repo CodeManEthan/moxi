@@ -209,13 +209,20 @@ export interface Arrival {
 /** The questions open in `after` that were not in `before`, in sessions other than the
  * one shown and read in `before` too; none on the first read (`before` null), which only
  * says what is open. A session `before` did not read (its read failed, or it held no
- * name) raises none on this read, since what it holds open may be old. */
+ * name) raises none on this read, since what it holds open may be old. rounds lists one
+ * question under more than one name (who asked it, its round's lead), so a question
+ * `before` held in another session than the one shown is not new; one it held only in
+ * the session shown still is, since the sessions are read one by one and a question that
+ * arrives between two of them is in the one read later first. */
 export function arrivals(before: ReadonlyMap<string, Asked> | null, after: ReadonlyMap<string, Asked>,
                          launches: readonly RunningEntry[] | null,
                          shown: { harness: string; session: string }): Arrival[] {
   if (before === null || launches === null) return [];
   const known = new Set<string>();
-  for (const one of before.values()) for (const question of one.questions) known.add(`${question.holder}/${question.id}`);
+  for (const [id, one] of before) {
+    if (id === shown.session) continue;
+    for (const question of one.questions) known.add(`${question.holder}/${question.id}`);
+  }
   const found: Arrival[] = [];
   for (const entry of ordered(launches)) {
     const id = entry.session_id;

@@ -305,6 +305,127 @@ def test_distinct_words_and_said_both_reach_the_lead(kit):  # noqa: F811
     assert "Yes, with the holiday exception." in comms.to("atlas-lead")[-1]
 
 
+def _corrected(which):
+    """A ruling of the kind `which` on record: `(holder, its id, the lead told)`."""
+    if which == "standing":
+        assert cli.main(["projects", "set", PROJECT, "--lead", "kestrel"]) == 0
+        ruled = ruling.rule(PROJECT, text="Exports are kept a year.", said="a year",
+                            record="comms:123", by="atlas-lead")
+        return PROJECT, ruled.id, "kestrel"
+    how = {"plain": {"text": "The export is a CSV file.", "said": "a csv"},
+           "answer": {"item": "Q1", "chose": "a"},
+           "decision": {"item": "B1.M1=accept"}}[which]
+    ruled = ruling.rule(ROUND, record="comms:123", by="atlas-lead", **how)
+    return ROUND, ruled.id, "atlas-lead"
+
+
+def _run_unchanged(command, text, said):
+    """Run a printed command as a lead does, with only TEXT and SAID filled in."""
+    import shlex
+    words = shlex.split(command)
+    assert words[:2] == ["moxi", "rounds"]
+    return cli.main([text if one == pageacts.TEXT else said if one == pageacts.SAID else one
+                     for one in words[1:]])
+
+
+def _quoted(message, after):
+    """The lines quoted under the line that ends with `after`, unquoted."""
+    lines = message.splitlines()
+    start = next(n for n, line in enumerate(lines) if line.endswith(after)) + 1
+    quoted = []
+    for line in lines[start:]:
+        if not line.startswith("    > "):
+            break
+        quoted.append(line.removeprefix("    > "))
+    return "\n".join(quoted)
+
+
+@pytest.mark.parametrize("which", ["plain", "answer", "decision", "standing"])
+def test_a_correction_records_with_the_connectors_act_and_the_typed_words(kit, which):  # noqa: F811
+    holder, item, lead = _corrected(which)
+    comms = Comms()
+
+    result = answer(comms, [{"item": f"{holder} {item}", "kind": "correct",
+                             "said": "no, a TSV file"}])
+
+    [receipt] = result.structured["receipts"]
+    pointer = receipt["record"]
+    assert pointer.startswith("page:connector/") and pointer.endswith("@" + NOW)
+    assert receipt["command"].endswith(f"--said SAID --supersedes {item} --record {pointer}")
+    [message] = comms.to(lead)
+    assert f"  {receipt['command']}" in message.splitlines()
+    assert pageacts.THROUGH_CONNECTOR in message and "Claude app wrote them down" in message
+    assert pageacts.UNMARKED not in message and "signed in" not in message
+    assert _run_unchanged(receipt["command"], "The export is a TSV file.",
+                          "no, a TSV file") == 0
+    newest = [one for one in events(holder) if one["type"] == "ruling.recorded"][-1]
+    assert newest["supersedes"] == item and newest["record"] == pointer
+    assert newest["said"] == "no, a TSV file" and newest["said_from"] == "typed"
+
+
+def test_said_is_the_quote_and_a_different_words_is_the_apps_own_wording(kit):  # noqa: F811
+    holder, item, lead = _corrected("plain")
+    comms = Comms()
+
+    answer(comms, [{"item": f"{holder} {item}", "kind": "correct",
+                    "said": "no, it's a TSV", "words": "The export is a TSV file."}])
+
+    [message] = comms.to(lead)
+    assert _quoted(message, "is not what the operator said, who said:") == "no, it's a TSV"
+    assert _quoted(message, pageacts.WORDING) == "The export is a TSV file."
+    assert message.index("no, it's a TSV") < message.index(pageacts.WORDING)
+    assert message.index(pageacts.WORDING) < message.index("moxi rounds rule")
+
+
+def test_said_alone_is_one_quote_and_no_wording(kit):  # noqa: F811
+    holder, item, lead = _corrected("plain")
+    comms = Comms()
+
+    answer(comms, [{"item": f"{holder} {item}", "kind": "correct", "said": "a TSV"}])
+
+    [message] = comms.to(lead)
+    assert _quoted(message, "who said:") == "a TSV"
+    assert pageacts.WORDING not in message and connector.NO_QUOTE not in message
+    assert message.count("    > ") == 1
+
+
+def test_words_alone_say_there_is_no_exact_quote_and_the_label_is_kept(kit):  # noqa: F811
+    holder, item, lead = _corrected("plain")
+    comms = Comms()
+
+    result = answer(comms, [{"item": f"{holder} {item}", "kind": "correct",
+                             "words": "The export is a TSV file."}])
+
+    [message] = comms.to(lead)
+    block = _quoted(message, "who said:")
+    assert block == f"{connector.NO_QUOTE}\nThe export is a TSV file."
+    assert pageacts.WORDING not in message
+    [receipt] = result.structured["receipts"]
+    assert _run_unchanged(receipt["command"], "The export is a TSV file.", block) == 0
+    newest = [one for one in events(holder) if one["type"] == "ruling.recorded"][-1]
+    assert newest["said"].startswith(connector.NO_QUOTE)
+
+
+@pytest.mark.parametrize(("given", "quote", "wording"), [
+    ({"said": "yes, a year", "words": "Keep it a year."}, "yes, a year", "Keep it a year."),
+    ({"words": "Keep it a year."}, f"{connector.NO_QUOTE}\nKeep it a year.", None),
+])
+def test_own_words_on_a_question_take_the_same_quote_and_the_mark_keeps_it(  # noqa: F811
+        kit, given, quote, wording):
+    comms = Comms()
+
+    answer(comms, [{"item": f"{ROUND} Q2", "kind": "words", **given}])
+
+    marked = events()[-1]
+    assert marked["type"] == "question.answered" and marked["words"] == quote
+    [message] = comms.to("atlas-lead")
+    assert _quoted(message, "In the operator's words:") == quote
+    if wording is None:
+        assert pageacts.WORDING not in message
+    else:
+        assert _quoted(message, pageacts.WORDING) == wording
+
+
 def test_a_retry_of_a_pick_repeats_and_park_unpark_park_records_twice(kit):  # noqa: F811
     comms = Comms()
     state, provider = built(comms)

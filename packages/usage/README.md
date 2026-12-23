@@ -278,6 +278,51 @@ plan harness with no reader or a main window that reader does not give. It reads
 `rule(rule)` reads the same shape and raises `RuleError` at the first problem. `room()`
 checks a rule the same way whether it gets a mapping or a `Rule`.
 
+### A floor of usage points
+
+A rule may also set `min_usage_points_left`, the usage points of a window's 100 that
+must be left after the job, and `when_usage_points_unknown` (`wait`, the default, or
+`go`):
+
+```toml
+marks = [{ window = "5h", percent = 90 }]
+min_usage_points_left = 5
+when_usage_points_unknown = "wait"
+```
+
+`room(harness, rule, work=LABEL)` checks the floor on every plan window of the account.
+The job's predicted share is the high size of the work label's profile for that harness
+(never another harness's), at the window's conservative rate. The job fits a window when
+the usage points left, less that share, stay at or above the floor. A window it doesn't
+fit refuses the entry (`usage-points`), and so does a mark that is over; marks still read
+the window as it stands and add no share. The answer keeps every window as
+`floor_windows` and the deciding one as `floor_window`: points left, predicted share,
+what is left after, their labels, and the rate's age when it is the last known one.
+
+An entry with a floor waits while one of these holds on a window the floor applies to,
+unless it sets `when_usage_points_unknown = "go"` (reason `usage-points-unknown`; the
+marks' `when_unknown` never admits it):
+
+- The account's reading is stale or missing. The next reading of the account clears it.
+  A Claude account is read only through a live session there, so an idle one waits until
+  a session runs on it, even when its rate is known.
+- The harness has no profile for the work label: it ended no such job in the last 30
+  days. One ended job clears it, from an entry with no floor or with `go`.
+- The profile holds a job on a model with no price. The model's price clears it at once,
+  from the model table or a `[[model]]` row.
+- The profile holds a job with no recorded tokens. It clears when the last such job is
+  more than 30 days old; the answer gives the day.
+
+A missing rate holds nothing back. A window whose last two days of readings give no rate
+is checked at its last known rate, worked out again from the readings kept
+(`limits.history_days`) inside the current plan epoch, and the answer says how old it is.
+A window with no rate ever known takes no part in the floor, whatever its reading or the
+profile says, and the answer says so; with no other window and no marks the reason is
+`no-rate`, with room. That is every Antigravity window, every OpenCode and Pi entry (no
+usage reader), any account whose plan is incomplete (for Muse and Grok, until a
+`[[usage_account]]` row gives the plan), and every window after a plan change until the
+new plan's first rate. Its percentage marks still hold the entry.
+
 `moxi usage room` prints the answer. See Commands.
 
 ## Notices
@@ -783,6 +828,26 @@ claude-opus-5-5; for the real numbers run moxi usage prices update)`, or `(estim
 an assumed 200,000-token window; ...)`. `moxi usage marks SESSION` shows the same words.
 A percent mark brings no early line of its own (below); the notice's words say it.
 
+The safety limit on context is one machine setting, `marks.safety_limit_percent`, a whole
+percent from 1 to 80, 0 (the default) for no limit; `moxi config set` and `moxi config
+check` refuse any other value. The listener doesn't read the setting itself but the stamp
+`MOXI_USAGE_SAFETY_AT=<n>%` in the session's environment, so a session without the stamp
+gets nothing and a change reaches a running session at its next relaunch. Past n% of its
+window, measured as a percent mark is, a stamped main session is told once per rise:
+`context 121k (60% of 200,000): past this machine's safety limit of 60%.` and what to do,
+by the launch's own stamps: a queued run
+writes its hand-off file and ends, a launch that may relaunch itself writes its handoff
+and relaunches, any other writes a handoff and ends. A borrowed or assumed window's words
+follow in brackets. The launch's own notice and the safety speak once between them when
+their thresholds are less than 10 points of the window apart: whichever comes first gives
+the one line, with the hand-off sentence (`context 110k: past the 55% mark for <model>,
+near this machine's safety limit of 60%. ...`), and they arm again together, below the
+lower of the two. Both reached on one reading give the safety's line. The session's marks
+file keeps `safety_armed_at`, the UTC time the safety was last armed, from the session's
+first tool call on: a compaction below the threshold, however shallow, starts a new rise.
+A subagent is never counted. `session_safety` reads the same file from outside the session
+and writes nothing. The limit only warns: nothing is stopped, cleared or compacted.
+
 On a model the table can't price, the notice, the crossing and an agent's notice fire at
 the estimated mark (see "Context and the restart point"), and the line says so:
 `context 215k: past the 2x mark for claude-opus-5-6 (estimated from claude-opus-5-5; for
@@ -1007,13 +1072,17 @@ launcher handoff dir` nor `moxi launcher relaunch --self`; the queue already sup
 the exact hand-off file and owns the way out. The self-relaunch mode and its configurable
 words are unchanged.
 
-When the stop can't check a call, its judge raises, and turns runs the call with one line
-to the model: `[turns] guard usage.stop could not check this call (it raised ...); it
-ran unchecked.`, the reason in the brackets. It raises when the session's record isn't
-found or doesn't read, when a mark can't be worked out (no price and no estimate, a
-price row that gives none, a request that doesn't say its input tokens), when a latch
-that is there can't be read, and on any other fault; the log says so once per kind and
-process. A fault that lasts lasts all session, so that line comes on every call. A latch
+When the stop can't check a call, its judge raises, and turns runs the call. The session
+reads nothing about it: usage's guards file names the stop in `LOG_ONLY_BREAKS`, so the
+reason goes to turns' log and to `moxi doctor turns`, which clears it once the stop checks
+a call again. (A turns older than this tells the model in one line.) A check that turns'
+plugin in Claude Code can't send, or gets no answer to in time, is only in Claude Code's
+debug log. The judge raises when the
+session's record isn't found or doesn't read, when a mark can't be worked out (no price
+and no estimate, a price row that gives none, a request that doesn't say its input
+tokens), when a latch that is there can't be read, and on any other fault; the log says
+so once per kind and process. A fault that lasts lasts all session, so every call runs
+unchecked. A latch
 already written keeps refusing with the record gone or usage's config unreadable (in its
 shipped words), and a session that passed its mark is refused even when its latch can't
 be written. A session whose launch set no stop mark, one not past its mark, a record
@@ -1086,14 +1155,17 @@ repository outside its working directory and `ceiling.work_roots`. It still can'
 push or run another command that way. If a later Codex passes the directory, the guard
 holds it to the same rule.
 
-When the ceiling can't check a subagent's call, its judge raises, and turns runs the call
-with one line to the model: `[turns] guard usage.ceiling could not check this call (it
-raised ...); it ran unchecked.`, the reason in the brackets. It raises when usage's
+When the ceiling can't check a subagent's call, its judge raises, and turns runs the call.
+The agent reads nothing about it: usage's guards file names the ceiling in
+`LOG_ONLY_BREAKS`, so the reason goes to turns' log and to `moxi doctor turns`. (A turns
+older than this tells the model in one line.) As with the stop, a check that turns' plugin
+in Claude Code can't send, or gets no answer to in time, is only in Claude Code's debug
+log. The judge raises when usage's
 config doesn't read, when the session's or the agent's record can't be found or read,
 when a scope's mark can't be worked out (no price and no estimate, a price row that gives
 none or doesn't read), when a hard marker that is there can't be read, and on any other
 fault; the log says so once per kind and process. A fault that lasts lasts all session,
-so that line comes on every one of the agent's calls. An agent already refused stays
+so every one of the agent's calls runs unchecked. An agent already refused stays
 refused when its record can't be read: this process's memory shows it, or the marker of
 `ceiling.hard_tokens` on disk. A scope's marker is named by a mark that only the record
 gives, so a new process refuses by it once the record reads. An agent the record shows past
@@ -1106,7 +1178,7 @@ disk.
 
 The guard waits up to 2 seconds for a check. With `ceiling.scopes` a new process reads the
 agent's whole record, which takes about that long at 80 MB; past the limit the call runs
-unchecked, with turns' line. Without scopes only the end of the record is read, whatever its
+unchecked, with the reason in turns' log. Without scopes only the end of the record is read, whatever its
 size.
 
 ## Settings
@@ -1215,7 +1287,9 @@ until it has.
         [--no-pull] [--no-pass] [--json]
     moxi usage points jobs [--work LABEL] [--since WHEN] [--json]
     moxi usage room HARNESS [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
-        [--wrap WINDOW=PERCENT]... [--when-unknown wait|go] [--no-pull] [--json]
+        [--wrap WINDOW=PERCENT]... [--when-unknown wait|go]
+        [--min-usage-points-left POINTS] [--when-usage-points-unknown wait|go]
+        [--work LABEL] [--no-pull] [--json]
     moxi usage context SESSION [--harness H] [--agent ID] [--json]
     moxi usage restart-point [SESSION [--agent ID] [--harness H]] [--json]
     moxi usage marks [SESSION] [--harness H] [--json]
@@ -1242,7 +1316,8 @@ account); both are null otherwise.
 then a table for any other length with the accounts that have it. Its columns are the
 account, harness and plan, used and left points, burn per hour, fill time and the
 evidence: the reading's age, reset and provider pace, and the rate's state, intervals and
-movement with its reasons. Every number shows one decimal and its labels; a figure a rate
+movement with its reasons. Every number shows one decimal and its labels, and a share
+above zero that rounds to 0.0 shows as `under 0.1` (JSON keeps the full figure); a figure a rate
 isn't ready for shows the rate's state, and an unknown one `?` with why. `jobs` prints a
 line per work label and harness: its typical job's cost and the low-to-high range on every
 window of every account (`Work 7d typical 4.3 of 100 (range 2.1-7.0)`), or `?` with why,
@@ -1877,9 +1952,11 @@ firings `STATE/usage/notices.json` (kept 8 days).
   (each lane's reasons) or a last pass more than 7 days old.
 - `codex.imports`: a warning when the last pass couldn't read Codex's imports file, or
   counted rollouts whose only import mark is the desktop app's originator.
-- `marks`: deletes fired-mark files older than `marks.max_age_days` (7) and the worker
-  ceiling's agent markers older than `ceiling.max_age_days` (7), and counts them; a
-  warning when the worker ceiling is on but a threshold is 0, so it allows every call.
+- `marks`: deletes marks files older than `marks.max_age_days` (7) and the worker
+  ceiling's agent markers older than `ceiling.max_age_days` (7), and counts them; of the
+  kept files, counts the sessions with a safety limit stamped, those whose size can't be
+  read and those on an assumed window; a warning when the worker ceiling is on but a
+  threshold is 0, so it allows every call.
 - `turns`: off when turns is not installed, since Claude limits, Codex limits from the
   app-server, the warn-at mark and the worker ceiling need it; else the events usage
   registers with turns, and its worker-ceiling guard.

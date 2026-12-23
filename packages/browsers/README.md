@@ -3,9 +3,10 @@
 Browser profiles your agents may use: register them, open them, and have your rules checked
 
 This version registers the module with Moxi, declares its settings and checks them,
-defines the records the module keeps, works out the account's folders and finds the agent
-session above the process that asks, and keeps each profile's state: its mutex and open
-record, its holds and the audit. It has no command yet, and nothing opens a browser.
+defines the records the module keeps, works out the account's folders, finds the agent
+session above the process that asks, keeps each profile's state (its mutex and open
+record, its holds and the audit), and has the gate a person act will go through. It has
+no command yet, and nothing opens a browser.
 
 ## Folders
 
@@ -45,6 +46,30 @@ the nearest session whose endpoint answers, walking up from the process. Without
 with a turns too old to ask, when the lookup fails, or when no session answers (a process
 detached from its session's processes among them), the caller is unplaced, and it counts
 as an agent with no session. No session found is not proof that a person asked.
+
+## Person acts
+
+Some acts are the person's alone: adding, retiring or clearing a profile, recording a
+network, repairing the audit, opening a profile for the person, writing the command
+shims, and closing a browser another session or the person has open. A person act needs
+the person's approval of that one act with its exact arguments, and the person's own
+command at their own terminal is that approval: it acts at once.
+
+Their own terminal is the one Moxi's terminal test places: a terminal on both standard
+streams, and no agent and nothing Moxi started above the command. That holds over SSH too
+when the login has a terminal. A command typed inside an agent's own session, such as a
+`!` command, is that agent's, and so is any command run below a session turns finds. Any
+other caller counts as an agent, one Moxi can't place included: it is refused with exit 3,
+nothing changes, and it prints the exact command for the person to run in a terminal
+window they opened themselves. A person whose terminal Moxi can't place is told the same.
+The printed command is for a POSIX shell on Linux and macOS and for PowerShell on Windows;
+there an argument holding a double quote together with a `|` or a `%NAME%` reads back the
+same in PowerShell 7.3 and later only.
+
+These checks run under your own account. They guide agents that aren't trying to get
+around them, and they catch mistakes and crashes. They don't stop a program that sets out
+to get past them: such a program can edit the files, pose as you at a terminal, or attach
+to an open browser's debugging port.
 
 ## Settings
 

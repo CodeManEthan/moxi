@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -203,6 +204,38 @@ def test_a_guard_that_broke_gives_no_allow_and_one_that_refuses_on_error_refuses
     assert allowed(cloud.check())
     cloud.file("deny", more="max_wait_ms = 400\n")
     assert "file:own.own" in refusal(cloud.check(tool_input={"command": command}))
+
+
+def _fails(call):
+    raise OSError("no record")
+
+
+def module_runner(cloud, *names: str) -> GuardRunner:
+    """A runner of module `m`'s guards `names`, each judged by `_fails`, whose file names
+    `quiet` in `LOG_ONLY_BREAKS`."""
+    rows = tuple(guards.Guard(name=n, calls={"claude": ("Bash",)}, judge=":j")
+                 for n in ("quiet", "loud"))
+    space = types.SimpleNamespace(j=_fails, GUARDS=rows, LOG_ONLY_BREAKS=("quiet",))
+    on = tuple(guards.On(guards.Found(f"m.{g.name}", g, "module", module="m", space=space),
+                         ("list",)) for g in rows if g.name in names)
+    seen = cloud.root / "seen.json"
+    seen.write_text(json.dumps({"at": 1, "removal": False, "no_nested_agents": False,
+                                "ask_step": False}))
+    return GuardRunner("claude", env=cloud.session, load=lambda listed: Loaded(on=on),
+                       watched=False, settings=lambda: ([], 3000), seen_path=seen,
+                       in_endpoint=False)
+
+
+def test_a_log_only_guards_break_gives_no_allow_and_no_line(cloud):
+    cloud.config("")
+    cloud.guards = module_runner(cloud, "quiet")
+    assert cloud.check() is None
+    cloud.guards = module_runner(cloud, "quiet", "loud")
+    answer = cloud.check()
+    assert not allowed(answer) and refusal(answer) is None
+    assert answer["additionalContext"] == (
+        "[turns] guard m.loud could not check this call (it raised OSError: no record), so "
+        "turns left it to Claude Code.")
 
 
 def test_a_refusal_followed_by_a_guard_that_runs_to_the_wall_is_printed(cloud):

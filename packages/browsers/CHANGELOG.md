@@ -12,6 +12,11 @@
   shut until the same repair keeps the file and holds the profile. It adds the built-in deny and
   challenge URL lists, checks `deny.urls` and `challenge.urls` as patterns, and its
   doctor rows show holds, opens and the audit.
+- browsers has the gate every person act goes through: the person's own command at their
+  own terminal, by Moxi's terminal test with no agent session found above it, acts at once
+  and gives the approval its audit line keeps. Any other caller is refused with exit 3,
+  nothing changes, and the exact command for the person to run is printed, quoted for a
+  POSIX shell or for PowerShell. No command uses it yet.
 - browsers works out its config file, state and data folders from the OS account alone,
   never from the environment, and refuses to act while the environment places one of them
   elsewhere, naming the folder, both places and the folder variables that are set. A

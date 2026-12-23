@@ -88,12 +88,13 @@ TYPES = _types(
     # `until` and the waiting item's `wait` id for an answer that waits. A design
     # report's `exists` is its word that the code was searched for what the design
     # adds, and a finding of one may carry `missed`, the existing feature the design's
-    # `[[exists]]` rows missed.
+    # `[[exists]]` rows missed. `launch` is the launcher's request id of the run that
+    # recorded it, set only when recorded inside a launch.
     EventType("verdict.recorded",
               ("kind", "pass", "verdict", "design", "stage", "stages", "head",
                "merge_base", "step", "model", "by", "report", "sha256", "findings",
                "waits", "decisions", "switches", "applied", "not_applied", "flags",
-               "done_when", "exists")),
+               "done_when", "exists", "launch")),
     # A question was put: its id, sentence, origin and what it holds up, its state, and
     # who asked it and when, which outlive a move to another log. `record` is the
     # operator's pointer when the question is the operator's own; it is then the origin too.

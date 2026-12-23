@@ -88,8 +88,10 @@ UNREADABLE = "fork-base-unreadable"
 #: The keys of a limit rule the launcher writes; their meaning and checks are usage's.
 LIMIT_KEYS = (
     "marks",
+    "min_usage_points_left",
     "plan",
     "when_unknown",
+    "when_usage_points_unknown",
     "wrap_marks",
 )
 #: The targets a queued run may take.
@@ -159,9 +161,11 @@ class Entry:
 
     @property
     def has_rule(self) -> bool:
-        """Whether the limit is a rule: it has marks or wrap marks. No rule is room."""
-        limit = self.limit or {}
-        return bool(limit.get("marks")) or bool(limit.get("wrap_marks"))
+        """Whether the limit is a rule: it has marks, wrap marks or a usage-point floor.
+        No rule is room."""
+        from . import room
+
+        return room.has_rule(self.limit)
 
     def takes(self, work: str) -> bool:
         return self.accepts is None or work in self.accepts
@@ -365,7 +369,8 @@ def check_entry(item: Entry, found: presets.Presets, *,
         if not isinstance(limit, Mapping):
             bad("limit", f"limit is {limit!r}, not a table",
                 f"write it as [rotation.{item.name}.limit] with plan, marks, "
-                "wrap_marks and when_unknown")
+                "wrap_marks, when_unknown, min_usage_points_left and "
+                "when_usage_points_unknown")
         else:
             for key in limit:
                 if key not in LIMIT_KEYS:
@@ -754,7 +759,8 @@ def parse_value(key: str, text: str) -> object:
         return [word.strip() for word in text.split(",") if word.strip()]
     if key.startswith("limit."):
         inner = key.split(".", 1)[1]
-        if inner in ("plan", "when_unknown") and not text.lstrip().startswith('"'):
+        if (inner in ("plan", "when_unknown", "when_usage_points_unknown")
+                and not text.lstrip().startswith('"')):
             return text.strip()
         return _toml(key, text)
     if key == "fork_base":
@@ -763,7 +769,9 @@ def parse_value(key: str, text: str) -> object:
     if key == "limit":
         raise BadValue(key, "limit is set one key at a time",
                        "give limit.plan=HARNESS, limit.marks='[...]', "
-                       "limit.wrap_marks='[...]' or limit.when_unknown=wait|go")
+                       "limit.wrap_marks='[...]', limit.when_unknown=wait|go, "
+                       "limit.min_usage_points_left=POINTS or "
+                       "limit.when_usage_points_unknown=wait|go")
     return text
 
 
