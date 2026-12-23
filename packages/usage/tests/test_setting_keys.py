@@ -234,7 +234,8 @@ class FloorGuard:
 
 def test_its_guards_load_with_the_lowest_turns_it_admits(monkeypatch):
     """A stand-in for 0.2.11's loader, which reads `GUARDS` alone and knows no
-    `SETTING_KEYS`: the file runs on its `Guard` and gives a tuple of them."""
+    `SETTING_KEYS` or `LOG_ONLY_BREAKS`: the file runs on its `Guard` and gives a tuple of
+    them, and the names it sets beside them are left for a loader that reads them."""
     real = modules.load
 
     def floor(name, **kwargs):
@@ -254,3 +255,4 @@ def test_its_guards_load_with_the_lowest_turns_it_admits(monkeypatch):
     assert [g.name for g in rows] == [g.name for g in guards.GUARDS]
     assert all(g.fields.get("deadline_ms", 1) <= FLOOR_MAX_WAIT_MS for g in rows)
     assert rows[0].fields["deadline_ms"] == 2000
+    assert module.LOG_ONLY_BREAKS == ("ceiling", "stop")

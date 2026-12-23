@@ -10,7 +10,10 @@ main loop on Claude, Codex and OpenCode, and runs in a session whose launch stam
 (`stop.on_for`), or where `guards.run` names `usage.stop`. Its self-relaunch mode permits
 that relaunch as wrap-up; its queue mode leaves the next run to the queue. Each judge
 raises when it can't check a call, and both declare `on_error = "allow"`: turns then lets
-the call run with one line that says it was not checked. The ceiling's bound is
+the call run. Both are named in `LOG_ONLY_BREAKS`, so the agent reads nothing of such a
+fault, which it can do nothing about: the reason goes to turns' log and `moxi doctor
+turns`, and to usage's own log. A check that turns' plugin in Claude Code can't send, or
+gets no answer to in time, is only in Claude Code's debug log. The ceiling's bound is
 `CEILING_DEADLINE_MS`, since with `ceiling.scopes` a check made by a new process reads the
 agent's record from its start; the stop keeps turns' default.
 
@@ -53,6 +56,10 @@ GUARDS = (
             "stop.allow_commands lists."),
 )
 
+#: The guards whose failed check gives the agent no line: a fault in a mark is the user's
+#: to fix, not the agent's. A turns that doesn't read this gives the line.
+LOG_ONLY_BREAKS = (NAME, stop.NAME)
+
 #: The settings of usage that can move each guard's verdict, through its switch, its
 #: `sessions` function or its judge, by the guard's name. `model` holds the price rows a
 #: mark is worked out from.
@@ -66,5 +73,6 @@ SETTING_KEYS = {
 __all__ = [
     "CEILING_DEADLINE_MS",
     "GUARDS",
+    "LOG_ONLY_BREAKS",
     "SETTING_KEYS",
 ]

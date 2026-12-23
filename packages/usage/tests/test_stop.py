@@ -2096,17 +2096,34 @@ def test_a_latch_that_cannot_be_written_leaves_the_stop_as_it_is(where, monkeypa
 
 # --- through turns' runner, as the user's machine has it -------------------------------------
 
-def test_through_turns_runner_a_raising_judge_lets_the_call_run_with_one_line(where):
+def _through_runner(where, made, caplog, env=None):
+    """`made` asked of usage.stop through turns' own runner, with turns' log caught."""
     run = importlib.import_module("moxi_turns.guards.run")
-
-    runner = run.GuardRunner("claude", env=stamps(where), settings=lambda: ([], 3000),
+    runner = run.GuardRunner("claude", env=stamps(where) if env is None else env,
+                             settings=lambda: ([], 3000),
                              record=lambda *a: None, clear=lambda *a: None)
     try:
         runner.reload()
-        got = runner.ask(call(where, turns_call=True), ["usage.stop"])
+        with caplog.at_level(logging.WARNING, logger="moxi.turns.guards"):
+            return runner.ask(made, ["usage.stop"])
     finally:
         runner.close()
-    assert got.deny is None
-    (line,) = got.broken
-    assert line.startswith("[turns] guard usage.stop could not check this call (it raised "
-                           f"Unchecked: no session {SESSION} found")
+
+
+def test_through_turns_runner_a_raising_judge_lets_the_call_run_with_no_line(where, caplog):
+    got = _through_runner(where, call(where, turns_call=True), caplog)
+    assert got.deny is None and got.lines == () and got.broken == ()
+    assert [(b.id, b.log_only) for b in got.breaks] == [("usage.stop", True)]
+    assert (f"usage.stop could not check a Grep call (it raised Unchecked: no session "
+            f"{SESSION} found") in caplog.text
+
+
+def test_through_turns_runner_a_stop_mark_on_a_model_with_no_price_gives_no_line(
+        where, caplog):
+    transcript = unpriced_record(reads=False)
+    env = marked_env(where)
+    got = _through_runner(where, call(where, env=env, record_path=str(transcript.path),
+                                      turns_call=True), caplog, env=env)
+    assert got.deny is None and got.lines == () and got.broken == ()
+    assert "usage.stop could not check a Grep call" in caplog.text
+    assert "does not say its input tokens" in caplog.text
