@@ -120,3 +120,37 @@ def guarded(account_places, make_store):
     decide.places = account_places
     decide.register = register
     return decide
+
+
+_SITE = '''import os
+
+_HOME = os.environ.get("BROWSERS_SHIM_TEST_ACCOUNT")
+if _HOME:
+    from moxi_browsers import places as _places
+
+    def _account():
+        if os.name == "nt":
+            return _places.Account(home=_HOME,
+                                   roaming=os.path.join(_HOME, "AppData", "Roaming"),
+                                   local=os.path.join(_HOME, "AppData", "Local"))
+        return _places.Account(home=_HOME)
+
+    _places.account = _account
+'''
+
+
+@pytest.fixture
+def shim_env(account_places, tmp_path):
+    """The environment a shim run in a child process needs to be judged on the made-up
+    account: a `sitecustomize` on `PYTHONPATH` that hands `places.account` that account,
+    which the child would otherwise read from the system."""
+    import os
+
+    site_dir = tmp_path / "site"
+    site_dir.mkdir()
+    (site_dir / "sitecustomize.py").write_text(_SITE, encoding="utf-8")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(site_dir), *filter(None, [os.environ.get("PYTHONPATH")])])
+    env["BROWSERS_SHIM_TEST_ACCOUNT"] = str(account_places.home)
+    return env
