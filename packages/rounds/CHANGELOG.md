@@ -60,6 +60,11 @@
   `check.ran` names its `place`, a run here also the words it was declared with
   (`declared`), and a build's `check` in `show --json` its `place`; records without them
   are read as before. A check by CI is read as before.
+- A command rounds prints with `PTR` for its pointer, in `next`, `show`, the board's data,
+  the round note and the fixes `rule` names, writes `--text TEXT [--said SAID unless PTR
+  is comms:<digits>]`: beside a comms message `rule` copies the operator's words from it
+  and refuses `--said`. The fixes that name `PTR` in a sentence say it is the pointer given
+  to `--record`.
 - The lander reruns alone, at most twice, a job still red after a red run's one rerun
   that ended cancelled in its attempt before, before it lists failures or halves.
 - The rounds notice pass lists the stages that read ready with nobody on them. A stage
