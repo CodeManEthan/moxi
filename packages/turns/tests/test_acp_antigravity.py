@@ -233,6 +233,25 @@ def test_a_resume_and_a_clear_send_the_append_again(turns_env, home, tmp_path):
         assert appended(opened) == "be brief"
 
 
+def test_a_resumed_sessions_first_prompt_carries_no_start_context_or_instructions(
+        turns_env, home, tmp_path, monkeypatch):
+    real = acp_host.Endpoint.ready
+
+    def ready(self, source, session_id, **kw):
+        real(self, source, session_id, **kw)
+        return "you are ann"
+
+    monkeypatch.setattr(acp_host.Endpoint, "ready", ready)
+    with hosted(tmp_path, resume="conv-9", instructions="be brief") as (_h, endpoint, log):
+        resumed = next(f for f in log() if f.get("method") == "session/resume")
+        assert appended(resumed) == "you are ann\n\nbe brief"
+        sent = endpoint.deliver("hello", by="page")
+        assert endpoint.wait(sent.id, "ended", WAIT_S).answer == "answer:hello"
+        prompts = [f["params"]["prompt"] for f in log()
+                   if f.get("method") == "session/prompt"]
+        assert prompts == [[{"type": "text", "text": "hello"}]]
+
+
 def test_a_launch_with_nothing_to_add_sends_no_append_and_says_nothing(
         turns_env, home, tmp_path, capsys):
     with hosted(tmp_path) as (_host, _endpoint, log):

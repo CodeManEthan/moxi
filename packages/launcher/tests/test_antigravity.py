@@ -529,6 +529,13 @@ def test_an_acp_launch_gives_its_instructions_and_posture_to_the_host(work):
     assert "posture" not in got.not_applied
 
 
+def test_an_acp_resume_keeps_giving_the_host_its_instructions_file(work):
+    got = over_acp(work, resume=True, instructions="be brief")
+    assert got.instructions_file is not None
+    assert got.argv[got.argv.index("--instructions-file") + 1] == got.instructions_file.path
+    assert "be brief" in got.instructions_file.text
+
+
 @pytest.mark.parametrize("row, value", [("terminal_sandbox", True),
                                         ("skip_permissions", True),
                                         ("settings", "{}")])
