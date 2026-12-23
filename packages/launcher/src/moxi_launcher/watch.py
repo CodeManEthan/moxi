@@ -95,6 +95,14 @@ tell goes out once comms is there; without usage at interface 18 nothing is read
 that can't be read is one line of the pass's output; it changes neither the exit nor the
 record. A dry run says each tell comms' teller doesn't already hold.
 
+**The real numbers.** Once a pass that isn't a dry run has let its lock go, it hands the
+models it found with estimated marks to usage's `fetch_unknown_prices` (interface 22),
+which, with usage's `prices.fetch_unknown` on, fetches the price table for them at most
+once a day per model, outside every hook, session and the watch's lock, so a slow fetch
+holds up no other pass. The pass's output has one line when usage fetched, failed or
+refused the table, and none when it had nothing to do. Without usage at interface 22, or
+with no model found, nothing is fetched. A dry run fetches nothing.
+
 comms is looked up once a pass, at the newest of its interfaces 7 through 4, whatever the
 watch's settings, and handed to each check.
 
@@ -146,6 +154,10 @@ OPERATOR_INTERFACE = 7
 ROUNDS_INTERFACE = 1
 #: usage's interface with `session_estimates`.
 USAGE_INTERFACE = 18
+#: usage's interface with `fetch_unknown_prices`.
+FETCH_USAGE_INTERFACE = 22
+#: What usage's fetch answers when there is nothing to say of it.
+QUIET_FETCHES = ("off", "nothing", "not-due")
 
 #: Each setting the watch reads, with its bounds and default; `enabled` and
 #: `queue_stop_to` besides.
@@ -884,8 +896,10 @@ class Watched:
     (`config`, `copied`, or None when it had none), the stop reading now (None for
     none), the open stop and cold spells after the pass, what it told of them and of
     unknown models (in a dry run, what it would tell, unread keep-warm caches included;
-    a live pass's unread spells are in the launch log), and why its cold-lead half
-    failed (`cold_failed`, None when it didn't), which makes the pass exit non-zero."""
+    a live pass's unread spells are in the launch log), why its cold-lead half
+    failed (`cold_failed`, None when it didn't), which makes the pass exit non-zero, the
+    models it found with estimated marks (`estimated`) and what usage's price fetch for
+    them did (`fetched`, its answer's `as_dict`; None when none ran)."""
 
     enabled: bool
     source: str | None
@@ -894,6 +908,8 @@ class Watched:
     cold: tuple[Spell, ...] = ()
     told: tuple[Told, ...] = ()
     cold_failed: str | None = None
+    estimated: tuple[str, ...] = ()
+    fetched: Mapping[str, Any] | None = None
 
     @property
     def exit_code(self) -> int:
@@ -908,7 +924,9 @@ class Watched:
         return {"enabled": self.enabled, "settings": self.source, "queue": queue,
                 "cold": [{"lead": s.lead, "session": s.session_id, "since": s.since,
                           "told": s.told} for s in self.cold],
-                "tells": [t.as_dict() for t in self.told], "cold_failed": self.cold_failed}
+                "tells": [t.as_dict() for t in self.told], "cold_failed": self.cold_failed,
+                "estimated": list(self.estimated),
+                "fetched": None if self.fetched is None else dict(self.fetched)}
 
 
 def run(*, dry_run: bool = False, now: float | None = None,
@@ -921,7 +939,9 @@ def run(*, dry_run: bool = False, now: float | None = None,
     lock. `comms` is a `Comms` (None: none; a bare API is comms at interface 7);
     `rounds_api`, `cache`, `turns` and `usage` are those modules' APIs (None: none);
     `directing` is comms' API for the directed join, as keep-warm reads it; `running`
-    lists the launches running now. Each is found as installed when left out."""
+    lists the launches running now. Each is found as installed when left out. Once the
+    lock is let go, a pass that isn't a dry run has usage fetch the prices of the models
+    it found with estimated marks (`fetch_unknown`)."""
     options = {"now": now, "env": env, "comms": comms, "rounds_api": rounds_api,
                "cache": cache, "turns": turns, "directing": directing, "usage": usage,
                "running": running, "say": say}
@@ -929,9 +949,34 @@ def run(*, dry_run: bool = False, now: float | None = None,
         return _pass(dry_run=True, **options)
     try:
         with files.lock(lock_path(env), timeout_s=0):
-            return _pass(dry_run=False, **options)
+            found = _pass(dry_run=False, **options)
     except files.LockTimeout as exc:
         raise WatchBusy(exc.holder) from None
+    fetched = fetch_unknown(found.estimated, usage=usage, env=env, say=say)
+    return found if fetched is None else replace(found, fetched=fetched)
+
+
+def fetch_unknown(models: Sequence[str], *, usage: Any = LOOK,
+                  env: Mapping[str, str] | None = None,
+                  say: Callable[[str], None] = print) -> Mapping[str, Any] | None:
+    """Have usage fetch the price table for `models` (`fetch_unknown_prices`, interface
+    22; `usage` is its API, None for none). Says one line when usage fetched, failed or
+    refused, and gives its answer's `as_dict`; None when nothing was asked: no model, or
+    no usage at interface 22. Raises nothing."""
+    if not models:
+        return None
+    try:
+        found = _optional("usage", FETCH_USAGE_INTERFACE) if usage is LOOK else usage
+        call = getattr(found, "fetch_unknown_prices", None)
+        if call is None:
+            return None
+        answer = call(list(models), env=env)
+    except Exception as exc:  # noqa: BLE001 -- the next pass asks again
+        say(f"launcher watch: usage's price fetch failed ({_words(exc)})")
+        return {"state": "failed", "reason": _words(exc)}
+    if str(getattr(answer, "state", "")) not in QUIET_FETCHES:
+        say(f"launcher watch: {answer.text()}")
+    return dict(answer.as_dict())
 
 
 def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, comms: Any,
@@ -980,16 +1025,18 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
                 recheck=lambda kept, _fields: _numbers_came_in(estimates, kept))
         except Exception:  # noqa: BLE001 -- the teller's record unread: next pass
             pass
+    estimated: list[str] = []
     _unknown_models(current, comms=found_comms, estimates=estimates, dry_run=dry_run,
-                    told=told, say=say)
+                    told=told, estimated=estimated, say=say)
+    found_models = tuple(dict.fromkeys(estimated))
     if not settings_driven:
         return Watched(enabled=False, source=None, stop=record.stop, cold=record.cold,
-                       told=tuple(told))
+                       told=tuple(told), estimated=found_models)
     if not current.enabled:
         if not dry_run:
             _write_record(record, env)
         return Watched(enabled=False, source=source, stop=record.stop, cold=record.cold,
-                       told=tuple(told))
+                       told=tuple(told), estimated=found_models)
     if found_comms is not None and not dry_run:
         for prefix in (STOP_KEY, RUNS_KEY, COLD_KEY):
             try:
@@ -1011,7 +1058,8 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
     if not dry_run:
         _write_record(record, env)
     return Watched(enabled=True, source=source, reading=reading, stop=record.stop,
-                   cold=record.cold, told=tuple(told), cold_failed=cold_failed)
+                   cold=record.cold, told=tuple(told), cold_failed=cold_failed,
+                   estimated=found_models)
 
 
 def _keep_warm(current: Settings, *, now: float, env: Mapping[str, str] | None,
@@ -1153,11 +1201,13 @@ def _numbers_came_in(estimates: _Estimates, kept: Any) -> str | None:
 
 
 def _unknown_models(current: Settings, *, comms: Comms | None, estimates: _Estimates,
-                    dry_run: bool, told: list[Told], say: Callable[[str], None]) -> None:
+                    dry_run: bool, told: list[Told], estimated: list[str],
+                    say: Callable[[str], None]) -> None:
     """Tell, once per launch and model, the models with estimated marks that usage told
     each live launch's newest session of: to keep-warm's recipients of the launch, else
     the operator's comms copy without a ring. Without comms a live pass tells and keeps
-    nothing. A dry run says each tell comms' teller doesn't hold and adds it to `told`."""
+    nothing. A dry run says each tell comms' teller doesn't hold and adds it to `told`.
+    Every such model, told now or before, is added to `estimated`."""
     if estimates.usage() is None:
         return
     try:
@@ -1183,6 +1233,7 @@ def _unknown_models(current: Settings, *, comms: Comms | None, estimates: _Estim
             continue
         for estimate in found:
             model = str(estimate.model)
+            estimated.append(model)
             key = (UNKNOWN_KEY, row.request_id, model)
             if comms is not None and _held(comms, key):
                 continue
@@ -1415,7 +1466,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "cold with work out, whether keep-warm can't read a session's "
                     "cache, and whether a launch runs on a model usage can't price, and "
                     "tell each once. Directors are told of the last two with "
-                    "watch.enabled on or off.")
+                    "watch.enabled on or off. With usage's prices.fetch_unknown on, "
+                    "usage then fetches the price table for such a model, at most once "
+                    "a day.")
     parser.add_argument("--dry-run", action="store_true",
                         help="read and print what would be told; write and send nothing")
     args = parser.parse_args(argv)
@@ -1457,6 +1510,7 @@ __all__ = [
     "cold_text",
     "comms_of",
     "declared",
+    "fetch_unknown",
     "is_lead",
     "lead_names",
     "lines",

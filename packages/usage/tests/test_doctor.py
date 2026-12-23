@@ -686,7 +686,8 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
     assert found.ok, found.reason
     assert found.doctor == "moxi_usage.doctor:rows"
     assert set(found.stores) == {"index", "index_lock", "readings", "marks", "ceiling",
-                                 "stop", "restart_point", "snapshot", "notices"}
+                                 "stop", "restart_point", "snapshot", "notices",
+                                 "price_fetches", "price_fetches_lock"}
     assert all(entry["private"] and entry["lazy"] for entry in found.stores.values())
     assert set(found.session_env) == {
         "MOXI_USAGE_ACCOUNT",

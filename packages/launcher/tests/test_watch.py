@@ -1561,3 +1561,79 @@ def test_a_dry_run_without_comms_or_recipients_says_so():
     [line] = said
     assert line.startswith("would tell the operator, but comms is not available: ")
     assert [t.state for t in found.told] == ["not-sent"]
+
+
+# -- the real numbers --------------------------------------------------------------------
+
+
+class FetchingUsage(FakeUsage):
+    """usage's interfaces 18 and 22: the fetch records the models it was asked about, and
+    whether the watch's lock was free when it was asked."""
+
+    def __init__(self, told=None, state="fetched", raises=None):
+        super().__init__(told)
+        self.state, self.fetch_raises, self.fetches = state, raises, []
+
+    def fetch_unknown_prices(self, model_ids, *, env=None):
+        try:
+            with files.lock(watch.lock_path(), timeout_s=0):
+                free = True
+        except files.LockTimeout:
+            free = False
+        self.fetches.append((list(model_ids), free))
+        if self.fetch_raises:
+            raise OSError(self.fetch_raises)
+        state = self.state
+        return SimpleNamespace(state=state, text=lambda: f"usage said {state}",
+                               as_dict=lambda: {"state": state})
+
+
+def test_a_pass_has_usage_fetch_the_models_it_found_once_its_lock_is_free():
+    launch(keep_warm="off")
+    launch(keep_warm="off", request_id="r2", session_id=SID2)
+    usage = FetchingUsage({SID: ["claude-opus-5-6", "claude-nobody-9"],
+                           SID2: ["claude-opus-5-6"]})
+    said = []
+    found = unknown_pass(teller(watch.OPERATOR_INTERFACE), usage, say=said.append)
+    assert usage.fetches == [(["claude-opus-5-6", "claude-nobody-9"], True)]
+    assert found.estimated == ("claude-opus-5-6", "claude-nobody-9")
+    assert found.data()["fetched"] == {"state": "fetched"}
+    assert said[-1] == "launcher watch: usage said fetched"
+    # a model told before is still handed on, so usage decides when it is due again
+    unknown_pass(teller(watch.OPERATOR_INTERFACE), usage, now=NOW + 300)
+    assert len(usage.fetches) == 2
+
+
+@pytest.mark.parametrize("state", ["off", "nothing", "not-due"])
+def test_a_fetch_with_nothing_to_say_adds_no_line(state):
+    launch(keep_warm="off")
+    usage, said = FetchingUsage({SID: ["claude-opus-5-6"]}, state=state), []
+    found = unknown_pass(teller(watch.OPERATOR_INTERFACE), usage, say=said.append)
+    assert not any("usage said" in line for line in said)
+    assert found.fetched == {"state": state}
+
+
+def test_a_failed_fetch_is_one_line_and_changes_nothing_else():
+    turn_on()
+    write_runs(*every_minute(30, 0))
+    launch(keep_warm="off")
+    usage, said = FetchingUsage({SID: ["claude-opus-5-6"]}, raises="no network"), []
+    comms = teller(watch.OPERATOR_INTERFACE)
+    found = unknown_pass(comms, usage, say=said.append)
+    assert [line for line in said if "price fetch" in line] == [
+        "launcher watch: usage's price fetch failed (no network)"]
+    assert found.exit_code == 0 and found.reading is None
+    assert [t.key for t in unknown_tells(comms.api)] == [
+        ("unknown-model", "r1", "claude-opus-5-6")]
+
+
+def test_no_model_an_older_usage_or_a_dry_run_fetches_nothing():
+    launch(keep_warm="off")
+    usage = FetchingUsage()
+    assert unknown_pass(teller(), usage).fetched is None and usage.fetches == []
+    usage.told[SID] = ["claude-opus-5-6"]
+    watch.run(dry_run=True, now=NOW, comms=teller(), rounds_api=None, cache=None,
+              usage=usage, say=lambda line: None)
+    assert usage.fetches == []
+    older = FakeUsage({SID: ["claude-opus-5-6"]})
+    assert unknown_pass(teller(), older).fetched is None
