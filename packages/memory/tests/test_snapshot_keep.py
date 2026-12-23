@@ -30,7 +30,7 @@ OTHER = "0190b000-0000-7000-8000-00000000c002"
 
 
 @pytest.fixture(autouse=True)
-def live_index():
+def live_index(short_home):
     """A live index whose first full read is done, and the notes root there."""
     with index.writer() as w:
         conn = w.connect()

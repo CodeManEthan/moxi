@@ -6,6 +6,7 @@ does not print."""
 
 from __future__ import annotations
 
+import json
 import sys
 
 import pytest
@@ -274,6 +275,8 @@ BY_CI = ('land = "queue"\ncheck_by = "ci"\nci = { workflows = ["a.yml"], '
          'local = { command = "make local" }, remote = "origin", '
          'ref = "ci/{branch}" }\n')
 BY_CLOUD = 'land = "queue"\ncheck_by = "cloud"\n'
+#: The same, its sessions started by rounds.
+STARTED = BY_CLOUD + 'cloud_check = { start = "the-task" }\n'
 
 
 def test_check_places_reads_in_its_order_and_is_none_when_unset(write_config):
@@ -296,7 +299,8 @@ def test_a_list_of_this_machine_and_lanes_with_tables_is_accepted(places, machin
     ('["far", "here", "far"]', "names far twice", "name far once"),
     ('["near", "here"]', 'names "near"', "[projects.proj-a.lanes.near]"),
     ('["Far"]', 'names "Far"', "[projects.proj-a.lanes.Far]"),
-    ('["cloud", "here"]', 'names "cloud"', 'take "cloud" out')])
+    ('["cloud", "here"]', 'names "cloud" in a project whose check_by is not "cloud"',
+     'take "cloud" out')])
 def test_a_list_that_names_no_place_to_run_is_refused(places, problem, fix):
     error = refusal(placed(places))
     assert error.key == "projects.proj-a.check_places"
@@ -304,12 +308,37 @@ def test_a_list_that_names_no_place_to_run_is_refused(places, problem, fix):
     assert fix in error.fix
 
 
-@pytest.mark.parametrize("more, by", [(BY_CI, "ci"), (BY_CLOUD, "cloud")])
-def test_a_list_beside_a_check_run_elsewhere_is_refused(more, by):
+@pytest.mark.parametrize("more, by", [(BY_CI, "ci"), (STARTED, "cloud")])
+def test_a_list_without_the_place_check_by_names_is_refused(more, by):
     error = refusal(placed('["far", "here"]', more=more))
     assert error.key == "projects.proj-a.check_places"
     assert f'check_by is "{by}"' in error.problem
     assert 'check_by = "local"' in error.fix
+
+
+@pytest.mark.parametrize("places", [
+    ["cloud"], ["cloud", "far", "here"], ["here", "far", "cloud"]])
+def test_the_cloud_is_a_place_where_rounds_starts_its_sessions(
+        places, write_config, machines_record):
+    text = placed(json.dumps(places), more=STARTED)
+    assert settings.check_text(text) is None
+    write_config(text)
+    assert settings.build_setting(settings.load(), "proj-a", "check_places") == places
+
+
+@pytest.mark.parametrize("more", [
+    BY_CLOUD, BY_CLOUD + "cloud_check = { at_once = 3 }\n",
+    BY_CLOUD + 'cloud_check = { start = "" }\n'])
+def test_the_cloud_with_no_task_to_start_is_refused_by_both_keys(more):
+    error = refusal(placed('["cloud", "here"]', more=more))
+    assert error.key == "projects.proj-a.check_places"
+    assert "projects.proj-a.cloud_check.start" in error.problem
+    assert "cloud_check.start" in error.fix and "check_places" in error.fix
+
+
+def test_the_cloud_beside_a_check_by_ci_is_refused():
+    error = refusal(placed('["cloud", "here"]', more=BY_CI))
+    assert 'check_by is "ci"' in error.problem
 
 
 @pytest.mark.parametrize("name", ["here", "cloud", "Here"])

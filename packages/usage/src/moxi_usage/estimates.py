@@ -50,7 +50,8 @@ borrowed window says the first, and on the assumed one `estimated from an assume
 200,000-token window; ...` (`percent_window`), never the standing ratios. The second half is
 `remedy`'s: when the snapshot layer in effect is dated today or yesterday (UTC), it names
 the `[[model]]` row to add to usage's config instead, and for more than one model, a row
-for each. A stop's latch and a scope's marker keep `record`, from which a later refusal
+for each. With config `prices.fetch_unknown` on and the launcher, whose watch does that
+fetch, installed, it adds `; Moxi also fetches the price table once a day` (`DAILY`). A stop's latch and a scope's marker keep `record`, from which a later refusal
 says the same (`sentence_of`), without the second half once the table prices the model.
 
 **The line** (`line`, `line_of`): the listener tells a session once per model, at the
@@ -80,6 +81,10 @@ STANDING = "standing ratios"
 UPDATE_COMMAND = "moxi usage prices update"
 #: The fields a `[[model]]` row needs for a mark.
 ROW_FIELDS = "id, input, output, cache_read and window"
+#: What the words add when the launcher's watch fetches the price table itself.
+DAILY = "Moxi also fetches the price table once a day"
+#: How `remedy`'s words start when they name the config row.
+_LACKS = "the price table of "
 #: How many days old the snapshot layer may be for the words to name the config row instead
 #: of the update command: today and yesterday.
 FRESH_DAYS = 1
@@ -352,7 +357,14 @@ def remedy(table: Any, *, env: Mapping[str, str] | None = None, now: float | Non
     """How the real numbers get in for `count` models the table can't price: the update
     command, or, when the snapshot layer in effect is dated today or yesterday (UTC) and
     so lacks them too, the config row to add for each. `names_config(said)` tells the
-    two apart."""
+    two apart. With config `prices.fetch_unknown` on and the launcher installed, both end
+    with `; ` and `DAILY`."""
+    daily = f"; {DAILY}" if fetches_daily(env) else ""
+    return _remedy(table, env=env, now=now, count=count) + daily
+
+
+def _remedy(table: Any, *, env: Mapping[str, str] | None, now: float | None,
+            count: int) -> str:
     import datetime
 
     from .models import SNAPSHOT_LAYER
@@ -370,17 +382,33 @@ def remedy(table: Any, *, env: Mapping[str, str] | None = None, now: float | Non
 
             config = Layout("usage").config_file(env)
             if count > 1:
-                return (f"the price table of {date} lacks them too: add a [[model]] row "
+                return (f"{_LACKS}{date} lacks them too: add a [[model]] row "
                         f"for each to {config} with {ROW_FIELDS}")
-            return (f"the price table of {date} lacks it too: add a [[model]] row to "
+            return (f"{_LACKS}{date} lacks it too: add a [[model]] row to "
                     f"{config} with {ROW_FIELDS}")
     return f"for the real numbers run {UPDATE_COMMAND}"
+
+
+def fetches_daily(env: Mapping[str, str] | None = None) -> bool:
+    """Whether the launcher's watch fetches the price table for a model the table lacks:
+    config `prices.fetch_unknown` is on and the launcher is installed. A config that
+    can't be read is off."""
+    from moxi import modules
+    from moxi.config import ConfigError
+
+    from . import settings
+
+    try:
+        on = bool(settings.current(env)["prices.fetch_unknown"])
+    except ConfigError:
+        return False
+    return on and modules.available("launcher")
 
 
 def names_config(said: str) -> bool:
     """Whether `remedy`'s words `said` name the config row rather than the update
     command."""
-    return not said.endswith(UPDATE_COMMAND)
+    return said.startswith(_LACKS)
 
 
 def line(model: str, said: str, *, window: int, assumed: bool) -> str:
@@ -518,6 +546,7 @@ def session_estimates(session_id: str, *, harness: str | None = None,
 
 __all__ = [
     "BORROWED",
+    "DAILY",
     "FRESH_DAYS",
     "NONE",
     "OWN",
@@ -527,6 +556,7 @@ __all__ = [
     "UPDATE_COMMAND",
     "apply",
     "choice",
+    "fetches_daily",
     "line",
     "line_of",
     "names_config",

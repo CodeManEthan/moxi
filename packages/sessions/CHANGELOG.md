@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The transcript-read guard judges Grok's `read_file` (its `target_file`), `grep` (its
+  `path`) and `list_dir` (its `target_directory`), each of the two by the working
+  directory when it names none, and its `run_terminal_command` and `monitor`, and
+  Antigravity's `read_file` (its `Path`) and `run_command`; their shell tools are read as
+  sh, and as PowerShell too on Windows. An Antigravity `read_file` with no `Path` it can
+  read makes the judge raise, so the call runs with turns' line that it was not checked.
+  `named_under` reads the same tools, and with `strict` raises ValueError for that
+  `read_file`.
 - A press on one of a session page's buttons or links, a subagent in the Subagents list
   or a chip in the dock, still counts when the dock grows over it before the press comes
   up, as when comms' message box or rounds' answers arrive in it: the page clicks it if
@@ -13,6 +21,13 @@
   read that found it in the session shown read the other one just before it arrived.
   Before, that question raised no toast at all; the count still went up.
 
+- Interface 20: a prompt the person typed while the agent worked reads as their message
+  in every read. Claude Code's `queued_command` attachment whose own `origin` says
+  `human` is a user message whose writer is `person`, its text the attachment's prompt;
+  one of another origin, a task's notification among them, or of none, reads as before.
+  `Message.sent` says when a user message was sent: the line's time for a prompt sent as
+  typed, `sentAtMs` for one that waited for the turn's end, the attachment's own time for
+  one that joined mid-turn, and None where the record doesn't say.
 - Interface 19 adds `copy_cut_session(cut_list, session, *, work_dir, env=None)`: a
   session's entries of a cut list, each up to its byte and checked against its hash,
   copied under a new id into the live home the harness has in `env`, where Claude Code,

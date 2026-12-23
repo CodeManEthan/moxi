@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- The worker ceiling covers Antigravity's subagents. Past the hard mark its allowlist
+  reads Antigravity's `run_command` as `Bash` and `write_file` and `edit_file` as `Write`
+  and `Edit`, by the fields turns adds or else Antigravity's own (`CommandLine`, `Path`),
+  refusing a call whose two differ; `read_file` and Antigravity tools spelled as another
+  harness's are refused. The ceiling doesn't cover Grok, whose subagents sessions doesn't
+  list.
+- `prices.fetch_unknown` (off by default): the launcher's watch has usage fetch the price
+  table, as `moxi usage prices update` does, for a model a session was told has
+  estimated marks, at most once a day per model. Interface 22 adds
+  `fetch_unknown_prices` and its `PriceFetch`: it keeps each try in
+  `STATE/usage/price-fetches.json` under a lock before it fetches, and ends after 60 s
+  in all. With the setting on and the launcher installed, the words of an estimated mark
+  add that Moxi fetches the price table once a day.
 - A limit rule may set `min_usage_points_left` and `when_usage_points_unknown`:
   `room(..., work=LABEL)` refuses a job whose predicted share would leave a window under
   the floor (`usage-points`), waits where it can't be told (`usage-points-unknown`) and

@@ -46,8 +46,9 @@ name, in the order it names them (`project_lanes`), each needing no `[lanes.<nam
 may give the words the check runs there (`command`, `scoped`), its time limit,
 `memory_mib` and `workers` there, the `preflight` lines run there before each run, and
 which builds stay off it by what they pick: more than `packages_max` packages (0 is no
-limit), or one of `not_packages`. A project's `check_places` names the machines its whole
-check may run on, in order: `PLACE_HERE` and its lanes' names.
+limit), or one of `not_packages`. A project's `check_places` names the places its whole
+check may run, in order: `PLACE_HERE`, its lanes' names, and `PLACE_CLOUD` where
+`check_by` is "cloud" and rounds starts the sessions itself (`cloud_check.start`).
 `check_text` prints, after its check, a note for each lane table that gives its own
 words, with the project's words beside them (`lane_notes`): the two copies can drift; and
 a note for each project lane whose machine can't be used, or one when machines isn't
@@ -1058,9 +1059,10 @@ def _check_check_places(file, where, value) -> None:
 
 
 def _check_places_with(file, key, table) -> None:
-    """A project's `check_places` beside its other keys: each name is `PLACE_HERE` or one
-    of its lane tables', no lane takes the name of a place that is none, and the
-    project's checks are run by rounds on machines, not by CI or in the cloud."""
+    """A project's `check_places` beside its other keys: each name is `PLACE_HERE`,
+    `PLACE_CLOUD` or one of its lane tables', and no lane takes the name of a place that
+    is none. The cloud is named exactly where `check_by` has the builds checked there, by
+    sessions rounds starts itself; a project checked by CI has no such list."""
     where, places = f"{key}.check_places", table["check_places"]
     by = table.get("check_by")
     if by == CHECK_BY_CI:
@@ -1068,18 +1070,23 @@ def _check_places_with(file, key, table) -> None:
             file, where, f'is set in a project whose check_by is "{CHECK_BY_CI}", and CI '
             "is the only place such a project's builds are checked",
             f'remove it, or set check_by = "{CHECK_BY_LOCAL}" in [{key}]')
-    if by == CHECK_BY_CLOUD:
+    if by == CHECK_BY_CLOUD and PLACE_CLOUD not in places:
         raise ConfigError(
-            file, where, f'is set in a project whose check_by is "{CHECK_BY_CLOUD}", and '
-            "it orders only machines",
-            f'remove it, or set check_by = "{CHECK_BY_LOCAL}" in [{key}] and remove '
-            "cloud_check")
-    if PLACE_CLOUD in places:
+            file, where, f'leaves out "{PLACE_CLOUD}" in a project whose check_by is '
+            f'"{CHECK_BY_CLOUD}"',
+            f'name "{PLACE_CLOUD}" in it where it belongs in the order, or set check_by = '
+            f'"{CHECK_BY_LOCAL}" in [{key}] and remove cloud_check')
+    if PLACE_CLOUD in places and by != CHECK_BY_CLOUD:
         raise ConfigError(
-            file, where, f'names "{PLACE_CLOUD}", and it orders only machines: '
-            f'"{PLACE_HERE}" and the project\'s lanes',
-            f'take "{PLACE_CLOUD}" out of it; check_by = "{CHECK_BY_CLOUD}" with no '
-            "check_places has the project's builds checked in the cloud")
+            file, where, f'names "{PLACE_CLOUD}" in a project whose check_by is not '
+            f'"{CHECK_BY_CLOUD}"',
+            f'set check_by = "{CHECK_BY_CLOUD}" in [{key}], or take "{PLACE_CLOUD}" out '
+            "of it")
+    if PLACE_CLOUD in places and not (table.get("cloud_check") or {}).get("start"):
+        raise ConfigError(
+            file, where, f'names "{PLACE_CLOUD}", and {key}.cloud_check.start names no '
+            "cloud task, so rounds could start no session there",
+            f"name the cloud task in cloud_check.start in [{key}], or remove check_places")
     lanes = table.get(LANES_KEY)
     lanes = lanes if isinstance(lanes, Mapping) else {}
     for name in lanes:
@@ -1091,10 +1098,10 @@ def _check_places_with(file, key, table) -> None:
                 f"give the machine another name in the machines record and in this table, "
                 f"or remove {where}")
     for one in places:
-        if one != PLACE_HERE and one not in lanes:
+        if one not in (PLACE_HERE, PLACE_CLOUD) and one not in lanes:
             raise ConfigError(
-                file, where, f'names "{one}", which is neither "{PLACE_HERE}" nor a lane '
-                f"the project has a table for"
+                file, where, f'names "{one}", which is neither "{PLACE_HERE}" nor '
+                f'"{PLACE_CLOUD}" nor a lane the project has a table for'
                 + (f" ({', '.join(lanes)})" if lanes else ""),
                 f"add a [{key}.{LANES_KEY}.{one}] table, or take {one} out of it")
 

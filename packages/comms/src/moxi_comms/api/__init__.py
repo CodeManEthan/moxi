@@ -1,11 +1,12 @@
-"""comms' interfaces 2 through 11: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 12: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
 plus granted senders and the teller (all below). Interfaces 5 through 7 add the queue
 owner route, alert heads-ups and the operator tell. Interface 8 adds the linked-chat
 read and `operator_words`, and interface 9 adds `replies_to`. Interface 10 is interface
 9 plus the terminal wrapper: `TERMINAL_WRAPPER`. Interface 11 is interface 9 plus the
-person mark: `attributed`'s `person` and `keeps_person_mark()`. A module for which comms
-is optional loads the interface it needs to tell an older comms without it.
+person mark: `attributed`'s `person` and `keeps_person_mark()`. Interface 12 is
+interfaces 10 and 11 together plus the ACP wrapper's host options: `ACP_WRAPPER_FLAGS`.
+A module for which comms is optional loads the interface it needs to tell an older comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
@@ -247,6 +248,16 @@ every other refusal and comms' `unknown` end the send.
   `--name`, scope and director flags and the tool's command line after `--`, and starts
   the tool in the person's own terminal through turns' terminal host. Which tools that
   host knows is turns' to say. A comms without it has no terminal wrapper.
+* `ACP_WRAPPER_FLAGS` (interface 12): a frozenset of the options `moxi comms acp` hands
+  to turns' ACP host as given, without judging them: `--add-dir`, `--agent-arg`,
+  `--effort`, `--keep-stricter`, `--mode`, `--model`, `--needs-guards`, `--off-posture`
+  and `--resume`. Not in it are comms' own options (`--name`, `--scope`, `--global`,
+  `--project`, `--director`, `--no-policy-directors`, `--dry-run`) and `--harness`,
+  `--cwd` and `--instructions-file`, which every such wrapper takes and reads itself.
+  The wrapper checks only that the profile has the mode asked for; the host refuses the
+  rest in its own words. This wrapper ends the launch with exit 75
+  (`moxi.exit.TEMPFAIL`) when the name isn't bound in its wait, and never starts the
+  harness without it. A launcher can't count on a comms without it.
 * `WRAPPERS`: a frozenset of harness names, `{"codex", "opencode"}`: the harnesses
   whose comms wrapper takes `--name`, scope and director flags, and turns' host flags.
   A launcher treats a comms without it as offering only the Codex wrapper.
@@ -321,8 +332,8 @@ from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 11).
-INTERFACE = 11
+#: The newest interface this module is (it offers 2 through 12).
+INTERFACE = 12
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -330,6 +341,9 @@ CODEX_RESUME = True
 #: `moxi comms terminal` takes `--harness`, `--name`, scope and director flags and the
 #: tool's command line after `--` (interface 10).
 TERMINAL_WRAPPER = True
+
+#: The options `moxi comms acp` hands to turns' ACP host as given (interface 12).
+ACP_WRAPPER_FLAGS = _acp_wrapper.ACP_WRAPPER_FLAGS
 
 #: The harnesses whose wrapper takes `--name`, scope and director flags, and turns'
 #: host flags.
@@ -1574,7 +1588,8 @@ __all__ = [
     "delivered_messages",
     "ring_chat",
     "RINGING_STATES",
-    "Recipient", "Refusal", "CODEX_RESUME", "TERMINAL_WRAPPER", "WRAPPERS",
+    "Recipient", "Refusal", "CODEX_RESUME", "ACP_WRAPPER_FLAGS", "TERMINAL_WRAPPER",
+    "WRAPPERS",
     "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
     "session", "session_of", "caller_identity", "roster", "owner", "Roster", "Agent",

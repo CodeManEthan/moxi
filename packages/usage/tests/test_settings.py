@@ -17,6 +17,7 @@ DEFAULTS = {
     "model": [],
     "prices.url": "https://raw.githubusercontent.com/BerriAI/litellm/main/"
                   "model_prices_and_context_window.json",
+    "prices.fetch_unknown": False,
     "prices.max_age_days": 120,
     "index.workers": 0,
     "index.wait_s": 30.0,
@@ -204,7 +205,7 @@ COMMON = ["claude.archive_roots", "usage_account", "prices.max_age_days", "ceili
           "ceiling.warn_tokens", "ceiling.hard_tokens"]
 #: The sub-heads behind More, in the order they first appear, and the keys under each.
 GROUPS = {
-    "Prices": ["model", "prices.url"],
+    "Prices": ["model", "prices.url", "prices.fetch_unknown"],
     "Reading": ["index.workers", "index.wait_s"],
     "Limits": ["limits.codex_pull_after_s", "limits.muse_pull_after_s", "limits.pull_muse",
                "limits.antigravity_pull_after_s", "limits.pull_antigravity",

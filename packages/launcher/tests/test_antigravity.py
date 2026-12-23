@@ -494,7 +494,9 @@ def over_acp(work: Path, *, chosen=(), instructions=None, resume=False, **typed)
 def test_an_acp_launch_that_names_no_mode_runs_where_commands_ask(work):
     got = over_acp(work)
     assert (got.mode, got.target) == ("acp", "acp")
+    assert got.instructions_file is not None
     assert list(got.argv) == [ACP_BIN, "--harness", "antigravity", "--cwd", str(work),
+                              "--instructions-file", got.instructions_file.path,
                               "--mode", "default"]
     assert got.values["mode"] == "acp" and got.values["agent_mode"] == "default"
     assert "fix it" in got.first
@@ -503,7 +505,7 @@ def test_an_acp_launch_that_names_no_mode_runs_where_commands_ask(work):
 def test_an_acp_launch_carries_the_rows_the_host_takes(work):
     got = over_acp(work, model="gemini-4-neon", effort="low", mode="plan",
                    add_dir=["/a", "/b"], chosen=("model", "effort", "mode", "add_dir"))
-    assert list(got.argv[5:]) == ["--model", "gemini-4-neon", "--effort", "low", "--mode",
+    assert list(got.argv[7:]) == ["--model", "gemini-4-neon", "--effort", "low", "--mode",
                                   "plan", "--add-dir", "/a", "--add-dir", "/b"]
 
 
@@ -517,14 +519,21 @@ def test_an_acp_resume_keeps_the_recorded_mode(work):
     assert got.values["agent_mode"] == "plan"
 
 
-def test_an_acp_launch_writes_no_instructions_and_shows_the_posture_not_applied(work):
-    got = over_acp(work, posture="go")
-    assert got.instructions_file is None and "--instructions-file" not in got.argv
+def test_an_acp_launch_gives_its_instructions_and_posture_to_the_host(work):
+    got = over_acp(work, posture="go", instructions="be brief")
+    assert got.instructions_file is not None
+    assert got.argv[got.argv.index("--instructions-file") + 1] == got.instructions_file.path
+    assert "be brief" in got.instructions_file.text
+    assert "start posture: go" in got.instructions_file.text
     assert "start posture" not in (got.first or "")
-    assert "posture" in got.not_applied and "posture" in got.values["not_applied"]
-    with pytest.raises(compose.acp.NotCarried) as caught:
-        over_acp(work, instructions="be brief")
-    assert caught.value.row == "instructions"
+    assert "posture" not in got.not_applied
+
+
+def test_an_acp_resume_keeps_giving_the_host_its_instructions_file(work):
+    got = over_acp(work, resume=True, instructions="be brief")
+    assert got.instructions_file is not None
+    assert got.argv[got.argv.index("--instructions-file") + 1] == got.instructions_file.path
+    assert "be brief" in got.instructions_file.text
 
 
 @pytest.mark.parametrize("row, value", [("terminal_sandbox", True),
