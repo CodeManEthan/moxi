@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Home's name template editor, opened before the session name has been read, opens on the
+  template once the read answers, where it opened empty and stayed so.
+
 - An Antigravity launch on the `acp` target writes its identity block, instructions and
   start posture into the host's instructions file, which turns sends in the session's
   `_meta`, and is no longer refused for bringing instructions or records its posture as

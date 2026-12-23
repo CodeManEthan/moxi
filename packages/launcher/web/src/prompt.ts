@@ -1488,6 +1488,9 @@ export class LauncherPrompt extends LitElement {
   #nameAsked = 0;
   /** The query the latest read of the name was for; null to read it again at the next update. */
   #nameKey: string | null = null;
+  /** The editor was opened before the name was read: it opens on the template once the read
+   * answers. */
+  #draftWaits = false;
   #recentsAsked = 0;
   #cardAsked = 0;
   /** A click on a recent is reading what it runs. */
@@ -1705,6 +1708,7 @@ export class LauncherPrompt extends LitElement {
       if (query !== this.#nameKey) this.#readName(query);
     } else {
       this.#nameKey = null;
+      this.#draftWaits = false;
     }
     // The names line follows the project and the name the sheet holds now, saved or not.
     const namesAt = this.sheet !== null && this.#withProjects ? namesPath(this.sheet) : null;
@@ -4025,6 +4029,10 @@ export class LauncherPrompt extends LitElement {
       if (asked !== this.#nameAsked) return;
       const why = answer.status === 0 ? "no answer from the shell" : `the launcher's page server answered ${answer.status}`;
       this.named = parseName(answer.status === 200 ? answer.data : null, why);
+      if (this.#draftWaits) {
+        this.#draftWaits = false;
+        this.draft = draftOf(this.named, this.#nameContext.project);
+      }
     });
   }
 
@@ -4034,11 +4042,19 @@ export class LauncherPrompt extends LitElement {
   }
 
   /** Opens the editor on the template the name is rendered from, kept for the project the answer
-   * names, else the line's; or closes it. */
+   * names, else the line's; or closes it. Pressed before the name is read, it opens once the
+   * read answers, so the editor never starts from an empty template. */
   #toggleEditor(): void {
     this.nameSaid = "";
-    if (this.draft !== null) {
+    if (this.draft !== null || this.#draftWaits) {
       this.draft = null;
+      this.#draftWaits = false;
+      this.requestUpdate();
+      return;
+    }
+    if (this.named === null) {
+      this.#draftWaits = true;
+      this.requestUpdate();
       return;
     }
     this.draft = draftOf(this.named, this.#nameContext.project);
@@ -4083,13 +4099,14 @@ export class LauncherPrompt extends LitElement {
     const typed = typeof value === "string" ? value : "";
     const named = this.named;
     const open = this.draft !== null;
+    const expanded = open || this.#draftWaits;
     return html`<div class="prow" data-row=${row.name}>
       ${where === "" ? nothing : html`<div class="at"><span>${where}</span></div>`}
       <div class="lab" aria-hidden="true">${row.label}</div>
       <div class=${open ? "nfield on" : "nfield"}><input type="text" data-control=${row.name} aria-label=${row.label}
         autocomplete="off" spellcheck="false" .value=${typed} placeholder=${named?.name ?? ""}
         @input=${(event: Event) => this.#typeName(field, (event.target as HTMLInputElement).value)}><button
-        type="button" aria-label="Edit the name template" aria-expanded=${open ? "true" : "false"}
+        type="button" aria-label="Edit the name template" aria-expanded=${expanded ? "true" : "false"}
         @click=${this.#toggleEditor}><span aria-hidden="true">▾</span></button></div>
       ${open ? this.#editor(this.draft as Draft) : this.#nameNote(typed, named)}
     </div>`;
