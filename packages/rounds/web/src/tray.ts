@@ -526,14 +526,25 @@ export function messageWords(message: Message, { today, clock }: { today: string
   return `Message to ${message.to}${at}, comms ${message.id ?? ""}`.trim();
 }
 
+/** Whether a sent correction went with no command for the lead: the page it came from
+ * wasn't signed in at the operator's own terminal. Its receipt holds neither a command
+ * nor a `record`. */
+export function isUnmarked(row: Pick<Draft, "kind" | "receipt">): boolean {
+  return row.kind === "correct" && row.receipt?.state === "sent" && !row.receipt.command
+    && !row.receipt.record;
+}
+
 /** Whether an item's popover offers the form that answers it. A question offers it by
  * its record's state, whatever the tray holds for it: an open question its answer form,
  * a parked one `Unpark`. It waits only while its record is older than the last answer
  * the page took for it (`fresh` false), since that record may not show the answer yet.
- * Any other item offers it while no answer of its that did something stands in the tray. */
-export function isAnswerable(kind: string, state: string, row: Pick<Draft, "receipt"> | null,
+ * Any other item offers it while no answer of its that did something stands in the tray,
+ * and again after a correction sent with no command (`isUnmarked`), so it can be sent
+ * again from a page signed in at the operator's own terminal. */
+export function isAnswerable(kind: string, state: string, row: Pick<Draft, "kind" | "receipt"> | null,
                              { fresh }: { fresh: boolean }): boolean {
   if (kind === "question") return fresh && (state === "open" || state === "parked");
+  if (row !== null && isUnmarked(row)) return true;
   return !(row?.receipt && !["refused", "kept"].includes(row.receipt.state));
 }
 
@@ -606,17 +617,26 @@ export function receiptLines(draft: Draft, { today, clock }: { today: string; cl
     return lines;
   }
   lines.push({ text: `"${draft.text ?? ""}"` });
-  lines.push({ text: `Sent to ${to} at ${time(message?.at)}, comms ${message?.id ?? ""}. That message is the pointer.`,
-               tone: "dim" });
+  const sent = `Sent to ${to} at ${time(message?.at)}, comms ${message?.id ?? ""}.`;
+  if (receipt.reason && !receipt.command) {
+    // Sent with no command: the reason says how it can still count.
+    lines.push({ text: sent, tone: "dim" }, { text: receipt.reason });
+    return lines;
+  }
+  // A correction's pointer is the act that brought it; anything else's, its message.
+  const own = receipt.record ?? null;
+  lines.push(own ? { text: `${sent} The pointer is this act:`, tone: "dim" }
+             : { text: `${sent} That message is the pointer.`, tone: "dim" });
+  if (own) lines.push({ text: pointerWord(own), mono: true });
   const found = draft.found;
-  const pointer = message?.id ? `comms:${message.id}` : null;
+  const pointer = own ?? (message?.id ? `comms:${message.id}` : null);
   if (found && pointer && found.record === pointer) {
     lines.push({ text: `Recorded as ${found.id}: ${found.text ?? ""}`.trim(), tone: "done", offer: "correct" });
     lines.push(...rulingWords(found.said, found.answers).map((text) => ({ text, tone: "dim" as const, keepsBreaks: true })));
     if (found.actor) lines.push({ text: `by ${found.actor}`, tone: "dim" });
   } else if (found) {
     lines.push({ text: `Ruled as ${found.id} from ${found.record
-      ? pointerWord(found.record) : "no pointer"}, not from this message`,
+      ? pointerWord(found.record) : "no pointer"}, not from this ${own ? "act" : "message"}`,
                  offer: "correct" });
   } else {
     lines.push({ text: `With ${to}, not recorded yet` });

@@ -750,15 +750,29 @@ def _drafts(body: Mapping) -> list[pageacts.Draft]:
         raise lb.BadRequest(str(exc), "a draft's value can't be read") from None
 
 
+def person() -> bool:
+    """Whether the request this handler answers carries ui's person mark, read through ui
+    interface 4. A missing mark, a ui without that interface and a read that fails are
+    all no mark, never an error."""
+    try:
+        found = modules.load("ui", interface=4)
+        return bool(found.ok) and found.api.person() is True
+    except Exception as exc:  # noqa: BLE001 - a mark that can't be read is no mark
+        _log_once(exc, "reading the page's person mark failed")
+        return False
+
+
 async def answers(call: Any) -> dict:
     """`POST /api/answers`: the tray's drafts sent to `to` (`each`, or one agent's
     name): the page's kinds recorded, then one message per recipient; a receipt per
-    draft, in the order posted."""
+    draft, in the order posted. The person mark is read here, once, before the work goes
+    to a thread."""
     drafts = _drafts(call.body)
     to = call.body.get("to") or pageacts.EACH
     comms = comms_api()
+    marked = person()
     return await aio.offload(lambda: pageacts.send(drafts, to, receipts=RECEIPTS,
-                                                   comms=comms))
+                                                   comms=comms, person=marked))
 
 
 async def agents(call: Any) -> dict:

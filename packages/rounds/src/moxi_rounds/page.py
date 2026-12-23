@@ -374,7 +374,8 @@ RECORD = lb.Out("table", nullable=True, items={
 QUERY_MAX = 200
 
 #: What one act did: the draft it answers, its state (`recorded`,
-#: `recorded-not-told`, `sent`, `refused` or `kept`), why it was refused or kept, what
+#: `recorded-not-told`, `sent`, `refused` or `kept`), why it was refused or kept (or,
+#: for a correction sent with no command, how it can still count), what
 #: rounds holds after it, the message that told of it, the question words marked
 #: answered and why nobody was told of it, and for a drop what the drop removed and
 #: kept.

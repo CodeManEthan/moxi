@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A correction sent from rounds' page (`Not what I said…`) by a page signed in at the
+  operator's own terminal, which ui's person mark (ui interface 4) shows, and one sent
+  through the connector's `answer` tool go to the lead with a command that records at the
+  act that brought them, `--said SAID --supersedes C<n> --record
+  page:rounds/<act id>@<time>` (or `page:connector/...`), the same in the message and the
+  receipt, so it records as printed once TEXT and SAID are filled in. A correction from
+  a page without the mark gets no command: the message, the receipt and the row say how it
+  can still count, and the page offers `Not what I said…` again. Through the connector,
+  `said` is the quote SAID stands for, for a correction and for the user's words on a
+  question; a differing `words` is shown as the app's own wording, and `words` alone is
+  quoted under a line saying it is no exact quote.
 - A command rounds prints for recording the operator's words at a comms message holds no
   `--said SAID`, since `rule` copies the words from that message: the command in the
   message that tells an agent of an answer or a reply, the fix of a question marked
