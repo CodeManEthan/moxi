@@ -9,6 +9,11 @@
   with a route rings only by it, only while a sign-in acts as it, and `ring_chat` from
   another module answers `off` for it. `wake set` and `wake remove` refuse to run inside
   an agent session's process tree. A `wakes.json` that can't be read holds every ring.
+- Where the connector's words are true of any chat app, comms names a chat app, not
+  Claude: a connector binding's `via` (the Comms page, the roster and `agents --json`)
+  reads `a chat app, through the connector`, and the `connector` extra's words, the
+  `[connector] identity`, `identities` and `words.from` labels and lines, the bind's log
+  line, the README's "In chat apps" section and the docs say chat apps too.
 - With a connector that offers provider interface 11, each other chat app signed in to
   the connector acts as a comms name of its own: `chatgpt-app`, `gemini-app`,
   `grok-app` or `other-app`, or the name its code or key gives with `--identity`. Such a
