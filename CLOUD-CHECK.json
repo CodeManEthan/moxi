@@ -1,0 +1,23 @@
+{
+  "tip": "f5c666ce1d80713e7c4baab779e9b6e0de640df5",
+  "base": "07ec5070e18893bf9844e858806aecca01e81ef0",
+  "command": "uv run --locked moxi-dev check --base 07ec5070e18893bf9844e858806aecca01e81ef0",
+  "exit": 0,
+  "packages": {
+    "turns": "passed",
+    "moxi-dev": "passed",
+    "launcher": "passed",
+    "notes": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 22,
+    "moxi-dev": 16,
+    "launcher": 1,
+    "notes": 8
+  },
+  "duration_s": 2181,
+  "notes": "All static steps and the four suites passed, browser tests included (Playwright Chromium linked from /opt/pw-browsers). git 2.43.0 (the git-core PPA was blocked), so repo's git-dependent tests could fall back; none failed. Memory not capped (no systemd user manager)."
+}
