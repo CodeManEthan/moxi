@@ -3563,7 +3563,7 @@ Its refusals:
 | `replace-tie` | 3 | `--round`, `--stage` or `--step` that differ from the job's round step (or any of them on a job with none), or a new brief whose rounds line names another round or stage than the job's round step or its old brief's line: a job keeps its build |
 | `after-its-own` | 3 | an `--after` that names the job itself, in any case |
 | `after-cycle` | 3 | the new `--after` jobs, followed through their own `--after`, wait on the job: none would ever start (the refusal names the way round) |
-| `replace-takes-no-id`, `-again`, `-handoff-of`, `-chain`, `-declaration`, `-urgent`, `-level`, `-rank` | 2 | a flag that is no setting of a queued job; the hint names what does it (`queue first JOB` moves a job ahead; a build's level belongs to rounds) |
+| `replace-takes-no-id`, `-again`, `-handoff-of`, `-chain`, `-declaration`, `-urgent`, `-level`, `-rank` | 2 | a flag that is no setting of a queued job; the hint names what does it (`queue first JOB` moves a job ahead; a build's level belongs to rounds, `moxi rounds mark`; a job tied to no build is removed and added again with `--level`) |
 | `fixer-in-queue` | 3 | the new brief makes the job a fix job of a build that has another fix job not ended |
 | add's own | add's | `no-brief`, `no-argv`, `bad-value`, `needs-one-harness`, `no-entry-accepts`, `wall-clock-under-run-limit`, `no-tier-model`, `round-cwd`, `not-a-build-job`, `pre-merge-needs-git`, `no-cwd`, a preset's or a base brief's refusals, `too-large` and the rest |
 

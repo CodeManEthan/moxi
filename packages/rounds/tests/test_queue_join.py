@@ -615,14 +615,16 @@ def test_a_build_marked_urgent_then_given_a_level_joins_by_the_level_alone(
                               "urgent": True} if waiting else CARRIED)
 
 
-def test_finish_urgent_on_a_build_with_a_level_says_no_urgent_place(
+def test_finish_urgent_on_a_build_with_a_level_is_refused_and_a_join_marks_nothing(
         ready, round_log, capsys):
-    tree = ready()
+    ready()
     raise_level(round_log)
-    assert main(["finish", ROUND, "B1", "--urgent"]) == 0
-    out = capsys.readouterr().out
-    assert f"queued: position 1, {ROUND} B1 at {tree.rev()[:12]};" in out
-    assert "urgent" not in out
+    assert main(["finish", ROUND, "B1", "--urgent"]) != 0
+    assert (f"run: moxi rounds mark {ROUND} B1 --level LEVEL --reason TEXT"
+            in capsys.readouterr().err)
+    assert queue_joins() == []
+    joined = joining.join(ROUND, "B1", by="coder", urgent=True)
+    assert not joined.urgent
     assert events(round_log, "queue.urgent") == []
 
 

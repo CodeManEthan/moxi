@@ -51,11 +51,17 @@ with that flow's steps as the config has them then; `stepping` has the rules. A 
 of flow is corrected by another change of flow, and is neither replaced nor taken
 back. Both are acts on the process, of a round.
 
-**One event.** A ruling is one `ruling.recorded` event and no other, whatever it
-changes. A ruling of a question names the question and holds what it becomes (its
-state, what a parked one waits for, what it holds up), and the fold changes the question
-from that event alone. So a verb stopped right after its append has recorded the whole
-ruling, and run again it is refused as already ruled.
+**One write.** A ruling is one `ruling.recorded` event, whatever it changes. A ruling
+of a question names the question and holds what it becomes (its state, what a parked
+one waits for, what it holds up), and the fold changes the question from that event
+alone. An answer to a level question (`level_asks`) that chose an option also sets the
+level of every build the question was put for, with a `build.level` line each in the
+same append, and moves those waiting in the merge queue. So a verb stopped right after
+its append has recorded the whole ruling, and run again it is refused as already ruled.
+
+**Kinds.** `kind:KIND` opens a kind that needs the operator's ruling to the round's
+builds (`kind_guards.ruled`): an act on the process, of a round, for a configured kind
+that declares `needs_ruling`. It may be ruled again; `revoke:` takes one back.
 
 **Corrections.** A ruling may replace an earlier one, or take one back; `corrections`
 has the rules. To replace, the same thing is ruled again with `supersedes`, the id of
@@ -122,8 +128,8 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from . import (answering, builds, corrections, decisions, ending, folders, heard,
-               open_builds, pointers, questions, skips, stages, stepping, switches,
-               tagging, widening, write)
+               kind_guards, level_asks, levels, open_builds, pointers, questions, skips,
+               stages, stepping, switches, tagging, widening, write)
 from . import options as choices
 from . import settings as own
 from . import state as states
@@ -514,14 +520,35 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
         if corrects and not standing:
             # Recorded all the same: it changes what is read, and reopens nothing.
             ended[0] = corrections.ended(view.state)
-        # One event is the whole ruling, so a stopped verb never leaves half of one.
-        return write.Entry("ruling.recorded", fields,
-                           log=write.PROJECT if standing else write.ROUND)
+        # One append is the whole ruling, so a stopped verb never leaves half of one.
+        entry = write.Entry("ruling.recorded", fields,
+                            log=write.PROJECT if standing else write.ROUND)
+        return [entry, *(write.Entry(levels.LEVEL, line, log=write.ROUND)
+                         for line in (result or ()))]
+
+    def levels_set(view):
+        # An answer to a level question sets the level of every build it was put for.
+        if standing or chose is None or not _QUESTION.fullmatch(form.rules or ""):
+            return []
+        question = questions.find(view.state, form.rules)
+        if not level_asks.is_level_question(question):
+            return []
+        loaded = own.load() if settings is None else settings
+        configured = levels.configured(loaded)
+        lines = level_asks.answered(view.state, question, chose,
+                                    ruling_id=next_id("C", view.state.rulings),
+                                    record=record, by=by, configured=configured)
+        for line in lines:
+            build = builds.current(view.state, line["stage"])
+            level_asks.move_waiting(name, line, repo=build.repo, by=by, settings=loaded,
+                                    configured=configured)
+        return lines
 
     try:
         written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
-                               gates=[has_a_pointer, *gates, tags_fit], event=recorded,
-                               with_project=standing, wait_s=wait_s, at=at)
+                               gates=[has_a_pointer, *gates, tags_fit], act=levels_set,
+                               event=recorded, with_project=standing, wait_s=wait_s,
+                               at=at)
     except NoLog:
         # Only a round's log can be missing here: a project's reads as empty.
         raise NoRound(name) from None
@@ -1159,11 +1186,31 @@ def _unafter(item: str, asked: Asked) -> Form | None:
     return Form(kind=PROCESS, rules=item, fields=_sentence(asked),
                 gates=tuple(stages.unafter_gates(*parsed, name=asked.name)))
 
+
+def _kind_opened(item: str, asked: Asked) -> Form | None:
+    """A kind opened to the round's builds: a configured kind that needs the operator's
+    ruling. The ruling's event is the whole of it."""
+    if not item.startswith(corrections.KIND):
+        return None
+    _of_the_round(asked, "a kind opened")
+    wanted = item[len(corrections.KIND):]
+    settings = own.load() if asked.settings is None else asked.settings
+    kinds = kind_guards.configured(settings)
+    missing = kind_guards.unknown(wanted, kinds)
+    if missing is not None:
+        raise BadArgument(missing.reason, f"moxi rounds rule {asked.name} "
+                                          f"{corrections.KIND}KIND --record PTR")
+    if not kinds[wanted].needs_ruling:
+        raise BadArgument(f"kind {wanted} needs no ruling to be given to a build",
+                          "leave the ruling out: any lead gives the kind")
+    return Form(kind=PROCESS, rules=item, fields=_sentence(asked))
+
+
 #: The builders of the forms that rule an item, each `fn(item, asked) -> Form | None`,
 #: None when the item is not its own. The first that knows the item builds the form.
 _ITEM_FORMS: tuple[Callable[[str, Asked], Form | None], ...] = (
     _answer, _park, _narrow, _withdraw, _revoke, _skip, _skip_action, _skip_precheck,
-    _flow, _credit, _unstage, _unafter, _switch, _decide)
+    _flow, _credit, _unstage, _unafter, _kind_opened, _switch, _decide)
 
 
 def _form(item: str | None, asked: Asked) -> Form:

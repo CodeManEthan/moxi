@@ -57,7 +57,8 @@ def _reference_apply(queue, event, line):
         for name, stage, tip in batch.members:
             one = queue.members.get((name, stage))
             if one is not None and one.state == queue_file.QUEUED and one.tip == tip:
-                one.state, one.batch = queue_file.IN_BATCH, batch.id
+                one.state, one.batch, one.batch_level = (queue_file.IN_BATCH, batch.id,
+                                                         one.level)
     elif kind == queue_file.BATCH and event.get("state") == queue_file.ENDED:
         batch = _scan_batch(queue, str(event.get("id")))
         if batch is not None:

@@ -396,7 +396,8 @@ class Member:
     ejected; `blocker`, for a conflict, the member (`<round> <stage>`) or target it
     conflicts with; `landing` where it landed. `level`, `as_set` and `rank` are its
     newest `level` event's, else its join's; `level` is None for a member with no
-    level on record."""
+    level on record. `batch_level` is the level it stood at when its newest batch was
+    built (None for no level), which that batch keeps until it ends."""
 
     name: str
     stage: str
@@ -416,6 +417,7 @@ class Member:
     level: str | None = None
     as_set: dict = field(default_factory=dict)
     rank: int = 0
+    batch_level: str | None = None
 
     @property
     def key(self) -> tuple[str, str]:
@@ -859,7 +861,7 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
         for name, stage, tip in batch.members:
             one = queue.members.get((name, stage))
             if one is not None and one.state == QUEUED and one.tip == tip:
-                one.state, one.batch = IN_BATCH, batch.id
+                one.state, one.batch, one.batch_level = IN_BATCH, batch.id, one.level
     elif kind == BATCH and event.get("state") == ENDED:
         batch = queue.batch(str(event.get("id")))
         if batch is not None:
