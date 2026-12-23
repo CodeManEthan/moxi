@@ -8,11 +8,13 @@ start hook alone, so Moxi's start text comes with a session's first turn, and ag
 Which session the window shows: Muse keeps one small file for each open session in its
 data folder's `runtime/muse/sessions`, with the session id and the process that holds it
 (`process_generation_hint: "pid=N"`). The host reads the one that names the window's
-process. Those files are not documented: a file that reads differently, two that name the
-window, or a session whose record can't be read refuses, with the reason.
+process. Those files are not documented: a file of the window's that reads differently, two
+that name the window, or a session whose record can't be read refuses, with the reason.
+Another window's file that doesn't read stops nothing, unless no file names this window: it
+could then be this window's own.
 
 A text goes in by `session-message send --target <id> --json`, its text on stdin, run by
-the window's own program file (never the `muse` script, which may look for an update) and
+that process's own program file (never the `muse` script, which may look for an update) and
 without `META_API_KEY`. `accepted` says only that the terminal took it. The session's
 record (`sessions/YYYY/MM/DD/<id>/session.jsonl` in the data folder) gets an
 `inbox_item_drained` line in the turn that reads the message, with the id `send` returned
@@ -282,7 +284,7 @@ def record_path(env: Mapping[str, str], session_id: str) -> Path | None:
 
 
 class Unreadable(Exception):
-    """A session file that doesn't read as one."""
+    """Muse's folder of open sessions doesn't read."""
 
 
 def _hint_pid(value: object) -> int | None:
@@ -292,9 +294,12 @@ def _hint_pid(value: object) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def open_sessions(env: Mapping[str, str]) -> list[tuple[str, int, dict]]:
-    """Each open session's (id, pid, file contents). Raises `Unreadable`."""
-    found = []
+def open_sessions(env: Mapping[str, str]) \
+        -> tuple[list[tuple[str, int, dict]], list[tuple[int | None, str]]]:
+    """Each open session's (id, pid, file contents), and for each file that doesn't read as
+    one the pid it names, if any, and what is wrong. Raises `Unreadable` for the folder."""
+    found: list[tuple[str, int, dict]] = []
+    unread: list[tuple[int | None, str]] = []
     try:
         paths = sorted(registry_dir(env).glob("*.json"))
     except OSError as exc:
@@ -305,15 +310,17 @@ def open_sessions(env: Mapping[str, str]) -> list[tuple[str, int, dict]]:
         except FileNotFoundError:
             continue
         except (OSError, ValueError) as exc:
-            raise Unreadable(f"Muse's session file {path.name} can't be read: {exc}") from exc
+            unread.append((None, f"Muse's session file {path.name} can't be read: {exc}"))
+            continue
         sid = data.get("session_id") if isinstance(data, dict) else None
         pid = _hint_pid(data.get("process_generation_hint")) if isinstance(data, dict) \
             else None
         if not isinstance(sid, str) or not sid or pid is None:
-            raise Unreadable(f"Muse's session file {path.name} doesn't read as Moxi knows "
-                             "it (a session id and its process)")
+            unread.append((pid, f"Muse's session file {path.name} doesn't read as Moxi "
+                                "knows it (a session id and its process)"))
+            continue
         found.append((sid, pid, data))
-    return found
+    return found, unread
 
 
 def _under(pid: int, top: int) -> bool:
@@ -331,7 +338,7 @@ def _under(pid: int, top: int) -> bool:
 
 
 def window_program(pid: int) -> list[str] | None:
-    """The program file the window runs, after Muse's launcher script handed over to it."""
+    """The program file Muse's process `pid` runs, after its launcher script handed over."""
     try:
         import psutil
 
@@ -393,6 +400,8 @@ class Way:
         self._wake = threading.Event()
         #: The session the terminal shows; None before the first.
         self.current: str | None = None
+        #: Muse's own process, as the session's file names it: the window's, or one under it.
+        self._holder: int | None = None
         self._seen_ids: set[str] = set()
         self._records: dict[str, _Record] = {}
         self._sent: dict[str, Sent] = {}
@@ -471,18 +480,24 @@ class Way:
         if not window:
             return NotNow("no-session", "Muse's terminal isn't open yet")
         try:
-            listed = open_sessions(self.env)
+            listed, unread = open_sessions(self.env)
         except Unreadable as exc:
             return NotNow("which-session", str(exc))
-        mine = [(sid, data) for sid, pid, data in listed if _under(pid, window)]
+        mine = [(sid, pid, data) for sid, pid, data in listed if _under(pid, window)]
+        for pid, why in unread:
+            # One that names no process could be this window's, when no other file is.
+            if _under(pid, window) if pid is not None else not mine:
+                return NotNow("which-session", why)
         if not mine:
             return NotNow("no-session", "Muse's terminal shows no session Moxi can put a "
                           "text into yet: its sign-in, trust or start screen may be up")
         if len(mine) > 1:
             return NotNow("which-session", "more than one of Muse's session files names its "
-                          "terminal (" + ", ".join(sorted(sid for sid, _ in mine))
+                          "terminal (" + ", ".join(sorted(sid for sid, _, _ in mine))
                           + "), so it isn't certain which one it shows")
-        sid, data = mine[0]
+        sid, pid, data = mine[0]
+        with self._lock:
+            self._holder = pid
         self._follow(sid)
         return sid, data.get("target_eligibility")
 
@@ -572,7 +587,9 @@ class Way:
     def _send(self, sent: Sent) -> None:
         from moxi import proc
 
-        program = window_program(self.side.window_pid)
+        with self._lock:
+            holder = self._holder
+        program = window_program(holder) if holder else None
         try:
             if program is None:
                 log.info("Muse's program file can't be read; ref %s was not sent", sent.ref)

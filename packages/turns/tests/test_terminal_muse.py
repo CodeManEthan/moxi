@@ -535,6 +535,7 @@ def _junk(text: str) -> None:
     ("missing", "no-session"),
     ("unreadable", "which-session"),
     ("no-pid", "which-session"),
+    ("no-id", "which-session"),
     ("two", "which-session"),
     ("no-record", "no-session"),
     ("bad-line", "no-answer"),
@@ -551,8 +552,12 @@ def test_session_files_the_host_cannot_be_sure_of_send_nothing(start, fake, how,
     if how == "missing":
         win.ask("unregister")
     elif how == "unreadable":
+        win.ask("unregister")
         _junk("{not json")
+    elif how == "no-id":
+        _junk(json.dumps({"process_generation_hint": f"pid={win.pid}"}))
     elif how == "no-pid":
+        win.ask("unregister")
         _junk(json.dumps({"session_id": "s-junk", "process_generation_hint":
                                      "generation=4"}))
     elif how == "two":
@@ -568,6 +573,23 @@ def test_session_files_the_host_cannot_be_sure_of_send_nothing(start, fake, how,
     time.sleep(2 * muse.POLL_S)
     assert fake.sends() == []
     assert fake.programs_for == []
+
+
+@posix
+@pytest.mark.parametrize("text", [
+    "{not json",
+    json.dumps({"session_id": "s-junk", "process_generation_hint": "generation=4"}),
+    json.dumps({"process_generation_hint": "pid=1"}),
+], ids=["unreadable", "no-pid", "another-process-no-id"])
+def test_another_window_s_file_that_does_not_read_stops_nothing(start, fake, text):
+    running = start()
+    win = window(fake, running)
+    ready(running)
+    _junk(text)
+    assert put(running) == PutIn("can", sessions="one")
+    assert put(running, "past the junk", "r1") == PutIn("taken")
+    accepted(running, "r1")
+    assert [send["target"] for send in fake.sends()] == [win.session]
 
 
 @posix
@@ -744,6 +766,23 @@ def test_the_send_runs_the_window_s_program_without_the_api_key(start, fake, mon
     assert muse.API_KEY not in send["env"]
     assert send["program"] == str(fake.sender)
     assert fake.programs_for == [running.window.pid]
+
+
+@posix
+def test_the_send_runs_muse_s_own_program_behind_a_wrapper_that_stays(start, fake):
+    real = fake.bin_dir / "muse"
+    moved = fake.bin_dir / "muse-itself"
+    real.rename(moved)
+    real.write_text(f'#!/bin/sh\n"{moved}" "$@"\ncode=$?\nexit $code\n', encoding="utf-8")
+    real.chmod(0o755)
+    running = start()
+    [row] = until(fake.windows, what="the window's session file")
+    assert row["pid"] != running.window.pid
+    ready(running)
+    assert put(running, "past the wrapper", "r1") == PutIn("taken")
+    accepted(running, "r1")
+    assert [send["target"] for send in fake.sends()] == [row["session"]]
+    assert fake.programs_for == [row["pid"]]
 
 
 # -- refused before anything starts -----------------------------------------------------------

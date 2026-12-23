@@ -1922,10 +1922,11 @@ arrives, and Muse reads it as information.
 
 Which session the window shows comes from Muse's file for each open session (in its data
 folder's `runtime/muse/sessions`), the one that names the window's process; that works
-before the first prompt and after `/clear` and `/resume`. A text goes in by `muse
-session-message send --target ID --json`, run by the window's own program file and
-without `META_API_KEY`; a text over Muse's 8,192 bytes is cut, with a last line naming
-`moxi comms history`, which prints it whole. `shown` rests on the session's record: Muse's
+before the first prompt and after `/clear` and `/resume`. Another window's file that
+doesn't read stops nothing. A text goes in by `muse session-message send --target ID
+--json`, run by the program file of the process the window's file names, without
+`META_API_KEY`; a text over Muse's 8,192 bytes is cut, with a last line naming `moxi
+comms history`, which prints it whole. `shown` rests on the session's record: Muse's
 `accepted` says only that the terminal took it, and the record's line for the turn that
 reads it, with the message id and the whole text, is `shown`. `target_gone` or another
 refusal is `refused`, with Muse's words.
