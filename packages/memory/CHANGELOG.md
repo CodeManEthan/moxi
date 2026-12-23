@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The snapshot-read guard covers Grok and Antigravity: every call of either is read in a
+  seat, a tool it doesn't name by its input. Their file tools aren't read for a loopback
+  address, and Antigravity's `write_file` and `edit_file` are refused under the snapshot
+  outside the run's `work/`. Grok's write tools aren't known by name, so a Grok write in
+  the snapshot isn't refused as a write; one that names a live place still is. An
+  Antigravity `read_file` with no `Path` is refused in a seat.
 - memory indexes the copies of cloud sessions that sessions pulls, read from sessions'
   store as one more Claude Code folder, in every tier and redacted as the rest. The
   session table records `is_cloud` for such a session (state schema 7), which gets no

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A module or program may mark one message it sends under a send-only name as taking
+  replies until a time (`api.send_as`, `send_under` and `tell` take `replies_until`; API
+  interface 13). A reply to it from the operator's own lane, or from a name it was sent
+  to, is kept with it, delivered to nobody and read by `api.replies_to`, which now gives
+  each reply's `person` mark. `api.end_replies` takes the mark off sooner, and
+  `api.keeps_marked_replies` says whether the running daemon keeps such replies.
+  `SendResult.replies_until` and a told send's `replies_until` say that the mark was
+  kept; None on a message that posted means it takes no replies. Every
+  other reply to a send-only name is refused as before. The store moves to schema 12.
 - `moxi comms acp` takes `--model`, `--effort`, `--add-dir` (repeatable) and
   `--off-posture`, and hands them to turns' ACP host as given; `--dry-run` prints them.
   Each `--agent-arg` reaches the host as one word, `--agent-arg=WORD`, so a word that
@@ -9,6 +18,14 @@
   comms' tools is stamped `MOXI_COMMS_SHELL_REACH=off` and taught the tools only. comms
   offers API interface 12 now: interfaces 10 and 11 and `api.ACP_WRAPPER_FLAGS`, the
   options the wrapper hands to the host.
+- A send to a session in its own terminal whose terminal host says it holds more than one
+  session open (Grok after `/clear`, `/new` or a `/resume` back) adds `It may be in the
+  session the person left.` to its handed-over words, in `send`, `send --check`, a reply,
+  the message tools and `Recipient.reason`. The send asks each such recipient's host
+  once, all at once, with one 1.5 s deadline for them all, through turns' interface 14
+  (`sending.LEFT_SESSION`, `SESSIONS_WAIT_S`); with no answer, an error or an older turns
+  the words are as before. `moxi comms terminal` takes `--harness muse` once turns'
+  terminal host knows Muse.
 - `moxi comms terminal --harness grok --name NAME [options] -- grok [WORDS...]` (also
   `moxi-comms-terminal`) starts a tool in the person's own terminal under a comms name,
   through turns' terminal host, which needs turns' interface 12. Its adapter binds with

@@ -38,7 +38,8 @@ CODEX_ROWS = {"model", "sandbox", "approval", "access_mode", "profile", "search"
 PI_ROWS = {"model", "thinking", "tools", "exclude_tools", "context_files", "skill_discovery",
            "prompt_templates", "mcp", "session_dir", "session_id", "trust_cwd"}
 LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "profile_dir",
-                 "usage_state_home", "memory_snapshot", "memory_snapshot_session",
+                 "usage_state_home", "memory_snapshot", "memory_snapshot_sandboxed",
+                 "memory_snapshot_session",
                  "identity", "scope",
                  "director", "takes_policy_directors",
                  "instructions", "instructions_file", "brief", "brief_file", "handoff",
@@ -183,6 +184,8 @@ def test_the_appended_prompt_file_is_hidden():
                                                 ("warn_at", "usage"),
                                                 ("usage_state_home", "usage"),
                                                 ("memory_snapshot", "memory"),
+                                                ("memory_snapshot_sandboxed", "memory"),
+
                                                 ("memory_snapshot_session", "memory")])
 def test_the_launcher_rows_that_need_a_module(name, requires):
     assert catalog.launcher()[name].requires == requires

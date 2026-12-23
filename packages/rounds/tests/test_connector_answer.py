@@ -705,3 +705,116 @@ def test_the_engine_records_answered_by_only_for_the_page(kit):  # noqa: F811
     out2 = pageacts.send([draft2], pageacts.EACH, receipts=pageacts.Receipts(),
                          comms=comms, page="rounds")
     assert out2["receipts"][0]["state"] == pageacts.RECORDED
+
+
+# -- words on an item that is no question, and corrections rule takes in no form ----------
+
+def _commands(message):
+    return [line.strip() for line in message.splitlines()
+            if line.strip().startswith("moxi rounds rule")]
+
+
+def _still_open(item):
+    from moxi_rounds import decisions, state, waits
+    held = state.fold(events())
+    if item == "B1.M1":
+        return decisions.find(held, item).state == decisions.OPEN
+    if item == "N1":
+        return switches.find(held, item).answer is None
+    return any(one.key == item for one in waits.open_of(held))
+
+
+@pytest.mark.parametrize("item", ["B1.M1", "B1.W1", "N1"])
+def test_words_on_an_item_that_is_no_question_record_a_plain_ruling(kit, item):  # noqa: F811
+    switched(kit)
+    comms = Comms()
+
+    result = answer(comms, [{"item": f"{ROUND} {item}", "kind": "words",
+                             "said": "retry it three times"}])
+
+    [receipt] = result.structured["receipts"]
+    pointer = receipt["record"]
+    assert pointer.startswith("page:connector/") and pointer.endswith("@" + NOW)
+    assert receipt["command"] == (f"moxi rounds rule {ROUND} --text TEXT --said SAID "
+                                  f"--record {pointer}")
+    [message] = comms.to("atlas-lead")
+    assert _commands(message) == [receipt["command"]]
+    assert pageacts.THROUGH_CONNECTOR in message and "signed in" not in message
+    assert f"TEXT names {item}" in message and pageacts.STAGES in message
+    assert _run_unchanged(receipt["command"], f"{item}: retried three times.",
+                          "retry it three times") == 0
+    newest = [one for one in events() if one["type"] == "ruling.recorded"][-1]
+    assert newest["record"] == pointer and newest.get("rules") is None
+    assert newest["said"] == "retry it three times" and newest["said_from"] == "typed"
+    assert _still_open(item)
+
+
+@pytest.mark.parametrize(("given", "quote", "wording"), [
+    ({"said": "retry it", "words": "A failed export is retried."}, "retry it",
+     "A failed export is retried."),
+    ({"said": "retry it"}, "retry it", None),
+    ({"words": "A failed export is retried."},
+     f"{connector.NO_QUOTE}\nA failed export is retried.", None),
+])
+def test_words_on_a_decision_take_the_same_choice_of_quote(kit, given, quote,  # noqa: F811
+                                                           wording):
+    comms = Comms()
+
+    answer(comms, [{"item": f"{ROUND} B1.M1", "kind": "words", **given}])
+
+    [message] = comms.to("atlas-lead")
+    assert _quoted(message, "B1.M1, in the operator's words:") == quote
+    if wording is None:
+        assert pageacts.WORDING not in message
+    else:
+        assert _quoted(message, pageacts.WORDING) == wording
+
+
+def test_a_correction_of_a_taking_back_gives_the_pointer_and_no_command(kit):  # noqa: F811
+    first = ruling.rule(ROUND, text="The export is a CSV file.", said="a csv",
+                        record="comms:123", by="atlas-lead")
+    taken = ruling.rule(ROUND, item=f"revoke:{first.id}", record="comms:124",
+                        by="atlas-lead")
+    comms = Comms()
+
+    result = answer(comms, [{"item": f"{ROUND} {taken.id}", "kind": "correct",
+                             "said": "keep it, as a TSV"}])
+
+    [receipt] = result.structured["receipts"]
+    pointer = receipt["record"]
+    assert "command" not in receipt and pointer.startswith("page:connector/")
+    assert "a taking back" in receipt["reason"] and f"--record {pointer}" in receipt["reason"]
+    [message] = comms.to("atlas-lead")
+    assert receipt["reason"] in message and _commands(message) == []
+    assert _run_unchanged(f"moxi rounds rule {ROUND} --text TEXT --said SAID --record {pointer}",
+                          "The export is a TSV file.", "keep it, as a TSV") == 0
+
+
+def test_every_command_the_connector_prints_is_taken_and_the_rest_say_why(kit):  # noqa: F811
+    from moxi_rounds import corrections
+    switched(kit)
+    plain = ruling.rule(ROUND, text="The export is a CSV file.", said="a csv",
+                        record="comms:123", by="atlas-lead")
+    decided = ruling.rule(ROUND, item="B1.M1=accept", record="comms:125", by="atlas-lead")
+    flow = f"C{int(decided.id[1:]) + 1}"
+    log.append(log.round_log(kit), "ruling.recorded",
+               {"id": flow, "record": "comms:126", "kind": "process", "rules": "flow:full",
+                "was": "fix"}, by="atlas-lead")
+    comms = Comms()
+    entries = [{"item": f"{ROUND} {item}", "kind": "words", "said": f"about {item}"}
+               for item in ("B1.W1", "N1")]
+    entries += [{"item": f"{ROUND} {ruled}", "kind": "correct", "said": f"not {ruled}"}
+                for ruled in (plain.id, decided.id, flow)]
+
+    result = answer(comms, entries)
+
+    receipts = result.structured["receipts"]
+    [message] = comms.to("atlas-lead")
+    printed = _commands(message)
+    assert printed == [one["command"] for one in receipts if one.get("command")]
+    assert len(printed) == 4
+    for command in printed:
+        assert _run_unchanged(command, "The operator's ruling.", "the operator's words") == 0
+    [once] = [one for one in receipts if not one.get("command")]
+    assert once["item"] == flow and corrections.kind_of("flow:full").again is False
+    assert once["reason"].startswith(f"{flow} is a change of flow") and once["reason"] in message

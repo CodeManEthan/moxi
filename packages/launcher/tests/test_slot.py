@@ -646,7 +646,7 @@ def test_a_codex_slot_launch_answers_no_screen_and_names_the_slot_when_not_ready
 # -- startup screens, through a launch ------------------------------------------------------
 
 
-ALL = ["CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
+ALL = ["CLAUDE_TRUST_DIR", "CLAUDE_ADD_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
        "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME", "CLAUDE_CHROME_DIALOG"]
 
 
@@ -1476,6 +1476,7 @@ def test_the_startup_list_holds_every_screen_with_its_setting():
     got = startup.listed("claude", fake, settings_of(trust=True))
     assert [(e.name, e.screen, e.setting, e.answer) for e in got] == [
         ("CLAUDE_TRUST_DIR", fake.CLAUDE_TRUST_DIR, "startup.trust_dialog", True),
+        ("CLAUDE_ADD_DIR", fake.CLAUDE_ADD_DIR, None, False),
         ("CLAUDE_DEV_CHANNELS", fake.CLAUDE_DEV_CHANNELS, "startup.dev_channels_dialog",
          False),
         ("CLAUDE_BYPASS_WARNING", fake.CLAUDE_BYPASS_WARNING, "startup.bypass_warning",
@@ -1484,10 +1485,10 @@ def test_the_startup_list_holds_every_screen_with_its_setting():
         ("CLAUDE_WELCOME", fake.CLAUDE_WELCOME, None, False),
         ("CLAUDE_CHROME_DIALOG", fake.CLAUDE_CHROME_DIALOG, None, False)]
     off = startup.listed("claude", fake, settings_of())
-    assert len(off) == 6 and not any(e.answer for e in off)
+    assert len(off) == 7 and not any(e.answer for e in off)
     on = startup.listed("claude", fake, settings_of(trust=True, dev=True, bypass=True))
     # A screen with no setting is never answered, whatever the settings say.
-    assert [e.answer for e in on] == [True, True, True, False, False, False]
+    assert [e.answer for e in on] == [True, False, True, True, False, False, False]
 
 
 def test_slots_exit_dialog_is_never_on_the_startup_list():
@@ -1495,6 +1496,13 @@ def test_slots_exit_dialog_is_never_on_the_startup_list():
     assert "CLAUDE_EXIT_DIALOG" not in names
     all_names = {name for entries in startup.SCREENS.values() for _, name in entries}
     assert set(startup.HINTS) == all_names | {"AGY_FILE_ACCESS"}
+
+
+def test_an_older_slots_without_the_add_dir_screen_is_watched_for_the_others():
+    older = SimpleNamespace(**{name: screen for name, screen in fake.SCREENS.items()
+                               if name != startup.ADD_DIR_SCREEN})
+    got = startup.listed("claude", older, settings_of(), scratch_dir="/cache/launch-r1")
+    assert [e.name for e in got] == [name for name in ALL if name != startup.ADD_DIR_SCREEN]
 
 
 def test_an_older_slots_skips_only_an_undeclared_screen_with_no_setting():
@@ -1672,7 +1680,8 @@ def test_a_slot_one_process_started_in_reads_taken_in_another(rig, tmp_path):
 #: Every name the launcher reads from slots' API module.
 USED = ("supported", "list_slots", "show", "create", "start", "read_screen", "answer_screen",
         "SlotsError", "Refused", "TryAgain", "TmuxError", "RegistryError", "UsageError",
-        "AGY_CARD", "AGY_FILE_ACCESS", "AGY_QUOTA", "AGY_TRUST_DIR", "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
+        "AGY_CARD", "AGY_FILE_ACCESS", "AGY_QUOTA", "AGY_TRUST_DIR", "CLAUDE_TRUST_DIR",
+        "CLAUDE_ADD_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
         "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME", "CLAUDE_CHROME_DIALOG")
 #: The shapes the launcher reads, as the fake gives them.
 SHAPES = ("Support", "Hold", "RunEnd", "Last", "Slot", "Listing", "Placed", "Screen", "Seen",
@@ -1709,6 +1718,7 @@ def test_the_launcher_reads_only_names_slots_api_has(real_slots):
     got = startup.listed("claude", real_slots, settings_of(trust=True, dev=True, bypass=True))
     assert [(e.name, e.screen) for e in got] == [
         ("CLAUDE_TRUST_DIR", real_slots.CLAUDE_TRUST_DIR),
+        ("CLAUDE_ADD_DIR", real_slots.CLAUDE_ADD_DIR),
         ("CLAUDE_DEV_CHANNELS", real_slots.CLAUDE_DEV_CHANNELS),
         ("CLAUDE_BYPASS_WARNING", real_slots.CLAUDE_BYPASS_WARNING),
         ("CLAUDE_THEME_PICKER", real_slots.CLAUDE_THEME_PICKER),
@@ -1722,6 +1732,7 @@ def test_the_fakes_shapes_are_slots_own(real_slots):
     for name in SHAPES:
         assert _fields(getattr(fake, name)) == _fields(getattr(real_slots, name)), name
     assert _fields(fake.Items) == _fields(type(real_slots.CLAUDE_EXIT_DIALOG.items))
+    assert _fields(fake.NamedDir) == _fields(type(real_slots.CLAUDE_ADD_DIR.named_dir))
     assert fake.REASONS == real_slots.REASONS
 
 
@@ -1756,6 +1767,11 @@ def test_the_fakes_screens_are_slots_own(real_slots):
         assert (mine.ruled, mine.answerable, mine.card, mine.foot) == \
             (theirs.ruled, theirs.answerable, theirs.card, theirs.foot)
         assert mine.other_phrases == theirs.other_phrases
+        assert (mine.named_dir is None) == (theirs.named_dir is None)
+        if mine.named_dir is not None:
+            assert (mine.named_dir.after, mine.named_dir.before) == (
+                theirs.named_dir.after, theirs.named_dir.before)
+            assert mine.for_dir("/a", "/b").own_dirs == theirs.for_dir("/a", "/b").own_dirs
         assert (mine.items is None) == (theirs.items is None)
         if mine.items is not None:
             assert (mine.items.after, mine.items.kinds) == (theirs.items.after,

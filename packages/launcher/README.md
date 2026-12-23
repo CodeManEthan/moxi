@@ -589,7 +589,16 @@ one of them, whatever your settings say. A screen whose `startup.*` setting is o
 answered; one whose setting is off ends the launch at once, `screen-not-answered`, with
 nothing pressed, the rows the screen showed, and the setting that would answer it. With
 `startup.trust_dialog` on, the launch first marks its folder's git root trusted in Claude
-Code's own config, so the trust screen does not show at all. A `bypassPermissions` slot
+Code's own config, so the trust screen does not show at all. Claude Code also asks, one
+screen each, about every folder passed with `--add-dir` that it doesn't trust, and every
+launch passes its own scratch folder that way. The launcher answers "Yes, add it" for that
+folder, with no setting, and only while the screen names exactly it. That answer lets
+Claude Code load skills, commands and agents from the folder, so a folder you passed with
+`add_dir` ends the launch at once, `screen-not-answered`: attach and answer it, or run
+`claude` once in that folder and trust it there, and it is not asked about again. A
+launch in this terminal watches for none of these screens: you answer them yourself, the
+question about the scratch folder too, and the launcher sends no first turn it owes when the
+session isn't ready by the end of `ready.wait_s`. A `bypassPermissions` slot
 launch passes Claude Code a settings file of its own, `<request id>.settings.json` among
 its run files, holding `skipDangerousModePermissionPrompt: true` for that launch only; a
 `--settings` you pass is read (never changed) and merged into it, so the session gets one.
@@ -796,6 +805,40 @@ a new run is refused too, since Claude Code keeps its transcript under its worki
 memory's read guard reads every call of Claude Code and Pi; on another harness the launch
 and its preview say in one warning line which calls it doesn't read. memory's snapshots,
 and so its seats, run on Linux, macOS and Windows.
+
+`--memory-snapshot-sandboxed` (the `memory_snapshot_sandboxed` row, Config › Roots, off by
+default; needs a memory that publishes its seat's sandbox calls) also puts the seat's
+shell calls in its harness's own OS sandbox. Only Claude Code has one here, from 2.1.323,
+on Linux (bubblewrap) and macOS (Seatbelt); the row is refused on Windows, on any other
+harness, without a snapshot, and when the launch sets `CLAUDE_CODE_SHELL_PREFIX`. memory's
+rules decide what a shell call reaches: its data folder, notes and the canary hidden, the
+snapshot's opened parts read-only, the run's `state/`, `data/`, `runtime/` and clone
+writable, and the transcripts and every `.claude` settings folder of the clone and the
+seat's folder not writable. The launch lays that `sandbox` block over its own settings in
+the launch's settings run file, and before the seat starts runs three checks, each of
+which fails the launch with the reason:
+
+- the version: the binary the seat starts with must print 2.1.323 or later to
+  `--version`, which memory notes in the run's sandbox record;
+- the settings loaded: every settings source Claude Code loads for the seat (the managed
+  files and, on macOS, managed preferences; the server-managed cache and user settings in
+  its home; the project and local files of each settings folder; the launch's own value)
+  must read, and none may widen the reach (an excluded command, unsandboxed commands
+  allowed, an `allowRead` or `allowWrite` entry reaching a hidden folder, Unix sockets, an
+  `Edit(...)` rule, added folder or `--add-dir` reaching one, an `env` key setting
+  `CLAUDE_CODE_SHELL_PREFIX`, and the like);
+- the probe turn: one headless `claude -p` turn with the seat's binary, settings, model,
+  added folders, environment and folder runs `moxi memory snapshot probe` once. Its
+  stderr must list no setting that did not load or was skipped, and its line in the run's
+  `state/sandbox-signs.jsonl`, read from outside, must show the canary refused (the canary
+  there and holding its token) and the run's `state/` written and read back within 120 s;
+  a line in which the probe says it can't tell the seat's clone refuses, quoting it.
+  The launch reads that line, never the model's reply. The probe turn carries no launch
+  request stamp, so its session never takes the launch's row.
+
+The seat starts with `DISABLE_UPDATES=1`, so it runs the version the check read. A fork
+child or a launch from inside a sandboxed seat is sandboxed too, and runs all three checks
+for its own run.
 
 `--memory-snapshot-session ID` (the `memory_snapshot_session` row, beside it; needs
 `memory_snapshot`, and sessions at interface 19) starts the seat's main session as a
@@ -2425,6 +2468,19 @@ launcher never clears or compacts a session at a context limit.
   `warn_at` unset and one warning, so the session still comes back; a fork drops its
   parent's mark as it always does.
 
+  **The safety limit on context.** Besides its own mark, every launch is stamped with
+  this machine's safety limit, usage's `marks.safety_limit_percent` (0, no limit, as
+  shipped), as `MOXI_USAGE_SAFETY_AT=<n>%`: every harness and target, a plain harness's
+  too, whatever its `warn_at`, `off` included. The limit is read at each launch, resume,
+  relaunch and queued run, so a replay takes the value in force then, and a running
+  session keeps its stamp. At 0, with a usage older than interface 21, or when the read
+  fails (the failure is logged), nothing is stamped and the launch goes on. The name is
+  scrubbed from what a launch inherits, so no launch takes another's stamp. A session with
+  no launch above it gets nothing; one started by hand from a launched session's shell
+  inherits that session's stamp.
+  usage tells the session past n% (usage's README, "The warn-at mark"); the watch tells
+  whoever leads it at n + 10 (see "The watch").
+
   **Retired.** `recycle_at_limit = compact` and the `limit_at` row are retired. Typed
   or set by a preset, each is refused (`retired`, exit 2) with what to do instead; from
   `[defaults]`, each is left out of the launch with a warning naming the fix
@@ -3015,11 +3071,36 @@ act and the state it depends on; `command` runs the act after a yes. The request
 with the module's name and ending with the answer line. With no door it answers `no-door`
 and nothing waits. The same agent asking again for the same act gets its request back.
 
-You answer as above: by a reply, or with `moxi launcher answer ID yes|no` at your own
-terminal. A yes you gave the agent in its session counts when it quotes it with
-`moxi launcher answer ID yes --said "YOUR WORDS"`, checked as `run --said` is; this is the
-only `answer` an agent may run, and a no already at the door wins. The tick tells the
-agent once: `approved: run COMMAND` (with `--request ID`), refused, or expired.
+You answer as above, held to a stricter rule (interface 12): a yes counts only as a whole
+message of yours, sent after the request, that says yes and nothing else.
+
+- A reply on your own comms lane counts only when comms marks it as sent by you at your
+  own terminal or page (its person mark). An older comms keeps no mark, so there such a
+  reply isn't counted, and the launcher says why.
+- A reply by any other door, an agent's included, counts only with your words in quotes,
+  as a chat's does, and the message sent there asks for them.
+- `moxi launcher answer ID yes|no` counts only where Moxi's person test holds: your own
+  terminal, not an agent's process or a run with no terminal.
+- A yes you typed to the agent counts when it quotes it with
+  `moxi launcher answer ID yes --said "YOUR WORDS"`, and only in a Claude session the
+  launcher can read: the words have to find a message you sent in that session at or
+  after the request, and that whole message has to say a plain yes. "Yes" quoted out of
+  "Yes, but wait until I've checked" isn't counted. A prompt you typed while the agent
+  worked counts by when you typed it, so a yes typed before the request doesn't count,
+  nor one whose sending time the record doesn't give.
+
+What falls short records nothing, the request goes on waiting, and the refusal (exit 3)
+says why, whether to ask you again there, and where your answer still counts. A quoted
+yes is the only `answer` an agent may run, and a no already at the door wins. The tick
+tells the agent once: `approved: run COMMAND` (with `--request ID`), refused, or expired.
+
+`typed_yes()` tells a module whether a yes typed in the session that runs it can be found
+there (`found`) and whether a person can type in it (`window`). `Approval.replies` says
+whether a reply at the door is read and `Approval.door` who that door is. The words asked
+may be up to `words_limit()` characters (14,000). A module ends its own request that
+waits or holds an unused yes with `end_approval(module, request, why)`: it reads `ended`,
+no answer counts after that, the same agent asking again gets a new request, and the
+agent is told once.
 
 The module reads the answer with `read_approval`, uses a yes once with `use_approval`
 (only for its own request, an equal digest and a yes no older than `allow.wait_hours`),
@@ -4324,6 +4405,38 @@ the table, and none when it had nothing to do; a failed fetch changes nothing an
 nobody, and the next try is a day later. With an older usage, or no model found, nothing is
 fetched, and a dry run fetches nothing.
 
+**A context safety limit.** With usage installed (interface 21), every pass also reads
+each live launch's newest session against the safety limit its launch was stamped with
+(`MOXI_USAGE_SAFETY_AT`, above), under the launch's own environment and harness, with
+`watch.enabled` on or off. A session at or past the limit plus 10 is told of once per
+launch, session and rise, under `("context-safety", <request id>, <session id>, <rise>)`:
+`Moxi launcher: launch <id>[ in slot <slot>] (session <id>) is at 71% of its
+200,000-token context window, past this machine's safety limit of 60% plus 10. The
+session itself was told at 61%.`, with usage's words after the window when it is borrowed
+or assumed, and the last sentence `The session itself has not been told yet.` or
+`Whether the session was told can't be read.` where usage says so. The rise is usage's:
+the time the session's safety was last armed, so a compaction below the limit starts a
+new one; a session with no marks file yet goes by its fold's cycle. It goes to whoever
+leads the launch:
+
+1. for a queued run (its request id among its job's runs, the current one or an earlier
+   one), the name the job notifies (`--notify`, or `queue.notify_default`) alone,
+   whatever its `--notify-on`;
+2. for any other launch, and for a queued run whose job's notify name is empty (its end
+   goes to comms' queue owner), names the run itself or is no comms name (one line in
+   the pass's output), the launch's directors, the policy's directors and
+   `relaunch.fallback`, as the unknown model's tell. A run that relaunched itself inside a
+   queued run has a request id its job's runs don't hold, and is told of this way too;
+3. with none of them, the operator's comms copy without a ring: `Moxi launcher: launch
+   <id> is past its context safety limit; details in comms`.
+
+The queue owner is not told of it. Each pass first retries the kept `context-safety`
+tells; one whose session usage now reads under the limit plus 10, or on another rise, is
+dropped, and one it can't read is sent. A session usage can't size (a harness it has no
+reader for, a transcript gone) is one line of the pass's output, and nothing is kept.
+Without usage at interface 21 nothing is read; without comms nothing is told or kept. A
+dry run says each tell comms doesn't already hold.
+
 ## In the UI shell
 
 With the UI shell installed (`moxi install launcher --with ui`), the launcher works on the
@@ -4878,8 +4991,8 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache on Home's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | neither row is offered; no session reads as kept warm |
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
-| memory | the `memory_snapshot` and `memory_snapshot_session` rows: a launch on a memory snapshot (see "On a memory snapshot") | the rows are not offered |
-| usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop; the watch's tell of a launch on a model usage can't price, with the watch on or off (interface 18, see "The watch") | the rows are not offered; queued runs run unmarked, the gap shown; no unknown model is told |
+| memory | the `memory_snapshot`, `memory_snapshot_session` and `memory_snapshot_sandboxed` rows: a launch on a memory snapshot, and its OS sandbox (see "On a memory snapshot") | the rows are not offered |
+| usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop; the watch's tell of a launch on a model usage can't price, with the watch on or off (interface 18, see "The watch"); the safety limit on context, stamped on every launch and told to whoever leads a launch past it plus 10 (interface 21) | the rows are not offered; queued runs run unmarked, the gap shown; no unknown model is told; no safety limit is stamped or told |
 | ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the Modules page, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page; with interface 7, a yes quoted with `--said` looked for in the session | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list; a quoted yes is recorded `unchecked` |
 | cloud | `Cloud` under the caret of Home's box: a session started on claude.ai from a link, through cloud's start; with interface 2, its `Notes` line | no `Cloud` choice |

@@ -17,14 +17,20 @@ page (`answering`), with the act's pointer and the words, and goes, quoted, to t
 agent told, who words and records it with that pointer. A correction of a ruling
 (`CORRECT`) is recorded by nobody here either: it goes, quoted, to the agent, with the
 command that records the agent's wording of it at the act's own pointer, the same in the
-message and the receipt. From rounds' own page that command goes only with a request that
-carries ui's person mark (`send`'s `person`); the message about any other request quotes
-the correction and says, in place of a command, how it can still count (`UNMARKED`), and
-its receipt tells the sender the same (`UNMARKED_RECEIPT`). The connector door has no mark,
-and its message says what its sign-in shows (`THROUGH_CONNECTOR`). Words on any other
-item and a request to explain (`EXPLAIN`) are recorded by nobody here: they go, quoted,
-in the message to the agent, who words and records them with that message as the
-pointer. The operator's words are quoted once, line by line, and never put in a command:
+message and the receipt. Own words on an item that is no question (a decision, a job, a
+switch) go the same way, with the command for a plain ruling, which names no item, so
+its `TEXT` names the item and the item stays open (`PLAIN`, `STAGES`). From rounds' own
+page such a command goes only with a request that carries ui's person mark (`send`'s
+`person`); the message about any other request quotes the words and says, in place of a
+command, how they can still count (`UNMARKED`), and its receipt tells the sender the same
+(`UNMARKED_RECEIPT`). The connector door has no mark, and its message says what its
+sign-in shows (`THROUGH_CONNECTOR`). rounds prints such a command only in a form `rule`
+takes (`_way`): words on an item of a round that has ended get none, and a correction of
+a ruling that no second ruling replaces (`corrections.KINDS`) gets none, the message and
+the receipt giving the reason and the way on in its place; for a taking back, that is
+to rule again at the act's pointer what the ruling taken back ruled. A request to
+explain (`EXPLAIN`) is recorded by nobody: it goes, quoted, in the message to the
+agent. The operator's words are quoted once, line by line, and never put in a command:
 the command the agent runs takes its own wording in place of `TEXT`. With a message as
 its pointer it holds no `--said`, since `rule` copies the words from that message; with
 an act's pointer, the quoted words, copied unchanged, go in place of `SAID`. So no shell
@@ -38,8 +44,8 @@ no recipient goes through nothing: nothing is recorded for it and no message nam
 and it is answered `KEPT`. An own-words answer on a question is the exception: it is
 marked answered whether or not a recipient is known. With comms not installed nothing
 is sent, so no recipient is needed: the page records its own kinds and an own-words
-answer on a question, and a correction or an explain request is kept with the command
-a lead would run.
+answer on a question, and a correction, words on any other item or an explain request
+is kept with the command a lead would run, where there is one.
 
 Words on a question go to the agent picked, then to the question's asker, else its
 round's lead, else its project's lead, the first comms takes (`answering.chain`).
@@ -78,9 +84,9 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import (actors, answering, builds, checking, ci_refs, corrections, dropping, folders,
-               leads, log, pointers, questions, removal, ruling, step_workers, switches,
-               telling, waits, write)
+from . import (actors, answering, builds, checking, ci_refs, corrections, decisions,
+               dropping, ending, folders, leads, log, pointers, questions, removal, ruling,
+               step_workers, switches, telling, waits, write)
 from . import settings as own
 from . import state as states
 from .errors import BadName, Locked, NoLog, NoRound, Refused, RoundsError, UnfencedTest, Unmet
@@ -135,10 +141,11 @@ UNMARKED = ("The page it came from wasn't signed in at the operator's own termin
             "there is no command to record it. It can still count: the operator says it "
             "through the Claude app, or sends it again from a page opened at their own "
             "terminal.")
-#: What the receipt of that correction says to the one who sent it.
+#: What the receipt of that correction, or of such words on an item that is no
+#: question, says to the one who sent it.
 UNMARKED_RECEIPT = ("This page wasn't signed in at your own terminal, so the lead has no "
-                    "command to record this correction. It can still count: say it through "
-                    "the Claude app, or send it again from a page opened at your own "
+                    "command to record these words. They can still count: say them through "
+                    "the Claude app, or send them again from a page opened at your own "
                     "terminal.")
 #: What the message says of a correction that came through the connector.
 THROUGH_CONNECTOR = ("These words came through the connector, whose sign-in shows that the "
@@ -146,6 +153,13 @@ THROUGH_CONNECTOR = ("These words came through the connector, whose sign-in show
                      "app wrote them down.")
 #: What the message says above a door's own wording of the operator's words.
 WORDING = "The app's own wording of it, which you may use for TEXT:"
+#: What the message says under the command for words on an item that is no question,
+#: filled with the item and what closes it.
+PLAIN = ("TEXT names {item}, since the ruling is a plain one and names no item; "
+         "{item} stays open until it is {until}.")
+#: What the message says once of such a plain ruling of a round.
+STAGES = ("A plain ruling applies to every stage unless --stages LIST narrows it, so in a "
+          "round with a design it holds up commissions until a fold cites it.")
 
 
 @dataclass(frozen=True)
@@ -243,9 +257,13 @@ class _Done:
     line: str | None = None
     chain: list[str] = field(default_factory=list)
     tries: list[str] = field(default_factory=list)
-    #: For a correction, the act's pointer its command records at; None for one that
-    #: gets no command.
+    #: For a correction or words on an item that is no question, the act's pointer
+    #: its command, or the ruling `why` names, records at; None for one that gets
+    #: neither.
     pointer: str | None = None
+    #: Why such a draft gets no command in a form `rule` takes, and what the agent does
+    #: instead; None for one that gets a command, or `UNMARKED`.
+    why: str | None = None
     #: The page or door the draft came through.
     page: str = PAGE_NAME
 
@@ -466,13 +484,18 @@ def quoted(text: str | None, indent: str = "    ") -> str:
 def command(draft: Draft, held: _Held | None, record: str) -> str | None:
     """The command that records an own-words answer or a correction, with `record` the
     pointer and `TEXT` where the agent's wording of the operator's words goes; None for
-    any other kind. The words themselves go as `answering.said_flag` gives them: copied
-    by `rule` from a comms message (`THIS_MESSAGE` included), `SAID` at any other
-    pointer, and either at `answering.PTR`. It holds only names and ids rounds checks, so
-    it reads the same in every shell."""
+    any other kind, and for one `rule` takes in no form (`_way`). Words on a question
+    are its answer; words on any other item are a plain ruling, which names no item.
+    The words themselves go as `answering.said_flag` gives them: copied by `rule` from
+    a comms message (`THIS_MESSAGE` included), `SAID` at any other pointer, and either
+    at `answering.PTR`. It holds only names and ids rounds checks, so it reads the same
+    in every shell."""
     said = answering.said_flag(record)
+    if draft.kind in (WORDS, CORRECT) and _way(draft, held, record)[1] is not None:
+        return None
     if draft.kind == WORDS:
-        return (f"moxi rounds rule {draft.holder} {draft.item} --text {TEXT}{said} "
+        item = f" {draft.item}" if _QUESTION.fullmatch(draft.item or "") else ""
+        return (f"moxi rounds rule {draft.holder}{item} --text {TEXT}{said} "
                 f"--record {record}")
     if draft.kind == CORRECT:
         ruled = None if held is None else corrections.find(held.state, draft.item)
@@ -482,6 +505,74 @@ def command(draft: Draft, held: _Held | None, record: str) -> str | None:
     if draft.kind == ANSWERED_BY and draft.ruling:
         return f"moxi rounds rule {draft.holder} {draft.item} --answered-by {draft.ruling}"
     return None
+
+
+def _way(draft: Draft, held: _Held | None,
+         pointer: str | None) -> tuple[str | None, str | None]:
+    """For a correction or words on an item that is no question, with `pointer` the
+    act's pointer (None for a request that gets no command, `UNMARKED`): `(pointer, why)`,
+    the pointer kept and why there is no command, None where there is one.
+
+    - Words on an item of a round that has ended: no command, since such a round takes
+      no plain ruling (`ending`), and no pointer.
+    - A correction of a ruling no second ruling replaces (its kind's `again` in
+      `corrections.KINDS` is False, or no kind knows it): no command, and the reason
+      with the way on, in words. For a taking back the way on is to rule again what the
+      ruling it took back ruled, at `pointer`, which is kept; with no pointer it is
+      `UNMARKED`'s case. A round that has ended takes no such ruling, so there a taking
+      back gets the reason words get. Any other such kind keeps no pointer.
+    """
+    if held is None or draft.kind not in (WORDS, CORRECT):
+        return pointer, None
+    if draft.kind == WORDS:
+        if _QUESTION.fullmatch(draft.item or "") or "/" not in draft.holder:
+            return pointer, None
+        how = ending.how(held.state)
+        if how is None:
+            return pointer, None
+        return None, _ended(draft.holder, how, "these words")
+    ruled = corrections.find(held.state, draft.item)
+    kind = None if ruled is None else corrections.kind_of(ruled.rules)
+    if ruled is None or (kind is not None and kind.again):
+        return pointer, None
+    named = "of no kind rounds knows" if kind is None else kind.name
+    why = (f"{ruled.id} is {named}, which no second ruling replaces, so there is no "
+           "command to record this correction.")
+    how = None if ruled.revokes is None else ending.how(held.state)
+    if how is not None:
+        return None, _ended(draft.holder, how, f"this correction of {ruled.id}")
+    if kind is not None and kind.instead is not None:
+        way = kind.instead(ruled, held.state, draft.holder).reason
+        why += f" {way[:1].upper()}{way[1:]}."
+    elif kind is not None and kind.undo is not None:
+        why += f" It can be taken back instead, with revoke:{ruled.id}."
+    if ruled.revokes is None:
+        return None, why
+    if pointer is None:
+        return None, None
+    first = corrections.find(held.state, ruled.revokes)
+    if first is not None and first.text:
+        why += f" {ruled.revokes} said: {first.text.rstrip('.')}."
+    return pointer, (f"{why} Record that ruling with --record {pointer}, {TEXT} your "
+                     f"wording and {SAID} the words quoted above.")
+
+
+def _ended(holder: str, how: str, what: str) -> str:
+    """Why `what`, given on the round `holder` that was `how` (`ending.how`), gets no
+    command."""
+    return (f"{holder} was {how}, and a round that has ended takes no new ruling, so there "
+            f"is no command to record {what}. What follows is new work, in a new round.")
+
+
+def _until(item: str) -> str:
+    """What closes `item`, an item that is no question, in words."""
+    if decisions.KEY.fullmatch(item):
+        return "accepted or rejected"
+    if switches.ID.fullmatch(item):
+        return "answered on or off"
+    if waits.is_job(item):
+        return "marked done"
+    return "accepted or rejected, answered, or marked done"
 
 
 def _recorded_line(done: _Done) -> str:
@@ -509,12 +600,12 @@ def _recorded_line(done: _Done) -> str:
 
 def message_text(done: Sequence[_Done], helds: Mapping[str, _Held], *,
                  heading: str = "The operator answered on the rounds page.") -> str:
-    """The one message to a recipient: what the page recorded, each by id; each answer
-    in the operator's own words, quoted line by line, with the command that records the
-    agent's wording of it, with this message as the pointer, from which `rule` copies the
-    words; each correction, quoted the same way, with the command that records it at the
-    act's own pointer and `SAID`, or `UNMARKED` where it gets none; then each request to
-    explain, with the operator's words quoted the same way."""
+    """The one message to a recipient: what the page recorded, each by id; the
+    operator's own words on each item that is no question, quoted line by line, with
+    the command that records the agent's wording of them as a plain ruling at the act's
+    own pointer and `SAID`, or why there is none; each correction, quoted the same way,
+    with the command that records it the same way, or why there is none; then each
+    request to explain, with the operator's words quoted the same way."""
     recorded = [one for one in done if one.recorded]
     words = [one for one in done if not one.recorded and one.draft.kind == WORDS]
     corrected = [one for one in done if not one.recorded and one.draft.kind == CORRECT]
@@ -525,18 +616,16 @@ def message_text(done: Sequence[_Done], helds: Mapping[str, _Held], *,
     if recorded:
         lines += ["", "Recorded by the page:"] + [_recorded_line(one) for one in recorded]
     if words:
-        lines += ["", "In the operator's own words, for you to word and record, with this "
-                      f"message as the pointer; {TEXT} in each command is your wording of "
-                      "the words quoted above it, and rule copies the words from this "
-                      "message:"]
+        lines += ["", "In the operator's own words on items that are no question, for you "
+                      "to word and record as a plain ruling where a command follows; "
+                      f"{TEXT} in it is your wording of the words quoted above it, {SAID} "
+                      "those words, copied unchanged, and its pointer the act that brought "
+                      "them:"]
         for one in words:
-            draft = one.draft
-            lines.append(f"- {draft.holder} {draft.item}, in the operator's words:")
-            lines.append(quoted(draft.text))
-            if draft.said and draft.said != draft.text:
-                lines += ["  The operator also supplied this quotation:",
-                          quoted(draft.said)]
-            lines.append(f"  {command(draft, helds.get(draft.holder), THIS_MESSAGE)}")
+            lines += _words_lines(one, helds.get(one.draft.holder))
+        if any(one.pointer is not None and one.why is None and "/" in one.draft.holder
+               for one in words):
+            lines.append(f"  {STAGES}")
     if corrected:
         lines += ["", "Corrections in the operator's own words, for you to word and record "
                       f"where a command follows; {TEXT} in it is your wording of the words "
@@ -577,18 +666,39 @@ def message_text(done: Sequence[_Done], helds: Mapping[str, _Held], *,
 
 def _correction_lines(one: _Done, held: _Held | None) -> list[str]:
     """A correction in a message: the words it quotes, the door's own wording, what the
-    door's sign-in shows, and its command, or `UNMARKED` for one that gets none."""
+    door's sign-in shows, and its command, or why it gets none."""
     draft = one.draft
     lines = [f"- {draft.holder} {draft.item} is not what the operator said, who said:",
              quoted(draft.text)]
     if draft.said and draft.said != draft.text:
         lines += ["  The operator also supplied this quotation:", quoted(draft.said)]
-    lines += _wording_lines(draft)
+    return lines + _wording_lines(draft) + _way_lines(one, held)
+
+
+def _words_lines(one: _Done, held: _Held | None) -> list[str]:
+    """Words on an item that is no question in a message: the words it quotes, the
+    door's own wording, what the door's sign-in shows, and the command for a plain
+    ruling with what it leaves open, or why it gets none."""
+    draft = one.draft
+    lines = [f"- {draft.holder} {draft.item}, in the operator's words:", quoted(draft.text)]
+    if draft.said and draft.said != draft.text:
+        lines += ["  The operator also supplied this quotation:", quoted(draft.said)]
+    lines += _wording_lines(draft) + _way_lines(one, held)
+    if one.pointer is not None and one.why is None:
+        lines.append("  " + PLAIN.format(item=draft.item, until=_until(draft.item)))
+    return lines
+
+
+def _way_lines(one: _Done, held: _Held | None) -> list[str]:
+    """What follows the words of a correction or of words on an item that is no
+    question: why there is no command, `UNMARKED`, or what the door's sign-in shows and
+    the command."""
+    through = [f"  {THROUGH_CONNECTOR}"] if one.page == CONNECTOR else []
+    if one.why is not None:
+        return [*(through if one.pointer is not None else []), f"  {one.why}"]
     if one.pointer is None:
-        return [*lines, f"  {UNMARKED}"]
-    if one.page == CONNECTOR:
-        lines.append(f"  {THROUGH_CONNECTOR}")
-    return [*lines, f"  {command(draft, held, one.pointer)}"]
+        return [f"  {UNMARKED}"]
+    return [*through, f"  {command(one.draft, held, one.pointer)}"]
 
 
 def _wording_lines(draft: Draft) -> list[str]:
@@ -599,10 +709,11 @@ def _wording_lines(draft: Draft) -> list[str]:
     return [f"  {WORDING}", quoted(draft.wording)]
 
 
-def _correction_pointer(draft: Draft, at: str, page: str, *, person: bool) -> str | None:
-    """The pointer a correction's command records at: the act that brought it, at the
-    send's second. None for a correction from rounds' own page whose request carries no
-    person mark, which gets no command; the connector has no mark and needs none."""
+def _act_pointer(draft: Draft, at: str, page: str, *, person: bool) -> str | None:
+    """The pointer the command of a correction, or of words on an item that is no
+    question, records at: the act that brought it, at the send's second. None for one
+    from rounds' own page whose request carries no person mark, which gets no command;
+    the connector has no mark and needs none."""
     if page == PAGE_NAME and not person:
         return None
     return pointer(draft.act, at, page)
@@ -692,9 +803,11 @@ def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
                 continue
             if comms is None:
                 if draft.kind not in recorded:
+                    why = _way(draft, held, answering.PTR)[1]
                     one.receipt = {**_base(draft), "state": KEPT,
                                    "reason": "comms is not installed, so nothing sends the "
-                                             "operator's words: a lead records them",
+                                             "operator's words: a lead records them"
+                                             + ("" if why is None else f". {why}"),
                                    "fix": command(draft, held, answering.PTR)}
                     continue
             else:
@@ -709,8 +822,9 @@ def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
                     continue
             if draft.kind not in recorded:
                 one.page = page
-                if draft.kind == CORRECT:
-                    one.pointer = _correction_pointer(draft, at, page, person=person)
+                if draft.kind in (WORDS, CORRECT):
+                    one.pointer, one.why = _way(
+                        draft, held, _act_pointer(draft, at, page, person=person))
                 continue
             if draft.tell:
                 found = on_record(draft.holder, draft.act, settings)
@@ -913,12 +1027,15 @@ def _answered(one: _Done, sent: Mapping, held: _Held | None) -> None:
                        "reason": f"comms did not send it: {refused}", "fix": None}
         return
     one.receipt = {**_base(draft), "state": SENT, "to": sent["to"], "message": told}
-    if draft.kind == CORRECT:
-        if one.pointer is None:
+    if draft.kind in (WORDS, CORRECT):
+        if one.pointer is not None:
+            one.receipt["record"] = one.pointer
+        if one.why is not None:
+            one.receipt["reason"] = one.why
+        elif one.pointer is None:
             one.receipt["reason"] = UNMARKED_RECEIPT
         else:
-            one.receipt.update(record=one.pointer,
-                               command=command(draft, held, one.pointer))
+            one.receipt["command"] = command(draft, held, one.pointer)
         return
     record = f"comms:{told['id']}" if told["id"] else THIS_MESSAGE
     one.receipt["command"] = command(draft, held, record)
@@ -1115,7 +1232,8 @@ __all__ = ["WAIT_S", "PAGE_NAME", "CONNECTOR", "ACT_ID", "EACH", "PICK", "ACCEPT
            "CONNECTOR_KINDS", "RECORDED_BY_PAGE",
            "AGENT_KINDS", "KINDS", "RECORDED", "NOT_TOLD", "SENT", "REFUSED", "KEPT",
            "THIS_MESSAGE", "TEXT", "SAID", "NOTHING_TO_RECORD", "UNMARKED",
-           "UNMARKED_RECEIPT", "THROUGH_CONNECTOR", "WORDING", "Draft", "Receipts", "on_record",
+           "UNMARKED_RECEIPT", "THROUGH_CONNECTOR", "WORDING", "PLAIN", "STAGES", "Draft",
+           "Receipts", "on_record",
            "pointer", "quoted", "command", "message_text", "tell", "send", "drop_facts",
            "kept_why", "drop",
            "drafts_of", "comms_loaded", "agents"]

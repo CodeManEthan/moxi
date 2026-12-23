@@ -229,13 +229,34 @@ class _Echo(socketserver.BaseRequestHandler):
         self.request.sendall(self.request.recv(64))
 
 
+class _Watched:
+    """A server that keeps the poll it is served with and whether its serving had ended
+    when it was closed."""
+
+    poll = None
+    serving = False
+    serving_when_closed = None
+
+    def serve_forever(self, poll_interval=0.5):
+        self.poll = poll_interval
+        self.serving = True
+        try:
+            super().serve_forever(poll_interval)
+        finally:
+            self.serving = False
+
+    def server_close(self):
+        self.serving_when_closed = self.serving
+        super().server_close()
+
+
 # Windows has no Unix-socket server class: the name stands on a plain base there, and the
 # row that serves one is skipped.
-class _Unix(getattr(socketserver, "UnixStreamServer", object)):
+class _Unix(_Watched, getattr(socketserver, "UnixStreamServer", object)):
     pass
 
 
-class _Tcp(socketserver.TCPServer):
+class _Tcp(_Watched, socketserver.TCPServer):
     allow_reuse_address = True
 
 
@@ -260,6 +281,9 @@ def _connect(server):
                                                  reason="Unix sockets")),
     _Tcp], ids=param_id)
 def test_served_serves_and_stops_within_its_poll(kind):
+    """Leaving the block stops the serving loop at its next poll, which is the short one,
+    and closes the server after the loop has ended. Checked by the poll and the order,
+    not by a clock: a loaded runner may take longer than a few polls to switch threads."""
     with served(_make(kind)) as server:
         with _connect(server) as c:
             c.sendall(b"ping")
@@ -271,9 +295,9 @@ def test_served_serves_and_stops_within_its_poll(kind):
             # /private/tmp/mx-<6>/<1>/<1>, plus 18 for /mxs-<8>/sock.
             assert len(server.server_address) <= 44
             assert where.is_dir()
-        began = time.monotonic()
-    stopped = time.monotonic() - began
-    assert stopped < 10 * testing.SHUTDOWN_POLL, stopped
+        assert server.serving is True
+    assert server.poll == testing.SHUTDOWN_POLL
+    assert server.serving_when_closed is False, "closed while its loop still served"
     if where is not None:
         assert not where.exists()
 

@@ -5,12 +5,13 @@ dropped, expiry_notices), the binding history (bindings), the directory (identit
 send-only names (reserved: the names modules reserve and the names programs register),
 the hashes of comms' per-session tool tokens (mcp_tokens), the session ids each binding
 served (spans), the granted senders (`grants`, and `grant_posts`, the invocation id of
-a message posted under a grant), and `meta`. `schema.py` has the tables.
+a message posted under a grant), the messages under a send-only name that take replies
+(`reply_marks`), and `meta`. `schema.py` has the tables.
 
 Who writes what:
 
   * the daemon writes `messages`, `queue`, `digests`, `cursors`, `bindings`, `dropped`,
-    expiry-notice attempts, `mcp_tokens`, `spans` and `meta.next_id`; `moxi comms notices`
+    expiry-notice attempts, `mcp_tokens`, `spans`, `reply_marks` and `meta.next_id`; `moxi comms notices`
     writes only an expiry notice's explicit resolution;
   * provisioning writes `identities`, `operators` and `rooms`;
   * the reserved-names listener and the `send-only` verbs write `reserved`, with the

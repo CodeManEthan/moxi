@@ -2105,8 +2105,9 @@ def _act_parsers(verbs) -> None:
 
     watch = verbs.add_parser(
         "watch", help="read whether the queue has stopped, a lead went cold, a "
-                      "keep-warm cache can't be read or a launch runs on a model usage "
-                      "can't price, and tell each once",
+                      "keep-warm cache can't be read, a launch runs on a model usage "
+                      "can't price or is past its context safety limit, and tell each "
+                      "once",
         allow_abbrev=False,
         description="Run one pass of the launcher's watch, as its timer does every 5 "
                     "minutes: tell the queue owner and watch.queue_stop_to when the queue "
@@ -2114,8 +2115,11 @@ def _act_parsers(verbs) -> None:
                     "whose launched session went cold with work out. While watch.enabled is "
                     "off it makes neither check. Either way it tells a launch's directors "
                     "and the operator, once per spell, when keep-warm can't read its "
-                    "session's cache, and its directors, else the operator, once per "
-                    "model, when its session runs on a model usage can't price.")
+                    "session's cache, its directors, else the operator, once per "
+                    "model, when its session runs on a model usage can't price, and "
+                    "whoever leads it (a queued run's notify name, else its directors, "
+                    "else the operator) once per rise, when its session is 10 points "
+                    "past this machine's safety limit on context.")
     watch.add_argument("--dry-run", action="store_true",
                        help="read and print what would be told; write and send nothing")
     watch.add_argument("--json", action="store_true", help="print one JSON object")
@@ -2227,7 +2231,8 @@ def setting_flags() -> tuple[SettingFlag, ...]:
         SettingFlag("--notify-on", "notify_on", {
             "metavar": "failed", "choices": ("failed",),
             "help": "tell the --notify name of a failure or a cut-off only; a done end "
-                    "goes to the queue owner alone, while one is set"}),
+                    "goes to the queue owner alone, while one is set. A run past the "
+                    "context safety limit is told of all the same"}),
         SettingFlag("--preset", "preset", {
             "metavar": "P",
             "help": "seat.NAME or project.NAME; default the rotation entry's"}),

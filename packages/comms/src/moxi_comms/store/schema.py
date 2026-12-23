@@ -7,8 +7,9 @@ adds `reserved.holder`, which says who holds a send-only name, version 5 adds
 session ids each binding served and when, version 7 adds `grants` and `grant_posts`,
 version 8 adds durable expiry notices, version 9 marks a granted post as a report or
 finding, version 10 adds `hands`, each time a message was sent into a terminal that
-takes texts itself, and version 11 adds `messages.person`, the person mark a message on the
-operator's lane carries. Each table names what it holds; the rules
+takes texts itself, version 11 adds `messages.person`, the person mark a message on the
+operator's lane carries, and version 12 adds `reply_marks`, the messages under a send-only
+name that take replies until a time. Each table names what it holds; the rules
 about who writes which table live in
 `store/__init__.py`.
 
@@ -390,14 +391,31 @@ V11 = """
 ALTER TABLE messages ADD COLUMN person INTEGER NOT NULL DEFAULT 0 CHECK (person IN (0, 1));
 """
 
+#: Version 12: `reply_marks`, one row per message a send-only name sent marked as taking
+#: replies (`reply_marks.py`): `name` is the name it was sent under, `interval_id` the
+#: `bindings` row of kind `reserved` that held the name then, `recipients` the qualified
+#: names it was sent to (a JSON list), `until_at` when the mark runs out, `ended_at` when
+#: its sender took it off first (NULL while it didn't), and `marked_at` when it was made.
+V12 = """
+CREATE TABLE reply_marks (
+    message_id     INTEGER PRIMARY KEY,
+    name           TEXT NOT NULL,
+    interval_id    INTEGER NOT NULL,
+    recipients     TEXT NOT NULL,
+    until_at       TEXT NOT NULL,
+    ended_at       TEXT,
+    marked_at      TEXT NOT NULL
+);
+"""
+
 #: The steps, oldest first; the store's `user_version` counts those run.
-STEPS = (V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11)
+STEPS = (V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12)
 
 #: The tables the steps make, in the order above.
 TABLES = ("meta", "rooms", "messages", "queue", "digests", "cursors", "bindings",
           "identities", "operators", "reserved", "dropped", "principals", "denied",
           "mcp_tokens", "scoped", "spans", "grants", "grant_posts", "expiry_notices",
-          "hands")
+          "hands", "reply_marks")
 
 __all__ = [
     # keep-sorted start
@@ -424,6 +442,7 @@ __all__ = [
     "V1",
     "V10",
     "V11",
+    "V12",
     "V2",
     "V3",
     "V4",

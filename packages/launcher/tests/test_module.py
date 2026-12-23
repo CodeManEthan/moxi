@@ -29,7 +29,7 @@ def test_the_launcher_loads_present(found):
 
 
 def test_the_launcher_offers_its_stage_jobs_on_interface_7(found):
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
     assert modules.load("launcher", interface=7).api is api
     assert callable(api.stage_jobs)
     assert "stage_jobs" in api.__all__
@@ -52,12 +52,19 @@ def test_the_launcher_offers_a_seats_name_on_interface_10_and_not_11(found):
     assert callable(api.seat_name)
 
 
-def test_the_launcher_offers_a_module_s_request_on_interface_11_and_not_12(found):
+def test_the_launcher_offers_a_module_s_request_on_interface_11(found):
     assert modules.load("launcher", interface=11).api is api
-    assert not modules.load("launcher", interface=12).ok
     for name in ("Approval", "ask_approval", "free_approval", "read_approval",
                  "use_approval"):
         assert name in api.__all__ and callable(getattr(api, name))
+
+
+def test_the_launcher_offers_who_may_answer_on_interface_12_and_not_13(found):
+    assert modules.load("launcher", interface=12).api is api
+    assert not modules.load("launcher", interface=13).ok
+    for name in ("TypedYes", "end_approval", "typed_yes", "words_limit"):
+        assert name in api.__all__ and callable(getattr(api, name))
+    assert api.words_limit() == 14000
 
 
 def test_it_declares_its_optional_links_as_extras(found):
@@ -112,6 +119,7 @@ def test_session_env_names_the_exact_stamps_not_the_prefix(found):
                                      "MOXI_LAUNCHER_SCRATCH",
                                      "MOXI_USAGE_ACCOUNT", "MOXI_USAGE_CLI",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
+                                     "MOXI_USAGE_SAFETY_AT",
                                      "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_AT_COMMIT",
                                      "MOXI_USAGE_STOP_HANDOFF",
                                      "MOXI_USAGE_STOP_HANDOFFS", "MOXI_USAGE_STOP_ROOT",

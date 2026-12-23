@@ -9,8 +9,8 @@ import pytest
 from moxi import modules
 from moxi.paths import Layout
 
-from moxi_launcher import compose, selfrecycle, store
-from moxi_launcher.compose import Additions, Context, claude, codex, common
+from moxi_launcher import catalog, compose, presets, selfrecycle, store
+from moxi_launcher.compose import Additions, Context, acp, claude, codex, common, opencode, pi
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 
@@ -55,6 +55,7 @@ def test_the_launchers_own_stamps_are_named_exactly_so_its_configuration_stays()
                                      "MOXI_LAUNCHER_SCRATCH",
                                      "MOXI_USAGE_ACCOUNT", "MOXI_USAGE_CLI",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
+                                     "MOXI_USAGE_SAFETY_AT",
                                      "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_AT_COMMIT",
                                      "MOXI_USAGE_STOP_HANDOFF",
                                      "MOXI_USAGE_STOP_HANDOFFS", "MOXI_USAGE_STOP_ROOT",
@@ -828,3 +829,98 @@ def test_the_harness_and_the_target_both_reach_the_answer_to_not_carried(
         with pytest.raises(plain.NotCarried) as caught:
             _named("grok", target, str(tmp_path))
         assert caught.value.problem.startswith("grok launches take no comms name"), target
+
+
+# -- the safety limit on context ------------------------------------------------------------
+
+
+SAFETY_ENV = "MOXI_USAGE_SAFETY_AT"
+
+
+def safety(monkeypatch, limit=60, *, offered=True):
+    """usage as `modules.load` gives it: at the safety's interface a stand-in whose
+    `safety_limit_percent` gives `limit` (or raises it, an exception), or with `offered`
+    False a usage that lacks the interface; any other load as it is."""
+    real = modules.load
+
+    def read(*, env=None):
+        if isinstance(limit, BaseException):
+            raise limit
+        return limit
+
+    def load(name, **kw):
+        if name == "usage" and kw.get("interface") == catalog.SAFETY_USAGE_INTERFACE:
+            if not offered:
+                return SimpleNamespace(ok=False, api=None)
+            return SimpleNamespace(ok=True, api=SimpleNamespace(
+                SAFETY_AT_ENV=SAFETY_ENV, safety_limit_percent=read))
+        return real(name, **kw)
+
+    monkeypatch.setattr(modules, "load", load)
+
+
+def composed(harness: str, warn_at: str, tmp_path):
+    values = {"harness": harness, "cwd": str(tmp_path), "warn_at": warn_at}
+    if harness == "claude":
+        return claude.compose(values, ctx())
+    if harness == "codex":
+        return codex.compose(values, ctx(session_id=None))
+    if harness == "opencode":
+        return opencode.compose({**values, "target": "terminal"},
+                                ctx(session_id=None, skills_dir="/state/skills"))
+    if harness == "pi":
+        return pi.compose(values, ctx(modules=frozenset({"turns"})))
+    if harness == "acp":
+        return acp.compose({**values, "harness": "claude", "target": "acp"},
+                           ctx(session_id=None, acp_host="/env/bin/moxi-turns-acp-host"))
+    # A plain harness takes no warn_at at all, and is stamped all the same.
+    found = presets.resolve(presets.Request(typed={"harness": harness, "target": "terminal"},
+                                            cwd=str(tmp_path)),
+                            presets=presets.read(presets.path()),
+                            available=lambda _module: False)
+    return compose.compose(found.values, ctx(session_id=None, mode=found.mode,
+                                             chosen=frozenset(found.chosen)))
+
+
+@pytest.mark.parametrize("warn_at", ["off", "30%", "2x"])
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode", "pi", "acp", "grok"])
+def test_every_launch_is_stamped_with_the_safety_limit_whatever_its_warn_at(
+        monkeypatch, tmp_path, harness, warn_at):
+    safety(monkeypatch, 60)
+    got = composed(harness, warn_at, tmp_path)
+    assert got.env[SAFETY_ENV] == "60%"
+
+
+def test_the_option_stamps_carry_the_limit_and_nothing_at_0(monkeypatch):
+    safety(monkeypatch, 45)
+    assert common.option_stamps({"warn_at": "off"})[SAFETY_ENV] == "45%"
+    safety(monkeypatch, 0)
+    assert SAFETY_ENV not in common.option_stamps({"warn_at": "2x"})
+
+
+def test_a_usage_without_the_safety_stamps_nothing(monkeypatch, tmp_path):
+    safety(monkeypatch, 60, offered=False)
+    assert common.safety_stamp() == {}
+    assert SAFETY_ENV not in composed("claude", "2x", tmp_path).env
+
+
+def test_a_read_that_raises_is_logged_and_the_launch_goes_on_unstamped(
+        monkeypatch, tmp_path, caplog):
+    from moxi.config import ConfigError
+
+    safety(monkeypatch, ConfigError("config.toml", "marks.safety_limit_percent", "81 is not 0 to 80",
+                                    "set it from 0 to 80"))
+    with caplog.at_level("WARNING", logger="moxi.launcher.compose"):
+        got = composed("claude", "off", tmp_path)
+    assert SAFETY_ENV not in got.env and got.argv
+    assert any("safety limit on context is not stamped" in r.getMessage()
+               and "81" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("limit", [0, 70])
+def test_an_inherited_safety_stamp_is_scrubbed(monkeypatch, limit):
+    safety(monkeypatch, limit)
+    composition = compose.compose({"harness": "claude", "cwd": "/work"}, ctx())
+    child = common.child_env({**CALLER, SAFETY_ENV: "50%"}, composition,
+                             modules.session_env(), is_windows=False)
+    assert child.get(SAFETY_ENV) == ("70%" if limit else None)

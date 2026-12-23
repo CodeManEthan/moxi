@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- Interface 12: a module's request counts only a whole message of the person's, sent after
+  the request, that says a plain yes. A reply on the operator's own lane needs comms'
+  person mark; any other door's reply needs the person's quoted words, and the message
+  sent there asks for them; `moxi launcher answer ID yes|no` needs the core's person test;
+  and a quoted `--said` yes must find, in Claude Code's record, a message the person sent
+  at or after the request (by sessions' `sent`) that says yes as a whole. A prompt never
+  ends the reading back, so a yes is found whichever side of it an older waiting prompt
+  stands. What isn't counted records nothing and exits 3 with why and where an answer
+  still counts. New: `typed_yes()`, `Approval.replies` and `Approval.door`,
+  `end_approval(module, request, why)`, `words_limit()` (the words asked may now have
+  14,000 characters), and `use_approval` refuses a quoted yes whose message wasn't found.
+  A launch's approval and a change of the allow list keep their rules.
+- A Claude slot launch or relaunch gets past the question Claude Code 2.1.357 asks before it
+  starts about the scratch folder the launcher passes with `--add-dir`: the launcher answers
+  "Yes, add it", with no setting. It does so only while the screen names exactly that
+  launch's own scratch folder. A folder you passed with `add_dir`, or a name that can't be
+  read for sure, ends the launch at once as `screen-not-answered`, with nothing pressed.
+
+- Every launch, resume, relaunch and queued run of every harness is stamped with this
+  machine's safety limit on context, usage's `marks.safety_limit_percent`, as
+  `MOXI_USAGE_SAFETY_AT=<n>%` (usage's interface 21), whatever its `warn_at`; nothing at
+  0, with an older usage, or when the read fails, which is logged. The name is scrubbed
+  from what a launch inherits. The watch tells whoever leads a launch whose newest
+  session is at or past the limit plus 10, once per launch, session and rise
+  (`context-safety`): a queued run's notify name alone, else the launch's directors, the
+  policy's and `relaunch.fallback`, else the operator's comms copy without a ring, with
+  `watch.enabled` on or off. Its kept tells are rechecked each pass, and a dry run says
+  each tell it would make. The unknown-model tell and this one share one function, which
+  takes the operator's line.
+- Home's name template editor, opened before the session name has been read, opens on the
+  template once the read answers, where it opened empty and stayed so.
+
 - An Antigravity launch on the `acp` target writes its identity block, instructions and
   start posture into the host's instructions file, which turns sends in the session's
   `_meta`, and is no longer refused for bringing instructions or records its posture as
@@ -12,6 +44,16 @@
   fetched, failed or was refused is one line of the pass's output; a dry run and an
   older usage fetch nothing.
 
+- A sandboxed memory snapshot seat is also refused when a settings source's `env` sets
+  `CLAUDE_CODE_SHELL_PREFIX`, and when memory's launch probe says it can't tell the
+  seat's clone, quoting its sentence.
+- `--memory-snapshot-sandboxed`, the `memory_snapshot_sandboxed` row (off by default):
+  a Claude Code seat on a memory snapshot runs its shell calls in Claude Code's own
+  sandbox on Linux and macOS, with memory's rules as its `sandbox` settings. Before the
+  seat starts, the launch checks the version (2.1.323 or later), reads every settings
+  source and refuses one that would widen the reach, and runs a headless probe turn whose
+  line must show the canary refused and the run written; the seat starts with Claude
+  Code's updates off.
 - The watch tells a launch's directors, the policy's directors and `relaunch.fallback`
   (else the operator's comms copy, without a ring) once per launch and model when usage
   told the launch's newest session that its context marks are estimates for a model its

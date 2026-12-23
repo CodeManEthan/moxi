@@ -70,7 +70,7 @@ VALUES = {
     "failed": ("reason",),
     "passed": ("warning",),
     "stop": ("turn_id", "session_id", "stop_hook_active", "task_types", "crons"),
-    "put-in": ("state", "code", "reason"),
+    "put-in": ("state", "code", "reason", "sessions"),
     "shown": ("state", "code", "reason"),
 }
 
@@ -226,6 +226,8 @@ SAMPLES = [
     results.PutIn("taken"),
     results.PutIn("can"),
     results.PutIn("refused", "turn-runs", "a turn runs in Grok's terminal"),
+    results.PutIn("can", sessions="several"),
+    results.PutIn("refused", "turn-runs", "a turn runs in Grok's terminal", sessions="one"),
     results.Shown("shown"),
     results.Shown("not-yet"),
     results.Shown("never-had-it"),
@@ -279,14 +281,28 @@ def _fields(cell: str) -> set[str]:
     return set(_names(re.sub(r"\([^)]*\)", "", cell)))
 
 
+def test_put_in_s_sessions_reads_from_an_older_host_and_beside_a_key_nobody_knows():
+    older = results.from_wire({"kind": "put-in", "state": "can"})
+    assert older == results.PutIn("can") and older.sessions is None
+    newer = results.from_wire({"kind": "put-in", "state": "refused", "code": "turn-runs",
+                               "reason": "a turn runs", "sessions": "several",
+                               "later": {"more": 1}})
+    assert (newer.state, newer.code, newer.reason) == ("refused", "turn-runs",
+                                                       "a turn runs")
+    assert newer.sessions == "several"
+    assert results.PUT_IN_SESSIONS == ("one", "several", "unknown")
+
+
 def test_the_table_and_the_values_agree():
     for value in SAMPLES:
         wire = value.to_wire()
         fields = set(VALUES[wire.pop("kind")])
         if isinstance(value, results.Refused) and value.delivery is None:
             fields = {"reason"}
-        if isinstance(value, (results.PutIn, results.Shown)) and value.code is None:
-            fields = {"state"}
+        if isinstance(value, (results.PutIn, results.Shown)):
+            fields = {"state"} | ({"code", "reason"} if value.code is not None else set())
+            if getattr(value, "sessions", None) is not None:
+                fields.add("sessions")
         assert set(wire) == fields, value
     assert {v.to_wire()["kind"] for v in SAMPLES} == set(VALUES)
     for cls, fields in NESTED.items():

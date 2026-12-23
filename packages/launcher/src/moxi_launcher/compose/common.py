@@ -10,11 +10,12 @@ environment every `CLAUDE*` name but the user's own Claude configuration and sig
 session carries none of that session's stamps. Then the launch's own
 stamps go in: `MOXI_LAUNCHER_REQUEST` always, `MOXI_TURNS_COMMANDS=exit` when turns is
 installed, the launch additions' environment, usage's warning mark and notes' directory
-when those rows are set, a memory snapshot seat's variables (`memory_seat`), and
-`MOXI_LAUNCHER_SCRATCH`, the launch's own scratch folder (`Context.launch_scratch_dir`),
-for every harness and target. `TMPDIR`, `TEMP` and `TMP` stay as the launch's environment
-has them. The stamps alone are what a launch records and `preview` shows; the whole
-environment goes to the child only.
+when those rows are set, this machine's safety limit on context while it is on
+(`safety_stamp`, whatever the launch's `warn_at`), a memory snapshot seat's variables
+(`memory_seat`), and `MOXI_LAUNCHER_SCRATCH`, the launch's own scratch folder
+(`Context.launch_scratch_dir`), for every harness and target. `TMPDIR`, `TEMP` and `TMP`
+stay as the launch's environment has them. The stamps alone are what a launch records and
+`preview` shows; the whole environment goes to the child only.
 
 **A value is never cut to fit.** A command line past the system's limit (on Windows the
 whole line, elsewhere one word), or a brief, `values_json` or `argv_json` past the launch
@@ -25,10 +26,12 @@ from __future__ import annotations
 
 import getpass
 import json
+import logging
 import os
 import re
 import stat
 import subprocess
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,6 +53,8 @@ from ..skills import Skill
 
 if TYPE_CHECKING:
     from .codex import UserConfig as CodexUserConfig
+
+_log = logging.getLogger("moxi.launcher.compose")
 
 #: The first line of the identity block.
 HEADER = "--- LAUNCH IDENTITY (stamped at launch) ---"
@@ -947,9 +952,11 @@ def option_stamps(values: Mapping[str, object], *,
     variables, where usage offers them. The lead_fleet row, on, stamps 1 under fleet's
     variable, which makes the session the fleet lead. The usage_cli row's level, `off`
     included, is stamped under usage's `CLI_ENV` on every launch where the installed usage
-    offers it. With `after_update` (`relaunch.after_update`), a launch that may relaunch
-    itself (`relaunch_armed`) stamps the old-code line (`selfrecycle.OLD_CODE_LINE`) under
-    turns' `OLD_CODE_LINE_ENV`, where turns offers it."""
+    offers it, and so is this machine's safety limit on context while it is on
+    (`safety_stamp`), read at each launch and replay. With `after_update`
+    (`relaunch.after_update`), a launch that may relaunch itself (`relaunch_armed`) stamps
+    the old-code line (`selfrecycle.OLD_CODE_LINE`) under turns' `OLD_CODE_LINE_ENV`, where
+    turns offers it."""
     env: dict[str, str] = {}
     from .. import parent_refuse
 
@@ -990,7 +997,26 @@ def option_stamps(values: Mapping[str, object], *,
         _stamp(env, "fleet", 1, "LEAD_ENV", "1")
     _stamp(env, "usage", catalog.CLI_USAGE_INTERFACE, "CLI_ENV",
            str(values.get(catalog.USAGE_CLI) or "off"))
+    env.update(safety_stamp())
     return env
+
+
+def safety_stamp() -> dict[str, str]:
+    """This machine's safety limit on context as a launch stamps it: `<n>%` under usage's
+    `SAFETY_AT_ENV`, read now (`safety_limit_percent`), whatever the launch's harness,
+    preset and `warn_at`. Nothing at 0, where usage lacks the safety (interface
+    `catalog.SAFETY_USAGE_INTERFACE`), or when the read fails, which is logged and lets
+    the launch go on."""
+    found = modules.load("usage", interface=catalog.SAFETY_USAGE_INTERFACE)
+    if not found.ok or found.api is None:
+        return {}
+    try:
+        limit = int(found.api.safety_limit_percent())
+    except Exception as exc:  # noqa: BLE001 -- the launch goes on, unstamped
+        _log.warning("the safety limit on context is not stamped: %s",
+                     str(exc) or type(exc).__name__)
+        return {}
+    return {str(found.api.SAFETY_AT_ENV): f"{limit}%"} if limit > 0 else {}
 
 
 def relaunch_holds(values: Mapping[str, object]) -> bool:
@@ -1263,6 +1289,79 @@ def check_sizes(argv: Sequence[str], *, values: Mapping[str, object],
             raise TooLong(what, size, WORD, "bytes")
 
 
+# -- a sandboxed memory snapshot seat ---------------------------------------------------
+
+@dataclass(frozen=True)
+class Sandbox:
+    """How a harness puts a sandboxed memory snapshot seat's shell calls in an operating
+    system sandbox: `mechanism`, what carries it, and `minimum`, the oldest version of the
+    harness whose mechanism the launch checks take; or, for a harness with none, `missing`,
+    why it has none."""
+
+    mechanism: str = ""
+    minimum: str = ""
+    missing: str = ""
+
+
+#: Each harness's mechanism for the `memory_snapshot_sandboxed` row. Claude Code's own
+#: command sandbox alone carries it; a harness not named here has no command sandbox of
+#: its own either.
+SANDBOXES: Mapping[str, Sandbox] = MappingProxyType({
+    "claude": Sandbox(mechanism="Claude Code's own command sandbox", minimum="2.1.323"),
+    "codex": Sandbox(missing="its sandbox modes leave reads open across the disk, so they "
+                             "can't hide a live folder"),
+    "opencode": Sandbox(missing="it has no command sandbox of its own"),
+    "pi": Sandbox(missing="it has no command sandbox of its own"),
+})
+#: A harness the table doesn't name.
+NO_SANDBOX = Sandbox(missing="it has no command sandbox of its own")
+#: Claude Code's shell-call prefix, which a sandboxed seat refuses from the launch's
+#: environment: it would wrap the agent's commands with a program the sandbox doesn't know.
+SHELL_PREFIX_ENV = "CLAUDE_CODE_SHELL_PREFIX"
+#: The systems a sandboxed seat runs on, as `sys.platform` starts.
+SANDBOX_SYSTEMS = ("darwin", "linux")
+
+
+class SandboxRefused(catalog.Refused):
+    """A sandboxed memory snapshot seat that can't start as asked: the system, the
+    harness, a launch check, or a setting and its file."""
+
+    code = "memory-snapshot-sandboxed"
+
+
+def sandbox_of(harness: str) -> Sandbox:
+    """`harness`'s row of the sandbox table."""
+    return SANDBOXES.get(harness, NO_SANDBOX)
+
+
+def refuse_sandbox(harness: str, env: Mapping[str, str], *,
+                   system: str | None = None) -> Sandbox:
+    """The mechanism of a sandboxed seat on `harness`, launched from `env`. Raises
+    `SandboxRefused` on a system other than Linux and macOS, for a harness with no
+    mechanism (a limit of this version), and when `env` carries its own
+    `CLAUDE_CODE_SHELL_PREFIX`."""
+    row = "memory_snapshot_sandboxed"
+    system = sys.platform if system is None else system
+    if not system.startswith(SANDBOX_SYSTEMS):
+        raise SandboxRefused(row, f"a seat's OS sandbox runs on Linux and macOS, not "
+                                  f"{system}; here the snapshot-read guard and the "
+                                  "after-run check stand alone",
+                             "launch the seat with memory_snapshot_sandboxed off")
+    found = sandbox_of(harness)
+    if not found.mechanism:
+        raise SandboxRefused(row, f"a {harness} seat can't be sandboxed in this version: "
+                                  f"{found.missing}",
+                             "launch it with memory_snapshot_sandboxed off, or launch a "
+                             "claude seat")
+    if (env.get(SHELL_PREFIX_ENV) or "").strip():
+        raise SandboxRefused(row, f"the launch's environment sets {SHELL_PREFIX_ENV}, "
+                                  "which would wrap the seat's commands with a program "
+                                  "the sandbox doesn't know",
+                             f"unset {SHELL_PREFIX_ENV} for the launch, or launch with "
+                             "memory_snapshot_sandboxed off")
+    return found
+
+
 __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "COMMANDS",
            "CREDENTIAL", "ENV_CLASS", "HEADER", "KEEP_WARM_ENV", "KEEP_WARM_LINE",
            "PROFILE_ENVS", "PROVIDER_SWITCHES", "RECORDED", "RECORDED_PREFIXES",
@@ -1272,6 +1371,8 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "WINDOWS_BASE_NAMES", "WINDOWS_LINE", "WORD", "Additions", "Composition",
            "BYPASS",
            "CacheWords",
+           "NO_SANDBOX", "SANDBOXES", "SANDBOX_SYSTEMS", "SHELL_PREFIX_ENV",
+           "Sandbox", "SandboxRefused", "refuse_sandbox", "sandbox_of",
            "Context", "NoBrief", "NotYet", "PromptFile", "SETTINGS_SUFFIX",
            "SKIP_BYPASS_WARNING", "SettingsFile", "TooLong", "TurnsAdditions",
            "Unreadable", "agent_role", "base_env",
@@ -1284,7 +1385,9 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "LAUNCH_HEADER", "launch_lines",
            "instructions_path", "limit_mark", "locator", "no_credentials", "option_stamps",
            "options_path", "prompt_path", "relaunch_armed", "relaunch_holds", "stop_holds",
-           "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
+           "launch_env", "replay_env",
+           "safety_stamp",
+           "scratch_dir", "scratch_name", "scratch_root",
            "SCRATCH_ADD_DIR", "with_launch_scratch",
            "scratch_root_problem", "scrub", "seat_text",
            "settings_arg",

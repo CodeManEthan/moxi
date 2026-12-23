@@ -134,7 +134,7 @@ from moxi import times
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from . import catalog, first, identity, seed, skills, slots, startup, store
+from . import catalog, first, identity, scratch, seed, skills, slots, startup, store
 from .compose import Composition
 from .compose.common import SETTINGS_SUFFIX
 from .compose.plain import BRIEF_SUFFIX
@@ -837,7 +837,7 @@ class Slot(Target):
         if made:
             here += f"; {_made_words(slot)}"
 
-        screens = _startup_list(launch.composition.harness, api, current)
+        screens = _startup_list(launch.composition, api, current)
         is_ready = False
         if screens:
             bound = None if current is not None else _number(None, "startup.wait_s")
@@ -1412,24 +1412,31 @@ def _number(current: Any | None, key: str) -> float:
     return float(settings.schema().keys[key].default)
 
 
-def _startup_list(harness: str, api: Any, current: Any | None) -> list[startup.Listed]:
-    """The startup list of a slot launch of `harness`; with the settings unreadable, every
-    screen on it unanswered."""
+def _startup_list(composition: Composition, api: Any, current: Any | None
+                  ) -> list[startup.Listed]:
+    """The startup list of the slot launch `composition`, with the scratch folder the
+    launcher made for it; with the settings unreadable, every screen with a setting
+    unanswered."""
+    harness = composition.harness
     if current is None:
         current = {key: False for key, _ in startup.SCREENS.get(harness, ())
                    if key is not None}
-    return startup.listed(harness, api, current)
+    return startup.listed(harness, api, current,
+                          scratch_dir=composition.env.get(scratch.SCRATCH_ENV))
 
 
 def _seed(conn: sqlite3.Connection, request_id: str, launch: Launch,
           current: Any | None) -> dict[str, dict[str, Any]]:
     """Seed a Claude launch's folder trust when `startup.trust_dialog` is on, recording a
     `trust-seed` event, and give the notes the startup watch adds to each screen's events:
-    the folder and file the trust screen is about (and the seed's outcome), and the
-    settings file Claude Code writes after the bypass warning is answered."""
+    the folder and file the trust screen is about (and the seed's outcome), the scratch
+    folder the question about an added directory is answered for, and the settings file
+    Claude Code writes after the bypass warning is answered."""
     if launch.composition.harness != "claude":
         return {}
     notes: dict[str, dict[str, Any]] = {
+        startup.ADD_DIR_SCREEN: {
+            "scratch_dir": launch.composition.env.get(scratch.SCRATCH_ENV)},
         "CLAUDE_BYPASS_WARNING": {"file": str(seed.settings_file(launch.env))}}
     if current is None or not current["startup.trust_dialog"]:
         notes["CLAUDE_TRUST_DIR"] = {"folder": str(seed.trust_root(launch.cwd)),

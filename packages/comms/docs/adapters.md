@@ -959,7 +959,14 @@ aren't offered here: a model or a folder goes in the tool's own command line. Th
   host's reason while mail waits.
 - **What a sender reads.** A send to such a session says `handed over when its terminal is
   free; Moxi tells you if it doesn't show there. If its session ends first, it waits for
-  the name's next one.`, never "delivered"; its delivery is `waiting`.
+  the name's next one.`, never "delivered"; its delivery is `waiting`. Where the session's
+  terminal host says its terminal holds more than one session open (turns' `sessions`,
+  `several`: Grok after `/clear`, `/new` or a `/resume` back), it adds `It may be in the
+  session the person left.` The send asks each such recipient's host once, found by the
+  session id of the daemon's `session` answer, all at once with one deadline of 1.5 s
+  for them all; no host, an error, no answer in time, an older turns or host, and any
+  other answer add nothing, and the message goes out as before. `send --check`, a reply,
+  the message tools and the send's data (`Recipient.reason`) read the same words.
 - **Limits.** turns' README, under "The terminal host", lists them: a message looks like
   one you typed, with the sender's name in its first line; a message can open an approval
   while you type; after `/resume` or a switch to a loaded session a message may run in the
