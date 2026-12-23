@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A module or program may mark one message it sends under a send-only name as taking
+  replies until a time (`api.send_as`, `send_under` and `tell` take `replies_until`; API
+  interface 13). A reply to it from the operator's own lane, or from a name it was sent
+  to, is kept with it, delivered to nobody and read by `api.replies_to`, which now gives
+  each reply's `person` mark. `api.end_replies` takes the mark off sooner, and
+  `api.keeps_marked_replies` says whether the running daemon keeps such replies.
+  `SendResult.replies_until` and a told send's `replies_until` say that the mark was
+  kept; None on a message that posted means it takes no replies. Every
+  other reply to a send-only name is refused as before. The store moves to schema 12.
 - `moxi comms acp` takes `--model`, `--effort`, `--add-dir` (repeatable) and
   `--off-posture`, and hands them to turns' ACP host as given; `--dry-run` prints them.
   Each `--agent-arg` reaches the host as one word, `--agent-arg=WORD`, so a word that

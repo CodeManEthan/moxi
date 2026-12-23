@@ -297,7 +297,7 @@ class DaemonClient:
 
     def send(self, as_: str, token: str | None, content: str, *, user=None,
              report: str | None = None, report_kind: str | None = None,
-             person: bool | None = None) -> dict:
+             person: bool | None = None, replies_until: float | None = None) -> dict:
         """`send` as `as_` with its `token`: the result's `message_id`. A request that
         left this process and got no answer raises `DaemonNoAnswer`, since the message
         may have been sent. `user` is the operator's user id, for `as_` "operator".
@@ -305,7 +305,8 @@ class DaemonClient:
         keeps it with the message and hands it to the recipient. `report_kind` marks it
         as a final report or a streamed finding. `person` True is the person mark, for
         the operator's lane alone; it goes only when True, so a daemon from before the
-        mark sees the send it always saw."""
+        mark sees the send it always saw. `replies_until`, a Unix time, marks a send
+        under a send-only name as taking replies until then; it goes only when set."""
         params = {"as": as_, "token": token, "content": content}
         if user is not None:
             params["user"] = user
@@ -315,7 +316,16 @@ class DaemonClient:
             params["report_kind"] = report_kind
         if person is True:
             params["person"] = True
+        if replies_until is not None:
+            params["replies_until"] = replies_until
         return self._call("send", params, no_answer=DaemonNoAnswer)
+
+    def end_replies(self, as_: str, token: str, message_id) -> bool:
+        """`end_replies` as the send-only name `as_` with its `token`: take the mark off
+        `message_id`. True when it was on and is now off."""
+        got = self._call("end_replies", {"as": as_, "token": token,
+                                         "message_id": str(message_id)})
+        return got.get("ended") is True
 
     def delete(self, as_: str, token: str | None, message_id, *, user=None) -> dict:
         """`remove` as `as_` with its `token`: the result's `message_id`, `withdrawn`

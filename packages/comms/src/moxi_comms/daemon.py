@@ -98,11 +98,12 @@ from . import (archive, attribution, bindings, cache, claimfile, config, constan
 from .store import books as books_mod
 from .mcp import tokens as mcp_tokens_mod
 from .attribution import Author
-from .machine_line import COLD_AT_LIVE, POSTURE_ONCE, parse as parse_machine_line
+from .machine_line import COLD_AT_LIVE, POSTURE_NONE, POSTURE_ONCE, parse as parse_machine_line
 from .record import AUTHOR_IDENTITY, AUTHOR_OPERATOR, Message
 from . import kinds as kinds_mod
 from . import grants as grants_mod
 from . import name_holders as name_holders_mod
+from . import reply_marks as reply_marks_mod
 from . import reserved as reserved_mod
 from . import scoped as scoped_mod
 from . import unseen as unseen_mod
@@ -685,6 +686,7 @@ class Daemon:
             # The reads take no connection.
             **{name: _read(self, f"_{name}_query") for name in READS},
             "remove": self._delete,
+            "end_replies": self._end_replies,
             "open_digest": self._open_digest,
             "unread": self._unread,
             "turn_ended": self._turn_ended,
@@ -1931,7 +1933,9 @@ class Daemon:
                 f"content is {len(content)} characters, over the "
                 f"{self.record.max_content_length}-character cap on one message",
                 code=wire.TOO_LONG)
-        self._refuse_unmailable(content)
+        marked = "replies_until" in params
+        until = _mark_until(params.get("replies_until"), content, now=self.clock()) \
+            if marked else None
         with self._lock:
             # Until the operator's name is reserved, an agent may hold a binding under
             # it: a live binding of that name sends as itself, with its binding's token.
@@ -1939,6 +1943,7 @@ class Daemon:
             # checked against the operator's credential whoever holds the name.
             operator = who == OPERATOR_NAME and (params.get("user") is not None
                                                  or who not in self.bindings)
+        self._refuse_unmailable(content, who=who, operator=operator)
         # The person mark: the sender says the person test held where it sent. It is
         # kept for the operator's lane alone; beside any other name it is refused.
         person = params.get("person")
@@ -1947,6 +1952,9 @@ class Daemon:
         if person and not operator:
             raise Refusal("send: only the operator's lane carries the person mark",
                           code=wire.INVALID_PARAMS)
+        if marked and operator:
+            raise Refusal("send: only a send-only name's holder marks a message as taking "
+                          "replies", code=wire.INVALID_PARAMS)
         if operator:
             return self._send_as_operator(params, token, content)
         with self._lock, self._db() as db:
@@ -1962,8 +1970,11 @@ class Daemon:
             # before the binding check.
             grant = (None if row is not None or found is not None or who in self.bindings
                      else grants_mod.for_send(db, who))
+        if marked and row is None:
+            raise Refusal("send: only a send-only name's holder marks a message as taking "
+                          "replies", code=wire.INVALID_PARAMS)
         if row is not None:
-            return self._send_reserved(conn, row, token, content)
+            return self._send_reserved(conn, row, token, content, until=until)
         if found is not None:
             return self._send_scoped(conn, found, token, content)
         if grant is not None:
@@ -1984,24 +1995,47 @@ class Daemon:
         message = self.record.post_as_identity(qualified, self._names_channel(), content)
         return {"message_id": str(message.id)}
 
-    def _refuse_unmailable(self, content: str) -> None:
+    def _refuse_unmailable(self, content: str, *, who: str, operator: bool) -> None:
         """Refuse a `send` whose line zero names a name nobody mails: a reserved one,
         active or kept from an older comms. The verbs refuse it first, in their own
-        words; this makes it hold for every sender."""
+        words; this makes it hold for every sender. A reply `who` sends to a message of
+        that name that takes it (`reply_marks.takes`) is the one exception, and is
+        delivered to nobody."""
         ml = parse_machine_line(content)
         if ml is None:
             return
         for tag in ml.recipients:
             r = self.resolve(tag)
-            if r.resolvable and r.send_only:
+            if not r.resolvable:
+                continue
+            kept = self._marked_reply(r, ml.reply_to, sender=who, operator=operator)
+            if kept is False or (kept is None and r.send_only):
                 raise Refusal(f"{r.qualified} receives no mail: it is a send-only name",
                               code=wire.NOT_MAILABLE, name=r.qualified)
 
-    def _send_reserved(self, conn, row, token, content: str) -> dict:
+    def _marked_reply(self, r, reply_to, *, sender: str, operator: bool,
+                      at: str | None = None) -> bool | None:
+        """Whether a reply by `sender` to message `reply_to`, sent to `r`, is kept by
+        that message's mark (`reply_marks.takes`), at `at` (now by default): None when
+        `reply_to` has no mark made under `r`'s name, so the plain rule decides."""
+        if reply_to is None or not r.send_only:
+            return None
+        with self._db() as db:
+            mark = reply_marks_mod.lookup(db, reply_to)
+            if mark is None or mark.name != r.qualified:
+                return None
+            when = at if at is not None else bindings.stamp(self.clock())
+            name_held = reply_marks_mod.held(db, mark, when)
+        return reply_marks_mod.takes(mark, to=r.qualified, sender=sender,
+                                     operator=operator, at=when, name_held=name_held)
+
+    def _send_reserved(self, conn, row, token, content: str, *,
+                       until: float | None = None) -> dict:
         """A `send` under a send-only name: only its holder's token sends under it (the
         module's it is reserved for, or the program's that registered it), and never
         from inside a session. A name an older comms kept, or one in conflict, sends
-        nothing."""
+        nothing. With `until`, the message is marked as taking replies until then
+        (`reply_marks`), and the answer says `replies_until`."""
         name = row["name"]
         program = reserved_mod.held_by_program(row)
         if row["state"] != reserved_mod.ACTIVE:
@@ -2023,10 +2057,62 @@ class Daemon:
         if not row["token_hash"] or not hmac.compare_digest(row["token_hash"], given):
             raise Refusal("posting credential refused", code=wire.CREDENTIAL,
                           credential=True)
+        if until is not None:
+            with self._db() as db:
+                interval = reply_marks_mod.interval_of(db, name)
+            if interval is None:
+                raise Refusal(f"{name} is a send-only name nothing holds; nothing sends "
+                              "under it", code=wire.NAME_RESERVED, name=name)
         message = self.record.post_as_reserved(name, self._names_channel(), content)
         log.info("send %s under %s, held by %s", message.id, name,
                  "a program" if program else row["module"])
-        return {"message_id": str(message.id)}
+        answer = {"message_id": str(message.id)}
+        if until is not None:
+            ml = parse_machine_line(content)
+            recipients = [r.qualified for r in map(self.resolve, ml.recipients)
+                          if r.resolvable]
+            try:
+                self.binding_history.write(lambda db: reply_marks_mod.record(
+                    db, message_id=message.id, name=name, interval_id=interval,
+                    recipients=recipients, until=until, at=self.clock()))
+            except (sqlite3.Error, RuntimeError):
+                # Posted with no mark: a reply to it is refused, and the answer says so
+                # by leaving `replies_until` out.
+                log.exception("send %s under %s: its reply mark wasn't written",
+                              message.id, name)
+            else:
+                log.info("send %s under %s takes replies until %s", message.id, name,
+                         bindings.stamp(until))
+                answer["replies_until"] = until
+        return answer
+
+    def _end_replies(self, conn, params: dict) -> dict:
+        """`end_replies`: take the mark off one message a send-only name sent marked as
+        taking replies, under the name's holder's token, before it runs out.
+
+            -> {"as": "launcher", "token": "...", "message_id": "4611686018427387905"}
+            <- {"message_id": "4611686018427387905", "ended": true}
+
+        `ended` is false when the message had no mark of that name still on. A reply to
+        it is refused from then on, as any reply to a send-only name."""
+        who, token = params.get("as"), params.get("token")
+        raw = params.get("message_id")
+        mid = str(raw).strip() if isinstance(raw, (str, int)) else ""
+        if not isinstance(who, str) or not who or not mid.isdigit():
+            raise Refusal("end_replies: `as` names the send-only name and `message_id` "
+                          "its message", code=wire.INVALID_PARAMS)
+        with self._db() as db:
+            row = reserved_mod.lookup(db, who)
+        given = reserved_mod.token_hash(token) if isinstance(token, str) else ""
+        if (row is None or row["state"] != reserved_mod.ACTIVE or not row["token_hash"]
+                or not hmac.compare_digest(row["token_hash"], given)):
+            raise Refusal("posting credential refused", code=wire.CREDENTIAL,
+                          credential=True)
+        ended = self.binding_history.write(
+            lambda db: reply_marks_mod.end(db, mid, name=who, at=self.clock()))
+        if ended:
+            log.info("%s took the reply mark off %s", who, mid)
+        return {"message_id": mid, "ended": bool(ended)}
 
     def _send_scoped(self, conn, found, token, content: str) -> dict:
         """A `send` under a scoped sender (`scoped.py`): only its module's token for the
@@ -2523,11 +2609,14 @@ class Daemon:
                               "posture": "open", "open_mark": false,
                               "reply_to": "4611686018427387905",
                               "text": "the body, line zero removed",
-                              "timestamp": "2026-01-01T12:00:00Z"}]}
+                              "timestamp": "2026-01-01T12:00:00Z", "person": false}]}
 
         A message is returned only when its id is above `reply_to`, its line zero's
         `re:` is `reply_to`, `author` wrote it (as the sent index and the record's
-        attribution both say), and one of its recipient tags names `identity`. Nothing
+        attribution both say), and one of its recipient tags names `identity`. When
+        `identity` is a send-only name, only a reply its message's mark kept, at the
+        reply's own time, is returned (`reply_marks.takes`). `person` is the person mark,
+        True only on the operator's lane. Nothing
         else is read from the record: the candidates come from the sent index, which
         holds every `#names` message of the last `OWED_TTL`, and only their own ids are
         fetched. So mail to any other name, the operator's included, is never read here.
@@ -2550,6 +2639,7 @@ class Daemon:
         with self._lock:
             entries = list(self.sent.get(author, ()))
         floor = _as_id(reply_to)
+        target = self.resolve(identity)
         candidates = [e for e in entries
                       if _as_id(e.id) > floor and str(e.reply_to or "") == reply_to
                       and any(tag_matches(t, identity) for t in e.tags)]
@@ -2564,12 +2654,19 @@ class Daemon:
             who = self.attribute(msg, live=False)
             if who.qualified != author:
                 continue
+            lane = msg.author_kind == AUTHOR_OPERATOR
+            if target.send_only and self._marked_reply(
+                    target, reply_to, sender=who.qualified, operator=lane,
+                    at=msg.timestamp) is not True:
+                # A send-only name keeps only the replies its message's mark took.
+                continue
             out.append({"message_id": str(msg.id),
                         "author": {"name": who.qualified, "tier": who.tier,
                                    "attribution": who.attribution},
                         "posture": ml.posture, "open_mark": bool(ml.open_mark),
                         "reply_to": str(ml.reply_to), "text": ml.text,
-                        "timestamp": msg.timestamp})
+                        "timestamp": msg.timestamp,
+                        "person": lane and self.record.person_of(msg.id) is True})
         return {"messages": out}
 
     def _history_query(self, frame: dict) -> dict:
@@ -2909,6 +3006,15 @@ class Daemon:
             kind = self.kinds.get(r.binding.adapter)
             answer["kind"] = r.binding.adapter
             answer["person"] = kind is not None and kind.cache == kinds_mod.CACHE_PERSON
+        reply_to, sender = frame.get("reply_to"), frame.get("sender")
+        if (r.send_only and isinstance(reply_to, (str, int)) and str(reply_to).isdigit()
+                and isinstance(sender, str) and sender):
+            # The verb's check of a reply: whether the message it answers takes it
+            # (`reply_marks.takes`). Said only for a message with a mark of this name.
+            kept = self._marked_reply(r, str(reply_to), sender=sender,
+                                      operator=frame.get("operator") is True)
+            if kept is not None:
+                answer["takes_reply"] = kept
         if ever is False:
             # The identities of this name that were bound, for that refusal to name:
             # never the one asked about, never a retired one. A hint; it resolves
@@ -5004,6 +5110,23 @@ def _presented(conn, token) -> bytes:
         except ValueError:
             return b""
     return hashlib.sha256(token.encode()).digest()
+
+
+def _mark_until(value, content: str, *, now: float) -> float:
+    """A `send`'s `replies_until`: a Unix time after `now`, on a message whose posture
+    isn't `[no reply]`. Anything else is refused before anything is posted."""
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value)):
+        raise Refusal("send: a mark that takes replies needs its end time, "
+                      "`replies_until`, a Unix time", code=wire.INVALID_PARAMS)
+    if value <= now:
+        raise Refusal("send: `replies_until` is not after now: a mark that takes replies "
+                      "ends later than it is made", code=wire.INVALID_PARAMS)
+    ml = parse_machine_line(content)
+    if ml is None or ml.posture == POSTURE_NONE:
+        raise Refusal("send: a message that takes replies names its recipients and "
+                      "carries no `[no reply]`", code=wire.INVALID_PARAMS)
+    return float(value)
 
 
 def _unknown_message(mid: str) -> Refusal:
