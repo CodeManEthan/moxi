@@ -24,7 +24,7 @@ from moxi_rounds import (asking, builds, checking, commissioning, finish_lock, f
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
-from moxi_rounds.errors import Refused
+from moxi_rounds.errors import Locked, Refused
 
 ROUND = "proj-a/a-round"
 CHECK = shlex.join([sys.executable, "-c", "print('the check passed')"])
@@ -927,3 +927,45 @@ def _blob(repo, text: str) -> str:
                           input=text, capture_output=True, text=True, encoding="utf-8",
                           env=repo.env(), check=True)
     return done.stdout.strip()
+
+
+# -- a round's lock held out ---------------------------------------------------------------
+
+def _locked_look(monkeypatch, at: int) -> None:
+    """Make finish's `at`-th read of the round's log meet its lock held."""
+    real, calls = finishing.write.look, []
+
+    def look(*args, **kwargs):
+        if sys._getframe(1).f_code.co_name == "_finish_gated":
+            calls.append(1)
+            if len(calls) == at:
+                raise Locked(Path("round.lock"), 4321, 0.1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(finishing.write, "look", look)
+
+
+@pytest.mark.parametrize("at", [1, 2])
+def test_a_round_lock_held_before_finish_recorded_anything_exits_75(ready, repo,
+                                                                   monkeypatch, at):
+    path, _tree = ready
+    before, main_head = events(path), repo.rev("main")
+    _locked_look(monkeypatch, at)
+
+    assert main(["finish", ROUND, "B1"]) == 75
+
+    assert events(path) == before and repo.rev("main") == main_head
+    assert lock_ref(repo) is None
+
+
+def test_a_round_lock_held_after_an_action_ran_exits_3(ready, repo, monkeypatch):
+    _path, tree = ready
+
+    def held(*args, **kwargs):
+        raise Locked(Path("round.lock"), 4321, 0.1)
+
+    monkeypatch.setattr(finishing, "_record_done", held)
+
+    assert main(["finish", ROUND, "B1"]) == 3
+
+    assert repo.git("merge-base", "--is-ancestor", tree.rev(), "main") == ""

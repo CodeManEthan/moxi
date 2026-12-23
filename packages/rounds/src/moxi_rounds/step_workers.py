@@ -12,7 +12,8 @@ Every step has one record of who works it, and the later write wins:
   `queued` false, or `queued` true and `worker` None. A later mark replaces it, and
   `--worker none` withdraws it.
 
-With `--queued`, the step also records `{brief, brief_sha256, harness}` beside the who.
+With `--queued`, the step also records `{brief, brief_sha256, harness}` beside the who;
+a queued `finish` takes no brief, as the queue runs the project's `land_command` for it.
 For a stage step the brief is sized first by `sizing`'s rules (and recorded with
 `brief.sized` when new); for a round's own step the brief file is read and hashed. The
 `harness` text is kept as given, unsplit. A later `--worker` drops all three.
@@ -302,7 +303,9 @@ def mark(target: str, step: str, *, stage: str | None = None,
         raise BadArgument("--step needs --worker NAME|none or --queued --brief FILE",
                           f"moxi rounds mark {target} --step {step} --worker NAME, or "
                           "--queued --brief FILE")
-    if queued:
+    # A queued finish takes no brief: the queue runs the project's landing command.
+    briefless = queued and step == steps.FINISH and brief is None
+    if queued and not briefless:
         if brief is None or (isinstance(brief, str) and not brief.strip()):
             raise BadArgument("--queued needs --brief FILE",
                               f"moxi rounds mark {target} "
@@ -312,7 +315,7 @@ def mark(target: str, step: str, *, stage: str | None = None,
             raise BadArgument("--harness names no harness",
                               "give a harness or comma-separated list, or leave "
                               "--harness out")
-    else:
+    elif not briefless:
         if brief is not None or harness is not None:
             raise BadArgument("--brief and --harness go with --queued only",
                               "leave --brief and --harness out with --worker, or use "
@@ -376,7 +379,7 @@ def mark(target: str, step: str, *, stage: str | None = None,
                 "--worker NAME, or --queued --brief FILE"))
         if unmet:
             return unmet
-        if queued:
+        if queued and not briefless:
             if stage is not None:
                 block = sizing.read(brief)
                 sizing_unmet = sizing.check_gates(
@@ -402,7 +405,11 @@ def mark(target: str, step: str, *, stage: str | None = None,
     def make_events(view, _result):
         role = role_of(view.state.steps, step)
         entries: list[write.Entry] = []
-        if queued:
+        if briefless:
+            fields = {"step": step, "stage": stage, "role": role, "worker": None,
+                      "queued": True, "brief": None, "brief_sha256": None,
+                      "harness": harness}
+        elif queued:
             if stage is not None:
                 block = parsed["block"]
                 sized_entry = sizing.entry_for(view, stage, block, round_dir)

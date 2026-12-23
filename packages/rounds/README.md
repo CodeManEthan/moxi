@@ -83,6 +83,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds land --repo KEY` | run a queue project's lander; `finish`, `next` and `queue` start it, and it exits at once when another holds the repo's lock |
 | `moxi rounds quiet [--patience-minutes N] [--give-up-minutes N] -- COMMAND ...` | run an install update only while no check, finish, verdict or lander pass is at work; wait politely for 30 minutes by default, then hold new gated work back until the current work ends, and give up after 180 minutes by default without running the command |
 | `moxi rounds throughput [--repo KEY] [--days N] [--round ROUND \| --since WHEN] [--json]` | a queue project's build throughput per UTC day and over 7 days, the last 24 hours against the 7 days before, and the expected effects of recent rounds; `--round` gives one round's expected effects, `--since` every figure before and after a time or a standing ruling (see Throughput) |
+| `moxi rounds drive [ROUND] [--dry-run] [--json]` | run the driver now: for ROUND, row 1 and the rows whose switch is on (see The driver, under Stages); with no round, the rounds due, the sweep's included, up to `drive.per_tick`; `--dry-run` writes and tells nothing and says what each row would do, for every open round with a switch on where no round is named; exits 3 when a row's verb was refused |
 | `moxi rounds next --schema design\|build\|step\|majors\|retro\|answer` | the empty data block of a report of that kind, or with `answer` of a prepared answer, a comment on each key |
 | `moxi rounds fold ROUND [--records-only --record PTR]` | freeze `design.md` as the next version and record what its data block declares |
 | `moxi rounds verdict ROUND REPORT.md` | record the verdict of a report on the design, on a build or on a build for a report step of your own, or a majors or retro report, run by whoever wrote the report |
@@ -1040,6 +1041,35 @@ writes the block and brief again, queues the build unless it is marked for the q
 already, and tells the lead, who hears it once. A build given its worker by hand
 meanwhile is left alone. A design that lists again a need the operator took off does
 not add it back.
+
+**The driver.** With `defaults.drive` on (off as shipped; a project's own table may set
+it), rounds runs the steps of a build that need no judgment by itself, through the verbs
+that own them, as `moxi rounds next` names them: once the newest hand-in at the build's
+tip reads `state: done`, it writes the check brief and marks `verify-build` for the
+queue; a ready `fix` gets a fix brief from the newest verdict's report and is queued,
+while the build has had fewer than `defaults.drive_fix_passes` fix passes and its stage
+declared no slices (else the lead is told once); and a re-check after a verdict is
+queued the same way. With `defaults.land_command` set (empty as shipped), a ready
+`finish` is marked for the queue with no brief, the command filled for the build, while
+the repo's merge queue is not paused. The driver also runs the self-start where it is on.
+It writes no build brief, records no verdict, ruling, switch, skip or drop, and gives no
+harness, level or place: the queue's config routes what it adds.
+
+It leaves a step alone that a person marked, named a worker for or claimed, or that an
+open queue job carries, and declines every row while the launcher's queue can't be read
+(with no launcher installed, the lead is told once). It queues one job per step at one
+tip: a step it queued, or whose job ended done, failed or removed, at the tip it reads
+now is spent, and `next` names the job that spent it. A commit frees it, as does
+`moxi rounds mark ROUND B<n> --step STEP --worker none`. A refused verb is recorded as a
+`drive.did` with its code and told to the lead once. Each act and event is written under
+the actor `driver`.
+
+It is woken after a finish, after `verdict`, `hand-in`, `rule` and `drop` in this
+process, at each pass of the round notice timer, and by `moxi rounds drive`. The sweep
+puts every open round of a project with a switch on in the due set at most every
+`drive.sweep_minutes`, and each call drives up to `drive.per_tick` rounds of it; a round
+another process drives is put back. Until the launcher calls the driver at the end of
+each queue job, a sweep or `moxi rounds drive` by hand is what wakes it after a job ends.
 
 A round whose flow does not verify its design builds one stage in a repo: `fold`
 refuses a second stage in one repo, and `commission` refuses a second build in a repo
@@ -3826,6 +3856,9 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.small_fixes_days` | `7` | the days the oldest waiting fix of a package waits before a group of fewer is made; 0 makes one of what waits at once |
 | `defaults.widening_words` | `["standing", "always", "never", "every time", "each time", "from now on", "without asking", "on its own", "permanently", "for good"]` | words and short phrases a ruling's `--text` sentence is flagged for when neither the operator's words nor the ask hold them; flagged, never refused; `[]` turns the check off (see Words that widen a ruling) |
 | `defaults.start_when_ready` | `false` | commission every stage by itself once what it waits for has finished, and tell the round's lead (see the self-start, under Stages) |
+| `defaults.drive` | `false` | let the driver queue a build's check, fixes and re-checks by itself (see The driver, under Stages) |
+| `defaults.drive_fix_passes` | `2` | the fix passes the driver queues for a build since its last `publishable` verdict before it tells the lead; at least 0 |
+| `defaults.land_command` | `[]` | argv words the queue runs to land a build whose finish the driver marked, with `{round}`, `{slug}`, `{stage}` and `{worktree}` filled; empty, the driver never lands |
 | `defaults.ready_notice_days` | `7` | days a stage may read ready with nobody on it before the ready list names it, once; 0 through 90, where 0 sends no list and the list of rounds still shows the stage (see the ready list, under the round notice timer) |
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
 | `defaults.batches_at_once` | `1` | how many merge-queue batches a project may run at once by stacking; a whole number of at least 1 |
@@ -3844,6 +3877,8 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace`, `idle_days` and `ready_notice_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), `lanes`, the lanes it sends checks to (see Lanes), `check_places`, the places its checks may run, in order (see A project's own order, under Lanes), and `render`, its own render table: any `defaults.render` key, `command` and `brief` |
 | `projects.<key>.render.command` | none | the argv that takes a build's screenshots for the render judge, a list of one or more words (see The render index); a project's alone, since one command for all would assume one project's layout. With none the project's builds are not judged, and `moxi config rounds check` warns `warning: projects.<key> sets no render.command: its UI builds are not judged` for each project table whose render judge is on, or once for `defaults.render` when there is no project table. The first finished build under a repo key with no command that changes web files opens a question on the project's list (see A render command a repo key lacks) |
 | `projects.<key>.render.brief` | `[]` | lines added to the judge's brief after rounds' own criteria |
+| `drive.per_tick` | `4` | how many due rounds one call of the driver drives; the rest stay due; at least 1 |
+| `drive.sweep_minutes` | `30` | how often the sweep puts every open round of a project with a driver switch on in the due set; 0, no sweep |
 | `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist); the install asks |
 | `check_lock.at_once` | `1` | how many runs may hold the machine's check lock at once, across every repo; at least 1 (see The machine's check lock) |
 | `check_lock.need_mib` | `0` | the free memory, in MiB, a run needs to start beside running ones; 0 sums their `memory_mib` |
