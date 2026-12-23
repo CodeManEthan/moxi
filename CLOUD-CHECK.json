@@ -1,0 +1,21 @@
+{
+  "tip": "890dd1e324ac272dff1bee895532b48c1d963811",
+  "base": "62764a45c7ede68e60cc1225edb64fc417095535",
+  "command": "uv run --locked moxi-dev check --base 62764a45c7ede68e60cc1225edb64fc417095535",
+  "exit": 1,
+  "packages": {
+    "launcher": "not run"
+  },
+  "failed_ids": [
+    "static: renames packages/launcher/src/moxi_launcher/seat_sandbox.py:86 string lookup still names 'HOME'",
+    "static: renames packages/launcher/tests/test_seat_sandbox.py:50 string lookup still names 'HOME'",
+    "static: renames packages/launcher/tests/test_seat_sandbox_live.py:253 string lookup still names 'HOME'",
+    "static: renames packages/launcher/tests/test_seat_sandbox_live.py:276 string lookup still names 'HOME'",
+    "static: renames packages/launcher/tests/test_seat_sandbox_live.py:521 string lookup still names 'HOME'"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 431.2,
+  "notes": "Static step renames failed on lines in files new in this build (not in BASE), so the check stopped before suites; stamps, web, sync, lint and the launcher suite never ran. git is 2.43.0 (git-core PPA blocked by proxy)."
+}
