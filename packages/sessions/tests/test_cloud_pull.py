@@ -139,7 +139,7 @@ def test_pull_env_removes_every_moxi_name_and_sets_the_records_names(tmp_path):
 def test_pull_env_folds_case_on_windows(tmp_path):
     base = {"Path": "C:\\unit", "moxi_comms_agent": "a", "Claude_Code_Entrypoint": "cli",
             "claude_config_dir": "C:\\mine", "ai_agent": "x", "Codex_Home": "C:\\codex",
-            "SystemRoot": "C:\\Windows"}
+            "SystemRoot": "C:\\Windows", "MOXI_HOME": str(tmp_path / "moxi")}
     record = terminal.Record(tmp_path / "terminal.json",
                              {"PATH": "C:\\term", "CLAUDE_CONFIG_DIR": "C:\\term-claude"},
                              "0.0.0")
