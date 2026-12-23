@@ -1,10 +1,14 @@
 """A module's request for one act of the user's: any Moxi module asks the user through the
-launcher, and an agent does that act once after the user's yes (interface 11).
+launcher, and an agent does that act once after the user's yes (interface 11; interface
+12 adds who may answer, `typed_yes`, `Approval.replies` and `.door`, `end_approval` and
+words up to `words_limit()`).
 
     ask_approval(module, words, digest, command) -> Approval
     read_approval(module, request) -> Approval
     use_approval(module, request, digest) -> Approval
     free_approval(module, request) -> Approval
+    end_approval(module, request, why) -> Approval
+    typed_yes() -> TypedYes
 
 The launcher owns the request, its door, the reading of its answer and the one use; the
 module owns the act: the words the user is asked, its digest of the act and of the state
@@ -25,10 +29,18 @@ same asker asking again for the same module and digest, while its request waits 
 or its yes is unused and in time, gets that request back (`again`): the user is not asked
 twice.
 
-**The answer** is the allow list's: a verified reply from the door, `moxi launcher answer
-ID yes|no` at the user's own terminal, or a yes the user gave an agent in its session,
-quoted with `moxi launcher answer ID yes --said WORDS` (`answer_said`). The door is read
-first, so a no there wins. The queue's tick reads every request always and tells the asker
+**The answer** is the allow list's, held to a stricter rule (interface 12): a yes counts
+only as a whole message of the person's, sent after the request, that says yes and
+nothing else. So a reply on the user's own lane (tier `operator`) counts only with comms'
+person mark (`attributed`'s `person`, comms interface 11); a reply by any other door,
+an agent's included, only with the person's words quoted, as a chat's; `moxi launcher
+answer ID yes|no` only where the core's person test holds (`moxi.terminal.person`); and a
+yes the user typed to the agent, quoted with `moxi launcher answer ID yes --said WORDS`
+(`answer_said`), only when the words find, in Claude Code's own record of this session,
+a message the person sent at or after the request that says a plain yes as a whole
+(`allow.check_typed`). Whatever falls short answers nothing: nothing is recorded, and the
+refusal (exit 3) says why and where an answer can still count. The door is read first,
+so a no there wins. The queue's tick reads every request always and tells the asker
 once (`told_words`). `allow.enabled` is not read here; `allow.door` and `allow.wait_hours`
 are, as set or as shipped.
 
@@ -41,6 +53,11 @@ only for this module's row, this digest, a yes, unused and in time; of two calle
 one gets it. Any other is refused with the state that stopped it. **Freeing it**
 (`free_approval`) makes a used row unused again, for a module refused before it changed
 anything; the yes keeps its time, so freeing makes it last no longer.
+
+**Ending it** (`end_approval`) closes a module's own request that waits, is `untold`, or
+holds an unused yes: the row is recorded `expired` with `allow_why` `ended: WHY`, read
+back as `ended`; no answer is read after that, it is never given back as `again`, and the
+asker is told once.
 
 An id of another module, of a launch or of a change of the list reads `unknown`.
 
@@ -57,6 +74,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from moxi import exit as exits
 from moxi import store as core_store
 
 from . import allow, catalog, store
@@ -67,22 +85,29 @@ __all__ = [
     "AGAIN",
     "ASKED",
     "Approval",
+    "ENDED",
     "FREED",
     "NO_DOOR",
     "OTHER_DIGEST",
     "READ",
     "REFUSED",
     "SaidNotRequest",
+    "TypedYes",
+    "UNCHECKED",
     "UNKNOWN",
     "UNUSED",
     "USED",
     "answer_said",
     "ask_approval",
     "command_of",
+    "end_approval",
     "free_approval",
+    "not_counted",
     "read_approval",
     "told_words",
+    "typed_yes",
     "use_approval",
+    "words_limit",
     # keep-sorted end
 ]
 
@@ -93,25 +118,37 @@ ASKED, AGAIN, NO_DOOR, READ, FREED, REFUSED = (
 #: The states that are no `allow` state: a used row, an id that reads as none of this
 #: module's, and what stopped a use or a free besides a row's state.
 USED, UNKNOWN, OTHER_DIGEST, UNUSED = "used", "unknown", "other-digest", "unused"
+#: A request its asker ended (a state and an outcome), and a quoted yes recorded without
+#: the person's message found (what stops its use).
+ENDED, UNCHECKED = "ended", "unchecked"
+#: The `events` kind that keeps that the asker of an ended request was told.
+ENDED_TOLD = "approval-ended"
 
 #: A module's name, its digest and the words it asks, as these calls take them.
 _MODULE = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 _DIGEST = re.compile(r"[A-Za-z0-9._:+/=-]{1,256}")
-WORDS_CAP = 2000
+WORDS_CAP = 14000
 COMMAND_CAP = 64
+#: The most characters of an end's reason kept.
+WHY_CAP = 500
+#: The modules whose own command, which the request holds, a refusal of a quoted yes
+#: names last: services' and the core's.
+OWN_COMMAND_MODULES = frozenset({"moxi", "services"})
 
 
 @dataclass(frozen=True)
 class Approval:
     """What one call found of a request: its id (None where the id was not given back),
-    the module, the state (`asked`, `untold`, `allowed`, `refused`, `expired`, `used` or
-    `unknown`), the call's outcome, and for a refused use or free what `stopped` it. Then
-    the row's digest and the module's words (`question`); the answer's words, its message
-    id or pointer (`reply`), who answered and when; for a quoted yes who quoted it and
-    `found` or `unchecked` with the reason; until when it holds (`until`: an asked
+    the module, the state (`asked`, `untold`, `allowed`, `refused`, `expired`, `ended`,
+    `used` or `unknown`), the call's outcome, and for a refused use or free what `stopped`
+    it. Then the row's digest and the module's words (`question`); the answer's words, its
+    message id or pointer (`reply`), who answered and when; for a quoted yes who quoted it
+    and `found` or `unchecked` with the reason; until when it holds (`until`: an asked
     request's end, or an unused yes's); the command the asker runs, `--request ID` added
-    and quoted for this system; why no request reached the user; and what the reader
-    said."""
+    and quoted for this system; why no request reached the user (or why it was ended);
+    what the reader said; whether a reply at the door is read (`replies`: false for a
+    notice, a door set to `terminal`, nothing sent, and a request no longer asked), and
+    who that door is (`door`, where `replies`)."""
 
     id: str | None
     module: str
@@ -130,6 +167,8 @@ class Approval:
     command: str | None = None
     why: str | None = None
     lines: tuple[str, ...] = ()
+    replies: bool = False
+    door: str | None = None
 
     def as_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -226,9 +265,16 @@ def _given(row: store.Declaration) -> datetime:
     return store.parse_time(row.allow_at or row.created_at)
 
 
+def _ended(row: store.Declaration) -> bool:
+    return (row.allow == allow.EXPIRED
+            and str(row.allow_why or "").startswith(allow.ENDED_WHY))
+
+
 def _state(row: store.Declaration, found: Mapping[str, Any], at: datetime) -> str:
     if row.request_id is not None:
         return USED
+    if _ended(row):
+        return ENDED
     if (row.allow == allow.ALLOWED
             and at - _given(row) > timedelta(hours=allow.wait_hours(found))):
         return allow.EXPIRED
@@ -259,13 +305,15 @@ def _approval(row: store.Declaration, found: Mapping[str, Any], at: datetime, *,
               outcome: str, stopped: str | None = None,
               lines: Sequence[str] = ()) -> Approval:
     state = _state(row, found, at)
+    replies = (state == allow.ASKED and str(row.allow_ask or "").isdigit()
+               and bool(row.allow_door) and row.allow_door != allow.TERMINAL)
     return Approval(
         id=row.declaration_id, module=str(row.allow_module), state=state, outcome=outcome,
         stopped=stopped, digest=row.allow_digest, question=row.allow_question,
         words=row.allow_words, reply=row.allow_reply, by=row.allow_by, at=row.allow_at,
         quoted_by=row.allow_quoted_by, quote_check=row.allow_quote_check,
         until=_until(row, state, found), command=command_of(row), why=row.allow_why,
-        lines=tuple(lines))
+        lines=tuple(lines), replies=replies, door=row.allow_door if replies else None)
 
 
 def _unknown(module: str, request: str, *, outcome: str) -> Approval:
@@ -352,7 +400,8 @@ def use_approval(module: str, request: str, digest: str, *,
                  at: datetime | None = None) -> Approval:
     """Mark `module`'s request `request` used, once, after reading its answer: outcome
     `used` when this call took it, else `refused` with what `stopped` it (`unknown`,
-    `used`, `asked`, `untold`, `refused`, `expired` or `other-digest`)."""
+    `used`, `asked`, `untold`, `refused`, `expired`, `ended`, `other-digest`, or
+    `unchecked` for a quoted yes whose message wasn't found)."""
     _check_module(module)
     _check_digest(digest)
     request = _id(request)
@@ -361,6 +410,12 @@ def use_approval(module: str, request: str, digest: str, *,
         return _unknown(module, request, outcome=REFUSED)
     found, at = _settings(found, at)
     answer = allow.answer_of(row, found=found, api=api, at=at)
+    if (answer.row.allow == allow.ALLOWED and answer.row.allow_quoted_by
+            and answer.row.allow_quote_check != "found"):
+        return _approval(answer.row, found, at, outcome=REFUSED, stopped=UNCHECKED,
+                         lines=(*answer.lines, f"request {request} was not used: its yes "
+                                               "was quoted without the person's message "
+                                               "found"))
     since = store.stamp(at - timedelta(hours=allow.wait_hours(found)))
     conn = store.connect()
     try:
@@ -399,12 +454,90 @@ def free_approval(module: str, request: str, *, found: Mapping[str, Any] | None 
                      lines=(f"request {request} was not used",))
 
 
+def end_approval(module: str, request: str, why: str, *,
+                 found: Mapping[str, Any] | None = None, teller: Any = ...,
+                 at: datetime | None = None) -> Approval:
+    """End `module`'s own request `request` that waits, is `untold` or holds an unused yes,
+    for the reason `why`: outcome `ended`, and the asker is told once. For a request that
+    is over already, `refused` with the state that stopped it; for any other id,
+    `unknown`. Nothing is read from the door first: the asker's end decides."""
+    _check_module(module)
+    request = _id(request)
+    reason = " ".join(str(why or "").split())[:WHY_CAP] or "no reason given"
+    row = _row(module, request)
+    if row is None:
+        return _unknown(module, request, outcome=REFUSED)
+    found, at = _settings(found, at)
+    state = _state(row, found, at)
+    if state in (allow.ASKED, allow.UNTOLD) and at >= allow.until_of(row, found):
+        state = allow.EXPIRED
+    if state not in (allow.ASKED, allow.UNTOLD, allow.ALLOWED):
+        return _approval(row, found, at, outcome=REFUSED, stopped=state,
+                         lines=(f"request {request} is over already: {state}",))
+    conn = store.connect()
+    try:
+        ended = store.set_allow(conn, request, states=(state,), allow=allow.EXPIRED,
+                                allow_why=allow.ENDED_WHY + reason, allow_at=store.stamp(at))
+        now = store.get_declaration(conn, request) or row
+        told = ended and store.note_once(conn, ENDED_TOLD, request)
+    finally:
+        conn.close()
+    if not ended:
+        state = _state(now, found, at)
+        return _approval(now, found, at, outcome=REFUSED, stopped=state,
+                         lines=(f"request {request} is over already: {state}",))
+    lines = [f"request {request}: {allow.state_words(now)}"]
+    if told:
+        lines.append(_tell_ended(now, teller))
+    return _approval(now, found, at, outcome=ENDED, lines=lines)
+
+
+def _tell_ended(row: store.Declaration, teller: Any) -> str:
+    """Tell the asker of the ended request `row`, through comms' teller, and say how it
+    went."""
+    if teller is ...:
+        api, why = allow.comms_api()
+        teller = api
+    else:
+        why = "no teller"
+    words = told_words(row) or ""
+    if teller is None:
+        return f"{row.actor} was not told: {why}"
+    try:
+        teller.tell(allow.MODULE, allow.SENDER,
+                    (allow.KEY_SEGMENT, row.declaration_id, ENDED), [row.actor], words)
+    except Exception as exc:  # noqa: BLE001 -- the end stands; the tell is lost
+        return f"{row.actor} was not told: {allow._line(exc)}"
+    return f"{row.actor} was told"
+
+
+def words_limit() -> int:
+    """The most characters the words a module asks may have (`ask_approval`)."""
+    return WORDS_CAP
+
+
+TypedYes = allow.TypedYes
+
+
+def typed_yes(*, env: Mapping[str, str] | None = None) -> allow.TypedYes:
+    """Whether a yes the user types in the session that runs this, from here, can be
+    found for a module's request: `found` only in a Claude session whose id, record and
+    sending times the launcher can read now, with sessions at `allow.SENT_INTERFACE`;
+    `window`, whether a person can type in it (turns' `Session.window`, else a launch the
+    launcher started in a terminal or a slot); and why not. It writes nothing; a read
+    that raises is a no."""
+    return allow.typed_yes(env=env)
+
+
 # -- the asker's answer and the agent's quote ----------------------------------------------
 
 
 def told_words(row: store.Declaration) -> str | None:
     """What the asker of request `row` is told of its answer, or None while it waits."""
     rid = row.declaration_id
+    if _ended(row):
+        return (f"ended: {row.allow_module}'s request {rid} was ended, "
+                f"{str(row.allow_why)[len(allow.ENDED_WHY):]}; no answer to it counts now")
     if row.allow == allow.ALLOWED:
         return f"approved: run {command_of(row)}"
     if row.allow == allow.REFUSED:
@@ -421,7 +554,8 @@ def answer_said(request: str, word: str, said: str, *,
                 at: datetime | None = None) -> allow.Said:
     """`moxi launcher answer ID yes --said WORDS`: record the yes the user gave this agent
     in its session for a module's request, as `allow.quote` records one, after reading
-    the door; a no already there wins."""
+    the door; a no already there wins. A yes the launcher can't count records nothing and
+    exits 3 with `not_counted`'s lines."""
     if word != "yes":
         raise catalog.BadValue("said", "--said quotes the user's yes, and this answer is no",
                                "a no is the user's to give: they answer at their own "
@@ -431,7 +565,10 @@ def answer_said(request: str, word: str, said: str, *,
         raise allow.RequestUnknown(request)
     if row.kind != store.REQUEST_KIND:
         raise SaidNotRequest(row)
-    row, lines = allow.quote(row, said, found=found, api=api, env=env, at=at)
+    try:
+        row, lines = allow.quote(row, said, found=found, api=api, env=env, at=at)
+    except allow.NotCounted as exc:
+        return not_counted(_get(request) or row, exc)
     if row.allow != allow.ALLOWED or not row.allow_quoted_by or row.allow_words != said:
         raise allow.AlreadyAnswered(row)
     command = command_of(row)
@@ -442,3 +579,32 @@ def answer_said(request: str, word: str, said: str, *,
         "words": row.allow_words, "pointer": row.allow_reply,
         "quoted_by": row.allow_quoted_by, "quote_check": row.allow_quote_check,
         "command": command})
+
+
+def not_counted(row: store.Declaration, exc: allow.NotCounted) -> allow.Said:
+    """The refusal of a quoted yes to request `row` that can't be counted: why, that the
+    request still waits and nothing was recorded, whether to ask again here, the door
+    where a reply is still read, and the user's terminal."""
+    rid = row.declaration_id
+    lines = [f"Not counted: {exc.said}. Request {rid} is still waiting, and nothing was "
+             "recorded."]
+    if exc.reason in allow.ASK_AGAIN:
+        lines.append("Tell them so now, and ask them again here.")
+    found = allow.current()
+    shown = _approval(row, found, datetime.now(timezone.utc), outcome=REFUSED)
+    if shown.replies:
+        lines.append(f"They can answer where it was sent: {shown.door}.")
+    lines.append(f"At their own terminal: moxi launcher answer {rid} yes")
+    if row.allow_module in OWN_COMMAND_MODULES:
+        from .api import _shell_command
+
+        try:
+            argv = [str(word) for word in json.loads(row.allow_command or "[]")]
+        except ValueError:
+            argv = []
+        if argv:
+            lines.append(f"Or there: {_shell_command(argv)}")
+    return allow.Said(tuple(lines), {
+        "outcome": "not-counted", "request": rid, "reason": exc.said,
+        "ask_again": exc.reason in allow.ASK_AGAIN, "door": shown.door},
+        exit_code=exits.REFUSED)

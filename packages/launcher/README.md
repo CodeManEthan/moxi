@@ -3015,11 +3015,36 @@ act and the state it depends on; `command` runs the act after a yes. The request
 with the module's name and ending with the answer line. With no door it answers `no-door`
 and nothing waits. The same agent asking again for the same act gets its request back.
 
-You answer as above: by a reply, or with `moxi launcher answer ID yes|no` at your own
-terminal. A yes you gave the agent in its session counts when it quotes it with
-`moxi launcher answer ID yes --said "YOUR WORDS"`, checked as `run --said` is; this is the
-only `answer` an agent may run, and a no already at the door wins. The tick tells the
-agent once: `approved: run COMMAND` (with `--request ID`), refused, or expired.
+You answer as above, held to a stricter rule (interface 12): a yes counts only as a whole
+message of yours, sent after the request, that says yes and nothing else.
+
+- A reply on your own comms lane counts only when comms marks it as sent by you at your
+  own terminal or page (its person mark). An older comms keeps no mark, so there such a
+  reply isn't counted, and the launcher says why.
+- A reply by any other door, an agent's included, counts only with your words in quotes,
+  as a chat's does, and the message sent there asks for them.
+- `moxi launcher answer ID yes|no` counts only where Moxi's person test holds: your own
+  terminal, not an agent's process or a run with no terminal.
+- A yes you typed to the agent counts when it quotes it with
+  `moxi launcher answer ID yes --said "YOUR WORDS"`, and only in a Claude session the
+  launcher can read: the words have to find a message you sent in that session at or
+  after the request, and that whole message has to say a plain yes. "Yes" quoted out of
+  "Yes, but wait until I've checked" isn't counted. A prompt you typed while the agent
+  worked counts by when you typed it, so a yes typed before the request doesn't count,
+  nor one whose sending time the record doesn't give.
+
+What falls short records nothing, the request goes on waiting, and the refusal (exit 3)
+says why, whether to ask you again there, and where your answer still counts. A quoted
+yes is the only `answer` an agent may run, and a no already at the door wins. The tick
+tells the agent once: `approved: run COMMAND` (with `--request ID`), refused, or expired.
+
+`typed_yes()` tells a module whether a yes typed in the session that runs it can be found
+there (`found`) and whether a person can type in it (`window`). `Approval.replies` says
+whether a reply at the door is read and `Approval.door` who that door is. The words asked
+may be up to `words_limit()` characters (14,000). A module ends its own request that
+waits or holds an unused yes with `end_approval(module, request, why)`: it reads `ended`,
+no answer counts after that, the same agent asking again gets a new request, and the
+agent is told once.
 
 The module reads the answer with `read_approval`, uses a yes once with `use_approval`
 (only for its own request, an equal digest and a yes no older than `allow.wait_hours`),

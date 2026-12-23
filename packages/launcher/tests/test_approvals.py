@@ -34,10 +34,13 @@ COMMAND = ["moxi", "browsers", "open", "work-mail"]
 
 
 class FakeComms:
-    """comms at interface 9 as the allow list calls it: every call is kept."""
+    """comms at interface 11 as the allow list calls it: every call is kept, and the
+    messages in `marked` carry the person mark."""
 
     def __init__(self, *, own: str | None = ME, connector: str | None = CONNECTOR):
         self.own, self.connector = own, connector
+        self.marked: set[str] = set()
+        self.keeps = True
         self.sent: list = []
         self.rings: list = []
         self.told: list = []
@@ -78,27 +81,43 @@ class FakeComms:
     def operator_words(self, message_id, **kwargs):
         return SimpleNamespace(found=True, senders=(), said=None, asked=None, why=None)
 
+    def attributed(self, message_id, **kwargs):
+        return {"message_id": message_id, "person": message_id in self.marked}
 
-def reply(comms: FakeComms, row, text, *, author=CONNECTOR, tier="operator"):
-    """A verified reply to `row`'s request, by the user's own name."""
+    def keeps_person_mark(self, **kwargs):
+        return self.keeps
+
+
+def reply(comms: FakeComms, row, text, *, author=CONNECTOR, tier="operator",
+          person=True):
+    """A verified reply to `row`'s request, by the user's own name, with comms' person
+    mark unless `person` is false."""
     found = {"message_id": comms.new_id(), "posture": "open", "open_mark": False,
              "reply_to": row.allow_ask, "text": text, "timestamp": "2026-12-01T12:00:00Z",
              "author": {"name": author, "tier": tier, "attribution": "verified"}}
+    if person:
+        comms.marked.add(found["message_id"])
     comms.replies.setdefault(author, []).append(found)
     return found
 
 
 class FakeSessions:
-    """sessions at interface 7: one session's messages."""
+    """sessions at interface 20: one session's messages."""
 
     def __init__(self):
         self.records: list = []
+        #: Records given in the record's own order, read back as written, not by time.
+        self.ordered = False
+        self.hits = True
 
     def find(self, harness, session_id, root=None):
         source = SimpleNamespace(agent_id=None, path="x", session_id=session_id)
-        return SimpleNamespace(hits=(SimpleNamespace(source=source, compressed=False),))
+        return SimpleNamespace(hits=(SimpleNamespace(source=source, compressed=False),)
+                               if self.hits else ())
 
     def records_back(self, source, kinds=None):
+        if self.ordered:
+            return iter(list(reversed(self.records)))
         return iter(sorted(self.records, key=lambda r: -r.time))
 
     @staticmethod
@@ -106,9 +125,11 @@ class FakeSessions:
         return record.writer
 
 
-def message(text, when, *, writer="person"):
+def message(text, when, *, writer="person", sent=...):
+    """A message whose line was written at `when` and sent at `sent` (`when` unless
+    given)."""
     return SimpleNamespace(kind="message", text=text, time=when, writer=writer,
-                           agent_id=None)
+                           agent_id=None, sent=when if sent is ... else sent)
 
 
 # -- fixtures --------------------------------------------------------------------------------
@@ -120,6 +141,7 @@ def isolated(monkeypatch):
     test gives one, and the asker named by `ASKER` in the env given (else `ME`)."""
     fake_turns.hide(monkeypatch)
     monkeypatch.setattr(allow, "_WHO", allow.Who("claude"))
+    monkeypatch.setattr(allow, "person", lambda: False)
     monkeypatch.setattr(presets, "comms_api", lambda: None)
     monkeypatch.setattr(allow, "comms_api", lambda: (None, "comms is not installed"))
     monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
@@ -135,15 +157,17 @@ def comms(monkeypatch) -> FakeComms:
 
 @pytest.fixture
 def user(monkeypatch):
-    """Make this process the user's own."""
+    """Make this process the user's own, at their terminal."""
     monkeypatch.setattr(allow, "_WHO", allow.Who())
+    monkeypatch.setattr(allow, "person", lambda: True)
 
 
 @pytest.fixture
 def quoting(monkeypatch, comms):
     sessions = FakeSessions()
-    monkeypatch.setattr(allow, "sessions_api", lambda: sessions)
-    monkeypatch.setattr(allow, "session_here", lambda env=None: allow.Session("claude", SID))
+    monkeypatch.setattr(allow, "sessions_api", lambda interface=None: sessions)
+    monkeypatch.setattr(allow, "session_here",
+                        lambda env=None: allow.Session("claude", SID, window=True))
     return sessions
 
 
@@ -244,7 +268,7 @@ def test_with_no_door_it_answers_no_door_and_a_quoted_yes_still_counts(capsys, q
 
 @pytest.mark.parametrize("value", [
     dict(module="Browsers"), dict(module=""), dict(digest="has space"), dict(digest=""),
-    dict(words="   "), dict(words="x" * 2001), dict(command=[]), dict(command="moxi go"),
+    dict(words="   "), dict(words="x" * 14001), dict(command=[]), dict(command="moxi go"),
     dict(command=["moxi", ""])])
 def test_a_call_of_the_wrong_shape_is_refused(comms, value):
     args = {"module": MODULE, "words": WORDS, "digest": DIGEST, "command": COMMAND, **value}
@@ -434,7 +458,7 @@ def test_words_no_person_wrote_are_not_said(capsys, quoting):
     asked = ask()
     quoting.records = [message("yes", after(row_of(asked.id)), writer="model")]
     code, out, err = answer_cli(capsys, asked.id, "yes", "--said", "yes")
-    assert code == exits.REFUSED and "[not-said]" in err
+    assert code == exits.REFUSED and f"Not counted: {allow.NOT_HELD}." in err
     assert row_of(asked.id).allow == allow.ASKED
 
 
@@ -533,3 +557,460 @@ def test_the_command_is_quoted_for_sh_and_powershell(comms):
     spaced = ask(digest="sha256:x", command=["C:\\Program Files\\moxi.exe", "go"])
     assert approvals.command_of(row_of(spaced.id), windows=True).startswith(
         "& 'C:\\Program Files\\moxi.exe' 'go'")
+
+
+# -- who may answer a module's request ----------------------------------------------------
+
+
+def launch_row(comms: FakeComms, *, door=CONNECTOR) -> store.Declaration:
+    """A launch's request, asked through `door`, as `declare` leaves it."""
+    conn = store.connect()
+    try:
+        row = store.add_declaration(conn, name="ops-lead", by=ME, owner="none",
+                                    kind="one-off", seat=False, new=False,
+                                    allow={"allow": allow.ASKED})
+        store.set_allow(conn, row.declaration_id, states=(allow.ASKED,), allow_door=door,
+                        allow_ask=comms.new_id(), allow_to=ME)
+        return store.get_declaration(conn, row.declaration_id)
+    finally:
+        conn.close()
+
+
+def said(capsys, request, words):
+    return answer_cli(capsys, request, "yes", "--said", words)
+
+
+def test_at_the_terminal_a_module_s_request_needs_the_person_test(capsys, comms,
+                                                                  monkeypatch):
+    asked = ask()
+    monkeypatch.setattr(allow, "_WHO", allow.Who())
+    code, out, err = answer_cli(capsys, asked.id, "yes")
+    assert code == exits.REFUSED and "[not-at-terminal]" in err
+    assert "to a module's request only at their own terminal" in err
+    assert row_of(asked.id).allow == allow.ASKED
+    monkeypatch.setattr(allow, "person", lambda: True)
+    code, out, err = answer_cli(capsys, asked.id, "yes")
+    assert code == exits.OK, err
+    assert row_of(asked.id).allow == allow.ALLOWED
+
+
+def test_at_the_terminal_a_launch_s_request_is_unchanged(capsys, comms, monkeypatch):
+    row = launch_row(comms)
+    monkeypatch.setattr(allow, "_WHO", allow.Who())
+    code, out, err = answer_cli(capsys, row.declaration_id, "yes")
+    assert code == exits.OK, err
+    assert row_of(row.declaration_id).allow == allow.ALLOWED
+    other = launch_row(comms)
+    monkeypatch.setattr(allow, "_WHO", allow.Who("claude"))
+    monkeypatch.setattr(allow, "person", lambda: True)
+    code, out, err = answer_cli(capsys, other.declaration_id, "yes")
+    assert code == exits.REFUSED and "[not-at-terminal]" in err
+
+
+def test_an_operator_reply_counts_for_a_module_s_request_only_with_the_mark(comms):
+    asked = ask()
+    unmarked = reply(comms, row_of(asked.id), "yes", person=False)
+    found = approvals.read_approval(MODULE, asked.id)
+    assert found.state == allow.ASKED
+    assert any(allow.NO_MARK in line for line in found.lines), found.lines
+    assert row_of(asked.id).allow_quoted_by is None
+    comms.marked.add(unmarked["message_id"])
+    assert approvals.read_approval(MODULE, asked.id).state == allow.ALLOWED
+
+
+@pytest.mark.parametrize("old", ["no-keeps", "no-calls"])
+def test_an_older_comms_keeps_no_mark_and_its_operator_reply_is_not_counted(comms,
+                                                                           monkeypatch,
+                                                                           old):
+    asked = ask()
+    if old == "no-keeps":
+        comms.keeps = False
+    else:
+        monkeypatch.delattr(FakeComms, "attributed")
+    reply(comms, row_of(asked.id), "yes", person=False)
+    found = approvals.read_approval(MODULE, asked.id)
+    assert found.state == allow.ASKED
+    assert any(allow.OLD_MARK in line for line in found.lines), found.lines
+
+
+def test_comms_that_can_t_say_whether_it_marked_is_not_read_now(comms, monkeypatch):
+    asked = ask()
+    reply(comms, row_of(asked.id), "yes", person=False)
+
+    def down(message_id, **kwargs):
+        raise OSError("comms is down")
+
+    monkeypatch.setattr(comms, "attributed", down)
+    found = approvals.read_approval(MODULE, asked.id)
+    assert found.state == allow.ASKED
+
+
+def test_a_launch_s_operator_reply_counts_with_no_mark(comms):
+    row = launch_row(comms)
+    reply(comms, row, "yes", person=False)
+    assert allow.answer_of(row, api=comms).row.allow == allow.ALLOWED
+
+
+AGENT_DOOR = "helper-agent"
+
+
+@pytest.mark.parametrize("text, state", [
+    ("yes", allow.ASKED),
+    ('Yes, they said "yes, go ahead"', allow.ALLOWED),
+    ('Yes, they said "yes, but wait until I have read it"', allow.ASKED)])
+def test_a_door_that_is_an_agent_counts_only_the_person_s_quoted_yes(comms, text, state):
+    write_config(f'[allow]\ndoor = "{AGENT_DOOR}"\n')
+    asked = ask()
+    [sent] = comms.sent
+    assert sent.to == AGENT_DOOR and "a reply without their words is no answer" in sent.text
+    reply(comms, row_of(asked.id), text, author=AGENT_DOOR, tier="chosen", person=False)
+    found = approvals.read_approval(MODULE, asked.id)
+    assert found.state == state
+    if state == allow.ASKED:
+        assert any(allow.NOT_QUOTED_DOOR in line for line in found.lines), found.lines
+
+
+def test_a_launch_s_door_that_is_an_agent_still_counts_a_plain_yes(comms):
+    row = launch_row(comms, door=AGENT_DOOR)
+    reply(comms, row, "yes", author=AGENT_DOOR, tier="chosen", person=False)
+    assert allow.answer_of(row, api=comms).row.allow == allow.ALLOWED
+
+
+@pytest.mark.parametrize("typed", [
+    "Yes, but wait until I have checked the script",
+    "No, not yet. I'd say yes once the test passes"])
+def test_yes_quoted_out_of_a_message_that_isn_t_a_plain_yes_is_not_counted(capsys,
+                                                                           quoting, typed):
+    asked = ask()
+    quoting.records = [message(typed, after(row_of(asked.id)))]
+    code, out, err = said(capsys, asked.id, "yes")
+    assert code == exits.REFUSED
+    assert f"Not counted: {allow.NOT_PLAIN_YES.format(text=typed)}." in err
+    assert "Tell them so now, and ask them again here." in err
+    assert row_of(asked.id).allow == allow.ASKED
+
+
+def test_of_two_messages_that_hold_the_words_the_newer_is_judged(capsys, quoting):
+    asked = ask()
+    row = row_of(asked.id)
+    quoting.records = [message("yes, open it", after(row, 10)),
+                       message("yes, but wait", after(row, 20))]
+    code, out, err = said(capsys, asked.id, "yes")
+    assert code == exits.REFUSED and "doesn't say a plain yes" in err
+    assert row_of(asked.id).allow == allow.ASKED
+
+
+@pytest.mark.parametrize("sent, reason", [
+    (-30.0, allow.SENT_BEFORE), (None, allow.NOT_TIMED)])
+def test_a_yes_sent_before_the_request_or_with_no_sending_time_is_not_counted(
+        capsys, quoting, sent, reason):
+    asked = ask()
+    row = row_of(asked.id)
+    quoting.records = [message("yes", after(row, 40),
+                               sent=None if sent is None else after(row, sent))]
+    code, out, err = said(capsys, asked.id, "yes")
+    assert code == exits.REFUSED and f"Not counted: {reason}." in err
+    assert row_of(asked.id).allow == allow.ASKED
+
+
+def test_a_message_sent_before_the_request_between_two_after_it_is_read_past(capsys,
+                                                                            quoting):
+    asked = ask()
+    row = row_of(asked.id)
+    quoting.records = [message("yes", after(row, 10)),
+                       message("yes", after(row, 20), sent=after(row, -5)),
+                       message("thanks", after(row, 30))]
+    code, out, err = said(capsys, asked.id, "yes")
+    assert code == exits.OK, err
+    assert row_of(asked.id).allow_reply == pointer_at(row, 10)
+
+
+def pointer_at(row, seconds) -> str:
+    """The pointer a yes found `seconds` after `row`'s request is recorded with."""
+    when = datetime.fromtimestamp(after(row, seconds), timezone.utc)
+    return f"{SID}@{when.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+
+
+def waiting_prompt_records(row, order, line):
+    """A session's record, in its own order: the yes typed mid-turn after the request,
+    and a yes typed before it that waited. In order 1 the older prompt joins after the yes,
+    its line at `line` seconds from the request; in order 2 it stands before it."""
+    turn = message("working on it", after(row, 5), writer="model")
+    the_yes = message("yes", after(row, 30))
+    older = message("yes", after(row, line), sent=after(row, -10))
+    done = message("done", after(row, 50), writer="model")
+    if order == 1:
+        return [turn, the_yes, done, older]
+    return [older, turn, the_yes, done]
+
+
+@pytest.mark.parametrize("order, line", [(1, 60.0), (1, -10.0), (2, -10.0), (2, 1.0)])
+def test_the_yes_is_found_whichever_side_an_older_waiting_prompt_stands(capsys, quoting,
+                                                                        order, line):
+    asked = ask()
+    row = row_of(asked.id)
+    quoting.ordered = True
+    quoting.records = waiting_prompt_records(row, order, line)
+    code, out, err = said(capsys, asked.id, "yes")
+    assert code == exits.OK, err
+    found = row_of(asked.id)
+    assert (found.allow, found.allow_quote_check) == (allow.ALLOWED, "found")
+    assert found.allow_reply == pointer_at(row, 30)
+
+
+def test_only_a_line_no_person_wrote_older_than_the_request_ends_the_reading(quoting):
+    asked = ask()
+    row = row_of(asked.id)
+    quoting.ordered = True
+    quoting.records = [message("yes", after(row, 30)),
+                       message("earlier work", after(row, -60), writer="model")]
+    session = allow.Session("claude", SID, window=True)
+    with pytest.raises(allow.NotCounted) as caught:
+        allow.check_typed("yes", store.parse_time(row.created_at), session,
+                          sessions=quoting)
+    assert caught.value.reason == allow.NOT_HELD
+    quoting.records = [message("yes", after(row, 30)),
+                       message("an older prompt", after(row, -60))]
+    assert allow.check_typed("yes", store.parse_time(row.created_at), session,
+                             sessions=quoting) == after(row, 30)
+
+
+def reason_setup(reason, quoting, monkeypatch, row):
+    """Make a quoted "yes" to `row` fail for `reason`."""
+    session = allow.Session("claude", SID, window=True)
+    records = [message("yes", after(row))]
+    if reason == allow.NOT_HELD:
+        records = [message("sure", after(row))]
+    elif reason == allow.SENT_BEFORE:
+        records = [message("yes", after(row), sent=after(row, -1))]
+    elif reason == allow.NOT_TIMED:
+        records = [message("yes", after(row), sent=None)]
+    elif reason == allow.NOT_PLAIN_YES:
+        records = [message("yes, but wait", after(row))]
+    elif reason == allow.NO_WRITER:
+        session = allow.Session("codex", SID, window=True)
+    elif reason == allow.OLD_SESSIONS:
+        monkeypatch.setattr(allow, "sessions_api", lambda interface=None: None)
+    elif reason == allow.NO_RECORD:
+        quoting.hits = False
+    elif reason == allow.NO_WINDOW:
+        session = allow.Session("claude", SID, window=False)
+    quoting.records = records
+    monkeypatch.setattr(allow, "session_here", lambda env=None: session)
+
+
+REASONS = [allow.NOT_HELD, allow.SENT_BEFORE, allow.NOT_TIMED, allow.NOT_PLAIN_YES,
+           allow.NO_WRITER, allow.OLD_SESSIONS, allow.NO_RECORD, allow.NO_WINDOW]
+
+
+@pytest.mark.parametrize("then", ["door", "terminal"])
+@pytest.mark.parametrize("reason", REASONS)
+def test_each_reason_records_nothing_and_the_door_and_terminal_still_count(
+        capsys, quoting, comms, monkeypatch, reason, then):
+    asked = ask()
+    row = row_of(asked.id)
+    reason_setup(reason, quoting, monkeypatch, row)
+    code, out, err = said(capsys, asked.id, "yes")
+    assert code == exits.REFUSED, err
+    assert err.startswith("Not counted: "), err
+    assert f"Request {asked.id} is still waiting, and nothing was recorded." in err
+    assert ("Tell them so now" in err) == (reason in allow.ASK_AGAIN)
+    assert f"They can answer where it was sent: {CONNECTOR}." in err
+    assert f"At their own terminal: moxi launcher answer {asked.id} yes" in err
+    now = row_of(asked.id)
+    assert (now.allow, now.allow_quoted_by, now.allow_words) == (allow.ASKED, None, None)
+    if then == "door":
+        reply(comms, now, "yes")
+        assert approvals.read_approval(MODULE, asked.id).state == allow.ALLOWED
+    else:
+        monkeypatch.setattr(allow, "_WHO", allow.Who())
+        monkeypatch.setattr(allow, "person", lambda: True)
+        code, out, err = answer_cli(capsys, asked.id, "yes")
+        assert code == exits.OK, err
+        assert row_of(asked.id).allow == allow.ALLOWED
+
+
+def test_a_session_with_no_window_is_not_counted(capsys, quoting, monkeypatch):
+    asked = ask()
+    quoting.records = [message("yes", after(row_of(asked.id)))]
+    for window in (False, None):
+        monkeypatch.setattr(allow, "session_here",
+                            lambda env=None, w=window: allow.Session("claude", SID, window=w))
+        code, out, err = said(capsys, asked.id, "yes")
+        assert code == exits.REFUSED and f"Not counted: {allow.NO_WINDOW}." in err
+
+
+def test_services_own_request_names_its_command_last(capsys, quoting):
+    asked = approvals.ask_approval("services", WORDS, DIGEST,
+                                   ["moxi", "services", "approve", "it"], env={})
+    quoting.records = [message("sure", after(row_of(asked.id)))]
+    code, out, err = said(capsys, asked.id, "yes")
+    assert code == exits.REFUSED
+    from moxi_launcher.api import _shell_command
+
+    own = _shell_command(["moxi", "services", "approve", "it"])
+    assert err.rstrip().splitlines()[-1] == f"Or there: {own}"
+
+
+def test_a_launch_s_quote_is_unchanged_with_no_sending_time_or_window(quoting, comms,
+                                                                      monkeypatch):
+    row = launch_row(comms)
+    write_config("[allow]\nenabled = true\n")
+    quoting.records = [message("Yes, and thanks", after(row), sent=None)]
+    monkeypatch.setattr(allow, "session_here",
+                        lambda env=None: allow.Session("claude", SID))
+    now, lines = allow.quote(row, "Yes", api=comms, sessions=quoting, env={})
+    assert (now.allow, now.allow_quote_check) == (allow.ALLOWED, "found")
+
+
+def test_typed_yes_says_found_and_window_and_why_not(quoting, monkeypatch):
+    asked = ask()
+    row = row_of(asked.id)
+    monkeypatch.setattr(allow, "session_here",
+                        lambda env=None: allow.Session("claude", SID, window=True))
+    assert approvals.typed_yes() == allow.TypedYes(found=True, window=True, why="")
+    for reason in (allow.NO_WRITER, allow.OLD_SESSIONS, allow.NO_RECORD):
+        reason_setup(reason, quoting, monkeypatch, row)
+        assert approvals.typed_yes() == allow.TypedYes(found=False, window=True,
+                                                       why=reason)
+        quoting.hits = True
+        monkeypatch.setattr(allow, "sessions_api", lambda interface=None: quoting)
+    monkeypatch.setattr(allow, "session_here",
+                        lambda env=None: allow.Session("claude", None, window=True))
+    assert approvals.typed_yes() == allow.TypedYes(found=False, window=True,
+                                                   why=allow.NO_RECORD)
+    monkeypatch.setattr(allow, "session_here",
+                        lambda env=None: allow.Session("claude", SID, window=False))
+    assert approvals.typed_yes() == allow.TypedYes(found=True, window=False,
+                                                   why=allow.NO_WINDOW)
+
+    def broken(env=None):
+        raise RuntimeError("turns fell over")
+
+    monkeypatch.setattr(allow, "session_here", broken)
+    found = approvals.typed_yes()
+    assert (found.found, found.window) == (False, False) and "turns fell over" in found.why
+
+
+def test_typed_yes_asks_sessions_for_the_sending_times(monkeypatch):
+    asked_for = []
+    monkeypatch.setattr(allow, "session_here",
+                        lambda env=None: allow.Session("claude", SID, window=True))
+    monkeypatch.setattr(allow, "sessions_api",
+                        lambda interface=None: asked_for.append(interface))
+    assert approvals.typed_yes().why == allow.OLD_SESSIONS
+    assert asked_for == [allow.SENT_INTERFACE]
+
+
+def test_replies_says_whether_a_reply_at_the_door_is_read(comms, monkeypatch):
+    asked = ask()
+    assert (asked.replies, asked.door) == (True, CONNECTOR)
+    assert approvals.read_approval(MODULE, asked.id).replies
+    comms.own = None
+    write_config(f'[allow]\ndoor = "{AGENT_DOOR}"\n')
+    notice = ask(digest="sha256:notice")
+    assert notice.outcome == approvals.ASKED, (notice.why, notice.lines)
+    assert (notice.replies, notice.door) == (False, None)
+    comms.own = ME
+    write_config('[allow]\ndoor = "terminal"\n')
+    at_terminal = ask(digest="sha256:terminal")
+    assert (at_terminal.replies, at_terminal.door) == (False, None)
+    monkeypatch.setattr(allow, "comms_api", lambda: (None, "comms is not installed"))
+    none = ask(digest="sha256:none")
+    assert none.outcome == approvals.NO_DOOR and (none.replies, none.door) == (False, None)
+    reply(comms, row_of(asked.id), "yes")
+    monkeypatch.setattr(allow, "comms_api", lambda: (comms, ""))
+    assert approvals.read_approval(MODULE, asked.id).replies is False
+
+
+# -- ending a request -------------------------------------------------------------------------
+
+
+def ended_told(comms, request):
+    return [t for t in comms.told if t.key == ("allow", request, approvals.ENDED)]
+
+
+@pytest.mark.parametrize("state", ["asked", "untold", "allowed"])
+def test_end_closes_a_request_that_waits_or_holds_an_unused_yes(comms, monkeypatch, state):
+    if state == "untold":
+        monkeypatch.setattr(allow, "comms_api", lambda: (None, "comms is not installed"))
+    asked = ask()
+    if state == "allowed":
+        reply(comms, row_of(asked.id), "yes")
+        assert approvals.read_approval(MODULE, asked.id).state == allow.ALLOWED
+    monkeypatch.setattr(allow, "comms_api", lambda: (comms, ""))
+    ended = approvals.end_approval(MODULE, asked.id, "the profile was removed")
+    assert (ended.outcome, ended.state) == (approvals.ENDED, approvals.ENDED)
+    assert ended.why == "ended: the profile was removed"
+    assert f"ended by {MODULE}: the profile was removed" in ended.lines[0]
+    [told] = ended_told(comms, asked.id)
+    assert told.to == [ME] and "no answer to it counts now" in told.text
+    again = approvals.end_approval(MODULE, asked.id, "again")
+    assert (again.outcome, again.stopped) == (approvals.REFUSED, approvals.ENDED)
+    assert len(ended_told(comms, asked.id)) == 1
+    reply(comms, row_of(asked.id), "yes")
+    assert approvals.read_approval(MODULE, asked.id).state == approvals.ENDED
+    used = approvals.use_approval(MODULE, asked.id, DIGEST)
+    assert (used.outcome, used.stopped) == (approvals.REFUSED, approvals.ENDED)
+    fresh = ask()
+    assert fresh.outcome == approvals.ASKED and fresh.id != asked.id
+    assert row_of(asked.id).allow == allow.EXPIRED
+
+
+def test_an_ended_request_takes_no_quoted_or_terminal_answer(capsys, quoting, comms,
+                                                             monkeypatch):
+    asked = ask()
+    approvals.end_approval(MODULE, asked.id, "not needed")
+    quoting.records = [message("yes", after(row_of(asked.id)))]
+    code, out, err = said(capsys, asked.id, "yes")
+    assert code != exits.OK
+    monkeypatch.setattr(allow, "_WHO", allow.Who())
+    monkeypatch.setattr(allow, "person", lambda: True)
+    code, out, err = answer_cli(capsys, asked.id, "yes")
+    assert code != exits.OK
+    assert approvals.read_approval(MODULE, asked.id).state == approvals.ENDED
+
+
+@pytest.mark.parametrize("state", [allow.REFUSED, allow.EXPIRED, approvals.USED])
+def test_end_of_a_request_that_is_over_does_nothing_and_says_so(comms, state):
+    asked = ask()
+    at = None
+    if state == allow.REFUSED:
+        reply(comms, row_of(asked.id), "no")
+        approvals.read_approval(MODULE, asked.id)
+    elif state == approvals.USED:
+        reply(comms, row_of(asked.id), "yes")
+        approvals.use_approval(MODULE, asked.id, DIGEST)
+    else:
+        at = datetime.now(timezone.utc) + timedelta(hours=25)
+    before = row_of(asked.id)
+    found = approvals.end_approval(MODULE, asked.id, "late", at=at)
+    assert (found.outcome, found.stopped) == (approvals.REFUSED, state)
+    assert ended_told(comms, asked.id) == []
+    assert row_of(asked.id).allow_why == before.allow_why
+
+
+def test_end_of_another_module_s_id_or_none_is_unknown(comms):
+    asked = ask()
+    for module, rid in (("services", asked.id), (MODULE, "nope")):
+        found = approvals.end_approval(module, rid, "mine")
+        assert (found.outcome, found.state) == (approvals.REFUSED, approvals.UNKNOWN)
+    assert row_of(asked.id).allow == allow.ASKED and ended_told(comms, asked.id) == []
+
+
+def test_a_yes_quoted_without_its_message_found_is_not_used(comms):
+    asked = ask()
+    set_row(asked.id, allow=allow.ALLOWED, allow_quoted_by=ME,
+            allow_quote_check="unchecked: the session's records can't be read",
+            allow_at=store.stamp(datetime.now(timezone.utc)))
+    used = approvals.use_approval(MODULE, asked.id, DIGEST)
+    assert (used.outcome, used.stopped) == (approvals.REFUSED, approvals.UNCHECKED)
+
+
+def test_words_up_to_the_limit_are_sent_whole(comms):
+    words = "w" * approvals.words_limit()
+    asked = ask(words=words)
+    assert row_of(asked.id).allow_question == words
+    assert words in comms.sent[0].text
+    with pytest.raises(catalog.BadValue):
+        ask(words=words + "w", digest="sha256:more")
