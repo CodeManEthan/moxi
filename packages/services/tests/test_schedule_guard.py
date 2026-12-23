@@ -45,7 +45,7 @@ def loader():
 def test_the_guard_is_declared_as_turns_reads_it():
     from moxi_services.guards import GUARDS
 
-    g, scripts = GUARDS
+    g, scripts = GUARDS[:2]
     assert isinstance(g, turns.Guard) and isinstance(scripts, turns.Guard)
     assert (g.name, g.who, g.judge, g.switch, g.on_error, g.deadline_ms, g.match_flags) == (
         "schedule", "any", "moxi_services.schedule:judge", "schedule_guard.enabled",
