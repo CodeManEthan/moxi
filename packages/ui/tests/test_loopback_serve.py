@@ -469,6 +469,39 @@ def test_the_watchdog_ends_the_process_even_while_the_loop_is_blocked():
     assert ended == [1]
 
 
+class HeldHandler(logging.Handler):
+    """A handler whose write doesn't return until it is let go, as on a full pipe."""
+
+    def __init__(self):
+        super().__init__()
+        self.go = threading.Event()
+        self.lines = []
+
+    def emit(self, record):
+        self.go.wait(10)
+        self.lines.append(record.getMessage())
+
+
+def test_the_watchdog_waits_for_its_line_until_the_exit_deadline_and_no_longer():
+    held = HeldHandler()
+    log = logging.Logger("test.stop.held")
+    log.addHandler(held)
+    ended = []
+    stop = serve_mod._Stop(log, end=lambda code: ended.append((code, time.monotonic(),
+                                                              list(held.lines))),
+                           exit_deadline=0.3)
+    stop.request("lifeline")
+    try:
+        wait_for(lambda: ended, 5, what="the watchdog")
+    finally:
+        held.go.set()
+    [(code, at, written)] = ended
+    # A line that is slow to be written gets all the time up to the deadline: a writer
+    # that a loaded machine ran late was dropped 0.05 s before it.
+    assert code == 1 and at >= stop.decided_at + 0.3, at - stop.decided_at
+    assert written == [], "the process waited for a write that was stuck"
+
+
 # --- the runner's protocol --------------------------------------------------------------
 
 
