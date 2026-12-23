@@ -36,6 +36,16 @@
   written, when the cut list holds no entry for ID, a file of it changed since the
   snapshot, the launcher can't resume a session in the seat's harness, or sessions doesn't
   publish the copy. With the row empty the launch is as before.
+- A queued run whose launch selects no account (its harness has no row in the core
+  accounts list, or its preset names a home no account holds) is now logged in usage's
+  job log too, under the account whose source root its launch's own environment gives
+  (usage's `observed_account`, interface 17). This only watches: the launch is what it
+  would be without usage, and a usage fault is kept on the run as `usage_error`.
+- Antigravity has an `acp` mode for turns' shared ACP host, which takes its model, effort,
+  mode and extra folders. A launch that names no mode runs in `default`, where commands
+  ask, and a replay keeps the mode it ran in. A start posture is recorded as not applied,
+  and a launch that brings instructions is refused. Its sandbox, skip-permissions and
+  settings rows are refused there when chosen.
 - Every launch and queued job now gets a scratch folder of its own under `<launcher cache
   dir>/scratch`, made last before its harness or command starts and named in
   `MOXI_LAUNCHER_SCRATCH`; Claude Code, Codex and Antigravity also get it as an added
@@ -52,6 +62,15 @@
   `declarations` row of kind `request` (schema step 15), read at the tick and answered at
   the terminal whether the allow list is on or off; an agent quotes a yes given in its
   session with `moxi launcher answer ID yes --said WORDS`.
+- `warn_at` takes a whole percent of the context window from 1% to 90%, such as `30%`,
+  wherever it takes a mark, as usage's interface 20 (`is_mark`) says: a launch that
+  relaunches itself is told at that percent, stamped as written. A `warn_at` that names
+  no mark is never silent: typed, from a preset or by `moxi launcher fork --warn-at` it
+  is refused (`warn-mark`, exit 3), and `presets check`, a preset's save and a
+  `[defaults]` write refuse it too; one already in `[defaults]` is left out of each
+  launch with a warning, and a replay of a launch recorded with one comes back unset
+  with a warning. A
+  percent takes no `stop_at` (`stop-mark`).
 - The button's menu on Home offers `Sessions page`, a launch on turns' ACP host (the
   `acp` target), while the form names a command for the harness there; the button, the
   preview and the lines on a running launch, a preset's seat and a resume address name it

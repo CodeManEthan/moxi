@@ -481,10 +481,15 @@ def test_an_id_is_recorded_within_1_s_while_claude_sleeps_in_a_ring(rig, link, t
 
 # --------------------------------------------------------------------------- ring_chat
 
-RING_CHAT = """import json, sys
+#: The gap `ring_chat_elsewhere`'s process rings by, in seconds: a minute, so that a slow
+#: start of that process never uses up the real gap of ten seconds.
+ELSEWHERE_GAP_S = 60
+RING_CHAT = f"""import json, sys
+from moxi_comms import ring
 from moxi_comms.api import ring_chat
+ring.RING_GAP_S = {ELSEWHERE_GAP_S}
 got = ring_chat(by="memory", what="recall found new pieces")
-print(json.dumps({"state": got.state, "wait_s": got.wait_s, "why": got.why}))
+print(json.dumps({{"state": got.state, "wait_s": got.wait_s, "why": got.why}}))
 """
 
 
@@ -511,8 +516,8 @@ def test_ring_chat_from_a_second_process_shares_the_open_attempt_and_the_gap(tmp
     assert not (bin_dir / "call.json").exists()
     update(lambda old: {**old, "attempt": None,
                                 "last_at": address.stamp(time.time() - 10)})
-    got = ring_chat_elsewhere(bin_dir)
-    assert got["state"] == "too-soon" and 0 < got["wait_s"] <= ring.RING_GAP_S - 9
+    got = ring_chat_elsewhere(bin_dir)           # the gap counts from last_at, not now
+    assert got["state"] == "too-soon" and 0 < got["wait_s"] <= ELSEWHERE_GAP_S - 9
     update(lambda old: {**old, "last_at": address.stamp(time.time() - 120)})
     got = ring_chat_elsewhere(bin_dir)
     assert got["state"] == "rung", got

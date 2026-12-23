@@ -982,7 +982,7 @@ def _lock_line(lock_path: Path, at_once: int) -> dict:
         if record is not None:
             holders.append({"check_lock": k, **{key: record.get(key) for key in (
                 "round", "stage", "repo", "from_host", "since")}})
-    waiting = [one for one in check_line.tickets(lock_path) if not one.dead]
+    waiting = [one for one in check_line.tickets_here(lock_path) if not one.dead]
     placed_away = [
         {key: one.fields.get(key) for key in
          (write.ROUND, "stage", "repo", "from_host", "accepted_lane", "since")}

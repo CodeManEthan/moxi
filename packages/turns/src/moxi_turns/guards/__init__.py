@@ -341,12 +341,14 @@ def opencode_input(tool: str, given: Mapping) -> Mapping:
 TOUCH_KINDS = ("write", "add", "update", "delete", "moved-from", "moved-to")
 
 #: Each write tool's path fields, the first its input holds counting, and its text field,
-#: per harness. OpenCode 1 names the path `filePath`, OpenCode 2 `path`. Pi's `edit` and
+#: per harness. Antigravity's are the names its ACP profile adds. OpenCode 1 names the path `filePath`, OpenCode 2 `path`. Pi's `edit` and
 #: Claude Code's `MultiEdit`, which hold their new text in a list, are read by
 #: `_pi_edit_text` and `_multi_edit_text`. Copilot names the path `path` and the new text
 #: `file_text` or `new_str`. Muse's `write_file` and `edit_file` name the path `path` and
 #: the new text `content` or `replace`.
-_WRITE_FIELDS = {("claude", "Write"): (("file_path",), "content"),
+_WRITE_FIELDS = {("antigravity", "edit_file"): (("file_path",), "content"),
+                 ("antigravity", "write_file"): (("file_path",), "content"),
+                 ("claude", "Write"): (("file_path",), "content"),
                  ("claude", "Edit"): (("file_path",), "new_string"),
                  ("claude", "NotebookEdit"): (("notebook_path",), "new_source"),
                  ("copilot", "Edit"): (("path",), "new_str"),
@@ -1115,13 +1117,16 @@ NO_NESTED_AGENTS_DENY = (
 #: `subagent`; each guard names both, though one name would cover the other
 #: (`TOOL_NAMES`). Pi's shell tools are `bash` and `powershell`, the extension's own
 #: `SHELL_TOOLS`; Pi has no subagent and no question tool, so no-nested-agents and
-#: question mode name nothing there. Muse runs a command by `bash` or `powershell` and
-#: `monitor`, and types into a live shell by `bash_input` or `powershell_input`, whose text
-#: its profile gives as `command`. Muse starts subagents by `workflow`. Copilot's hooks give
-#: Claude Code's tool names.
+#: question mode name nothing there. Antigravity's subagent call never asks, so
+#: no-nested-agents names no Antigravity call; its question name is the one its ACP call
+#: carries. Muse runs a command by `bash` or `powershell` and `monitor`, and types into a
+#: live shell by `bash_input` or `powershell_input`, whose text its profile gives as
+#: `command`. Muse starts subagents by `workflow`. Copilot's hooks give Claude Code's tool
+#: names.
 GUARDS = (
     Guard(name="removal",
-          calls={"claude": ("Bash",), "codex": ("Bash",), "copilot": ("Bash",),
+          calls={"antigravity": ("run_command",),
+                 "claude": ("Bash",), "codex": ("Bash",), "copilot": ("Bash",),
                  "grok": ("run_terminal_command", "monitor"),
                  "muse": ("bash", "bash_input", "monitor", "powershell",
                           "powershell_input"),
@@ -1149,8 +1154,8 @@ GUARDS = (
           deny=NO_NESTED_AGENTS_DENY, switch="guards.no_nested_agents",
           doc="Stop subagents from starting subagents of their own."),
     Guard(name="question-mode",
-          calls={"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",),
-                 "grok": ("ask_user_question",)},
+          calls={"antigravity": ("ask_question",), "claude": ("AskUserQuestion",),
+                 "copilot": ("AskUserQuestion",), "grok": ("ask_user_question",)},
           judge="moxi_turns.guards.question:judge", wants=("prompts",), on_error="deny",
           deadline_ms=3000, switch="guards.question_mode",
           doc="Let agents ask the person questions only in a turn where they typed something "

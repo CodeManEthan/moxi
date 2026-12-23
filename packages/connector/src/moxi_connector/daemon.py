@@ -12,7 +12,8 @@ What one run does, in order:
 2. serves its control socket (`control.Control`), so `status` answers from here on, and
    `mint_code` mints a sign-in code behind the providers' mint gates (`codes`);
 3. loads every provider of `moxi.connector.providers` and runs each start (`Registry`),
-   serving none of the tools `tools.withheld` lists;
+   serving none of the tools `tools.withheld` lists, and brings a facilitate file that
+   keeps no labels over (`facilitate.Facilitate.bring_over`);
 4. reads the origin and builds the app from it (`origin.read`, `app.build_app`), then
    serves it (`server.Endpoint`);
 5. every `origin.POLL` seconds reads the origin again and swaps the app when the swap
@@ -91,6 +92,8 @@ class Daemon:
     async def start(self) -> None:
         await self.control.start()
         await self.host.registry.start(self.env)
+        # Before anything is served, so a sign-in that was on keeps its label's switch.
+        await _blocking(self.host.registry.facilitate.bring_over)
         signin = self.host.signin
         if hasattr(signin, "identities"):
             loop = asyncio.get_running_loop()

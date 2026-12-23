@@ -565,3 +565,53 @@ def test_the_pages_set_reaches_the_next_launch_and_not_a_replay(tmp_path, monkey
     # A replay of the row made before the change keeps what that launch had.
     api.launch(ReplayRequest(_row("r1"), relaunch_of="r1", request_id="r3", actor="ann"))
     assert _row("r3").values["permission_mode"] == "default"
+
+
+# -- the warn-at mark -----------------------------------------------------------------------
+
+#: Texts that name no warning mark.
+BAD_MARKS = ("0%", "91%", "30", "3x", "95%")
+#: The hint of a `warn_at` that names no mark.
+WARN_MARK_HINT = ("set it to 1x, 1.5x or 2x, to a whole percent of the context window "
+                  "from 1% to 90% such as 30%, or to off")
+WITH_USAGE = only("usage")
+
+
+def test_a_percent_warn_at_is_written(conditions):
+    values = {"warn_at": "30%"}
+    for name in values:
+        change(name, "set", values[name], RECYCLES)
+    assert text() == '[defaults]\nwarn_at = "30%"\n'
+    row = rows(WITH_USAGE)["warn_at"]
+    assert row["value"] == "30%" and (row["refused"], row["warning"]) == (None, None)
+
+
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_warn_at_that_names_no_mark_is_refused_and_the_file_kept(conditions, mark):
+    before = '[defaults]\nmodel = "opus"  # kept\n'
+    write(before)
+    values = {"warn_at": mark}
+    for name in values:
+        with pytest.raises(ConfigError) as caught:
+            change(name, "set", values[name], RECYCLES)
+    assert caught.value.key == "warn_at"
+    assert caught.value.problem == f"warn_at cannot be {mark!r}"
+    assert caught.value.fix == WARN_MARK_HINT
+    assert text() == before
+
+
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_held_warn_at_that_names_no_mark_shows_the_launchers_warning(conditions, mark):
+    write(f'[defaults]\nwarn_at = "{mark}"\n')
+    row = rows(WITH_USAGE)["warn_at"]
+    assert row["value"] == mark and not row.get("clear_only")
+    assert row["refused"] is None
+    assert row["warning"] == (f"warn_at is left out: warn_at cannot be {mark!r}; "
+                              f"{WARN_MARK_HINT}.")
+    values = {"warn_at": "30%"}
+    for name in values:
+        change(name, "set", values[name], RECYCLES)
+    assert text() == '[defaults]\nwarn_at = "30%"\n'
+    write(f'[defaults]\nwarn_at = "{mark}"\n')
+    assert change("warn_at", "unset", None, WITH_USAGE) == (True, [])
+    assert "warn_at" not in text()

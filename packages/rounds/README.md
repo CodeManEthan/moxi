@@ -139,7 +139,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds commission ROUND B<n> --builder NAME [--record PTR] [--existing]` | build a stage: cut its branch from the target, add its worktree under `worktree_dir` as `<repo>/<branch>` and its scratch folder in rounds' cache directory, each with a marker naming the build, copy the repo's `private_files` into the worktree (see Config), and record the build with the project's render settings as they stand (`render.enabled`, `paths`, `widths`, `dark_widths`, `pages` and `max_pages`, and whether it sets `render.command`), which the build keeps whatever the config says later; `--existing` builds on a branch that is there, one strictly inside or around another open build's branch included, and refuses one that overlaps another open build's or that a recorded landing already brought onto the target. It prints the commission block, which goes first in the builder's brief and names `moxi rounds claim` as the builder's first command, then tells you which of the block's rulings the operator has not been shown. Where turns finds the session the command runs in (see Who works on a build), it records it as the build's `started_in` and prints the act's line last |
 | `moxi rounds brief ROUND B<n> --role build\|fix\|merge\|check [--slices FILE] [--report FILE] [--goes fix] [--base-read PATH]... [--note TEXT] [--out FILE]` | write the briefs a worker of a stage's open build is handed, each sized as `mark --brief` sizes one, and print their paths one a line, in order (see Briefs); `--goes fix`, with `--role fix` only, holds only the findings the checker sent to a fixer |
 | `moxi rounds claim [ROUND B<n>] [--role ROLE]` | record that you work on a stage's open build, in a role: run it first, from the build's worktree, where ROUND and B<n> may be left out. `--role` takes a role the round's flow gives one of a stage's steps from `build` on (`builder`, the default, or `checker` in the shipped flows; any `by` of a step of your own); another is refused, naming the roles there are. It records the session turns finds above the command and prints `claimed B<n> of ROUND as ROLE; act <id>` last; with no session found it says so and records the claim with none. With `--step STEP` for a round's own step it makes that step's scratch folder and prints `scratch folder for STEP: <path>` (or `no scratch folder for STEP: <why>`) before the act line |
-| `moxi rounds check [ROUND B<n>] [--step NAME \| --full] [--timeout-s N] [--no-wait] [--urgent \| --lane NAME] [--if-due [--early]] [--first] [--again] [--wait] [--local] [--systems]` | run the repo's declared check for a build at its tip, in its worktree, and record the run: its commit, that commit's merge-base with the target, the argv, its `place` (`here`, a lane's name, `ci` or `cloud`), the words the settings gave for a check here before anything was filled in (`declared`), its exit code and duration. The worktree must be clean on the build's branch and the build must have work. Its output goes to `check-<n>.log` in the build's scratch folder; at the check's `timeout_s`, or `--timeout-s`, else 3600 s, its whole process group and every process carrying its tag get SIGINT and 30 s later SIGKILL, and an interrupt does the same. Each run holds a place of the machine's check lock while anything it started runs (see The machine's check lock): one run at a time by default, the runs taking places in the order they asked, a lander's first. A run that must wait takes a ticket in the lock's line (`check.line/` beside `check.lock` in rounds' folder of lock files) and says why, once for each reason: the places held and how many are ahead of it, memory short with the reading and the need, the test-worker budget spent, memory pressure above the core's figure, the free disk short, a run that must run alone, or a run with no `memory_mib`; then which place it got. A waiter that dies loses its place at the next poll, on every system. With `--no-wait` it is refused while no place can be taken now, naming each holder, how many wait and, when memory is short, the reading and the need. The run holding a place names its round, stage, step, repo, output file, the place, its `memory_mib`, `workers` and `alone`, and its command's tag and first process in the place's holder record (`check.holder.json` for the first place), which the doctor's `check lock` row reads; the run's record names the place it held (`check_lock`), the test workers its table declares (`workers`), and, for a run started beside others, the reading and the need it met (`available_mib`, `need_mib`), how many places were held then (`places_held`), the room it kept for the running checks to grow (`reserved_mib`) when `check_lock.reserve_growth` or `check_lock.by_memory` is on, and its estimate (`estimate_mib`) when `check_lock.by_package` gave it its own need. Nothing is recorded when the tip or the worktree changed while it ran. With no round, in a build's worktree, it checks that build; it exits 1 when the check failed. With `--step NAME` it runs the command step `NAME` of the round's flow, a step of your own, the same way, and records the run under that name. In a repo that declares `ci` it checks by CI instead: it pushes the tip to `ci.remote` when set (forced, to the branch `ci.ref` gives, when that is set), runs the local part (recorded under `check.local`) unless it passed at the tip, and reads CI, recording the reading; `--full` runs the full check there. In a project checked in a cloud session (`check_by = "cloud"`) it asks for the check and reads its result instead, `--again` asking afresh and `--wait` or `--if-due` waiting for the result (and sending the check to a cloud session where `cloud_check.start` is set), and `--local` runs the build's scoped check here in place of the cloud's (see The check in a cloud session, under The merge queue). In a project that names lanes, a check that may go to one keeps polling every eligible lane it heads while it waits here; `--urgent` keeps it here and `--lane NAME` sends it to that lane (see Lanes). In a project whose check names `precheck`, a run of the repo's check first runs the pre-check's gate, and is refused, with nothing run or recorded, unless it says the tip passed (see The pre-check, under Config). With `--if-due` it runs nothing and records nothing when the build is finished or a run recorded at the tip stands, green or red: the newest one that ran to its end, wherever it ran, or the newest of all where every one was cut. A green here that no longer counts, because the project's command has changed since, doesn't stand (What a green counts for, under The merge queue); for `--step NAME` and a check by CI the newest run at the tip stands, whatever it gave. The check reads this before it takes its place in the line and again once it holds a place of the check lock (or a lane it chose has placed it), so a check that ran while it waited is not run again; it prints `not run: ROUND B<n> already checked at TIP (run N, exit E)`, or that the build is finished, and exits with that run's exit code, 0 for a finished build with no run at the tip. In a project with a pre-check it first runs every part the build owes, one after another, then the check; `--early` runs only the parts that may run before the build's verification and never the check (see The pre-check, under Config). `--first` puts the run's tickets ahead of every check waiting in the line, a lander's aside. For a stage that names target systems, a check that finds the tip checked also prints the commands that push the tip to its proof ref and remove it, and `--systems` runs no check: it reads that proof run on each target system and records the read (see Target systems) |
+| `moxi rounds check [ROUND B<n>] [--step NAME \| --full] [--timeout-s N] [--no-wait] [--urgent \| --lane NAME] [--if-due [--early]] [--first] [--again] [--wait] [--local] [--systems]` | run the repo's declared check for a build at its tip, in its worktree, and record the run: its commit, that commit's merge-base with the target, the argv, its `place` (`here`, a lane's name, `ci` or `cloud`), the words the settings gave for a check here before anything was filled in (`declared`), its exit code and duration. The worktree must be clean on the build's branch and the build must have work. Its output goes to `check-<n>.log` in the build's scratch folder; at the check's `timeout_s`, or `--timeout-s`, else 3600 s, its whole process group and every process carrying its tag get SIGINT and 30 s later SIGKILL, and an interrupt does the same. Each run holds a place of the machine's check lock while anything it started runs (see The machine's check lock): one run at a time by default, the runs taking places in the order they asked, a lander's first. A run that must wait takes a ticket in the lock's line (`check.line/` beside `check.lock` in rounds' folder of lock files) and says why, once for each reason: the places held and how many are ahead of it, memory short with the reading and the need, the test-worker budget spent, memory pressure above the core's figure, the free disk short, a run that must run alone, or a run with no `memory_mib`; then which place it got. A waiter that dies loses its place at the next poll, on every system. With `--no-wait` it is refused while no place can be taken now, naming each holder, how many wait and, when memory is short, the reading and the need. The run holding a place names its round, stage, step, repo, output file, the place, its `memory_mib`, `workers` and `alone`, and its command's tag and first process in the place's holder record (`check.holder.json` for the first place), which the doctor's `check lock` row reads; the run's record names the place it held (`check_lock`), the test workers its table declares (`workers`), and, for a run started beside others, the reading and the need it met (`available_mib`, `need_mib`), how many places were held then (`places_held`), the room it kept for the running checks to grow (`reserved_mib`) when `check_lock.reserve_growth` or `check_lock.by_memory` is on, and its estimate (`estimate_mib`) when `check_lock.by_package` gave it its own need. Nothing is recorded when the tip or the worktree changed while it ran. With no round, in a build's worktree, it checks that build; it exits 1 when the check failed. With `--step NAME` it runs the command step `NAME` of the round's flow, a step of your own, the same way, and records the run under that name. In a repo that declares `ci` it checks by CI instead: it pushes the tip to `ci.remote` when set (forced, to the branch `ci.ref` gives, when that is set), runs the local part (recorded under `check.local`) unless it passed at the tip, and reads CI, recording the reading; `--full` runs the full check there. In a project checked in a cloud session (`check_by = "cloud"`) it asks for the check and reads its result instead, `--again` asking afresh and `--wait` or `--if-due` waiting for the result (and sending the check to a cloud session where `cloud_check.start` is set), and `--local` runs the build's scoped check here in place of the cloud's (see The check in a cloud session, under The merge queue). In a project that names lanes, a check that may go to one keeps polling every eligible lane it heads while it waits here; `--urgent` keeps it here and `--lane NAME` sends it to that lane (see Lanes). In a project that sets `check_places` a check goes to the first machine of that list that fits the build and can start it, one check at a time for each build, and `--local` keeps it here (see A project's own order, under Lanes). In a project whose check names `precheck`, a run of the repo's check first runs the pre-check's gate, and is refused, with nothing run or recorded, unless it says the tip passed (see The pre-check, under Config). With `--if-due` it runs nothing and records nothing when the build is finished or a run recorded at the tip stands, green or red: the newest one that ran to its end, wherever it ran, or the newest of all where every one was cut. A green here that no longer counts, because the project's command has changed since, doesn't stand (What a green counts for, under The merge queue); for `--step NAME` and a check by CI the newest run at the tip stands, whatever it gave. The check reads this before it takes its place in the line and again once it holds a place of the check lock (or a lane it chose has placed it), so a check that ran while it waited is not run again; it prints `not run: ROUND B<n> already checked at TIP (run N, exit E)`, or that the build is finished, and exits with that run's exit code, 0 for a finished build with no run at the tip. In a project with a pre-check it first runs every part the build owes, one after another, then the check; `--early` runs only the parts that may run before the build's verification and never the check (see The pre-check, under Config). `--first` puts the run's tickets ahead of every check waiting in the line, a lander's aside. For a stage that names target systems, a check that finds the tip checked also prints the commands that push the tip to its proof ref and remove it, and `--systems` runs no check: it reads that proof run on each target system and records the read (see Target systems) |
 | `moxi rounds precheck [ROUND B<n>] [--part ID \| --wait]` | in a project whose check table names `precheck_run` and `settings`: run one part of the build's pre-check at its tip, in its worktree, and record the part's result in the round's log as `precheck.ran` (see The pre-check, under Config). It waits for one place of the machine's check lock and holds it for its run; a part it leaves running detached holds none, `--wait` takes none, and inside a place already held it runs at once. With no round, in a build's worktree, it runs a part of that build; it exits as the part's command did |
 | `moxi rounds render [ROUND B<n>] [--max-pages N] [--at base] [--no-wait]` | run the project's `render.command` for a build at its tip, in its worktree, to take a set of screenshots of the pages it changes for the render judge, and record the run as `render.ran`. It is refused, with nothing run, unless the build is open and has work (it reads `building` or `merged`), it owes the render step at its tip (open findings never refuse it), the project sets `render.command`, the worktree was made on this machine, is there and is on the build's branch with nothing uncommitted, its scratch folder is there, and no commit from the tip not on the target holds a private file of the repo. The command holds a place of the machine's check lock while it runs, as a check does, under `render.timeout_s`, with its output in `render-<n>.log` in the build's scratch folder; `--no-wait` refuses at once when no place can be taken now. Nothing is recorded when the tip or the worktree changed while it ran. It checks the set's `index.json`, copies it into the round's folder and prints the set's folder, the index and the copy, with a line for each page the index names missing; a set with no page and no missing page, taken while no render finding is open, prints `nothing to shoot at <tip>` and is the render verdict at that tip. With no set (a non-zero exit, or an index missing or failing a check) it prints the index's problems, or else the command's last 20 lines, and exits 1. `--max-pages` sets the cap of the shared-kit sample for one run; `--at base` shoots the pages of the open render findings marked `before` at the build's merge base. It names each older set it removed, and each folder it could not remove, with why (see The render index). With no round, in a build's worktree, it shoots that build |
 | `moxi rounds finish [ROUND B<n>] [--again ID]` | finish a build at its branch's tip once every gate of finish holds there: take the repo's finish lock, the ref `refs/rounds/finishing/<into>` or the repo's `lock_ref`; read again the gates a move of the target can change; run the repo's finish actions in order, each recorded under its `id` before the next starts, an action recorded `ok` or `found` at the tip not run again; a merge already on the target (made by hand, by a fast-forward of the target, or by a finish that stopped before recording it) is recorded `found` with where it landed and is not made again, and a hand merge is printed as `found hand merge <commit>:` with what it put on the target; and record the finish when the gates read on the log still hold at the tip it merged, though the branch moved since. The `merge` action merges the tip, by its commit id, into the target with a merge commit, in the checkout that has the target, or in one it adds under `worktree_dir` and removes after. A conflict is aborted and refused with the way through; a failed action is recorded, undoes nothing, and exits 1. A refusal or failure after anything was recorded names each thing done and recorded, and says the build reads merged, not finished, when its merge is on the target. A lock left by a process on this machine that has ended is cleared and recorded; any other holder is named, with the git command that clears it. A `push` pushes the target at the merge's landing, or with no merge before it the build's branch at the tip, both by commit id. A push of the target git refuses still passes when the remote's target already holds the landing, so a rerun does not fail because the target moved on there; nothing is forced, so the remote's target never moves back. To read that, finish fetches the remote's target when the repo lacks its commit, which refreshes the repo's remote-tracking branch for it (`refs/remotes/<remote>/<into>`), as a push that succeeds would; no other ref changes. A `command` runs its argv with no shell in the build's worktree, placeholders filled as for a check, its output yours, with `started` recorded before it runs. A command that started and has no result may have done its work: it is run again, saying so, when its `repeat` is true, or once with `--again ID` after you have looked at what it did; otherwise it is refused with both ways on, that and the operator's `skip-action`. `--again` is refused for any other action. An action the operator skipped for the stage is not run and counts as done. Then it cleans up: after a merge, and only while the branch is still at the tip it finished, it removes the build's worktree and scratch folder and deletes the branch with `git branch -d` (not with `keep_branch`); with no merge it removes only the scratch folder. Whatever became of the merge, it removes the build's screenshot sets, its folder in rounds' `shots` store (see The render index). Each removal obeys the removal rule below, and a folder the rule keeps is named with the check that kept it. Whatever the cleanup leaves is recorded on the round's log, a `finish.kept` event for each thing: the worktree or scratch folder the rule kept, and the branch whenever it stays (`keep_branch`, a kept worktree, a branch git won't delete, no merge, or a branch that moved), and the build's shots folder when it can't be removed, each with where it is and why, in the words finish prints; a checkout of the target the merge added and could not remove is recorded in the merge's own record, as its `kept`. The build is finished all the same, and a later sweep or a removal by hand records nothing more. Before anything is written, finish is refused while a process of yours uses the build's scratch folder (its working folder, an open file, an argument or an environment value), naming the process: end it or leave the folder, then finish again. A scratch folder a process came to use after that read is not moved and is left for the sweep, named with the process. Where the processes can't be read, finish says the scratch gate was not run and goes on. Last, it removes from the remote CI's own refs of the build (see `ref` and `full_ref` under Config), each named with what became of it. A finish whose merge is on the target sends the Landed line to the `landed_to` names (see The merge queue). With no round, in a build's worktree, it finishes that build |
@@ -1783,7 +1783,9 @@ then the question carries a mark, and holds what it held:
   told. The question leaves the operator's count and is listed as agents' work,
   `answered, to word` (or `answered, nobody told`). The agent told records it with
   `moxi rounds rule ROUND Q<n> --text TEXT --said SAID --record <that pointer>`, which closes it; if
-  the answer missed the question, `mark ROUND Q<n> --reopen` takes the mark back.
+  the answer missed the question, `mark ROUND Q<n> --reopen` takes the mark back. When
+  that pointer is a comms message, `rule` copies the operator's words from it, so the
+  command rounds prints holds no `--said SAID`, and its message no line about SAID.
 - **replied**: the operator replied to a message that put several questions, so the
   reply may answer this one. The question stays in the operator's count, with the line
   `you replied (comms:<id>); not yet paired` under it, until an agent pairs each answer
@@ -2242,7 +2244,8 @@ tests, and for environment failures the tests the cloud couldn't run and the fix
 `moxi rounds check --local` runs the build's scoped check here, as a project checked
 here would (with no pre-check gate, since such a build has none), and records it as any
 run here; its pass meets the check step and join's gate 3. `--local` is refused for a
-build not checked in the cloud and beside `--step`, `--full`, `--again` or `--wait`.
+build not checked in the cloud, unless its project sets `check_places` (see A project's
+own order, under Lanes), and beside `--step`, `--full`, `--again` or `--wait`.
 `--wait` reads every 60 s until the result is there or `wait_s` pass, and a read git
 couldn't make (the remote's `ls-remote` or `fetch` failed) is said once and made again
 at the next poll rather than ending the wait; `--again` asks
@@ -2507,7 +2510,8 @@ waiting on their parent.
 A run's ticket stands until its result is on record, and a run that only waits has none, so
 no update waits for it: in the line here or in a lane's (`--lane` too), for a lane that is
 busy or turned out not to be ready, for a free place in the launcher's command count, for a
-locked round, between two pre-check parts, or for a cloud session. It looks before it asks
+locked round, for another check of its build (see A project's own order, under Lanes),
+between two pre-check parts, or for a cloud session. It looks before it asks
 for a place and at each poll of the wait. Where an update is pending or was made, it lets go
 of its place, its ticket in the line and its lane sessions, waits until the update is
 through, and starts itself again with the same words, at the end of the line (without
@@ -2558,9 +2562,12 @@ Either way it runs the interpreter of its starter in the repo's root, with its s
 `PATH`, `HOME`, `SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`, the XDG
 roots, `TMPDIR`, `TEMP`, `TMP` and every `MOXI_` variable except
 `MOXI_ROUNDS_QUIET_TICKET`, and appends its output to `lander.log` beside the lock. Each
-pass has its own quiet ticket, and a carry's background check holds a separate one until
-a pass has read its end. If a pass finds an update or a changed install record, the lander
-releases its lock, waits for the update to clear, starts its successor through the same
+pass has its own quiet ticket, and a carry's background check and a batch's local check
+each hold a separate one until a pass has read their end. If a pass finds an update or a
+changed install record, the lander first reads a local check that has ended, or ends one
+still waiting or running and records that end, and lets its ticket go while it still
+holds its lock, so the update waits for no place in the check line and the successor
+starts the check anew; then it releases its lock, waits for the update to clear, starts its successor through the same
 `ensure` path used by `next` and `queue`, and exits. A lander an update holds back while
 such a check is unread first waits for the check and records its result, landing nothing,
 so the update runs once that is written and the successor lands the carried merge with no
@@ -2584,9 +2591,10 @@ moved or whose build ended leaves. In a repo with `generated_files`, a merge tha
 conflicts on generated files alone is rebuilt into the candidate instead, and the
 member's `queue.batch` names the paths the rebuild staged as `rebuilt` (see Generated
 files). It pushes the candidate to its own ref (the `ci.ref`
-template filled with that branch), runs `ci.local` at it, holding a place of the
-machine's check lock like a check's run, its ticket ahead of every check's in line, and
-reads its CI each minute,
+template filled with that branch), starts its local check (`ci.local` at it) in the
+background, in a thread of the lander, in a worktree of its own (`.queue-local` beside
+the lander's), holding a place of the machine's check lock like a check's run, its
+ticket ahead of every check's in line, and reads its CI each minute,
 by the `ci.workflows` marked `reads_candidates`, or by all of them where none is.
 While the critical hold is on, nothing but the alone build is taken (see Urgency levels
 and kinds).
@@ -2615,7 +2623,19 @@ command says a server error (an HTTP status of
 waits a minute, then two, then four, and reads again, for up to the project's
 `ci_server_error_minutes` (15 by default); the next server error after that pauses the
 queue, saying the CI host kept answering with one. A read that goes, at any word but red,
-ends a run of failed reads. A repo with no `ci` setting pauses its queue. When the run is
+ends a run of failed reads. A repo with no `ci` setting pauses its queue. While a local
+check waits for its place or runs, the lander goes on with everything else: it reads
+that batch's CI and asks for a red run's one rerun, and builds, pushes, reads and lands
+the other batches; only that batch waits, and the next pass records its result (`local`,
+or `local wait` for a stalled line). A batch with no result, or one red result, owes its
+check and lands nothing; a check lost with its lander, to an install update or to a
+stalled line starts again. The lander has one run at a time in the machine's check line:
+a newer batch's check gives way to an older batch's local check, check at the base,
+carry's check or focused retest, its end recorded (`local check ended`), and starts again
+from the beginning at a later pass, while an older batch's check makes a newer batch's
+check or retest wait for a later pass. The next lander ends a check an ended lander left
+and records that end; one whose process can't be ended is said once and keeps every run
+of the lander out of the line until it has ended. When the run is
 green and `ci.local` passed, the lander takes the repo's finish lock and reads again:
 the target still at the candidate's base, the checkout that has it clean, and each
 member still in the batch at its tip with every finish gate but the check, drift and
@@ -2643,7 +2663,7 @@ runs a pass is short: it reads CI, tells, reads the target with no push and take
 batch's path as far as it needs no local run, build, push or ranking, a rerun, a failure
 log and a ref's removal bounded by `ci.status_timeout_s` in place of 300 s (a failure
 log that runs out of it is read again at the next pass, not counted). It builds, merges,
-pushes, runs `ci.local`, retests, ranks and lands nothing, and takes no place of the
+pushes, starts no local check, retests, ranks and lands nothing, and takes no place of the
 check lock; the first pass after the check's end takes every step put off, in the usual
 order, up to the next carry's start if one starts, and the rest at the first pass that
 starts none. While carries follow one another (one for each batch already running, and
@@ -2758,8 +2778,11 @@ workflows = [
 ```
 
 **A red candidate.** A red run's failed jobs are rerun once (`gh run rerun --failed`),
-and a failed `ci.local` is run again; green then lands. A job that ended cancelled has
-given no verdict, so while every red gating job ended cancelled in its attempt before,
+and a failed local check is started again at once, beside the pass; green then lands.
+While its check is owed, a red batch asks for its rerun and waits: the reruns of
+cancelled jobs, its failures, retest and ranking follow once the check has ended, since
+they judge both together. A job that ended cancelled has given no verdict, so while no
+local check is red and every red gating job ended cancelled in its attempt before,
 each is rerun alone (`gh run rerun --job`), one at a time and at most twice per job, and
 the run read again; a job that failed in one attempt and fails or is cancelled in the
 next has had its tries. One gating job that is red after the rerun and wasn't cancelled in
@@ -2778,8 +2801,8 @@ is new. A new test file is new without a run. If a run cannot produce every resu
 the test passes at both commits, the lander records why and takes the full-run path in
 the same pass. With no `retest` table this step is off.
 
-The candidate's local check may already have used the lander's worktree. Before every
-focused run, the lander puts its own worktree at that run's commit and removes every
+The candidate's local check runs in a worktree of its own, but an earlier build or
+retest may already have used the lander's worktree. Before every focused run, the lander puts its own worktree at that run's commit and removes every
 untracked file and folder, nested repositories included. Ignored files stay, because
 they hold environments and caches. The retest command therefore needs to make an
 ignored environment match the checked-out commit exactly; with uv, include `uv run
@@ -2947,7 +2970,9 @@ carry's check runs says `carry check at` the merge `onto` the head, `running for
 long, and the check's `carry.log`, or `started` how long `ago by a lander that has
 ended` when no lander runs; a batch whose carry a process of an ended check holds says
 `carry held` and its pid; a batch carried and not yet landed says `carrying onto` the
-head), the stack's count against
+head; a batch whose local check waits or runs says `local check waiting or running for`
+how long and the check's `local.log`, or `started` how long `ago by a lander that has
+ended` when no lander runs), the stack's count against
 `batches_at_once` when members wait at the cap, a `beside:` line when members wait
 because two hunts run (naming their first batches) or because a tree with no halving
 holds the place beside a hunt (for a beside tree whose newest running batch is no source
@@ -3656,7 +3681,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.render.pages` | `[]` | pages shot in every set, each `<module>` or `<module>:<route>`; they owe the step by nothing of their own; recorded at commission |
 | `defaults.render.max_pages` | `6` | the most pages one run shoots of the sample taken when shared page code changes, at least 0; the pages a build changes and those asked for by name are shot whatever it says; recorded at commission, and `render --max-pages` sets it for one run |
 | `defaults.render.timeout_s` | `900` | the time limit of one run of the render command, in seconds, at least 1 |
-| `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace`, `idle_days` and `ready_notice_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), `lanes`, the lanes it sends checks to (see Lanes), and `render`, its own render table: any `defaults.render` key, `command` and `brief` |
+| `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace`, `idle_days` and `ready_notice_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), `lanes`, the lanes it sends checks to (see Lanes), `check_places`, the machines its checks may run on, in order (see A project's own order, under Lanes), and `render`, its own render table: any `defaults.render` key, `command` and `brief` |
 | `projects.<key>.render.command` | none | the argv that takes a build's screenshots for the render judge, a list of one or more words (see The render index); a project's alone, since one command for all would assume one project's layout. With none the project's builds are not judged, and `moxi config rounds check` warns `warning: projects.<key> sets no render.command: its UI builds are not judged` for each project table whose render judge is on, or once for `defaults.render` when there is no project table. The first finished build under a repo key with no command that changes web files opens a question on the project's list (see A render command a repo key lacks) |
 | `projects.<key>.render.brief` | `[]` | lines added to the judge's brief after rounds' own criteria |
 | `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist); the install asks |
@@ -4226,7 +4251,9 @@ holder record, and the doctor's row names the pick while the run holds its place
 
 An automatic lane-capable check adds its eligible lane names to its ticket. Each lane
 has its own head among those tickets, so a check eligible only for one lane does not
-block another lane. `lane-owners.json` in the line folder stores one owner per lane;
+block another lane. In a project that sets `check_places` the ticket also says which
+places the check would start at now (`takes`); one that names lanes alone is ahead of no
+run here. `lane-owners.json` in the line folder stores one owner per lane;
 that owner stays head until it gives up, goes away, dies or is passed by `line --first`.
 While a lane has accepted a check, its ticket is named by its random wait id with an
 `.away` suffix. It is placed, not waiting: local admission, memory admission and older
@@ -4637,7 +4664,9 @@ A lane is another machine a check can run on, reached over ssh: a machine of the
 machines record (`moxi machines`, the `machines` extra), named by the machine's name.
 When this machine's check lock has no place free now, a plain check waits in the local
 line while the head of each eligible lane polls it. A lane that becomes free can
-therefore take the check later. The run uses that machine's own check lock and is
+therefore take the check later. A project can set another order, lanes first for one
+(`check_places`, see A project's own order below).
+The run uses that machine's own check lock and is
 recorded here like any run, naming the lane. rounds sets nothing up on the lane: it
 needs its own Moxi with rounds, git, and an ssh server this machine reaches with no
 prompt.
@@ -4667,10 +4696,12 @@ session to the machine and says why one failed, so a fix about reaching it names
 machine: `[lanes.<name>]`, optional, holds only `shared_lock` (below), and
 `[projects.<key>.lanes.<name>]` is a project's use of it, needing no `[lanes.<name>]`. A
 project sends checks only to the lanes its tables name, and asks them in the order its
-tables come. Each key is optional: `command` and `scoped`, the words that run there in
-place of the check's own, with the same placeholders; `timeout_s`, the time limit there;
+tables come, or in that of its `check_places`. Each key is optional: `command` and
+`scoped`, the words that run there in place of the check's own, with the same
+placeholders; `timeout_s`, the time limit there;
 `memory_mib`, the most memory one run there holds; `workers`, how many test workers one
-run there uses; and `preflight`.
+run there uses; `preflight`; and `packages_max` and `not_packages`, the builds the lane
+is not for, read only with `check_places`.
 
 rounds reads no role of a machine: a project lane runs on any machine of the record
 reached by ssh. A role such as `check-lane` is your own description, shown on the
@@ -4720,8 +4751,9 @@ project with neither, the declared command. These always run here: the lander's
 check by CI. `--lane` with a check that can't go is refused, with the reason, before
 anything is sent; a plain check of that kind runs here and asks no lane.
 
-**Where a check runs.** Local admission is checked before each group of lane tries and
-again before a lane placement is accepted, so a local place wins a tie.
+**Where a check runs.** This is so in a project that sets no `check_places`; what changes
+with it is under A project's own order. Local admission is checked before each group of
+lane tries and again before a lane placement is accepted, so a local place wins a tie.
 
 - Plain: here when a place is free now. Otherwise it keeps its local ticket and opens
   one polling session for every lane it heads. Each session tries immediately and every
@@ -4741,6 +4773,86 @@ again before a lane placement is accepted, so a local place wins a tie.
 A run on a lane holds no place of this machine's check lock and counts toward neither
 `check_lock.at_once` nor the memory a run here needs. The cost of the choice: a slower
 lane can give its result later than a short wait here would have.
+
+**A project's own order.** `check_places` lists the machines a project's whole check may
+run on, first choice first: `"here"`, this machine, and the names of lanes the project has
+a table for. With it, checks can leave this machine first, and a small lane can be kept
+for small builds:
+
+```toml
+[projects.alpha]
+check_places = ["spare", "here"]
+
+[projects.alpha.lanes.spare]
+packages_max = 3
+not_packages = ["web"]
+```
+
+Here a build that touches three packages or fewer goes to `spare` when it is free and here
+when it isn't, and one that touches `web`, or more than three, always runs here. Set
+`check_places` in the project's table; taking it out again is the whole way back. A
+project without it is checked as above.
+
+*What fits.* A lane's `packages_max` is the most packages a build may pick and still go
+there (0, the default, is no limit), and a build whose pick holds one of `not_packages`
+doesn't go there. Both read the list `check.pick` prints. In a project with no
+`check.pick`, or when the pick fails, the limits turn no build away, and the check says
+so. This machine has no such limits. A lane whose machine can't be used fits nothing. A
+build that fits no place is refused, with each place and its reason, and runs nowhere:
+change the limits, add `"here"`, or name the place yourself (below). `--full` picks no
+packages, so it goes to `here` and to the lanes that set neither limit, in the list's
+order; where the list holds none that can be used, it runs here.
+
+*Which place is taken.* The check says the order and each place that doesn't fit, asks the
+rest, and runs on the first that can start it. `here` listed after a lane counts only once
+every lane ahead of it that fits has had its say: it is busy, can't be reached, has an
+earlier check waiting for it, isn't ready, or has given no answer in its
+`connect_timeout_s` plus 60 seconds. A lane holds this machine back once in a command.
+From then on the check takes whichever of its places frees first. A lane that isn't ready
+is out for the rest of the command. Once a place has started the check, the check stays
+there: a run that is cut, or a lane lost in the middle of one, is not started again
+somewhere else.
+
+*One check at a time.* Two checks of one build that choose places side by side could run
+it twice. So a check holds its build's lock from its start until the command ends, with
+its pre-check parts and the `done-when` run after it. A second check of the build waits
+for that lock, holding no ticket in the line. On Linux and macOS a run can outlive a check
+that was killed; the next check waits until that run ends too, or until the check's time
+limit has passed since it began, and then goes on beside it. With `--first`, a check that
+waits for another raises that one's ticket and says so, or says that it has none to raise.
+
+*A result that comes meanwhile.* While a check waits, for the lock or for a place, another
+command may record a run of the build's check at its tip. The waiting check then runs
+nothing: it prints `not run: ROUND B<n> was checked while this check waited`, with the run
+and its exit code, and exits with that code, red or green. It reads the round's log for
+one at most every 15 seconds, and once more before it starts anything. A run that was cut
+ends no wait, a `--full` check ends only with another full run, and a run recorded before
+the command began doesn't count. A check that starts itself again for an update of the
+install still counts from its first start, which it hands on in `MOXI_ROUNDS_CHECK_BEGAN`.
+The stage's `done-when` run is left to the command that recorded the result.
+
+*Naming the place yourself.* `--local` runs the check here, and so does `--urgent`;
+`--lane NAME` runs it on that lane. Each holds whatever the order and the limits say and
+waits for no other check of the build; without `--if-due` it ends only with its own run's
+result. Give one of the three. `--local` with `--full` is refused; `--urgent --full` runs
+the full check here.
+
+*When nothing can start it.* `--no-wait` asks each place once, in order, and is refused
+with every place's reason. It is also refused while another check of the build runs or
+waits, or a run outlived its check. A check that waits exits 75, worth running again, when
+no place is left (every one was a lane that wasn't ready) or when its line shows no
+progress for six hours. Nothing is recorded then.
+
+*On record.* The run names its `place`, and in `passed_over` each place that didn't fit or
+couldn't start it before, with the reason in words; where you named the place there is no
+`passed_over`. The record of a full check carries `full`, in every project.
+
+`moxi config rounds check` refuses a list that is empty or names a place twice, a name that
+is neither `here` nor a lane the project has a table for, a lane named `here` or `cloud`
+beside the list, and the list in a project whose `check_by` is `"ci"` or `"cloud"`. The
+list orders machines, not cloud sessions, so `"cloud"` in it is refused too. A command
+step runs here whatever the list says, and so does the local part of a plain check in a
+project with `ci` and no queue, where the list is for `--full`.
 
 **How the lane admits it.** Each machine admits by its own figures. The request names
 what the run is and no figure of this machine's: the packages the check's pick named
@@ -5039,7 +5151,8 @@ push-to-green time of the repo's newest five batches that read green with no rer
 less the time since its newest push or its rerun. It lands if it reads green; read
 otherwise, or still running when its time is up, it is ended. A green batch with no CI
 left lands (behind a lower batch, when that one lands). Every other batch is ended at
-once, with the why `held for a critical build`: its members wait at their own join lines
+once, one whose local check has not passed yet among them (the check is stopped with
+it), with the why `held for a critical build`: its members wait at their own join lines
 with their groups and roles kept, nothing is ejected and nothing left, and each
 member's lead and builder are told it keeps its place. A held batch's jobs are neither
 rerun nor moved; an ended one's unfinished runs are cancelled as any ended batch's are,
@@ -5350,8 +5463,8 @@ Who records each answer:
 - **The agent the message goes to**: a correction of a ruling, and words on any other
   item. The page records nothing for them. The message quotes the
   words as written, line by line, and gives the command that records the agent's wording
-  of them, `--text TEXT`, and the words themselves, `--said SAID`, copied unchanged from
-  the quote, with that message as the pointer. The words never go into the
+  of them, `--text TEXT`, with that message as the pointer, from which `rule` copies the
+  words; the command holds no `--said`. The words never go into the
   command, so it reads the same in any shell it is pasted into. The
   row reads `not recorded yet` until the round or project holds the agent's ruling, then
   `Recorded as C<n>` with the operator's words kept with it, the question it answers,
@@ -5368,7 +5481,10 @@ stays in the tray and nothing is recorded for it. A record whose message comms r
 stays recorded, and its row offers `Send again`. Without comms nothing is sent: the
 button reads `Record <n> answers`, the page records its own kinds, and an own-words
 answer's row shows the command a lead would run to record it, `TEXT` standing for the
-lead's wording of the words shown above it.
+lead's wording of the words shown above it. That command, and the one the server keeps a
+correction with, read `--text TEXT [--said SAID unless PTR is comms:<digits>]`: SAID,
+the words copied unchanged, goes in only when the pointer the lead gives is no comms
+message.
 
 Each receipt says what happened: the record and its pointer, who was told and when, and
 what rounds now holds, such as `Recorded as C4:` with the ruling's sentence. `Sent` lists

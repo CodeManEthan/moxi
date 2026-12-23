@@ -67,7 +67,8 @@ def guards_switches() -> set[str]:
 
 
 def test_the_declarations_match_the_design():
-    assert REMOVAL.calls == {"claude": ("Bash",), "codex": ("Bash",),
+    assert REMOVAL.calls == {"antigravity": ("run_command",),
+                             "claude": ("Bash",), "codex": ("Bash",),
                              "copilot": ("Bash",),
                              "grok": ("run_terminal_command", "monitor"),
                              "muse": ("bash", "bash_input", "monitor", "powershell",
@@ -102,8 +103,8 @@ def test_the_declarations_match_the_design():
     assert nested.deny == guards.NO_NESTED_AGENTS_DENY
     q = BY_NAME["question-mode"]
     assert (q.calls, q.who, q.wants, q.on_error, q.switch) == (
-        {"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",),
-         "grok": ("ask_user_question",)}, "any",
+        {"antigravity": ("ask_question",), "claude": ("AskUserQuestion",),
+         "copilot": ("AskUserQuestion",), "grok": ("ask_user_question",)}, "any",
         ("prompts",), "deny", "guards.question_mode")
     assert q.judge == "moxi_turns.guards.question:judge"
     assert q.deadline_ms == 3000

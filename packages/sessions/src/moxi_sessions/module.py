@@ -36,7 +36,9 @@ server folds the sessions into projects, and the `project-facts` component repor
 on the Projects page. With the `connector` extra, the public MCP host serves
 `list_sessions` and `read_session` to the Claude apps, every text through secrets' chat
 redaction. With `cloud.enabled` on, the `cloud` timer pulls the transcripts of the cloud
-Claude Code sessions on its list into a store sessions reads like a Claude Code folder.
+Claude Code sessions on its list into a store sessions reads like a Claude Code folder;
+with the `connector` extra, a chat's session id given to `startup` joins the list and
+the session `startup` was given before is pulled at once.
 With the `comms` extra, comms' queue owner is told when a pull couldn't be shown to have
 used no model, which stops every pull.
 """

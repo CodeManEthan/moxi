@@ -1,4 +1,11 @@
 # package<TAB>path<TAB>scope<TAB>kind<TAB>old<TAB>new
+browsers	packages/browsers/src/moxi_browsers/places.py	POSIX_DIR_VARIABLES = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")	keep	HOME	HOME
+browsers	packages/browsers/src/moxi_browsers/places.py	return {"HOME": facts.home}	keep	HOME	HOME
+browsers	packages/browsers/tests/test_places.py	@pytest.mark.parametrize("variable", ["MOXI_HOME", "MOXI_BROWSERS_HOME", "HOME"])	keep	HOME	HOME
+browsers	packages/browsers/tests/test_places.py	assert caught.value.variables == ("HOME", "MOXI_BROWSERS_CACHE_HOME", "XDG_STATE_HOME")	keep	HOME	HOME
+browsers	packages/browsers/tests/test_places.py	assert places.dir_variables() == ("HOME", "XDG_DATA_HOME")	keep	HOME	HOME
+browsers	packages/browsers/tests/test_places.py	monkeypatch.setenv("HOME", facts.home)	keep	HOME	HOME
+browsers	packages/browsers/tests/test_places.py	monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))	keep	HOME	HOME
 cache	packages/cache/src/moxi_cache/api.py	_read	name	e	exc
 cache	packages/cache/src/moxi_cache/api.py	`environ`: the sorted names of the subscriptions the timer's own check (`timer.load`)	use	`environ`	`env`
 cache	packages/cache/src/moxi_cache/api.py	`moxi cache timers` reads them, whose `requires_env` `environ` meets (`timer.env_met`).	use	`environ`	`env`
@@ -1244,6 +1251,9 @@ comms	packages/comms/tests/test_scoped_send.py	msg = digest.record.get_message(m
 comms	packages/comms/tests/test_scoped_send.py	return rig.record.history(rig.names_channel)	keep	record	record
 comms	packages/comms/tests/test_scoped_words.py	assert any(w == "Bad" for w, _m, _why in result.word_conflicts)	keep	any	any
 comms	packages/comms/tests/test_scoped_words.py	assert got.broken == [] and got.kept == set()	keep	set	set
+comms	packages/comms/tests/test_seat_holders.py	"agents", "deliver", "environ", "exit", "interactions", "keep", "only-if-idle",	keep	environ	environ
+comms	packages/comms/tests/test_seat_holders.py	assert s._connect_once() and s._client is not first	keep	_client	_client
+comms	packages/comms/tests/test_seat_holders.py	first = s._client	keep	_client	_client
 comms	packages/comms/src/moxi_comms/asks.py	* `folder`: the sender's own working folder, an absolute path, or None: the process's	keep	folder	folder
 comms	packages/comms/src/moxi_comms/asks.py	* `plan`: anything; handed back to `record` as it is.	keep	record	record
 comms	packages/comms/src/moxi_comms/asks.py	`failed` and `commands` as `record` does; a failure says `not marked` with the reason and	keep	record	record
@@ -1296,6 +1306,8 @@ connector	packages/connector/src/moxi_connector/daemon.py	_serve	name	e	exc
 connector	packages/connector/src/moxi_connector/daemon.py	await self.host.signin.stopping(switch_on)	use	stopping(switch_on)	stopping(switch_on=switch_on)
 connector	packages/connector/src/moxi_connector/daemon.py	main	name	e	exc
 connector	packages/connector/src/moxi_connector/doctor.py	take	name	e	exc
+connector	packages/connector/src/moxi_connector/facilitate.py	made, used = _when(rec.get("made")), _when(rec.get("used"))	keep	used	used
+connector	packages/connector/src/moxi_connector/facilitate.py	made=_when(rec.get("made")), used=_when(rec.get("used"))))	keep	used	used
 connector	packages/connector/src/moxi_connector/grants.py	"made": grant.get("made"), "used": grant.get("used"), "state": state,	keep	used	used
 connector	packages/connector/src/moxi_connector/grants.py	"app": None, "identity": identity, "made": now, "used": None,	keep	used	used
 connector	packages/connector/src/moxi_connector/grants.py	"used": None, "refreshed": now, "revoked": None, "revoked_by": None}	keep	used	used
@@ -1334,6 +1346,7 @@ connector	packages/connector/tests/test_calllog.py	_days	name	directory	log_dir
 connector	packages/connector/tests/test_calllog.py	every_byte	name	directory	log_dir
 connector	packages/connector/tests/test_control.py	client.call("status", None, timeout=2)	use	timeout=	timeout_s=
 connector	packages/connector/tests/test_door.py	broken_manager.set_	kwonly	broken	broken
+connector	packages/connector/tests/test_facilitate.py	"used": used, "refreshed": made if refreshed is None else refreshed,	keep	used	used
 connector	packages/connector/tests/test_grants.py	assert rows[new]["client_name"] == "Claude" and rows[new]["used"] is None	keep	used	used
 connector	packages/connector/tests/test_grants.py	start.set()	keep	set	set
 connector	packages/connector/tests/test_identities.py	"app": None, "identity": None, "made": d.clock(), "used": None,	keep	used	used
@@ -9395,6 +9408,7 @@ turns	packages/turns/tests/test_unix_link.py	assert api.closed == [41]	keep	clos
 turns	packages/turns/tests/test_unix_link.py	assert not sock.closed	keep	closed	closed
 turns	packages/turns/tests/test_acp_interactions.py	go_on.set()	keep	set	set
 turns	packages/turns/tests/test_acp_interactions.py	judging.set()	keep	set	set
+turns	packages/turns/tests/test_acp_antigravity.py	ending.set()	keep	set	set
 turns	packages/turns/tests/test_shipped_guards.py	"any", ("prompts",), "deny", "guards.question_mode")	keep	any	any
 turns	packages/turns/src/moxi_turns/acp/grok.py	TABLE_RULE_KINDS = {"any": ASKED_KINDS, "bash": frozenset({"execute"}),	keep	any	any
 turns	packages/turns/src/moxi_turns/acp/grok.py	tool = rule.get("tool", "any")	keep	any	any
@@ -9404,7 +9418,7 @@ turns	packages/turns/src/moxi_turns/claude_cloud.py	out.setdefault("HOME", str(p
 turns	packages/turns/tests/test_claude_cloud_check.py	self._over.set()	keep	set	set
 turns	packages/turns/tests/test_cloud_seal.py	moxi_config._change(s.module, s.key, "set", s.text, by="test", text=True)	keep	set	set
 turns	packages/turns/tests/test_shipped_guards.py	{"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",)}, "any",	keep	any	any
-turns	packages/turns/tests/test_shipped_guards.py	"grok": ("ask_user_question",)}, "any",	keep	any	any
+turns	packages/turns/tests/test_shipped_guards.py	"copilot": ("AskUserQuestion",), "grok": ("ask_user_question",)}, "any",	keep	any	any
 ui	packages/ui/src/moxi_ui/shots.py	CHANGED = "changed"	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/page.py	#: folder a preset pins is offered under an empty id and name, its folder in `folder`; an	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	"folder": None})	keep	folder	folder
@@ -9449,7 +9463,7 @@ comms	packages/comms/src/moxi_comms/cli.py	un.add_argument("--as", dest="as_name
 comms	packages/comms/src/moxi_comms/daemon.py	ours = mid in b.delivered	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/daemon.py	if b is None or message_id in b.delivered:	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/daemon.py	b.delivered.discard(message_id)	keep	delivered	delivered
-comms	packages/comms/src/moxi_comms/daemon.py	"handed": len(b.delivered - b.handled), "asks": b.asks}	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/daemon.py	"handed": len(b.delivered - b.handled), "asks": b.asks,	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/store/books.py	REFUSED = "refused"	keep	refused	refused
 comms	packages/comms/src/moxi_comms/store/schema.py	HAND_ENDS = ("seen", "refused", "never-had-it", "sent-again", "let-go")	keep	refused	refused
 comms	packages/comms/src/moxi_comms/unseen.py	"refused": hand.refused, "withdrawn_at": hand.withdrawn_at}	keep	refused	refused
