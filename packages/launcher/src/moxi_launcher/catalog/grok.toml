@@ -148,6 +148,9 @@ trust_env = { GROK_FOLDER_TRUST = "0" }
 [catalog.modes.interactive]
 words = "grok"
 args = []
+# A named launch here runs behind comms' terminal wrapper (moxi comms terminal); comms'
+# rows need the name (moxi_launcher.named_terminal).
+links = ["comms", "slots", "projects"]
 targets = ["terminal", "slot"]
 prompt = "argv"
 

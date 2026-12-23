@@ -1880,10 +1880,12 @@ launcher	packages/launcher/tests/test_page.py	-	name	test_places_name_the_home_f
 launcher	packages/launcher/tests/test_page.py	NEVER_SENT = {"env", "env_json", "base_env", "base_env_json", "environ", "brief",	keep	environ	environ
 launcher	packages/launcher/tests/test_page.py	actor="planner")	use	actor=	by=
 launcher	packages/launcher/tests/test_page.py	args = {"request_id": request_id, "actor": first.actor(), "harness": "codex",	use	"actor"	"by"
+launcher	packages/launcher/tests/test_page.py	brief="the brief text", base_env={"HOME": "/users/ann-secret"}, at=at,	keep	HOME	HOME
 launcher	packages/launcher/tests/test_page.py	conn	name	connection	conn
 launcher	packages/launcher/tests/test_page.py	fake_slots	name	directory	slots_dir
 launcher	packages/launcher/tests/test_page.py	launched(log, "d", "2026-01-01T12:00:00.000000Z", cwd="/work/theirs", actor="alice")	use	actor=	by=
 launcher	packages/launcher/tests/test_page.py	log	name	connection	conn
+launcher	packages/launcher/tests/test_page.py	monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))	keep	HOME	HOME
 launcher	packages/launcher/tests/test_antigravity_paths.py	-	name	test_no_shipped_catalog_has_a_person_only_field	test_no_shipped_catalog_has_a_launched_by_field
 launcher	packages/launcher/tests/test_page_joiner.py	assert joiner.cache_fact("claude", clocked("cold", code="changed"), now) == {	keep	changed	changed
 launcher	packages/launcher/tests/test_page_keep_warm.py	assert code() == "changed"	keep	changed	changed
@@ -9589,3 +9591,37 @@ comms	packages/comms/tests/test_terminal_session.py	assert hands_of(mid)[0].refu
 comms	packages/comms/tests/test_terminal_session.py	assert words in out and "delivered" not in out, out	keep	delivered	delivered
 comms	packages/comms/tests/test_terminal_session.py	return bound is not None and mid in bound.delivered	keep	delivered	delivered
 comms	packages/comms/tests/test_terminal_session.py	super().__init__(session_id, capabilities={"put-in", "environ"})	keep	environ	environ
+cache	packages/cache/tests/test_subscriber_fence.py	code, err = run(capsys, "set", "cache", "timer.subscriber", "--add", ENTRY)	keep	set	set
+cache	packages/cache/tests/test_subscriber_fence.py	assert command == ["moxi", "config", "set", "cache", "timer.subscriber",	keep	set	set
+cache	packages/cache/tests/test_subscriber_fence.py	("set", "cache", "timer.subscriber", "[]"),	keep	set	set
+cache	packages/cache/tests/test_subscriber_fence.py	("set", "cache", "timer.subscriber", "--remove", '{name = "old", at = -600, '	keep	set	set
+cache	packages/cache/tests/test_subscriber_fence.py	], ids=["set", "remove", "unset"])	keep	set	set
+cache	packages/cache/tests/test_subscriber_fence.py	argv = ("set", "cache", "timer.subscriber", "--add", ENTRY)	keep	set	set
+cache	packages/cache/tests/test_subscriber_fence.py	code, err = run(capsys, "set", "cache", "timer.subscriber", "--add",	keep	set	set
+cache	packages/cache/tests/test_subscriber_fence.py	code, err = run(capsys, "set", "cache", "watch.tick_s", "7")	keep	set	set
+directories	packages/directories/src/moxi_directories/kinds.py	return (own.get(setting), new if op == "set" else None, setting in own,	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	(None, ("set", "directories", "kinds.media.backup", RCLONE), RCLONE),	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	(RCLONE, ("set", "directories", "kinds.media.backup", RESTIC), RESTIC),	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	(RCLONE, ("set", "directories", "kinds.media.backup", "[]"), "[]"),	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	(None, ("set", "directories", "kinds.datasets.backup", RESTIC), RESTIC),	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	], ids=["set", "changed", "emptied", "taken away", "a new kind"])	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	argv = ("config", "set", "directories", "kinds.media.backup", RCLONE)	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	code, out, err = moxi_cmd("config", "set", "directories", "kinds.media.backup", RESTIC,	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	code, out, err = moxi_cmd("config", "set", "directories", "kinds.media.backup", RCLONE)	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	("set", "directories", "kinds.media.cap_mib", "500"),	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	("set", "directories", "kinds.media.backed_up_elsewhere", "true"),	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	("set", "directories", "kinds.datasets.root", "~/datasets"),	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	("set", "directories", "kinds.media.backup", "[]"),	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	code, out, err = moxi_cmd("config", "set", "directories", "kinds.media.backup",	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	"media.backup", "set", RCLONE, env)	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	assert kinds.TABLE.preview("media.backup", "set", RCLONE, env)[:4] == (	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	kinds.TABLE.preview("media.backup", "set", "rclone", env)	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	kinds.TABLE.preview("Media.backup", "set", RCLONE, env)	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	stamp = kinds.TABLE.preview("media.backup", "set", RCLONE, env)[4]	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	kinds.TABLE.change("media.backup", "set", RCLONE, by="test", env=env, base=stamp)	keep	set	set
+directories	packages/directories/tests/test_backup_fence.py	assert kinds.TABLE.change("media.backup", "set", RCLONE, by="test", env=env,	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	got, out, err = run(capsys, "config", "set", "demo", "rows.backup", value)	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	config.judged("demo", "rows.backup", "set", value)	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "rows.backup", "locked")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	got, out, err = run(capsys, "config", "set", "demo", "rows.backup", "tar")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	config.judged("demo", "rows.backup", "set", "tar")	keep	set	set

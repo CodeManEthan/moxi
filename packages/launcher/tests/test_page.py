@@ -455,6 +455,9 @@ def test_an_enum_value_this_install_does_not_offer_is_left_out_with_a_note(monke
                              "and a slot launch")
 
 
+#: The plain harnesses whose named launch runs in its own terminal behind comms' wrapper.
+NAMED_IN_TERMINAL = ("grok", "muse")
+
 #: Every module a row of a shipped catalog may need, as an install with all of them has.
 EVERY_LINK = ("cache", "comms", "projects", "slots", "turns", "usage")
 
@@ -474,6 +477,12 @@ def test_every_shipped_harness_answers_alike_on_each_target_but_a_named_acp_laun
     for harness, fields in answer.items():
         differs = {name: tuple(f["targets"]) for name, f in fields.items() if f["targets"]}
         named_acp = "comms" in (catalog.linked(harness, "acp") or ())
+        if harness in NAMED_IN_TERMINAL:
+            # The same rows answer for a named launch in the tool's own terminal or a slot.
+            assert set(differs) <= set(ACP_ROWS), harness
+            assert "comms" not in links or set(differs) == set(ACP_ROWS), harness
+            assert all(by == ("acp", "slot", "terminal") for by in differs.values()), harness
+            continue
         assert differs == ({name: ("acp",) for name in ACP_ROWS} if named_acp else {}), harness
     assert [h for h in answer if "comms" in (catalog.linked(h, "acp") or ())
             and catalog.plain(h)] == ["antigravity", "grok", "muse"]
@@ -693,11 +702,11 @@ def test_the_form_lays_each_shipped_harness_as_a_launch_on_some_target_of_it(mon
             if row.settable and row.name in laid.values]
     assert [r["name"] for r in form(f"harness={harness}")["rows"]] == want
     # A launch on the layers' target lays the same rows, but the comms rows of a harness
-    # whose acp mode alone links comms.
+    # whose acp mode alone links comms: Grok's and Muse's terminal mode links it too.
     on_target = presets.layered(presets.Request(), harness=harness, available=slots.links)
     assert set(laid.values) - set(on_target.values) == (
         {"director", "headless_exit", "takes_policy_directors"}
-        if harness in ("antigravity", "grok", "muse") else set())
+        if harness == "antigravity" else set())
 
 
 def test_the_form_lays_a_row_only_another_target_takes(monkeypatch):

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Setting, changing or taking away a kind's `backup` command is now the operator's: an
+  agent's `moxi config set` or `unset` of `kinds.<kind>.backup` asks their approval and
+  writes nothing, and `--request ID` after a yes makes that change once. The kinds table's
+  hook gains `preview` and `person_only`, and its `change` takes `base`, refusing a file
+  that changed since the preview.
 - A directory kind can name archive folders, read after its root in order. New items still
   go to the root. Moxi does not move items, and it does not back up or size-cap an
   archive. `moxi directories find KIND ITEM` reports where one item is. Interface 2 adds

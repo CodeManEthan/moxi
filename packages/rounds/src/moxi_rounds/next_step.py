@@ -124,7 +124,7 @@ from collections.abc import Callable, Mapping, Sequence
 from moxi import times
 
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
-               commission_block, decisions, drift, exists, finish_gates, fix_step, flows, holds,
+               commission_block, decisions, drift, exists, finish_gates, fix_step, flows, hand_in, holds,
                leads, log, model_tiers, notices, on_hold, places, questions, queue_file, queue_read,
                queue_view, render_step, rendering, report_block, showing, sizing, skips,
                stages, steps, switches, tracing, versions, waits as waiting_items)
@@ -702,6 +702,29 @@ def _drift_pass(group: dict, step: steps.Step, seen) -> None:
                       *group["reads"]]
 
 
+def _hand_in(group: dict, found: showing.Shown, step: steps.Step, seen) -> None:
+    """Give a build's verification the newest hand-in of its build (`hand_in`), with
+    `at_tip`, whether it was counted at the branch's tip as read now, and the design's
+    declared count (`declared`). With none at the tip, the by-hand `hand-in` command
+    goes first in `then`."""
+    # Imported here: a brief prints these lines, and briefing imports this module.
+    from .briefing import report_name
+
+    build = builds.current(found.state, step.stage)
+    if step.settled or build is None or build.ended is not None:
+        return
+    record = hand_in.newest(found.state, step.stage)
+    now = (seen or {}).get(step.stage)
+    tip = None if now is None else getattr(now, "tip", None)
+    at_tip = record is not None and tip is not None and record.get("tip") == tip
+    group["hand_in"] = {"record": record, "at_tip": at_tip,
+                        "declared": hand_in.declared_files(found.state, step.stage)}
+    if not at_tip:
+        group["then"] = [f"moxi rounds hand-in {found.name} {step.stage} "
+                         f"{report_name(step.stage)}: no hand-in is on record at "
+                         "the build's tip", *group["then"]]
+
+
 def group(found: showing.Shown, step: steps.Step, models, seen=None, *,
           fill: bool = True, count_numbers: bool = True) -> dict:
     """The group of `step`: its head, its waits and, with `fill`, the step's own lines
@@ -731,6 +754,8 @@ def group(found: showing.Shown, step: steps.Step, models, seen=None, *,
         group.update(lines(found, step))
         if step.step == steps.VERIFY_BUILD or lines is _report:
             _drift_pass(group, step, seen)
+        if step.step == steps.VERIFY_BUILD:
+            _hand_in(group, found, step, seen)
         if lines is _render:
             _render_then(group, found, step, seen)
     group["model"] = model_of(models, group["tier"])
@@ -1337,6 +1362,8 @@ def _group_lines(said: dict, group: dict) -> list[str]:
                          "design's subject; declare each search in [[search]], at least "
                          "one with words; give every hit a [[trace]] row or a place in "
                          "passed")
+        if group.get("hand_in") is not None:
+            lines += _hand_in_lines(group["hand_in"])
         lines += [f"then:  {line}" for line in group["then"]]
         lines += [f"briefs: {line}" for line in group.get("briefs", ())]
         if "checklist" in group:
@@ -1369,6 +1396,14 @@ def _group_lines(said: dict, group: dict) -> list[str]:
     return lines
 
 
+def _hand_in_lines(said: dict) -> list[str]:
+    record = said["record"]
+    if record is None:
+        return ["hand-in: none on record"]
+    where = "" if said["at_tip"] else " (not at the tip)"
+    return [f"hand-in: {hand_in.line(record, said['declared'])}{where}"]
+
+
 def stage_lines(found: showing.Shown, stage: str, names: Sequence[str]) -> list[str]:
     """The lines `next` prints for each step of `stage` named in `names`, in the flow's
     order, as the step stands now, whether or not the round is at it. They leave out
@@ -1383,7 +1418,15 @@ def stage_lines(found: showing.Shown, stage: str, names: Sequence[str]) -> list[
         if step.stage == stage and step.step in names:
             one = group(found, step, settings["models"], seen)
             one.pop("briefs", None)
+            said_in = one.get("hand_in")
+            if said_in is not None:
+                one["then"] = [line for line in one["then"]
+                               if not line.startswith("moxi rounds hand-in ")]
             lines += _group_lines(said, one)
+            left = ((said_in or {}).get("record") or {}).get("left")
+            if left:
+                lines.append(f"the builder says it left: {left}; judge whether the "
+                             "build is whole")
     return lines
 
 

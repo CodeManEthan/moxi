@@ -45,7 +45,10 @@ is a record.
    carries `FIX_STOP_LINE`: fix the findings in order and hand off between them once the
    session says the context passed its mark; with `--goes fix`, `FIX_GOES_STOP_LINE`,
    which says it holds the findings sent to a fixer. None names a figure: the mark lives in
-   the run's own settings. In the same section, the foreground line
+   the run's own settings. Each ends with `HAND_OFF_LINE`, which says where the hand-off
+   goes and names its keys, as `moxi rounds hand-in` reads them; the `build` and `fix`
+   paragraphs ask for the same block as the report's last section, `## Hand-in`, at
+   every end. In the same section, the foreground line
    (`FOREGROUND_LINE`) and the commit line (`COMMIT_LINE`); a `check` brief carries
    the foreground line alone, in a section of its own.
 7. The repo's lines for the role (`role_brief.<role>`, the `defaults` lines then the
@@ -105,6 +108,16 @@ BUILD, FIX, MERGE, CHECK = ROLES
 FIXED_LINE = ("Brief for round {round}, stage {stage}, role {role}; lead {lead}; "
               "round folder {folder}.")
 
+#: Where a hand-off goes and the keys it holds, in every stop line. Line 1 is the one
+#: the queue reads; the key lines are what `moxi rounds hand-in` reads.
+HAND_OFF_LINE = (
+    "If your session gives you a hand-off file, the hand-off goes there; otherwise it "
+    "goes in your report as its last section. Its first line is `state: done`, "
+    "`state: left` or `state: blocked: <why>`; then, each on a line of its own and "
+    "each optional, `left: <what the brief asks that is not done>` and `owed: <what "
+    "must happen elsewhere for the work to count>`, with `none` for nothing; prose "
+    "follows. Name no count of files: the count is read from git.")
+
 #: The stop line a split `fix` and a `merge` brief carry.
 STOP_LINE = (
     "This brief is one slice: build only it, and commit it once, when its tests pass. "
@@ -112,8 +125,7 @@ STOP_LINE = (
     "doesn't need. If the slice can't be finished, commit nothing: write a short "
     "hand-off (`state: left`; what of the slice is done, what is left, where, and what "
     "is in the tree uncommitted) and end; the slice goes on in a fresh session from it. "
-    "If your session gives you a hand-off file, the hand-off goes there; otherwise it "
-    "goes in your report as its last section.")
+    + HAND_OFF_LINE)
 
 #: The stop line a `build` brief carries. It names no figure: the mark lives in the run's
 #: own settings.
@@ -126,9 +138,7 @@ BUILD_STOP_LINE = (
     "slice in hand if it needs nothing more than that; if it can't be finished, commit "
     "nothing of it. Then write a short hand-off (`state: left`; which slices are built "
     "and in which commits, which are left, where, and what of the one in hand is in the "
-    "tree uncommitted) and end. A fresh builder goes on from it. If your session gives "
-    "you a hand-off file, the hand-off goes there; otherwise it goes in your report as "
-    "its last section.")
+    "tree uncommitted) and end. A fresh builder goes on from it. " + HAND_OFF_LINE)
 
 #: The stop line a `fix` brief carries when it holds every open finding. It names no
 #: figure: the mark lives in the run's own settings.
@@ -140,9 +150,7 @@ FIX_STOP_LINE = (
     "needs nothing more than that; if it can't be finished, commit nothing of it. Then "
     "write a short hand-off (`state: left`; which findings are fixed and in which "
     "commits, which are left, where, and what of the one in hand is in the tree "
-    "uncommitted) and end. A fresh fixer goes on from it. If your session gives you a "
-    "hand-off file, the hand-off goes there; otherwise it goes in your report as its "
-    "last section.")
+    "uncommitted) and end. A fresh fixer goes on from it. " + HAND_OFF_LINE)
 
 #: The stop line a `fix` brief carries when it holds the findings the checker sent to a
 #: fixer (`--goes fix`).
@@ -173,11 +181,15 @@ ROLE_PARAGRAPHS = {
             "the round folder: its commit, what it built, the tests and the check with "
             "their results, and what the next slice must know. After the last slice, "
             "close the report with any decision the design left open, its weight, and "
-            "whether it forecloses anything."),
+            "whether it forecloses anything. End the report with a `## Hand-in` "
+            "section, whether the build is done or not, written as the hand-off the "
+            "stop below describes."),
     FIX: ("Fix the findings of your slice, each with a test that fails without the "
           "fix, unless the report says none is needed. A finding you judge wrong is not "
           "fixed, and the report says why. Change nothing else. Append each finding's "
-          "entry to a \"Fix pass\" section of {report} in the round folder."),
+          "entry to a \"Fix pass\" section of {report} in the round folder, and end "
+          "{report} with a `## Hand-in` section for this pass, whether it is done or "
+          "not, written as the hand-off the stop below describes."),
     MERGE: ("Run `moxi rounds merge-target` in the worktree and resolve each conflict "
             "keeping both sides' intent. Append a \"Merge\" section to {report} in the "
             "round folder."),

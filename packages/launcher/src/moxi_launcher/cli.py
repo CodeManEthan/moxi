@@ -146,8 +146,9 @@ without a shell, to wait its turn. The brief or argv and settings are kept besid
 `--urgent` marks the job urgent: it is taken ahead of every job of its level, rank and
 group that is not. `--level LEVEL [--rank N]` gives a job with no build a level of rounds'
 `[levels]` and its rank there; the jobs of a build walk at the build's level and rank.
-`--notify-on failed` tells the job's notify name of its failure or cut-off only: while comms
-names a queue owner, a done end is told to the owner alone.
+`--notify NAME` names the submitter: a job outside a round tells it of each end, the queue
+owner copied. `--notify-on failed` tells it of a failure only: a done end goes to the
+queue owner alone, while comms names one. A cut-off the job goes on from is told to no one.
 `queue first` puts the jobs named ahead of the others that wait, in that order, within
 their level and rank, among the urgent jobs or among the rest, and `--clear` puts them
 back in added order. `queue
@@ -2227,12 +2228,15 @@ def setting_flags() -> tuple[SettingFlag, ...]:
             "help": "what one unfinished job holds: repo (the default) or folder"}),
         SettingFlag("--notify", "notify", {
             "metavar": "NAME", "help": "the comms name told of its end and a cut-off; "
-                                       "default queue.notify_default"}),
+                                       "one the job goes on from is kept, not sent; "
+                                       "given, a job outside a round tells it of "
+                                       "every end; default queue.notify_default"}),
         SettingFlag("--notify-on", "notify_on", {
             "metavar": "failed", "choices": ("failed",),
-            "help": "tell the --notify name of a failure or a cut-off only; a done end "
-                    "goes to the queue owner alone, while one is set. A run past the "
-                    "context safety limit is told of all the same"}),
+            "help": "tell the --notify name of a failure only; a done end goes to "
+                    "the queue owner alone, while one is set, and a cut-off the job "
+                    "goes on from to no one. A run past the context safety limit is "
+                    "told of all the same"}),
         SettingFlag("--preset", "preset", {
             "metavar": "P",
             "help": "seat.NAME or project.NAME; default the rotation entry's"}),

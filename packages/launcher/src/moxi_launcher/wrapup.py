@@ -305,7 +305,8 @@ def _notice(job: queue_store.Job, record: Mapping[str, Any]) -> queue_store.NewE
         text = f"{asked}, but the ask could not reach the run; it runs to its end{clock}. "
     text += f"End it now with {END_COMMAND.format(job=job.job_id)}."
     [event] = tick.notices(None, job, text,
-                           f"{EVENT}:{job.request_id}:{record['outcome']}")
+                           f"{EVENT}:{job.request_id}:{record['outcome']}",
+                           needs=queue_store.NEEDS_TENDER)
     return event
 
 
@@ -803,7 +804,7 @@ class Watch:
                 return False
             for event in tick.notices(self.conn, fresh, text,
                                       f"{HELD_ENDED_EVENT}:notice:{self.request_id}",
-                                      behind=True):
+                                      needs=queue_store.NEEDS_TENDER, behind=True):
                 queue_store.add_event(self.conn, fresh, event.kind, event.detail,
                                       once_key=event.once_key)
             return True
@@ -897,7 +898,8 @@ class Watch:
                     detail["question"] = question
                 if not queue_store.add_event(self.conn, fresh, HELD_EVENT, detail):
                     return False
-                for event in tick.notices(self.conn, fresh, text, key, behind=True):
+                for event in tick.notices(self.conn, fresh, text, key,
+                                          needs=queue_store.NEEDS_TENDER, behind=True):
                     queue_store.add_event(self.conn, fresh, event.kind,
                                           event.detail, once_key=event.once_key)
                 return True
@@ -1005,7 +1007,7 @@ class Watch:
                 return False
             for event in tick.notices(
                     self.conn, fresh, text, f"{quota.EVENT}:{self.request_id}",
-                    behind=True):
+                    needs=queue_store.NEEDS_TENDER, behind=True):
                 queue_store.add_event(self.conn, fresh, event.kind, event.detail,
                                       once_key=event.once_key)
             return True

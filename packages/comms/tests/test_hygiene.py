@@ -100,7 +100,10 @@ def test_the_verbs_that_act_stay_four():
     `notices` reads the durable expiry list and can explicitly timestamp one row as
     resolved; it posts nothing and reaches no credential. `unseen` reads the messages
     sent into a terminal that hasn't shown them, and asks the daemon to send one again
-    or let it go; it posts nothing and reaches no credential either."""
+    or let it go; it posts nothing and reaches no credential either. `wake set|list|remove`
+    keeps a connector name's wake route: it writes wakes.json and this process's credential
+    chain, outside every agent session only, and posts nothing; the ring that calls the
+    route is the connector's."""
     from moxi_comms import cli
 
     sub = [a for a in cli.build_parser()._actions if hasattr(a, "choices") and a.dest
@@ -111,12 +114,12 @@ def test_the_verbs_that_act_stay_four():
                                 "migrate",
                                 "remove", "reserved",
                                 "send-only", "exit-session", "status", "notices",
-                                "unseen"}
+                                "unseen", "wake"}
     acting = {"send", "reply", "agents", "history"}
     reading = {"help", "whois", "explain", "cache", "doctor", "owner"}
     claim = {"whoami", "exit-session", "status"}
     wrapper = {"acp", "claude", "codex", "opencode", "pi", "terminal"}
-    store_verb = {"migrate", "reserved", "send-only", "notices", "unseen"}
+    store_verb = {"migrate", "reserved", "send-only", "notices", "unseen", "wake"}
     # `remove` acts only on the sender's own message, taking back what it sent.
     withdraw = {"remove"}
     assert (acting | reading | claim | wrapper | store_verb | withdraw

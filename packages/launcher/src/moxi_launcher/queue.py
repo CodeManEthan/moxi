@@ -162,6 +162,9 @@ ONE_PER = ("repo", "folder")
 #: The settings key of `--notify-on`, and the one value it takes.
 NOTIFY_ON = "notify_on"
 NOTIFY_ON_VALUES = ("failed",)
+#: The settings key marking a job whose notify name `--notify` gave: its submitter named
+#: itself, and hears of the job's end (`notice_needs`).
+NOTIFY_GIVEN = "notify_given"
 #: The settings key naming the fix job a fresh fix job replaced from its hand-off.
 HANDOFF_OF = "handoff_of"
 #: The settings key `queue replace --fresh` writes: how many runs the job had then. The
@@ -247,7 +250,7 @@ class Asked:
     chain: str | None = None
     notify: str | None = None
     #: `failed` for `--notify-on failed`: the notify name is told of a failure or a
-    #: cut-off only, and a `done` end goes to the queue owner alone (while one is set).
+    #: cut-off only, and a `done` end needs the tender (`notice_needs`).
     notify_on: str | None = None
     preset: str | None = None
     run_limit_s: int | None = None
@@ -380,6 +383,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
             notify = _notify_default()
         _notify_ok(notify, comms)
         _notify_on(settings, asked.notify_on)
+        _notify_given(settings, asked, notify, base.notify if base else None)
         _base_of(settings, asked, here)
         if base is not None:
             settings["again_of"] = base.job_id
@@ -512,7 +516,8 @@ def _fix_add_decision(conn, asked: Asked, brief: str,
             {"state": "removed", "reason": "handed-off"},
             (queue_store.NewEvent("removed", {"reason": "handed-off",
                                                "job": added.job_id}),
-             *tick.notices(conn, source, text, f"handed-off:{source.seq}"))))
+             *tick.notices(conn, source, text, f"handed-off:{source.seq}",
+                           needs=queue_store.NEEDS_NOTHING))))
         result["from"] = source.job_id
         result["handoff"] = str(handoff)
         result["moved"] = moved
@@ -595,6 +600,7 @@ def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
         notify = _notify_default()
     _notify_ok(notify, comms)
     _notify_on(settings, asked.notify_on)
+    _notify_given(settings, asked, notify, base.notify if base else None)
     work = asked.work or (base.work if base and base.is_command else "command")
     _name_ok("work", work)
     if base is not None:
@@ -788,6 +794,16 @@ def _notify_on(settings: dict[str, Any], value: str | None) -> None:
                            f"give {' or '.join(NOTIFY_ON_VALUES)}", row=NOTIFY_ON,
                            exit_code=codes.USAGE)
     settings[NOTIFY_ON] = value
+
+
+def _notify_given(settings: dict[str, Any], asked: Asked, notify: str,
+                  kept_notify: str | None) -> None:
+    """Mark `settings` `NOTIFY_GIVEN` when `--notify` is given; settings kept from a copied
+    or replaced job keep its mark only while the notify name is still `kept_notify`."""
+    if asked.notify:
+        settings[NOTIFY_GIVEN] = True
+    elif not kept_notify or notify != kept_notify:
+        settings.pop(NOTIFY_GIVEN, None)
 
 
 def _base_of(settings: dict[str, Any], asked: Asked, here: str) -> None:
@@ -1643,6 +1659,7 @@ def _plan_replace(conn, job_id: str, asked: Asked, here: str, *, fresh: bool,
     notify = asked.notify or job.notify or ""
     _notify_ok(notify, comms)
     _notify_on(settings, asked.notify_on)
+    _notify_given(settings, asked, notify, job.notify)
     _base_of(settings, asked, here)
     if asked.after:
         settings["after"] = [_bind(conn, dep) for dep in asked.after]
@@ -1687,6 +1704,7 @@ def _plan_command(conn, job: queue_store.Job, asked: Asked, here: str, *, fresh:
     notify = asked.notify or job.notify or ""
     _notify_ok(notify, comms)
     _notify_on(settings, asked.notify_on)
+    _notify_given(settings, asked, notify, job.notify)
     after = None
     if asked.after:
         settings["after"] = after = [_bind(conn, dep) for dep in asked.after]
@@ -2207,7 +2225,8 @@ def hold(job_id: str, *, reason: str | None = None,
             events=[queue_store.NewEvent("held", {"reason": why, "from": job.state,
                                                    "hold": hold_number}),
                     *tick.notices(conn, job, text,
-                                  f"held:{job.seq}:{hold_number}")])
+                                  f"held:{job.seq}:{hold_number}",
+                                  needs=queue_store.NEEDS_NOTHING)])
         if new is not None:
             tick.tell_notices(conn, tick._teller(teller), retry=False, seq=new.seq)
     finally:
@@ -2328,7 +2347,8 @@ def remove(job_id: str, *, end: bool = False,
             s for s in queue_store.STATES if s not in queue_store.ENDED),
             state="removed", reason="removed by hand",
             events=[queue_store.NewEvent("removed", detail),
-                    *tick.notices(conn, job, text, f"removed:{job.seq}")])
+                    *tick.notices(conn, job, text, f"removed:{job.seq}",
+                                  needs=queue_store.NEEDS_NOTHING)])
         if new is None and "ended" in detail:
             new = _settled_by_hand(conn, job)
     finally:

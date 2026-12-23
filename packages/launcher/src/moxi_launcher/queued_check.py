@@ -323,8 +323,8 @@ def _failed_at_tip(ended: queue_store.Job, due: Mapping[str, Any], round_name: s
     return [
         queue_store.NewEvent(FAILED_AT_TIP, {"round": round_name, "stage": stage,
                                              "tip": tip, "run": run}, once_key=key),
-        queue_store.NewEvent("notice", {"to": [lead] if lead else [], "text": text},
-                             once_key=f"notice:{key}"),
+        queue_store.notice([lead] if lead else [], text, f"notice:{key}",
+                           needs=queue_store.NEEDS_LEAD),
     ]
 
 
@@ -337,8 +337,9 @@ def _moved_notice(ended: queue_store.Job, due: Mapping[str, Any], round_name: st
     text = (f"{round_name} {stage}: its check job {ended.job_id} found no counting "
             f"verdict at {tip[:12]} ({due_reason(due)}); the verification at this tip "
             "comes first: moxi rounds next")
-    return queue_store.NewEvent("notice", {"to": [lead] if lead else [], "text": text},
-                                once_key=f"notice:check-moved:{round_name}:{stage}:{tip}")
+    return queue_store.notice([lead] if lead else [], text,
+                              f"notice:check-moved:{round_name}:{stage}:{tip}",
+                              needs=queue_store.NEEDS_LEAD)
 
 
 def _unread_notice(ended: queue_store.Job, due: Mapping[str, Any], round_name: str,
@@ -349,8 +350,8 @@ def _unread_notice(ended: queue_store.Job, due: Mapping[str, Any], round_name: s
     text = (f"{round_name} {stage}: {ended.job_id} ended, but its check could not be read "
             f"after {READ_TRIES} tries ({reason}: {words}); moxi rounds next names the "
             "step")
-    return queue_store.NewEvent("notice", {"to": [to] if to else [], "text": text},
-                                once_key=f"notice:check-unread:{ended.seq}")
+    return queue_store.notice([to] if to else [], text, f"notice:check-unread:{ended.seq}",
+                              needs=queue_store.NEEDS_LEAD)
 
 
 __all__ = [

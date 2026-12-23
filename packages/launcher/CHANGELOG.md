@@ -11,6 +11,25 @@
   `untold` one is sent then, and the reply mark comes off once the request is answered, used,
   ended or expired. The store takes step 16.
 
+- A named Grok or Muse launch is taken on acp and, behind comms' terminal wrapper, in a
+  terminal or a slot. Its own refusals there end `or start it with --target acp`, and a
+  named headless launch's refusal names the terminal, slot and acp targets.
+- A Grok or Muse launch with an identity in a terminal or a slot runs behind comms'
+  terminal wrapper (`moxi comms terminal`), with its scope, directors, start posture and
+  instructions, and both targets watch its bind as for Codex. It is refused before
+  anything starts on a system not yet tried, for a Grok with a sandbox profile, for a Grok
+  or Muse too old, and for a comms or turns without the terminal wrapper or host. An
+  unnamed launch is composed as before. `moxi launcher catalog grok` and the launch form
+  offer those rows on the terminal and slot targets, and the form's default for a row
+  the launch's target doesn't take is left out rather than refused.
+- Queue notices are classed by who they need: a lead, the queue's tender (comms'
+  queue owner) or nothing. One that needs nothing is kept and sent to no one; one for
+  the tender goes to the queue owner alone; one for a lead goes to the notify name with
+  the owner copied. A round job's `done` end carries rounds' `next_line` as its last
+  line and needs a lead only where that says so. A job outside a round whose `--notify`
+  was given (`notify_given`) hears of every end. `queue log` prints each notice's
+  `needs`. Interface 13 adds `queue_notices(since, needs=None)`. `tick.OWNER_ALONE` is
+  gone; an old `owner_alone` notice reads as one for the tender.
 - A launch on `--target acp` with a comms name runs comms' ACP wrapper (`moxi comms acp`),
   for every harness with an `acp` mode: the launch waits for the bind before the session,
   and an exit 75 or 3 there ends the row unbound with no first turn. A comms without that

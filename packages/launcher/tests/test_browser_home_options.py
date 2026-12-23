@@ -214,11 +214,13 @@ def test_a_plain_harness_picked_leaves_the_rows_it_cant_carry_out_of_the_panel(f
     piece = home_at(ui_page, 1400)
     chip = piece.locator(".chip")
     chip.click()
-    piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Grok").click()
-    kit.expect_chip(chip, re.compile(r"^grok · "))
+    # Antigravity carries none of comms' rows on any target (Grok and Muse carry them in
+    # their own terminal or a slot, so a picked target would decide their panel).
+    piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Antigravity").click()
+    kit.expect_chip(chip, re.compile(r"^antigravity · "))
     ui_page.keyboard.press("Escape")
     drawn = drawn_rows(open_options(piece))
-    assert "permission_mode" in drawn, drawn
+    assert "terminal_sandbox" in drawn, drawn
     assert not {"identity", "scope", "director", "posture", "instructions",
                 "instructions_file"} & set(drawn), drawn
     # Claude's panel has its standing instructions.

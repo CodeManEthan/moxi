@@ -138,6 +138,7 @@ from . import catalog, first, identity, scratch, seed, skills, slots, startup, s
 from .compose import Composition
 from .compose.common import SETTINGS_SUFFIX
 from .compose.plain import BRIEF_SUFFIX
+from .compose.plain import TERMINAL_WRAPPER
 
 log = logging.getLogger("moxi.launcher.targets")
 
@@ -1183,10 +1184,16 @@ def bind_wait(comms: Any) -> float:
 
 def ends_on_bind_timeout(comms: Any) -> frozenset[str]:
     """The harnesses whose comms wrapper ends the launch when its bind isn't answered in
-    time, as comms' API lists them; empty with a comms that doesn't list them, or none."""
-    from . import presets
+    time, as comms' API lists them, and, with a comms that offers its terminal wrapper,
+    the harnesses a named launch runs behind it (`named_terminal.HARNESSES`), since that
+    wrapper always does; empty with a comms that lists none and has no terminal wrapper,
+    or none."""
+    from . import named_terminal, presets
 
-    return presets.comms_ends_on_bind_timeout(comms)
+    listed = presets.comms_ends_on_bind_timeout(comms)
+    if getattr(comms, "TERMINAL_WRAPPER", False) is True:
+        listed |= frozenset(named_terminal.HARNESSES)
+    return listed
 
 
 def _ends_unbound(row: store.LaunchRow, comms: Any) -> bool:
@@ -1198,13 +1205,14 @@ def _ends_unbound(row: store.LaunchRow, comms: Any) -> bool:
 
 
 def _wrapped(composition: Composition) -> bool:
-    """Whether the launch runs under comms' wrapper (`moxi comms <harness>`, or on the
-    `acp` target `moxi comms acp`): it has a comms identity."""
+    """Whether the launch runs under comms' wrapper (`moxi comms <harness>`, on the `acp`
+    target `moxi comms acp`, or for a named Grok or Muse launch in a terminal or a slot
+    `moxi comms terminal`): it has a comms identity."""
     argv = composition.argv
     wrapper = "acp" if getattr(composition, "target", None) == "acp" \
         else getattr(composition, "harness", None)
     return bool(composition.values.get("identity")) and len(argv) > 2 and \
-        tuple(argv[1:3]) == ("comms", wrapper)
+        tuple(argv[1:3]) in (("comms", wrapper), TERMINAL_WRAPPER)
 
 
 #: How long the `acp` target looks for the waiter's `ended` event of a wrapper it saw end.

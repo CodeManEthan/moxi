@@ -117,12 +117,21 @@ def test_a_plain_harness_refuses_each_of_them_on_every_other_target(harness, row
     from moxi_launcher.compose import plain
 
     assert plain.not_carried(harness, row, "acp") is None
-    others = [t for t in catalog.launch_targets(harness) if t != "acp"]
+    # A named Grok or Muse launch in a terminal or a slot carries them too.
+    in_terminal = ("slot", "terminal") if harness in ("grok", "muse") else ()
+    others = [t for t in catalog.launch_targets(harness)
+              if t != "acp" and t not in in_terminal]
     assert others
+    for target in in_terminal:
+        assert plain.not_carried(harness, row, target) is None
     for target in others:
         problem, hint = plain.not_carried(harness, row, target)
         assert "Moxi's own screen (--target acp)" in problem
-        assert hint == f"leave {row} out, or launch with --target acp"
+        assert hint == (f"leave {row} out, or launch with --target acp" if not in_terminal
+                        else "leave identity out, or launch with --target terminal, slot "
+                        "or acp" if row == "identity" else
+                        f"leave {row} out, or name the launch (--identity) on --target "
+                        "terminal, slot or acp")
     assert plain.not_carried(harness, "skills", "acp") is not None
 
 

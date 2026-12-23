@@ -36,6 +36,10 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 [project.entry-points."moxi.modules"]
 browsers = "moxi_browsers.module"
 
+# The profile-open guard, which turns loads and enforces when it is on.
+[project.entry-points."moxi.turns.guards"]
+browsers = "moxi_browsers.guards"
+
 [dependency-groups]
 dev = ["pytest", "moxi-dev"]
 

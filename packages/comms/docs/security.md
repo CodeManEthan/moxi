@@ -283,12 +283,35 @@ from the internet through the connector, behind its sign-in.
   "Rings" says what a ring carries and loads; the connector's `docs/security.md` says
   what a steered chat can do with the address and what a ring's text can reach.
 
+- A name with a wake route (`moxi comms wake set NAME --webhook URL`) is rung by an HTTPS
+  `POST` to a vendor's cloud: the framed, redacted text of agents' mail, unasked by that
+  app, while a live sign-in of the connector acts as the name. The route stays until
+  `wake remove`, and `revoke --all` stops its rings.
+- The wake key rests in comms' credential chain, with the SHA-256 of its URL, as one
+  value (`comms/wake/NAME`). The ring checks that hash before it connects, so the key and
+  the mail go only to the URL the key was stored with. An edit to `wakes.json` can't send
+  them anywhere new: a changed URL rings nothing, an entry with no key rings nothing, and
+  a removed entry moves the name to the `claude` route, which carries no key and rings
+  only an address a chat recorded for that name, else nothing. A `wakes.json` that can't
+  be read holds every ring, by both routes. Only a writer of the chain itself can pair a
+  key with another URL: its store file, the keychain through its own API, or the
+  daemon's environment, through whatever starts the daemon.
+- `wake set` and `wake remove` run the mint gate's walk on their own process: one inside
+  an agent session's process tree, or one the walk can't place, is refused. What stays
+  open is what stays open for the mint: a process of this user outside every session's
+  tree (one started with `setsid`, a timer) passes the walk, and any process of this user
+  can write the credential chain directly.
+- A name other than the Claude chat's that hands `startup` a session id lets its app
+  steer that name's mail into one of your Claude sessions through a ring by `claude`,
+  while the name has no wake route, as a steered Claude chat can.
+
 The connector's own `docs/security.md` covers its sign-in, its tokens and its call log.
 
 ## Network
 
 Without the connector, comms opens no connection off the machine and listens on no
-address but loopback. There is no telemetry. The daemon, the CLI and the Claude Code and
+address but loopback. With it, a ring by a wake route is one HTTPS `POST`, from the
+connector's process, to the URL `moxi comms wake set` stored. There is no telemetry. The daemon, the CLI and the Claude Code and
 Codex adapters talk over Unix sockets and local files. Two things listen on loopback TCP:
 
 - **comms' tools.** The daemon serves comms' MCP tools over HTTP on `127.0.0.1:8450`

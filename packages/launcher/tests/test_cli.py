@@ -1006,30 +1006,47 @@ def test_catalog_json_for_one_harness(capsys):
     assert rows_["sandbox"]["option"] == "--sandbox"
 
 
-def test_catalog_for_a_plain_harness_offers_no_launcher_row_its_launch_refuses(capsys):
+def _with_modules(monkeypatch, *names):
+    from moxi_launcher import slots
+
+    monkeypatch.setattr(slots, "links", lambda name: name in names)
+
+
+@pytest.mark.parametrize("with_comms", [False, True])
+def test_catalog_for_a_plain_harness_offers_no_launcher_row_its_launch_refuses(
+        monkeypatch, capsys, with_comms):
+    _with_modules(monkeypatch, "projects", "slots", *(("comms",) if with_comms else ()))
     assert cli.main(["catalog", "grok", "--json"]) == codes.OK
     rows_ = {row["name"]: row for row in json.loads(capsys.readouterr().out)["launcher"]}
-    # Its comms rows, posture and instructions are carried on the acp target alone.
-    for name in ("identity", "scope", "director", "posture", "instructions",
-                 "instructions_file", "headless_exit"):
-        assert (rows_[name]["offered"], rows_[name]["targets"]) == (True, ["acp"])
+    named = ("identity", "scope", "posture", "instructions", "instructions_file",
+             *(("director", "headless_exit") if with_comms else ()))
+    for name in named:
+        # The acp target carries them, and so does a named launch in Grok's own terminal
+        # or a slot; without comms the launch is refused for want of comms' wrapper.
+        assert (rows_[name]["offered"], rows_[name]["targets"]) == (
+            True, ["acp", "slot", "terminal"]), name
     assert rows_["skills"]["unoffered"].startswith("grok launches take no ")
     for name in ("warn_at", "keep_warm"):
         assert rows_[name]["offered"] is False
         assert rows_[name]["unoffered"] == f"{name} is not taken by grok launches"
+    assert rows_["director"]["offered"] is with_comms
+    assert rows_["skills"]["offered"] is False
     assert all(rows_[name]["offered"] for name in ("harness", "brief", "target", "slot"))
     assert cli.main(["catalog", "grok"]) == codes.OK
     lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
              if line.startswith("  ")}
-    assert "--identity on acp" in lines["identity"] and "--warn-at" not in lines["warn_at"]
+    assert "--identity on acp, slot, terminal" in lines["identity"]
+    assert "--warn-at" not in lines["warn_at"]
     assert "--brief" in lines["brief"]
 
 
-def test_catalog_ends_each_reason_before_the_description(capsys):
+def test_catalog_ends_each_reason_before_the_description(monkeypatch, capsys):
+    _with_modules(monkeypatch, "projects", "slots")
     assert cli.main(["catalog", "grok"]) == codes.OK
     lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
              if line.startswith("  ")}
-    assert "Codex and OpenCode sessions only. " in lines["skills"]
+    assert "OpenCode sessions only. The skills" in lines["skills"]
+    assert "director needs comms. " in lines["director"]
     assert "warn_at is not taken by grok launches. " in lines["warn_at"]
     assert "retired." in lines["limit_at"]
     assert "needs None" not in lines["limit_at"]
@@ -1050,7 +1067,8 @@ def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
     assert left.startswith(
         "  grok launches leave out the launcher rows inbox, usage_state_home, memory_snapshot, "
         "memory_snapshot_sandboxed, memory_snapshot_session, ")
-    assert "identity" not in left and "skills" in left
+    # A named Grok launch takes comms' rows on acp, in its own terminal and in a slot.
+    assert "identity" not in left and "scope" not in left and "skills" in left
     assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
     assert not any("leave out" in line for line in out[:out.index("antigravity")])
 

@@ -8,7 +8,8 @@ commit's tree, parents and commit date, the oldest commit of a branch's own line
 base, whether one commit is an ancestor of another,
 the merge bases of two, the one commit of several that has the others as ancestors, the
 merge that brought a commit onto a branch's first-parent line, the commits of a range,
-whether a range holds a commit that is not a merge, the paths two commits differ in,
+whether a range holds a commit that is not a merge, the paths two commits differ in
+with the lines added and removed in each,
 and how many files a commit tracks. It writes nothing.
 
 `Git.snapshot()` reads every branch head of the repo once, and gives a `Git` that answers
@@ -347,6 +348,27 @@ class Git:
                           end)
         return frozenset(one.decode("utf-8", errors="backslashreplace")
                          for one in out.split(b"\0") if one)
+
+    def numstat(self, start: str, end: str) -> dict[str, tuple[int, int] | None]:
+        """Each path `changed_paths` gives for the two commits, with the lines added and
+        removed in it, or None for a binary file, whose lines git does not count. A path
+        is read as `changed_paths` reads it."""
+        return _memo((str(self.root), "numstat", start, end),
+                     lambda: self._numstat(start, end))
+
+    def _numstat(self, start: str, end: str) -> dict[str, tuple[int, int] | None]:
+        out = self._bytes("diff-tree", "-r", "--numstat", "--no-renames", "-z", start,
+                          end)
+        found: dict[str, tuple[int, int] | None] = {}
+        for one in out.split(b"\0"):
+            added, _, rest = one.partition(b"\t")
+            removed, _, path = rest.partition(b"\t")
+            if not path:
+                continue
+            name = path.decode("utf-8", errors="backslashreplace")
+            found[name] = (None if added == b"-" or removed == b"-"
+                           else (int(added), int(removed)))
+        return found
 
     def file_count(self, commit: str) -> int:
         """How many files `commit` tracks: every entry of its tree and the trees under

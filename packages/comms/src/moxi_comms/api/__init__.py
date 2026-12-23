@@ -1354,7 +1354,7 @@ class RosterRow:
     so it is None for every row on a box without the cache module. `policy_directors` is
     the part of a live row's `directors` only the box's `[policy] directors` gave. `via`
     is comms' words
-    for what a live row's binding is when its adapter kind says so: `Claude's apps,
+    for what a live row's binding is when its adapter kind says so: `a chat app,
     through the connector` for the connector's kind while the connector module is
     installed; None for every other row. `seat_mark` is a live row's `Agent.seat_mark`:
     why a seat's name is bound with no launch of that seat; None for every other row."""

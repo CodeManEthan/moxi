@@ -1277,6 +1277,7 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "ruling.tagged": _ruling_tagged,
     "build.commissioned": _build_commissioned,
     "build.claimed": _kept,
+    "build.handed_in": _kept,
     "build.level": _kept,
     "step.claimed": _kept,
     "step.worker": _kept,

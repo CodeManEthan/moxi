@@ -209,6 +209,13 @@ moxi config set directories kinds.media.backup '["restic", "backup", "{root}"]'
 - It runs in directories' state directory, not in the root. Its output goes to
   `backup-<kind>.log` there, which holds the last run only.
 
+A kind's backup command is the operator's to set. Their own `moxi config set` or `unset`
+of `kinds.<kind>.backup`, at their terminal or on a Settings page they signed in from it,
+goes through at once. A run from anywhere else, an agent's among them, asks their
+approval of that exact change, whether it sets, changes or takes away the command, and
+writes nothing; after their yes, the same command with `--request ID` makes it once. The
+kinds file written by hand is not judged, and no other setting of a kind is held.
+
 ### When a backup runs
 
 - **After each turn.** When an agent session's turn ends, or the session ends, a pass

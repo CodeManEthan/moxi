@@ -80,3 +80,43 @@ def account_places(tmp_path):
     return places.of_account(places.Account(home=str(home),
                                             roaming=str(home / "AppData" / "Roaming"),
                                             local=str(home / "AppData" / "Local")))
+
+
+@pytest.fixture
+def guarded(account_places, make_store):
+    """The profile-open guard over the made-up account, with one registered profile,
+    `work`, whose store is `home/stores/work`: a function of a shell command (or `input`)
+    that gives `guard.decide`'s refusal, or None. A call's harness, tool, working directory
+    and session are its keywords; `associations` maps an MCP server to a profile."""
+    import importlib
+    import json
+
+    from moxi_browsers import guard
+
+    home = account_places.home
+    store = make_store(home / "stores" / "work", {"Default": []})
+    account_places.config_file.parent.mkdir(parents=True, exist_ok=True)
+    account_places.config_file.write_text(
+        "[profiles.work]\nengine = \"chrome\"\n"
+        f"dir = {json.dumps(str(store))}\nsites = [\"example.com\"]\n", encoding="utf-8")
+    tool_call = importlib.import_module("moxi_turns.guards").ToolCall
+
+    def decide(command=None, *, harness="claude", tool="Bash", cwd=None, session="s-1",
+               associations=None, **tool_input):
+        if command is not None:
+            tool_input["command"] = command
+        call = tool_call(harness=harness, session_id=session, agent_id=None, tool=tool,
+                         input=tool_input, cwd=str(cwd or home / "work"))
+        return guard.decide(call, places=account_places, associations=associations)
+
+    def register(name, store_dir, engine="chrome"):
+        """Registers one more profile, `name`, whose store is `store_dir`."""
+        with account_places.config_file.open("a", encoding="utf-8") as fh:
+            fh.write(f"\n[profiles.{name}]\nengine = {json.dumps(engine)}\n"
+                     f"dir = {json.dumps(str(store_dir))}\nsites = [\"example.com\"]\n")
+
+    decide.home = home
+    decide.store = store
+    decide.places = account_places
+    decide.register = register
+    return decide
