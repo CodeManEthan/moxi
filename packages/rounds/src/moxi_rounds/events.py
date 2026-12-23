@@ -245,16 +245,18 @@ TYPES = _types(
     # (`build`, as its commission recorded it), its `kind`, the `level`'s name, what that
     # level declared when it was set (`as_set`: `{runs, lands_while_paused, side}`, and
     # `keeps_urgent_place` true for a build marked urgent before levels raised to a level
-    # that asks, which keeps its place in the queue while the operator's answer is out),
+    # that asks, which keeps its place in the queue while the operator's answer is out, or
+    # given a rank alone, which keeps it),
     # its `rank` within the level (a whole number from -99 to 99, higher first), what the
     # build unblocks for a kind that names it (`unblocks`: `B<n>` or `Q<n>`, either with
     # `<round>:` before it), why in words (`reason`), the pointer to where that was said
-    # (`record`), the ruling that agreed to a level that asks (`agreed`) and who set it
-    # (`by`). The newest after the build's commission is what stands; a later edit of the
-    # config changes nothing of it.
+    # (`record`), the ruling that agreed to a level that asks (`agreed`), the question
+    # put to the operator for a level that asks while the answer is out (`asked`, `Q<n>`)
+    # and who set it (`by`). The newest after the build's commission is what stands; a
+    # later edit of the config changes nothing of it.
     EventType("build.level",
               ("stage", "build", "kind", "level", "as_set", "rank", "unblocks", "reason",
-               "record", "agreed", "by"),
+               "record", "agreed", "asked", "by"),
               required=("stage", "level", "as_set", "rank", "by")),
     # A build or fix pass handed in: the `stage`, the queued `job` and its `run` when one
     # was named, the `state` as the block wrote it (`done`, `left`, `blocked: <why>`), what
