@@ -555,3 +555,36 @@ def test_an_acp_mode_off_its_default_needs_off_posture(work, monkeypatch, mode):
             "antigravity", {"target": "acp", "mode": mode}, {"mode": presets.TYPED}, {},
             off_posture=False)
     assert caught.value.row == "mode"
+
+
+# -- the acp mode's links ------------------------------------------------------------------
+
+
+def test_the_acp_mode_links_comms_and_the_files_own_links_stay():
+    assert catalog.linked("antigravity", "acp") == ("slots", "comms")
+    for target in ("terminal", "slot", None):
+        assert catalog.linked("antigravity", target) == ("slots",)
+
+
+@pytest.mark.parametrize("target", ["terminal", pytest.param("slot", marks=POSIX)])
+def test_terminal_and_slot_argv_are_unchanged_by_this_build(monkeypatch, work, target):
+    # The acp mode's links are the only catalog change; with them taken away the
+    # terminal and slot launches compose word for word as they do with them.
+    now = composed(work, brief="go", target=target)
+    real = catalog.linked
+    monkeypatch.setattr(catalog, "linked", lambda harness, where=None: real(
+        harness, None if where == "acp" else where))
+    before = composed(work, brief="go", target=target)
+    assert (now.argv, now.env, now.warnings) == (before.argv, before.env, before.warnings)
+
+
+@pytest.mark.parametrize("target", ["terminal", pytest.param("slot", marks=POSIX)])
+def test_a_comms_name_off_the_acp_target_is_refused_naming_moxis_own_screen(work, target):
+    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs", brief="go",
+                  modules=frozenset({"comms", "slots"}))
+    with pytest.raises(catalog.Refused) as caught:
+        compose.compose({"harness": "antigravity", "target": target, "cwd": str(work),
+                         "identity": "agy-probe"}, ctx)
+    assert caught.value.row == "identity"
+    assert "Moxi's own screen (--target acp)" in caught.value.problem
+    assert caught.value.hint == "leave identity out, or launch with --target acp"

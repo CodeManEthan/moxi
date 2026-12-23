@@ -51,7 +51,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import checking, finishing, folders, levels, queue_file, queue_log, write
+from . import (checking, cut_notices, finishing, folders, levels, queue_file, queue_log,
+               write)
 from . import settings as own
 from .errors import BadArgument, Refused, RoundsError, Unmet
 from .gitreads import Git
@@ -114,7 +115,9 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
          wait_s: float = write.WAIT_S, at: str | None = None, env=None) -> Joined:
     """Join the open build of `stage` in the round `name` to its repo's queue at its
     branch's tip. Raises `Refused` with every gate that does not hold, a repo that does
-    not land through its queue, or finish actions other than one merge."""
+    not land through its queue, or finish actions other than one merge. Once the build is in
+    the queue, its lead is told of a check that passed only after a cut run, where nobody was
+    yet (`cut_notices`)."""
     settings = own.load() if settings is None else settings
     name = _full(name, settings)
     where = _where(name, settings)
@@ -216,6 +219,7 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
     written = write.record(where, by=by, gates=[gate], act=act, event=event,
                            wait_s=wait_s, at=at, env=env)
     position, already, moved, was_urgent, _released, made = written.result
+    cut_notices.Notices(name, stage, settings=settings, wait_s=wait_s, env=env).send()
     return Joined(name=name, stage=stage, repo=read["build"].repo, tip=read["tip"],
                   main=read["main"], position=position, urgent=was_urgent,
                   already=already, moved=moved, made_urgent=made, marked=read["marked"])

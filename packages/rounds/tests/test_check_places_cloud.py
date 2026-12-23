@@ -43,8 +43,8 @@ class Asked:
             log.append(self.one.path, cloud_send.SENT, {**fields, "outcome": outcome},
                        by="coder")
 
-    def says(self, held: cloud_check.Read | None = ABSENT, *, passed_s: float = 0.0,
-             waited: bool = False) -> check_places.CloudStep:
+    def says(self, held: cloud_check.Read | None = ABSENT, *, passed_s: float = 0.0
+             ) -> check_places.CloudStep:
         state, tip = self.one.state, self.one.tree.rev()
         request = cloud_check.asked_at(state, "B1", tip=tip, base=self.one.repo.rev("main"))
         done = request is not None and cloud_check.result_of(state, "B1", request)
@@ -54,8 +54,7 @@ class Asked:
                                            passed_s=lambda _event: passed_s)
         run = check_places.on_record(state, "B1", name=ROUND, tip=tip,
                                      settings=settings.load())
-        return check_places.by_request(state, "B1", request, standing, tip=tip, run=run,
-                                       waited=waited)
+        return check_places.by_request(state, "B1", request, standing, tip=tip, run=run)
 
 
 @pytest.fixture
@@ -79,7 +78,7 @@ def test_with_no_request_the_cloud_is_weighed_and_a_new_one_is_made(asked):
     ((UNCLEAR,), ABSENT, "waits"),
     ((STARTED,), RESULT, "records"),
     ((), RESULT, "records"),
-    ((STARTED,), OTHER, "ends"),
+    ((STARTED,), OTHER, "records"),
     ((), UNREAD, "weighs"),
     ((REFUSED,), UNREAD, "weighs"),
     ((None,), UNREAD, "waits"),
@@ -94,11 +93,11 @@ def test_an_open_request_says_by_its_state_what_the_check_does(asked, outcomes, 
     assert found.run is None and not found.used_up
 
 
-def test_a_dead_session_is_replaced_unless_this_command_waited_for_it(asked):
-    asked.send(asked.request(), STARTED)
+def test_the_end_of_a_dead_session_is_recorded_before_anything_is_weighed(asked):
+    request = asked.request()
+    asked.send(request, STARTED)
     found = asked.says(PUSHED, passed_s=WAIT_S)
-    assert (found.act, found.request, found.used_up) == ("weighs", None, False)
-    assert asked.says(PUSHED, passed_s=WAIT_S, waited=True).act == "ends"
+    assert (found.act, found.request["n"]) == ("records", request["n"])
 
 
 @pytest.mark.parametrize("held", [ABSENT, UNREAD])
@@ -135,13 +134,13 @@ def test_a_request_with_its_result_ends_the_check_with_the_newest_run_there(aske
     assert (found.act, found.run["n"]) == ("ends", later["n"])
 
 
-def test_a_session_that_did_not_finish_ends_the_check_and_a_later_pass_goes_before(asked):
+def test_after_a_session_that_did_not_finish_the_places_are_weighed_as_with_no_request(
+        asked):
     asked.one.cut_in_the_cloud()
-    found = asked.says()
-    assert (found.act, found.run) == ("ends", None)
+    assert asked.says() == check_places.CloudStep(check_places.WEIGHS)
     ran = asked.one.lane(0)
     found = asked.says()
-    assert (found.act, found.run["n"]) == ("ends", ran["n"])
+    assert (found.act, found.request, found.run["n"]) == ("weighs", None, ran["n"])
 
 
 def test_a_result_hidden_by_a_pass_that_counts_no_more_leaves_the_cloud_to_weigh(
@@ -188,9 +187,14 @@ def test_a_session_that_goes_on_is_waited_for_beside_a_whole_check_on_record(ask
 
 def test_three_requests_at_a_tip_use_the_cloud_up_but_for_one_not_sent_yet(asked):
     for n in range(cloud_send.REQUESTS_MAX):
-        asked.send(asked.request(), STARTED)
-        found = asked.says(PUSHED, passed_s=WAIT_S)
-        assert found.used_up is (n + 1 == cloud_send.REQUESTS_MAX)
+        request = asked.request()
+        asked.send(request, STARTED)
+        log.append(asked.one.path, cloud_check.UNFINISHED_EVENT, {
+            **{key: request[key] for key in ("stage", "commit", "merge_base", "branch")},
+            "result_commit": None, "result_exit": None, "place": "cloud",
+            "cause": cloud_check.DEAD, "why": "no result in 1000 s"}, by="coder")
+        found = asked.says()
+        assert (found.act, found.used_up) == ("weighs", n + 1 == cloud_send.REQUESTS_MAX)
     request = asked.request(again=True)
     found = asked.says()
     assert (found.act, found.request["n"], found.used_up) == ("cloud-only", request["n"],

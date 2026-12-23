@@ -1579,7 +1579,7 @@ def chat_link(identity: str | None = None, *,
 
     A daemon that cannot be reached means the identity is not held. A missing or
     unreadable address means it is not recorded and its wake state is `missing`, and so
-    does an identity the connector doesn't act for (`ConnectorConfig.names`), which has
+    does an identity the connector doesn't act for (`ConnectorConfig.name_set`), which has
     no address file.
     """
     try:
@@ -1596,7 +1596,7 @@ def chat_link(identity: str | None = None, *,
         held = (state.state == "held" and state.holder is not None
                 and state.holder.adapter == _kinds.CONNECTOR_KIND)
     try:
-        doc = _chat_address.read(name=identity, names=connector.names)
+        doc = _chat_address.read(name=identity, names=connector.name_set)
     except _chat_address.NotListed:
         doc = None
     recorded = bool(doc and doc.get("identity") == identity and doc.get("session"))

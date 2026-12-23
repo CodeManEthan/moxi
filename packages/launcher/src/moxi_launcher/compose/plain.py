@@ -146,14 +146,26 @@ def brief_path(runs_dir: str, request_id: str) -> str:
     return str(Path(runs_dir) / f"{request_id}{BRIEF_SUFFIX}")
 
 
+#: The rows of `NOT_CARRIED` a launch on the `acp` target carries: comms' ACP wrapper
+#: takes the comms rows, and turns' ACP host's instructions file the rest.
+ACP_CARRIES = ("director", "identity", "instructions", "instructions_file", "posture",
+               "scope")
+
+
 def not_carried(harness: str, name: str, target: object = None
                 ) -> tuple[str, str] | None:
     """Why a `harness` launch on `target` (None when it is not known) can't carry the
-    launcher row `name`, as a refusal's problem and hint; None when it can. Every target
-    gets the same answer: the rows of `NOT_CARRIED`."""
+    launcher row `name`, as a refusal's problem and hint; None when it can: the rows of
+    `NOT_CARRIED`, but those of `ACP_CARRIES` on the `acp` target. Where the harness has
+    an `acp` mode whose links take comms, the refusal of such a row says to launch there."""
     why = NOT_CARRIED.get(name)
-    if why is None:
+    if why is None or (target == "acp" and name in ACP_CARRIES):
         return None
+    if (name in ACP_CARRIES and "acp" in catalog.launch_targets(harness)
+            and "comms" in (catalog.linked(harness, "acp") or ())):
+        return (f"{harness} launches take {why.split(':')[0]} here: only a "
+                "session on Moxi's own screen (--target acp) takes it",
+                f"leave {name} out, or launch with --target acp")
     return f"{harness} launches take {why}", f"leave {name} out of a {harness} launch"
 
 

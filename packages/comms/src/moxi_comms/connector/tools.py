@@ -5,9 +5,11 @@ Each tool answers like comms' own tools for sessions: one short text part, writt
 read aloud, and a structured value under the tool's output schema. A refusal is an error
 result with a `refusal` code, never an exception.
 
-* **Who sends.** Only the identity the call acted for (`[connector] identity`,
+* **Who sends.** Only the identity the call acted for, which the provider resolves before
+  a `Tools` runs: the sign-in's own identity when it names one of comms' names (an app
+  name such as `gemini-app`, or a configured one); else `[connector] identity`,
   `claude-app` by default, or a name of `[connector] identities` the call's `identifier`
-  picked, which the provider resolves before a `Tools` runs), through its live
+  picked. It acts through its live
   binding's token: `sending.run` with a bound sender, through
   the daemon's socket, so every check the send verb makes runs. Never the operator.
   Its context notes open single-reply asks instead of refusing over them, and names

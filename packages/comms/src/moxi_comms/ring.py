@@ -947,7 +947,7 @@ def _ring_chat(*, by: str, what: str, identity: str | None, env, clock, run) -> 
     if not cfg.ring_chat:
         return Ringing("off", why="ringing is off ([connector] ring_chat = false)")
     identity = identity or cfg.identity
-    if identity not in cfg.names:
+    if identity not in cfg.name_set:
         return Ringing("off", why=f"{identity} isn't a name comms' connector acts for")
     claude = resolve(cfg.claude)
     if claude is None:
@@ -956,10 +956,10 @@ def _ring_chat(*, by: str, what: str, identity: str | None, env, clock, run) -> 
     if why is not None:
         return Ringing("failed", why=why)
     now = clock()
-    doc = view(address_mod.read(name=identity, names=cfg.names, env=env))
+    doc = view(address_mod.read(name=identity, names=cfg.name_set, env=env))
     if open_wait(doc, now) == 0.0:
         doc = view(address_mod.update(lambda old: aged_closed(old, now), name=identity,
-                                      names=cfg.names, env=env))
+                                      names=cfg.name_set, env=env))
     why = address_ok(doc, identity)
     if why is not None:
         return Ringing("off", why=why)
@@ -968,12 +968,12 @@ def _ring_chat(*, by: str, what: str, identity: str | None, env, clock, run) -> 
         wait = clock_wait(doc, now)
     if wait > 0:
         return Ringing("too-soon", wait_s=wait)
-    got = attempt(identity=identity, names=cfg.names, session=doc["session"],
+    got = attempt(identity=identity, names=cfg.name_set, session=doc["session"],
                   text=notice_from(by, what), ids=[], claude=claude, now=now,
                   by=BY_RING_CHAT, env=env, run=run,
                   child_env=child_env, expect=doc)
     if got.changed:
-        later = view(address_mod.read(name=identity, names=cfg.names, env=env))
+        later = view(address_mod.read(name=identity, names=cfg.name_set, env=env))
         return Ringing("too-soon", wait_s=max(1.0, open_wait(later, now) or 0.0,
                                               clock_wait(later, now)))
     if got.cls != ABORT and got.reason:

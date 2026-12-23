@@ -24,6 +24,21 @@ the check would start at now, and what it passed over. Its `takes` is of machine
 the cloud has a line of its own. A lane keeps this machine, where the
 project names it later, back until the lane has had its say, once in a command.
 
+**A place that cut the check** (`cloud_check.cuts`, by the place, the cause, and whether
+the check was the full one) is no place for it any more at that tip: it is used up
+(`is_used_up`). A run ended by a signal, a lane lost mid-run and a session that gave no
+result in time (`cloud_check.MAY_BE_CHANCE`) say nothing sure of the build, so a place with
+one such cut is asked once more, after every other place, and is used up by the second.
+`Choice.go_by` takes what the log holds. Where no place is left, `Choice.none_left` is what the command
+ends with: worth running again where some place may take the check later; else refused
+where the cloud needs a person; else `AllUsedUp`.
+
+`places_left` says the same of a tip from the log and the settings, for whoever reads a
+round: which places cut its check, and which fit it and are not used up. It runs no pick:
+it goes by the newest one that a cut there has on record, and with none every place fits.
+Such a tip may read as having a place left where the check, which runs its pick, finds
+none.
+
 **The newest cloud request** (`by_request`) comes before the places, where the cloud is
 one of them. By its state (`cloud_send.standing`) the check does the first of these that
 fits (`CloudStep.act`):
@@ -31,13 +46,14 @@ fits (`CloudStep.act`):
 - `WAITS` with it: a session may be going, or the remote gives no answer and a send of
   this request is on record that wasn't refused, so a paid result may be there. With no
   such send an unread remote hides nothing, and the request reads as unsent.
-- `RECORDS` its result, which its branch holds.
+- `RECORDS` what it ended with: its result, which its branch holds; or a cut, where the
+  branch holds something that can't be used, or no result came in `cloud_check.wait_s`.
+  The check ends with a result, and goes on after a cut.
 - `ENDS`: the request has its result and a whole check on record still counts at the tip
-  (`on_record`), which the command ends with, whichever run that is; or it ended with none
-  that can be used, or this check waited for it in vain.
+  (`on_record`), which the command ends with, whichever run that is.
 - `CLOUD_ONLY`: a person asked for a fresh session (`--again`) and it isn't sent yet, so
   no other place is weighed, whatever is on record and whatever the cloud's limits are.
-- `WEIGHS` the cloud like any place. Only when it is chosen is a request sent, the unsent
+- `WEIGHS` the cloud like any place, also after a request that ended with a cut. Only when it is chosen is a request sent, the unsent
   one where there is one, else a new one. Nothing is asked for or sent where a whole check
   on record still counts at the tip: the command then ends with that. A new one is made
   while the tip has fewer than `cloud_send.REQUESTS_MAX`; at that many the cloud is used
@@ -52,7 +68,7 @@ from dataclasses import dataclass
 
 from . import settings as own
 from . import state as states
-from .errors import Unmet
+from .errors import Refused, RoundsError, Unmet
 
 #: The name of the setting, and of a lane's and the cloud's two limits.
 CHECK_PLACES = "check_places"
@@ -66,14 +82,23 @@ WAITS = "waits"
 WEIGHS = "weighs"
 #: The field of a request a person asked for by `--again`.
 AGAIN = "again"
+#: Why a place is out for the rest of a command (`Choice.drop`): for a cause that may pass,
+#: for one a person must fix, or because it is used up at the tip.
+MAY_PASS = "may-pass"
+NEEDS_PERSON = "needs-person"
+USED_UP = "used-up"
+#: How many cuts with a cause of `cloud_check.MAY_BE_CHANCE` use a place up.
+CHANCES = 2
 
 
 @dataclass(frozen=True)
 class PassedOver:
-    """A `place` a check did not go to, and `why`, in words."""
+    """A `place` a check did not go to, and `why`, in words; `fix` is what a person does
+    about one that can't be used until then, None for any other."""
 
     place: str
     why: str
+    fix: str | None = None
 
     def field(self) -> dict:
         """What a run's record keeps of it, in its `passed_over`."""
@@ -156,7 +181,7 @@ def fitting(settings, repo: str, packages: Sequence[str] | None, *, full: bool =
     fits: list[str] = []
     passed_over: list[PassedOver] = []
     for place in listed:
-        why = None
+        why = fix = None
         table = tables.get(place, {})
         if place == own.PLACE_CLOUD:
             if full:
@@ -166,7 +191,7 @@ def fitting(settings, repo: str, packages: Sequence[str] | None, *, full: bool =
         elif place != own.PLACE_HERE:
             absent = own.lane_absent(settings, place)
             if absent is not None:
-                why = "; ".join(one for one in absent if one)
+                why, fix = "; ".join(one for one in absent if one), absent[1]
             elif full and _limited(table):
                 why = (f"a full check picks no packages, and the lane sets "
                        f"{' and '.join(_limited(table))}")
@@ -175,7 +200,7 @@ def fitting(settings, repo: str, packages: Sequence[str] | None, *, full: bool =
         if why is None:
             fits.append(place)
         else:
-            passed_over.append(PassedOver(place, why))
+            passed_over.append(PassedOver(place, why, fix))
     if full:
         return Fitting(tuple(fits) or (own.PLACE_HERE,), tuple(passed_over))
     if packages is not None and not packages and listed == (own.PLACE_CLOUD,):
@@ -192,21 +217,194 @@ def fitting(settings, repo: str, packages: Sequence[str] | None, *, full: bool =
     return Fitting(tuple(fits), tuple(passed_over), note)
 
 
+def cuts_at(state: states.State, stage: str, *, tip: str | None, full: bool = False
+            ) -> dict[str, tuple[dict, ...]]:
+    """The cuts of the stage's build at `tip` on record, oldest first, by the place each
+    is of: those of its full check with `full`, else those of its other checks."""
+    from . import cloud_check
+
+    found: dict[str, tuple[dict, ...]] = {}
+    for cut in cloud_check.cuts(state, stage):
+        if (tip is not None and cut.get("commit") == tip
+                and (cut.get("full") is True) == full):
+            place = cloud_check.cut_place(cut)
+            found[place] = (*found.get(place, ()), cut)
+    return found
+
+
+def is_used_up(cuts: Sequence[Mapping]) -> bool:
+    """Whether a place with these `cuts` of one check at one tip is used up: by any whose
+    cause says something of the build, else by `CHANCES` of them."""
+    from . import cloud_check
+
+    return len(cuts) >= CHANCES or not all(
+        cloud_check.cut_cause(one) in cloud_check.MAY_BE_CHANCE for one in cuts)
+
+
+def causes(cuts: Sequence[Mapping]) -> str:
+    """The cause of each of a place's `cuts`, in words: `lost, then killed`."""
+    from . import cloud_check
+
+    return ", then ".join(cloud_check.cut_cause(one) for one in cuts)
+
+
+def cut_words(cuts: Sequence[Mapping]) -> str:
+    """The cause of each of a place's `cuts`, and why the newest gave no result and where
+    its output is."""
+    newest = cuts[-1]
+    where = newest.get("output") or newest.get("branch")
+    return (f"{causes(cuts)} ({newest.get('why')}" + (f"; see {where}" if where else "")
+            + ")")
+
+
+@dataclass(frozen=True)
+class PlacesLeft:
+    """What a check has left of its project's places at the `tip` some of them cut it at:
+    those `cuts` by place (`cuts_at`), the places that fit it (`fits`) and the project's
+    whole list (`listed`), both in order. `full` says it is the full check, and `again` that
+    a person's request for a fresh session (`--again`) is open there, which the check takes
+    to the cloud whatever is used up."""
+
+    tip: str
+    cuts: Mapping[str, tuple[dict, ...]]
+    fits: tuple[str, ...]
+    listed: tuple[str, ...]
+    full: bool = False
+    again: bool = False
+
+    @property
+    def left(self) -> tuple[str, ...]:
+        """The places the check may still go to, in order: those that fit and are not used
+        up."""
+        if self.again:
+            return (own.PLACE_CLOUD,)
+        return tuple(one for one in self.fits
+                     if one not in self.cuts or not is_used_up(self.cuts[one]))
+
+    @property
+    def is_used_up(self) -> bool:
+        """Whether every place that fits is used up, so a check there runs nothing."""
+        return bool(self.fits) and not self.left
+
+    @property
+    def newest(self) -> dict:
+        """The newest of the cuts."""
+        return max((one for of_place in self.cuts.values() for one in of_place),
+                   key=lambda one: one["n"])
+
+    @property
+    def said(self) -> tuple[str, ...]:
+        """The places the words name: once all that fit are used up those, else each one
+        that cut the check."""
+        return self.fits if self.is_used_up else tuple(self.cuts)
+
+    @property
+    def causes(self) -> str:
+        """Each place with its causes alone: `this machine: time; lane far: lost`."""
+        return "; ".join(f"{named(one)}: {causes(self.cuts[one])}" for one in self.said)
+
+    @property
+    def why(self) -> str:
+        """What happened, in a line: each place, its causes and where its output is."""
+        each = "; ".join(f"{named(one)}: {cut_words(self.cuts[one])}" for one in self.said)
+        return ("every place that fits the check is used up" if self.is_used_up
+                else "the check gave no result") + f" at {self.tip[:12]}: {each}"
+
+    def way_on(self, command: str) -> str:
+        """How the bare check `command` goes on with the places left, or where none is, how
+        a person runs it all the same."""
+        if self.is_used_up:
+            return ("to run it there all the same: "
+                    + ", or ".join(_by_hand(command, self.listed, full=self.full)))
+        if self.full:
+            command += " --full"
+        elif own.PLACE_CLOUD in self.listed:
+            command += " --wait"
+        places = ", ".join(named(one) for one in self.left)
+        return f"{command} goes on" + (f" with {places}" if places else "")
+
+    def data(self) -> dict:
+        """It as a reader's data: each place that cut the check, with the causes and the
+        newest cut's line in the log, why and output or branch; and the places left."""
+        from . import cloud_check
+
+        return {"commit": self.tip, "used_up": self.is_used_up, "left": list(self.left),
+                "places": [{"place": place, "used_up": is_used_up(cuts),
+                            "causes": [cloud_check.cut_cause(one) for one in cuts],
+                            **{key: cuts[-1].get(key)
+                               for key in ("n", "why", "output", "branch", "at")}}
+                           for place, cuts in self.cuts.items()]}
+
+
+def places_left(state: states.State, stage: str, *, name: str, settings,
+                tip: str | None, full: bool = False) -> PlacesLeft | None:
+    """What the check of the stage's build in the round `name` has left of its project's
+    places at `tip`, with `full` its full check. None where the project names none, where no
+    place cut the check there, and where a whole check on record still counts there
+    (`on_record`). It reads the log and the settings, and runs no pick (the module's
+    docstring)."""
+    from . import builds, cloud_check
+
+    build = builds.current(state, stage)
+    listed = None if build is None else order(settings, build.repo)
+    if listed is None:
+        return None
+    cuts = cuts_at(state, stage, tip=tip, full=full)
+    if not cuts or on_record(state, stage, name=name, tip=tip, settings=settings) is not None:
+        return None
+    newest_first = sorted((one for of_place in cuts.values() for one in of_place),
+                          key=lambda one: one["n"], reverse=True)
+    pick = next((one["pick"] for one in newest_first if isinstance(one.get("pick"), list)),
+                None)
+    asked = None if full else cloud_check.open_request(state, stage)
+    again = (asked is not None and asked.get("commit") == tip
+             and asked.get(AGAIN) is True and own.PLACE_CLOUD in listed)
+    return PlacesLeft(tip=tip, cuts=cuts, listed=listed, full=full, again=again,
+                      fits=fitting(settings, build.repo, pick, full=full).places)
+
+
+def _by_hand(command: str, listed: Sequence[str], *, full: bool) -> list[str]:
+    """The ways to run the bare check `command`, whose project's places are `listed`,
+    whatever is used up: at a place named by hand. A lane and `--again` are named only
+    where the list has one or the cloud, since the command refuses them otherwise."""
+    if full:
+        command += " --full"
+    ways = [f"{command} --here" if full else f"{command} --local"]
+    if any(one not in (own.PLACE_HERE, own.PLACE_CLOUD) for one in listed):
+        ways.append(f"{command} --lane NAME")
+    if own.PLACE_CLOUD in listed and not full:
+        ways.append(f"{command} --again and then {command} --wait")
+    return ways
+
+
+class AllUsedUp(RoundsError):
+    """Every place that fits a check is used up at its tip, so running it again changes
+    nothing: a person looks at what ended it, or names a place."""
+
+
 class Choice:
     """The places of one check (`fitting`), and what each has said to it so far. This
     machine is among the places it would start at once every lane named ahead of it has had
     its say: any answer but a place, a failure to reach it, a turn that is another check's,
     or no answer by the time it had (`asked`). That is once in a command: a lane asked
     again later holds this machine back no more. A lane that is not ready is `drop`ped for
-    the rest of the command."""
+    the rest of the command. The places the log says are used up are out too, and one that
+    cut the check once stands behind the others (`go_by`); such a cloud is asked once no
+    other place is left, or each lane left was out of reach for its time (`cloud_waits`)."""
 
     def __init__(self, found: Fitting) -> None:
         self.fitting = found
         self.places = found.places
         self._why: dict[str, str] = {}
         self._had_say: set[str] = set()
-        self._dropped: set[str] = set()
+        self._dropped: dict[str, str] = {}
+        self._fix: dict[str, str] = {}
+        self._used_up: dict[str, str] = {}
+        self._cut_once: dict[str, str] = {}
+        #: The places that cut this check once and are asked once more, after the others.
+        self.once_cut: frozenset[str] = frozenset()
         self._answer_by: dict[str, float] = {}
+        self._reach_by: dict[str, float] = {}
 
     @property
     def here(self) -> bool:
@@ -220,9 +418,26 @@ class Choice:
 
     @property
     def lanes(self) -> tuple[str, ...]:
-        """The lanes among the places, in order."""
-        return tuple(one for one in self.places
+        """The lanes among the places that are not out for the command, in order."""
+        return tuple(one for one in self.left
                      if one not in (own.PLACE_HERE, own.PLACE_CLOUD))
+
+    @property
+    def left(self) -> tuple[str, ...]:
+        """The places that are neither used up nor out for the command, in order."""
+        return tuple(one for one in self.places if one not in self._dropped)
+
+    def go_by(self, cuts: Mapping[str, Sequence[Mapping]]) -> None:
+        """Go by the `cuts` on record (`cuts_at`): the places they use up are out, and each
+        other one that cut the check comes after those that did not."""
+        fits = self.fitting.places
+        self._used_up = {one: f"used up at this tip: {cut_words(cuts[one])}"
+                         for one in fits if cuts.get(one) and is_used_up(cuts[one])}
+        self._cut_once = {one: f"gave this check no result once: {cut_words(cuts[one])}"
+                          for one in fits if cuts.get(one) and one not in self._used_up}
+        self.once_cut = frozenset(self._cut_once)
+        self.places = tuple(sorted((one for one in fits if one not in self._used_up),
+                                   key=self.once_cut.__contains__))
 
     def before_cloud(self) -> Choice:
         """The same choice, and what it is told, with the places ahead of the cloud
@@ -236,13 +451,32 @@ class Choice:
         first call for a lane counts, but after `asks_ended`."""
         self._answer_by.setdefault(lane, answer_by_s)
 
+    def tried(self, lane: str, reach_by_s: float) -> None:
+        """`lane`, which gave no answer since `reached`, is tried, and counts as out of
+        reach from `reach_by_s`; only the first call since then counts."""
+        self._reach_by.setdefault(lane, reach_by_s)
+
+    def reached(self, lane: str) -> None:
+        """`lane` gave an answer."""
+        self._reach_by.pop(lane, None)
+
+    def cloud_waits(self, now_s: float) -> bool:
+        """Whether the cloud cut this check once and another place may still take it."""
+        return own.PLACE_CLOUD in self.once_cut and any(
+            self._reach_by.get(one, float("inf")) > now_s
+            for one in self.left if one != own.PLACE_CLOUD)
+
     def asks_ended(self, now_s: float) -> None:
         """The check's asks ended at `now_s` with its wait in the line: a lane that had
-        neither answered nor run out of its time by then has it anew from its next ask."""
+        neither answered nor run out of its time by then has it anew from its next ask,
+        and so has one still tried its time to be reached (`tried`)."""
         for lane, by_s in tuple(self._answer_by.items()):
             if lane not in self._had_say and by_s > now_s:
                 # In place: `before_cloud` shares it.
                 del self._answer_by[lane]
+        for lane, by_s in tuple(self._reach_by.items()):
+            if by_s > now_s:
+                del self._reach_by[lane]
 
     def said(self, place: str, why: str) -> None:
         """`place` can't start the check now, and `why`: its say, with its newest reason."""
@@ -253,10 +487,14 @@ class Choice:
         """`place` offered a place the check could not take, and `why`: not its say."""
         self._why[place] = why
 
-    def drop(self, place: str, why: str) -> None:
-        """`place`, a lane or the cloud, is out for the rest of the command, and `why`."""
-        self._dropped.add(place)
+    def drop(self, place: str, why: str, *, cause: str = MAY_PASS,
+             fix: str | None = None) -> None:
+        """`place`, a lane or the cloud, is out for the rest of the command, and `why`:
+        `MAY_PASS`, `NEEDS_PERSON`, whose `fix` a person makes, or `USED_UP`."""
+        self._dropped[place] = cause
         self._why[place] = why
+        if fix is not None:
+            self._fix[place] = fix
 
     def takes(self, now_s: float) -> tuple[str, ...]:
         """The machines the check would start at now, in the project's order."""
@@ -280,15 +518,54 @@ class Choice:
                               < self.places.index(lane))
 
     def passed_over(self, chosen: str | None = None) -> tuple[PassedOver, ...]:
-        """Each place that did not fit, then each that gave a reason not to start the
-        check, but the one `chosen`."""
+        """Each place that did not fit, then each that is used up, gave a reason not to
+        start the check or cut it once, but the one `chosen`."""
+        why = {**self._cut_once, **self._why, **self._used_up}
         return (*self.fitting.passed_over,
-                *(PassedOver(one, self._why[one]) for one in self.places
-                  if one in self._why and one != chosen))
+                *(PassedOver(one, why[one]) for one in self.fitting.places
+                  if one in why and one != chosen))
+
+    def for_a_person(self) -> tuple[PassedOver, ...]:
+        """The places that are out until a person fixes something, each with its `fix`."""
+        return (*(one for one in self.fitting.passed_over if one.fix is not None),
+                *(PassedOver(place, self._why[place], self._fix.get(place))
+                  for place, cause in self._dropped.items() if cause == NEEDS_PERSON))
 
     def words(self) -> str:
         """Each place passed over with its reason, in one line."""
         return "; ".join(f"{named(one.place)}: {one.why}" for one in self.passed_over())
+
+    def none_left(self, *, repo: str, command: str, again: str, full: bool = False
+                  ) -> RoundsError:
+        """What a check of the project `repo` with no place left ends with: worth running
+        `again` where one of its places is out for a cause that may pass; else refused
+        where one needs a person; else `AllUsedUp`, naming the setting that keeps such a
+        build off each place, and the ways to run it, by the bare check `command`,
+        whatever is used up. `full` says that it is the project's full check, which runs
+        here where no lane takes it, whatever the list says."""
+        from . import cloud_send
+
+        reason = f"no place is left to start this check: {self.words()}"
+        out = {one: self._dropped.get(one, MAY_PASS) for one in self.places}
+        if MAY_PASS in out.values():
+            return cloud_send.NoResult(reason, f"run the check again: {again}")
+        for place, cause in out.items():
+            if cause == NEEDS_PERSON:
+                return Refused([Unmet(reason, self._fix.get(place, again))])
+        limits = f"{PACKAGES_MAX} or {NOT_PACKAGES}"
+        ruled_out = [
+            f"{named(one)} by leaving it out of {CHECK_PLACES}" if one == own.PLACE_HERE
+            else f"{named(one)} by cloud_check's {limits}" if one == own.PLACE_CLOUD
+            else f"{named(one)} by {limits} in [projects.{repo}.lanes.{one}]"
+            for one in self.fitting.places if not (full and one == own.PLACE_HERE)]
+        listed = [*self.fitting.places, *(one.place for one in self.fitting.passed_over)]
+        ways = _by_hand(command, listed, full=full)
+        return AllUsedUp(
+            f"every place that fits this check is used up at this tip: {self.words()}",
+            "look at what ended it there. "
+            + (f"The settings of [projects.{repo}] keep such a build off a place: "
+               f"{', '.join(ruled_out)}. " if ruled_out else "")
+            + f"To run it all the same, name the place: {', or '.join(ways)}")
 
 
 @dataclass(frozen=True)
@@ -322,12 +599,11 @@ def on_record(state: states.State, stage: str, *, name: str, tip: str,
 
 
 def by_request(state: states.State, stage: str, request: Mapping | None, standing, *,
-               tip: str, run: Mapping | None, waited: bool = False) -> CloudStep:
+               tip: str, run: Mapping | None) -> CloudStep:
     """What a check of the stage's build at `tip` does by its newest cloud `request` there,
     as the module's docstring says. `standing` is where the request stands
     (`cloud_send.Standing`), None where the remote gave no answer; `run` the whole check on
-    record (`on_record`); `waited` whether this command waited for this request's session
-    already."""
+    record (`on_record`)."""
     from . import cloud_check, cloud_send, checking
 
     unsent = CloudStep(CLOUD_ONLY, request) if request is not None and (
@@ -339,15 +615,12 @@ def by_request(state: states.State, stage: str, request: Mapping | None, standin
         return CloudStep(WAITS, request) if paid else unsent
     if standing.state == cloud_send.RUNNING:
         return CloudStep(WAITS, request)
-    if standing.state == cloud_send.ANSWERED:
+    if standing.state in (cloud_send.ANSWERED, cloud_check.UNUSABLE, cloud_send.DEAD):
         return CloudStep(RECORDS, request)
     if standing.state == cloud_send.UNSENT:
         return unsent
-    if standing.state == cloud_check.UNUSABLE or (
-            standing.state == cloud_send.DEAD and waited):
-        return CloudStep(ENDS, request)
-    if standing.state == cloud_send.DONE and (
-            run is not None or standing.ended["type"] != checking.RAN):
+    if (standing.state == cloud_send.DONE and run is not None
+            and standing.ended["type"] == checking.RAN):
         return CloudStep(ENDS, request, run=run)
     asked = [one for one in cloud_check.requests(state, stage) if one.get("commit") == tip]
     return CloudStep(WEIGHS, run=run,
@@ -367,25 +640,36 @@ def none_fits(found: Fitting, *, repo: str, again: str) -> Unmet:
 __all__ = [
     # keep-sorted start
     "AGAIN",
+    "AllUsedUp",
+    "CHANCES",
     "CHECK_PLACES",
     "CLOUD_ONLY",
     "Choice",
     "CloudStep",
     "ENDS",
     "Fitting",
+    "MAY_PASS",
+    "NEEDS_PERSON",
     "NOT_PACKAGES",
     "PACKAGES_MAX",
     "PassedOver",
+    "PlacesLeft",
     "RECORDS",
+    "USED_UP",
     "WAITS",
     "WEIGHS",
     "any_order",
     "by_request",
+    "causes",
+    "cut_words",
+    "cuts_at",
     "fitting",
+    "is_used_up",
     "named",
     "none_fits",
     "on_record",
     "order",
+    "places_left",
     "why_not_lane",
     # keep-sorted end
 ]

@@ -97,8 +97,8 @@
   the first one's ticket. A result another command records while a check waits ends that
   check, which exits with the run's own code. `--local` runs the check on this machine
   whatever the order, as `--urgent` does and `--lane` on a lane. `--no-wait` is refused
-  while another check of the build runs or waits. A check with no place left, or whose
-  line hasn't moved for six hours, exits 75.
+  while another check of the build runs or waits. A check whose line hasn't moved for six
+  hours exits 75.
 - A run's record in such a project names each place passed over with its reason
   (`passed_over`), and the record of a full check says so (`full`) in every project.
 - A project checked in a cloud session can name the cloud as one place among its machines:
@@ -115,6 +115,17 @@
   refused beside `--wait` and `--if-due`, unless with `--local`, `--lane` or `--early`. A
   check with only the cloud left exits 75 when it
   took nothing for `cloud_check.wait_s`. A project without the list is checked as before.
+- In a project with `check_places`, a check that a place cuts goes on to its next place in
+  the same command: a run ended for memory, at its time limit, by a signal or with exit 75,
+  a lane lost mid-run, and a cloud session with no usable result. The cut is recorded as a
+  `check.unfinished` with its `place`, `cause` and output, never as a red. A place that cut
+  the check is used up at that tip, after a second time for a signal, a lost lane or a silent
+  session. With no place left the check exits 75 where one may start it later, 3 where the
+  cloud needs a person, and 1 where all are used up, with each place, its cause and the ways
+  on. `next`, `show` and the board say the same, and `check_due` reads such a tip as failed.
+- There the lead of a build is told once when its check passed only after a cut that may be
+  the build's own fault. The queue's owner is told once a day of each place that lost a check
+  or needs a person.
 - A merge queue batch's local check (`ci.local`) runs in the background, in a thread of
   the lander and a worktree of its own (`.queue-local`), so a check that waits for its
   place in the machine's check line, or runs, no longer holds the lander's pass: the
