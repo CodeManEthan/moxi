@@ -459,6 +459,34 @@ def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any
     return [dict(zip(fields, row)) for row in rows]
 
 
+def notices_since(conn: sqlite3.Connection, since: str) -> list[dict[str, Any]]:
+    """Each notice written after `since`, oldest first, with the round step its job
+    records: `id`, `at`, `job_id`, `round`, `stage`, `step`, `needs` (`needs_of`, with
+    `NEEDS_NOTHING` as `"nothing"`), `to`, `text` and `told` (its told record, None while
+    untold). A notice with no job, or whose job records no round step, has None for
+    `round`, `stage` and `step`."""
+    rows = conn.execute(
+        "SELECT e.id, e.at, e.job_seq, e.job_id, e.kind, e.detail_json, e.once_key, "
+        "e.told, e.step_key, json_extract(j.settings_json, '$.round_step.round'), "
+        "json_extract(j.settings_json, '$.round_step.stage'), "
+        "json_extract(j.settings_json, '$.round_step.step') "
+        "FROM queue_events e LEFT JOIN queue_jobs j ON j.seq = e.job_seq "
+        "WHERE e.kind = 'notice' AND e.at > ? ORDER BY e.at, e.id", (since,))
+    found = []
+    for values in rows:
+        event = _event(values[:9])
+        round_name, stage, step = values[9:]
+        needs = needs_of(event)
+        to = event.detail.get("to")
+        found.append({"id": event.id, "at": event.at, "job_id": event.job_id,
+                      "round": round_name, "stage": stage, "step": step,
+                      "needs": "nothing" if needs is NEEDS_NOTHING else needs,
+                      "to": [str(n) for n in to] if isinstance(to, list) else [],
+                      "text": str(event.detail.get("text") or ""),
+                      "told": dict(event.told) if event.told is not None else None})
+    return found
+
+
 def walk_key(job: Job, levels: Mapping[int, Any] | None = None
              ) -> tuple[float, int, bool, bool, bool, int, int]:
     """A job's place in the walk: its level's order (relative to the plain level), its
@@ -651,6 +679,35 @@ class NewEvent:
     once_key: str | None = None
     #: The round step key `(round, stage, step, brief_sha256)` the pull matched it by.
     step_key: Sequence[str | None] | None = None
+
+
+#: Who a notice needs, its detail's `needs`: a lead (the job's notify name, the tender
+#: copied), the tender alone, or nobody (`NEEDS_NOTHING`, kept and sent to no one).
+NEEDS = "needs"
+NEEDS_LEAD, NEEDS_TENDER, NEEDS_NOTHING = "lead", "tender", None
+NEEDS_VALUES = (NEEDS_LEAD, NEEDS_TENDER, NEEDS_NOTHING)
+#: `needs_of` a notice written before notices were classed: told as then.
+UNCLASSED = "unclassed"
+
+
+def notice(to: Sequence[str], text: str, once_key: str | None, *, needs: str | None,
+           extra: Mapping[str, Any] | None = None) -> NewEvent:
+    """The `notice` event telling `text` to `to`, kept once by `once_key`, classed by
+    `needs` (one of `NEEDS_VALUES`, required so that no notice goes out unclassed), its
+    detail laid over with `extra`."""
+    if needs not in NEEDS_VALUES:
+        raise ValueError(f"a notice needs a lead, the tender or nothing, not {needs!r}")
+    return NewEvent("notice", {**dict(extra or {}), "to": list(to), "text": text,
+                               NEEDS: needs}, once_key=once_key)
+
+
+def needs_of(event: QueueEvent) -> str | None:
+    """Who the notice `event` needs: one of `NEEDS_VALUES`; `NEEDS_TENDER` for one
+    written before notices were classed and told to the queue owner alone
+    (`owner_alone`), and `UNCLASSED` for any other written before then."""
+    if NEEDS in event.detail:
+        return event.detail[NEEDS]
+    return NEEDS_TENDER if event.detail.get("owner_alone") else UNCLASSED
 
 
 @dataclass(frozen=True)
@@ -1187,9 +1244,9 @@ def pull_refused(conn: sqlite3.Connection, step_key: Sequence[str | None],
             "VALUES (?, NULL, NULL, 'pull-refused', ?, ?)",
             (when, _encode(dict(detail)), key))
         refused_id = int(cursor.lastrowid)
-        _add_event(conn, None, NewEvent("notice", {"to": list(to), "text": text,
-                                                   "event": refused_id},
-                                        once_key=f"pull-refused:{refused_id}"), when)
+        _add_event(conn, None, notice(to, text, f"pull-refused:{refused_id}",
+                                      needs=NEEDS_TENDER, extra={"event": refused_id}),
+                   when)
     return True
 
 
@@ -1204,9 +1261,8 @@ def levels_unread(conn: sqlite3.Connection, cause: str, detail: Mapping[str, Any
         if not _add_event(conn, None, NewEvent("levels-unread", detail,
                                                 once_key=f"levels-unread:{cause}"), when):
             return False
-        _add_event(conn, None, NewEvent("notice", {"to": [], "text": text,
-                                                   "cause": cause},
-                                        once_key=f"levels-unread-told:{cause}"), when)
+        _add_event(conn, None, notice([], text, f"levels-unread-told:{cause}",
+                                      needs=NEEDS_TENDER, extra={"cause": cause}), when)
     return True
 
 
@@ -1291,6 +1347,8 @@ def event_line(event: QueueEvent) -> str:
         to = detail.get("to")
         names = ", ".join(to) if isinstance(to, list) else (to or "-")
         state = (event.told or {}).get("state") or "not yet told"
+        why = (event.told or {}).get("why")
+        state += f" ({why})" if why else ""
         owner = (event.told or {}).get("owner") or {}
         owner_words = (f"; owner {owner.get('name') or '-'} "
                        f"{owner.get('state') or 'not-sent'}" if owner else "")
@@ -1298,13 +1356,19 @@ def event_line(event: QueueEvent) -> str:
         copy_words = ("; copies " + ", ".join(
             f"{one.get('name') or '-'} {one.get('state') or 'not-sent'}"
             for one in copies) if copies else "")
-        sent = f"  to {names or '-'}, {state}{owner_words}{copy_words}"
+        needs = needs_of(event)
+        needs_words = ("" if needs == UNCLASSED else
+                       f"; needs {needs or 'nothing'}")
+        sent = f"  to {names or '-'}, {state}{owner_words}{copy_words}{needs_words}"
     return f"{times.moment(event.at, show_seconds=True)}  {job}  {event.kind}  {words}{sent}".rstrip()
 
 
 def notice_resolved(event: QueueEvent) -> bool:
     """Whether a notice reached the configured owner, or, when it had none, at least
-    one intended named recipient. Older `sent` records predate the explicit flag."""
+    one intended named recipient; a notice that needs nobody (`NEEDS_NOTHING`) is
+    resolved once written. Older `sent` records predate the explicit flag."""
+    if NEEDS in event.detail and event.detail[NEEDS] is NEEDS_NOTHING:
+        return True
     told = event.told or {}
     resolved = told.get("resolved")
     return resolved if isinstance(resolved, bool) else told.get("state") == "sent"
@@ -1334,12 +1398,18 @@ __all__ = [
     "Job",
     "KEPT",
     "LATCH_FAILURES",
+    "NEEDS",
+    "NEEDS_LEAD",
+    "NEEDS_NOTHING",
+    "NEEDS_TENDER",
+    "NEEDS_VALUES",
     "NewEvent",
     "NewJob",
     "PICKABLE",
     "QueueEvent",
     "Ranked",
     "STATES",
+    "UNCLASSED",
     "add",
     "add_base",
     "add_event",
@@ -1369,7 +1439,10 @@ __all__ = [
     "last_once",
     "levels_unread",
     "mark_last_run",
+    "needs_of",
+    "notice",
     "notice_resolved",
+    "notices_since",
     "of_request",
     "owed_checks",
     "positions",

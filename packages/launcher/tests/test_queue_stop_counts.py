@@ -16,8 +16,8 @@ import pytest
 from moxi_launcher import queue, queue_store, store, tick, waiter
 from test_queue_marks import commit, fire, fix_brief, git, write_handoff
 from test_queue_stop_end import Launcher, build, stop_end_event, unmarked
-from test_tick import (Comms, Usage, add, end_row, end_row_dead, find, write_brief_result,
-                       write_rotation)
+from test_tick import (Comms, Usage, add, end_row, end_row_dead, find, notice_texts,
+                       write_brief_result, write_rotation)
 
 #: The keys a build job's run gets at its settle.
 TREE_KEYS = ("start_tree", "end_tree", "progress")
@@ -118,7 +118,7 @@ def test_a_build_jobs_runs_that_each_leave_a_new_tree_spend_nothing(
         assert tick._context_handoffs(job.runs) == 0
         assert any("handed off after its context notice; it left a new tree: "
                    "context_handoffs not spent, 0 used, 3 left." in text
-                   for text in told(comms)), told(comms)
+                   for text in notice_texts(job.seq)), notice_texts(job.seq)
     assert len(job.runs) == 6
 
 
@@ -177,7 +177,7 @@ def test_a_run_that_leaves_no_new_tree_spends_one(tmp_path, monkeypatch, do, sli
     assert settled["end_tree"] == tree(work)
     assert "spent" not in settled["context_handoff"]
     assert tick._context_handoffs(job.runs) == 1
-    assert any("context_handoffs 1 used, 2 left." in text for text in told(comms))
+    assert any("context_handoffs 1 used, 2 left." in text for text in notice_texts(job.seq))
 
 
 def test_a_reset_to_the_tree_the_first_run_started_on_is_no_progress(
@@ -304,7 +304,7 @@ def test_a_context_stop_counts_as_a_left_does(tmp_path, monkeypatch):
     assert job.runs[0]["end"]["outcome"] == "context-stop"
     assert job.runs[0]["context_handoff"] == {"stop_at": 2.0, "spent": False}
     assert any("it left a new tree: context_handoffs not spent" in text
-               for text in told(comms))
+               for text in notice_texts(job.seq))
     commit(work, "empty")
     end_row(job.request_id, 0)
     settle()
@@ -361,7 +361,7 @@ def test_a_waiters_end_with_progress_spends_nothing(tmp_path, monkeypatch, marke
         assert job.runs[n]["context_handoff"]["stop_idle"] is True
         assert any("past its queue stop; it continues, from the hand-off the queue wrote "
                    "for it; it left a new tree: context_handoffs not spent" in text
-                   for text in told(comms)), told(comms)
+                   for text in notice_texts(job.seq)), notice_texts(job.seq)
     assert tick._context_handoffs(job.runs) == 0
 
 

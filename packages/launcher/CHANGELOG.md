@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Queue notices are classed by who they need: a lead, the queue's tender (comms'
+  queue owner) or nothing. One that needs nothing is kept and sent to no one; one for
+  the tender goes to the queue owner alone; one for a lead goes to the notify name with
+  the owner copied. A round job's `done` end carries rounds' `next_line` as its last
+  line and needs a lead only where that says so. A job outside a round whose `--notify`
+  was given (`notify_given`) hears of every end. `queue log` prints each notice's
+  `needs`. Interface 13 adds `queue_notices(since, needs=None)`. `tick.OWNER_ALONE` is
+  gone; an old `owner_alone` notice reads as one for the tender.
 - Interface 12: a module's request counts only a whole message of the person's, sent after
   the request, that says a plain yes. A reply on the operator's own lane needs comms'
   person mark; any other door's reply needs the person's quoted words, and the message

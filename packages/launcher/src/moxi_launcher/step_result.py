@@ -46,7 +46,7 @@ from typing import Any
 
 from moxi import times
 
-from . import live, queue, queue_store, queued_check, round_step, store
+from . import live, notice_needs, queue, queue_store, queued_check, round_step, store
 
 #: rounds' read API interface that offers `launch_results`.
 ROUNDS_INTERFACE = 10
@@ -217,12 +217,13 @@ def _end_waiting(conn, job: queue_store.Job, rid: str, answer: Mapping[str, Any]
     runs = [dict(run) for run in job.runs]
     runs[-1][RESULT] = mark(rid, answer, end_asked=False)
     text = f"queue: {job.chain}: {job.job_id} {done_words(answer, ended=False)}"
-    owner_alone = job.settings.get(queue.NOTIFY_ON) in queue.NOTIFY_ON_VALUES
+    # Classed as a settle's done end, before the write: the job still reads open.
+    classed = notice_needs.ended(job, "done", RECORDED)
     events = [queue_store.NewEvent("ended", {"state": "done", "cause": RECORDED,
                                              "request_id": rid}),
               recorded_event(job, rid, answer),
-              *tick.notices(conn, job, text, f"{RECORDED}:{job.seq}",
-                            extra={tick.OWNER_ALONE: True} if owner_alone else None)]
+              *tick.notices(conn, job, classed.text(text), f"{RECORDED}:{job.seq}",
+                            needs=classed.needs, extra=classed.extra())]
     # As at a settle: the next tick reads whether the stage's check follows it.
     owed = ({"settings": queued_check.owing(job.settings)}
             if queued_check.read_step(job.settings) is not None else {})
