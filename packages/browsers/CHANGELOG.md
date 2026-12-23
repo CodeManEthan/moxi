@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `moxi browsers`, the module's command: `add` registers a Google Chrome or Chromium store
+  as a profile once it passes the copy checks (one `Default` user folder, no account also
+  signed in to your own stores or another profile's) and records this computer's id;
+  `list`, `show` and `audit` read; `retire`, `clear` (with `--signed-in-by-hand` to accept
+  an account you signed in to by hand), `close` and `repair-audit` complete the set. `add`,
+  `retire`, `clear` and `repair-audit` are the person's: run at their own terminal they act
+  at once, and from anywhere else they change nothing, exit 3 and print the command to run.
+  `open` says it isn't built yet. The doctor gains rows for the registered profiles,
+  unregistered signed-in stores and moved folders.
 - browsers makes the separate display an agent's browser runs on, headed and never on the
   person's screen: on Linux an Xvfb of the open's own, found at its usual places and never
   on the PATH, that only a program holding its private key may use; on Windows a desktop
