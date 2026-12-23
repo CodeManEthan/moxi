@@ -20,7 +20,10 @@ one lock it means.
   (`cleared_entry`). Anything else at the ref (a live holder, another machine's, a
   commit or a blob in no format this reads) is never cleared here: `take` refuses,
   printing what the ref holds and the one git command that clears it, for the lead to
-  run after asking the holder.
+  run after asking the holder. A live holder on this machine is another finish that is
+  running, so that refusal is `Busy` (exit 75): trying again once it ends may work.
+  Another machine's holder, or a ref in no format this reads, is a plain `Refused`
+  (exit 3), since waiting may never clear it.
 - `release` deletes the ref only while it still points at the taker's own blob.
 - `found` reads what holds the ref now, and `stale` each lock in this format older than
   `STALE_S`, for the doctor.
@@ -43,6 +46,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from moxi import exit as exits
 from moxi import proc, times
 
 from . import places, write
@@ -159,6 +163,13 @@ class Held:
         return f"git -C {self.root} update-ref -d {self.ref} {self.oid}"
 
 
+class Busy(Refused):
+    """The finish lock is held by a live holder on this machine, another finish that is
+    running: `take` wrote nothing, so trying again once it ends may work (exit 75)."""
+
+    exit_code = exits.TEMPFAIL
+
+
 @dataclass(frozen=True)
 class Taken:
     """A finish lock this process holds: `blob` is its own holder's blob. `cleared` is
@@ -174,9 +185,10 @@ class Taken:
 def take(root: str | os.PathLike, ref: str, *, by: str, name: str,
          stage: str) -> Taken:
     """Take the finish lock `ref` in the repo at `root` for the finish of `name`'s
-    `stage`. Raises `Refused` with what holds it and the command that clears it, when
-    it is held by a live holder or by anything this does not clear, and `GitError` when
-    git can't make the ref."""
+    `stage`. Raises `Busy` (a `Refused`, exit 75) with what holds it when a live holder
+    on this machine holds it, `Refused` with what holds it and the command that clears
+    it when anything else this does not clear holds it, and `GitError` when git can't
+    make the ref."""
     git = _LockGit(root)
     mine = holder(by, name, stage)
     blob = git.hash_blob(mine.line + "\n")
@@ -188,7 +200,8 @@ def take(root: str | os.PathLike, ref: str, *, by: str, name: str,
             # The holder released it between the two calls: try to create it again.
             continue
         if not _dead(now.holder):
-            raise Refused([_held(now)])
+            held_here = now.holder is not None and now.holder.host == places.host()
+            raise (Busy if held_here else Refused)([_held(now)])
         if git.swap(ref, blob, now.oid):
             return Taken(git.root, ref, blob, mine, cleared=now.holder)
         # Another finish swapped it first: what holds it now is read again.
@@ -318,6 +331,6 @@ class _LockGit(Git):
         return sorted(found_refs.items())
 
 
-__all__ = ["REF_PREFIX", "STALE_S", "CLEARED", "Holder", "Held", "Taken", "GitError",
-           "ref_of", "holder", "parse", "take", "release", "cleared_entry", "found",
-           "stale"]
+__all__ = ["REF_PREFIX", "STALE_S", "CLEARED", "Busy", "Holder", "Held", "Taken",
+           "GitError", "ref_of", "holder", "parse", "take", "release", "cleared_entry",
+           "found", "stale"]

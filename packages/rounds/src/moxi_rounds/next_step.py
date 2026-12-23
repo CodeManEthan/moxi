@@ -1090,7 +1090,7 @@ def _unjudged(found: showing.Shown, seen) -> list[dict]:
 # -- the reading -------------------------------------------------------------------------
 
 def read(name: str, *, settings=None, run_trial: bool = True,
-         jobs_read: queue_read.Read | None = None) -> dict:
+         jobs_read: queue_read.Read | None = None, seen: dict | None = None) -> dict:
     """What is next in the round `name`, `<project>/<slug>`, as data. `settings` is
     what `settings.load()` gives, read now when left out. Nothing is written but the
     kept answer of each trial merge a build's drift asks for, which this reader runs as
@@ -1098,7 +1098,8 @@ def read(name: str, *, settings=None, run_trial: bool = True,
     trial runs and nothing at all is written: the drift reads the kept answer only.
     `jobs_read` is the launcher's queue as `queue_read.read` gave it, read here once
     when the round has an open build and it is left out; a caller that asks of several
-    rounds reads it once.
+    rounds reads it once. `seen` is what `checking.seen_of` read of the round's open
+    builds, read here when left out.
 
     Raises `BadArgument` for no name and for a project's key, and what
     `showing.show` raises for a round that can't be found. A log that can't be read
@@ -1118,8 +1119,9 @@ def read(name: str, *, settings=None, run_trial: bool = True,
         return {**said, "unreadable": {"file": str(error.file), "line": error.line,
                                        "problem": error.problem, "reason": error.reason,
                                        "fix": error.fix}}
-    seen = checking.seen_of(found.state, found.name, settings=settings,
-                          run_trial=run_trial)
+    if seen is None:
+        seen = checking.seen_of(found.state, found.name, settings=settings,
+                                run_trial=run_trial)
     made = _groups(found, settings["models"], seen, settings)
     unread = _queue_jobs(found, made, jobs_read)
     return {**said, "status": found.state.status, "flow": found.state.flow,
@@ -1178,10 +1180,13 @@ def next_line(name: str, stage: str | None = None, *, settings=None) -> dict:
     for the round's own step it is at, made from `next`'s group of it (`_chosen`), and
     who must act. Gives `{"line", "step", "state", "needs", "driver"}`: `line` one line
     such as `next: B3 verify-build ready: job x-1 running`, `step` and `state` the
-    group's (None where no step is said), `needs` one of `NEEDS`, and `driver` false.
+    group's (None where no step is said), `needs` one of `NEEDS`, and `driver` whether
+    the driver queued the step at the build's tip and no job carries it yet. Where an
+    end at that tip spent the driver's key, the line says so and how to free it.
 
     `needs` is `none` only where an open queue job carries the step (one that waits
-    behind another counts) or the stage is finished with no switch due; `operator` for
+    behind another counts), the driver queued it (`driver` true), or the stage is
+    finished with no switch due; `operator` for
     a step `notices.operator_wait` gives the operator, a group of the operator's, or a
     finished stage's switch the operator owes (`switches.owed_by`); `lead` for the rest,
     a queue that can't be read included. A round that ended, and a stage out of the
@@ -1223,7 +1228,8 @@ def next_line(name: str, stage: str | None = None, *, settings=None) -> dict:
     jobs = one.get("jobs", ())
     carried = [job for job in jobs if job["step"] == one["step"]
                and job["state"] not in queue_read.ENDED]
-    if carried:
+    driven = None if carried else _driver_of(state, seen, stage, one["step"])
+    if carried or (driven or {}).get("driver"):
         needs = NEEDS_NONE
     elif one.get("by") == OPERATOR or notices.operator_wait(one, state):
         needs = NEEDS_OPERATOR
@@ -1232,6 +1238,12 @@ def next_line(name: str, stage: str | None = None, *, settings=None) -> dict:
     told = []
     if carried:
         told.append(f"job {carried[0]['job']} {carried[0]['state']}")
+    elif (driven or {}).get("spent"):
+        told.append(f"{driven['spent']}; the driver queues no second job at one tip: "
+                    f"commit, or moxi rounds mark {found.name} {stage} --step "
+                    f"{one['step']} --worker none")
+    elif (driven or {}).get("driver"):
+        told.append("the driver queued it")
     elif one["state"] == steps.WAITING:
         reason = next((wait["reason"] for wait in one["waits"] if wait.get("reason")),
                       one.get("why"))
@@ -1246,7 +1258,19 @@ def next_line(name: str, stage: str | None = None, *, settings=None) -> dict:
         told.append(f"queue not read ({unread})")
     head = f"next: {label}{one['step']} {one['state']}"
     return {**said, "line": _one_line(head + (": " + "; ".join(told) if told else "")),
-            "step": one["step"], "state": one["state"], "needs": needs}
+            "step": one["step"], "state": one["state"], "needs": needs,
+            "driver": bool((driven or {}).get("driver"))}
+
+
+def _driver_of(state: states.State, seen, stage: str | None, step: str) -> dict | None:
+    """What the driver's records say of `step` of `stage` at the tip `seen` reads:
+    `driving.queued_line`'s answer, None for the round's own step."""
+    if stage is None:
+        return None
+    from . import driving  # driving reads next, so it is loaded here
+
+    tip = getattr(seen.get(stage), "tip", None)
+    return driving.queued_line(state, stage, step, tip)
 
 
 def _finished_line(state: states.State, stage: str) -> dict:
