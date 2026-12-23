@@ -55,11 +55,12 @@ row's).
 launch run crash discovery (`parks.discover_before_launch`, which may reserve crashed
 slots and settle others, or refuse `park or restore is running`), check the
 live state (`check`), compose it (`compose.build`, the call `preview` makes), find the
-command its target runs, write its row to the launch log (state `spawning`), make a memory
-snapshot seat's run (`memory_seat.start_run`) for a launch on one, then start it in its
-target (`targets`), which records the process and moves the row on. The session's
-readiness and its first turn come after, from the ready recorder and the first-turn
-sender.
+command its target runs, copy the cut session a seat's `memory_snapshot_session` names
+into the home its harness starts with and compose the resume of the copy, write its row to
+the launch log (state `spawning`), make a memory snapshot seat's run
+(`memory_seat.start_run`) for a launch on one, then start it in its target (`targets`),
+which records the process and moves the row on. The session's readiness and its first
+turn come after, from the ready recorder and the first-turn sender.
 
 **A launch's scratch folder** (`scratch.make`) is made last, after every step that can
 refuse or fail the launch and just before its target starts: its queue job's
@@ -132,7 +133,10 @@ default with a warning, as a comms name does without comms; so does a scratch ro
 `recycle_at_limit = relaunch`, recorded before a scratch launch was refused it. A replay
 or a fork drops a stored value of a retired catalog row (`limit_at`), and replays a value
 a live row has retired (`recycle_at_limit = compact`) as the row's unset value, with one
-warning (`catalog.drop_retired`). A
+warning (`catalog.drop_retired`). A replay of a launch recorded with a `warn_at` that
+names no mark the usage here warns at (`catalog.refuse_warn_mark`) comes back with it
+unset, with one warning, so the session still comes back and warns at nothing, as
+before. A
 relaunch's model pin (`pin.choose`) is its model only when the stored values name none;
 the new row records the stored model and a `model-pin` event, never the pin as a value.
 It never sends the row's
@@ -872,23 +876,34 @@ def launch(request, *, env: Mapping[str, str] | None = None,
 
     ids = _with_ids(request, resolved.harness, _target_of(resolved))
     child, base = _child_base(request, caller)
-    composition = compose.build(ids, resolved, env=env, child_env=child,
-                                create=True, fork_of_name=_parent_name(reuse_parent))
+
+    def composed(seat: memory_seat.Seat | None = None):
+        made = compose.build(ids, resolved, env=env, child_env=child, create=True,
+                             fork_of_name=_parent_name(reuse_parent), seat=seat)
+        made_env = common.child_env(child, made, moxi_modules.session_env())
+        if remote is None:
+            return made, made_env, None
+        return made, *_remote_harness(made, made_env)
+
+    composition, launch_env, located = composed()
     target = targets.get(composition.target)
-    launch_env = common.child_env(child, composition, moxi_modules.session_env())
-    located = reading = None
-    if remote is not None:
-        launch_env, located = _remote_harness(composition, launch_env)
+    reading = None
     key_refusal = key_helper.refusal(composition, launch_env)
     if key_refusal is not None:
         raise key_refusal
     command = target.prepare(composition, launch_env)
     if remote is not None:
         reading = _remote_signin(composition, launch_env)
+    if composition.seat is not None and composition.seat.copy_of:
+        # Every refusal is behind, and the harness's home is the one it starts with.
+        composition, launch_env, located = composed(
+            memory_seat.copy_session(composition.seat, env=launch_env))
+        command = target.prepare(composition, launch_env)
     values = composition.values
     resume = bool(getattr(request, "resume_of", None))
     session_id = (ids.session_id if composition.harness in store.MINTED or resume
                   else None)
+    session_id = getattr(composition.seat, "copy_id", None) or session_id
 
     handoff_key = handoffs.key_of_row(SimpleNamespace(
         identity=resolved.identity, preset_kind=resolved.preset_kind,
@@ -1646,6 +1661,21 @@ def _unoffered_option(harness: str, target: str, values: dict, name: str) -> str
     return f"{name} {value} is not applied: {why[0]}"
 
 
+def _unmarked(values: dict) -> str | None:
+    """Set a replay's recorded `warn_at` in `values` to unset when it names no mark the
+    usage here warns at (`catalog.refuse_warn_mark`), and return the warning; None for a
+    good mark, `off` or none. Unset, not the shipped default: the value warned at nothing
+    before, and a replay adds no mark."""
+    try:
+        catalog.refuse_warn_mark(values)
+    except catalog.WarnMark as exc:
+        value = values.get("warn_at")
+        values["warn_at"] = ""
+        return (f"warn_at {value} is not applied: it names no mark the usage here warns "
+                f"at; {exc.hint}")
+    return None
+
+
 def _fork_of(request) -> str | None:
     """The session id the launch `request` asks for forks: a fork's own `fork_of`, or,
     for a resume, the `fork_of` of the row it resumes; None for any other launch."""
@@ -1722,10 +1752,15 @@ def _forked(request: ReplayRequest) -> Replayed:
     A child fork (`request.child`) takes no comms name unless a child of its own reports
     to it, its child preset's rows over those, its session name, and the request's
     `brief` as its first turn, and takes none of the row's children, which a fork made
-    by hand keeps: it takes the children its own preset turns on in their place."""
+    by hand keeps: it takes the children its own preset turns on in their place. A
+    `warn_at` the request gives meets `catalog.refuse_warn_mark` before anything is
+    started or recorded; the parent's own mark is dropped already (its row's `fork`
+    class)."""
     row = request.row
     if request.relaunch_of or request.resume_of:
         raise ValueError("a fork is not a relaunch or a resume")
+    if request.warn_at is not None:
+        catalog.refuse_warn_mark({"warn_at": request.warn_at})
     from . import fork
 
     bad = fork.stamp_refusal(request.stamps)
@@ -1799,7 +1834,9 @@ def _replayed(request: ReplayRequest) -> Replayed:
     its model the replay's `model_pin` when the stored values name none, with the mode
     worked out
     again for the modules installed now. A comms identity is dropped, with a warning, when
-    comms is no longer installed, as a fresh launch's is. A fork's are `_forked`'s."""
+    comms is no longer installed, as a fresh launch's is. A recorded `warn_at` that names
+    no mark the usage here warns at is set to unset, with one warning (`_unmarked`). A
+    fork's are `_forked`'s."""
     if request.fork_of:
         return _forked(request)
     row = request.row
@@ -1831,6 +1868,9 @@ def _replayed(request: ReplayRequest) -> Replayed:
         dropped = _unoffered_option(harness, target, values, name)
         if dropped is not None:
             warnings.append(dropped)
+    unmarked = _unmarked(values)
+    if unmarked is not None:
+        warnings.append(unmarked)
     if recycle.is_scratch_relaunch(values):
         values["recycle_at_limit"] = "off"
         warnings.append(f"recycle_at_limit relaunch is not applied: "

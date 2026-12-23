@@ -2,7 +2,11 @@
 
 The store is `services.db` in services' data directory. Module rows are never stored:
 they come from the modules' declarations. Only a module daemon's stop by hand is, in
-`module_stops`, by the row's id.
+`module_stops`, by the row's id. Beside the rows it keeps the approvals (requests,
+approvals, declines) and, from schema version 6, what the operator must be told: the
+messages and what was done with each, the marks of a turn-off or hold still to finish,
+the holds placed, what was told of once, the yeses typed at `moxi install` already taken,
+agents' notes, the approval watch's name and the last ring.
 
 Reads never write: they never create the store, never migrate it and never change a byte
 of it. A missing store is an empty list. A store this code can't read raises
@@ -219,14 +223,206 @@ STEPS: tuple[str, ...] = (
         live        INTEGER NOT NULL DEFAULT 1 CHECK (live IN (0, 1))
     );
     """,
+    # What the operator is told, and the approval watch: see `_step_six`.
+    lambda conn: _step_six(conn),
+    # An approval may be given by a prompt typed to the asking agent's session: see
+    # `_STEP_SEVEN`.
+    lambda conn: _step_seven(conn),
 )
+
+#: The name the approval watch takes, or the first free of `<name>-2`, `<name>-3` and on
+#: when a user row already holds it.
+WATCH_NAME = "approvals"
+
+_STEP_SIX = (
+    # An approval may be given by a yes typed at `moxi install` (`install`), and keeps the
+    # block it approved and, for a module row, the digest of each unit its switch covers.
+    # SQLite can't alter a check, so the table is made again and every row copied.
+    """
+    CREATE TABLE approvals_next (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        row        TEXT NOT NULL,
+        digest     TEXT NOT NULL,
+        way        TEXT NOT NULL CHECK (way IN ('terminal', 'comms', 'install')),
+        pointer    TEXT,
+        given      TEXT NOT NULL,
+        given_by   TEXT NOT NULL,
+        used       TEXT,
+        used_by    TEXT,
+        paused     TEXT,
+        paused_by  TEXT,
+        ended      TEXT,
+        end_reason TEXT,
+        block      TEXT,
+        units      TEXT,
+        CHECK ((ended IS NULL) = (end_reason IS NULL)),
+        CHECK ((way = 'comms') = (pointer IS NOT NULL))
+    )""",
+    """
+    INSERT INTO approvals_next (id, row, digest, way, pointer, given, given_by, used,
+                                used_by, paused, paused_by, ended, end_reason)
+        SELECT id, row, digest, way, pointer, given, given_by, used, used_by, paused,
+               paused_by, ended, end_reason
+        FROM approvals""",
+    "DROP TABLE approvals",
+    "ALTER TABLE approvals_next RENAME TO approvals",
+    "CREATE UNIQUE INDEX approvals_standing ON approvals (row) WHERE ended IS NULL",
+    # Who asked, by kind: a comms name, a harness's name, no session, or services' own
+    # request for a changed row's new version. NULL for a
+    # request recorded before the kind was kept.
+    """
+    ALTER TABLE requests ADD COLUMN asker TEXT
+        CHECK (asker IS NULL OR asker IN ('comms', 'harness', 'none', 'services'))""",
+    # A message the operator must hear: `owed`, `mailed`, `heard`, or `joined` to another.
+    # `try` is the number of its mail's last try, recorded before the teller is called;
+    # `agent` the comms name of the agent that asked, which gets a copy of its own.
+    """
+    CREATE TABLE messages (
+        id          TEXT PRIMARY KEY,
+        subject     TEXT NOT NULL,
+        text        TEXT NOT NULL,
+        state       TEXT NOT NULL CHECK (state IN ('owed', 'mailed', 'heard', 'joined')),
+        joined_to   TEXT,
+        try         INTEGER,
+        tried       TEXT,
+        made        TEXT NOT NULL,
+        mailed      TEXT,
+        heard       TEXT,
+        heard_by    TEXT,
+        rows        TEXT NOT NULL DEFAULT '[]',
+        agent       TEXT,
+        agent_try   INTEGER,
+        agent_tried TEXT,
+        agent_done  TEXT,
+        CHECK ((state = 'joined') = (joined_to IS NOT NULL)),
+        CHECK ((try IS NULL) = (tried IS NULL)),
+        CHECK ((agent_try IS NULL) = (agent_tried IS NULL))
+    )""",
+    # A row whose approval ended and whose turn-off or hold is still to be done.
+    """
+    CREATE TABLE marks (
+        row     TEXT PRIMARY KEY,
+        mark    TEXT NOT NULL CHECK (mark IN ('to turn off', 'to hold back')),
+        message TEXT,
+        made    TEXT NOT NULL
+    )""",
+    # An adopted daemon whose changed definition is held back, until it is approved.
+    """
+    CREATE TABLE holds (
+        row  TEXT PRIMARY KEY,
+        unit TEXT NOT NULL,
+        held TEXT NOT NULL
+    )""",
+    # What the operator was told of once: a row by its id, a timer no row holds as
+    # `unit:<ref>`.
+    """
+    CREATE TABLE told (
+        key     TEXT PRIMARY KEY,
+        message TEXT NOT NULL,
+        told    TEXT NOT NULL
+    )""",
+    # A yes typed at `moxi install` taken as an approval, once for a row and a digest.
+    """
+    CREATE TABLE taken (
+        row    TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        taken  TEXT NOT NULL,
+        PRIMARY KEY (row, digest)
+    )""",
+    # A pointer to a record of the operator's yes, put there by an agent. It approves
+    # nothing.
+    """
+    CREATE TABLE notes (
+        row      TEXT PRIMARY KEY,
+        pointer  TEXT NOT NULL,
+        noted_by TEXT NOT NULL,
+        noted    TEXT NOT NULL
+    )""",
+    # The approval watch: its name, when services last read its unit there, and when a
+    # pass last ran.
+    """
+    CREATE TABLE watch (
+        id      INTEGER PRIMARY KEY CHECK (id = 1),
+        name    TEXT NOT NULL,
+        seen    TEXT,
+        checked TEXT
+    )""",
+    # The ring of the operator's chat for mailed messages: its last answer, and the
+    # earliest time the next is tried.
+    """
+    CREATE TABLE ring (
+        id      INTEGER PRIMARY KEY CHECK (id = 1),
+        state   TEXT NOT NULL,
+        at      TEXT NOT NULL,
+        why     TEXT,
+        next_at TEXT
+    )""",
+)
+
+_STEP_SEVEN = (
+    # A fourth way, `prompt`, whose pointer is `<session id>@<UTC time>`. SQLite can't
+    # alter a check, so the table is made again and every row copied, blocks and units
+    # included.
+    """
+    CREATE TABLE approvals_next (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        row        TEXT NOT NULL,
+        digest     TEXT NOT NULL,
+        way        TEXT NOT NULL CHECK (way IN ('terminal', 'comms', 'install', 'prompt')),
+        pointer    TEXT,
+        given      TEXT NOT NULL,
+        given_by   TEXT NOT NULL,
+        used       TEXT,
+        used_by    TEXT,
+        paused     TEXT,
+        paused_by  TEXT,
+        ended      TEXT,
+        end_reason TEXT,
+        block      TEXT,
+        units      TEXT,
+        CHECK ((ended IS NULL) = (end_reason IS NULL)),
+        CHECK ((way IN ('comms', 'prompt')) = (pointer IS NOT NULL))
+    )""",
+    """
+    INSERT INTO approvals_next (id, row, digest, way, pointer, given, given_by, used,
+                                used_by, paused, paused_by, ended, end_reason, block, units)
+        SELECT id, row, digest, way, pointer, given, given_by, used, used_by, paused,
+               paused_by, ended, end_reason, block, units
+        FROM approvals""",
+    "DROP TABLE approvals",
+    "ALTER TABLE approvals_next RENAME TO approvals",
+    "CREATE UNIQUE INDEX approvals_standing ON approvals (row) WHERE ended IS NULL",
+)
+
+
+def _step_seven(conn: sqlite3.Connection) -> None:
+    """Schema step 7: the approvals table again with a fourth way, `prompt`."""
+    for statement in _STEP_SEVEN:
+        conn.execute(statement)
+
+
+def _step_six(conn: sqlite3.Connection) -> None:
+    """Schema step 6: the approvals table again with a third way, the blocks and the
+    units it approved; the asker's kind on a request; the messages, marks, holds, told
+    records, taken yeses, notes, the watch and the ring. The watch takes the first free
+    name of `WATCH_NAME`, `WATCH_NAME-2` and on, among the rows there now."""
+    for statement in _STEP_SIX:
+        conn.execute(statement)
+    taken = {r[0] for r in conn.execute("SELECT name FROM services")}
+    name, place = WATCH_NAME, 2
+    while name in taken:
+        name = f"{WATCH_NAME}-{place}"
+        place += 1
+    conn.execute("INSERT INTO watch (id, name) VALUES (1, ?)", (name,))
 
 #: The schema version this code writes.
 VERSION = len(STEPS)
 #: The schema versions this code reads as they are. A version-1 store has no module
 #: stops; a store before version 3 holds no adopted timer's schedule; a store before
-#: version 4 holds no triggered kind; a store before version 5 holds no approvals.
-READS = frozenset({1, 2, 3, 4, 5})
+#: version 4 holds no triggered kind; a store before version 5 holds no approvals; a store
+#: before version 6 holds no message, mark, hold, note or watch; a store before version 7
+#: holds no approval given by a prompt.
+READS = frozenset({1, 2, 3, 4, 5, 6, 7})
 #: How long a read or a write waits for another writer's lock, in seconds, before `Busy`.
 TIMEOUT = 5.0
 
@@ -239,9 +435,18 @@ def path() -> str:
     return os.path.join(str(moxi.paths.Layout(MODULE).data_dir()), FILE)
 
 
+#: The clock every stored stamp is read from; tests put their own in place.
+clock = time.time
+
+
 def now() -> str:
     """The time now, UTC, ISO 8601 with `Z`."""
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())  # noqa: MX7 -- a stored UTC stamp
+    return stamp(clock())
+
+
+def stamp(epoch: float) -> str:
+    """`epoch` seconds as a stored stamp, UTC, ISO 8601 with `Z`."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))  # noqa: MX7 -- a stored UTC stamp
 
 
 # --- errors -----------------------------------------------------------------------------
@@ -544,13 +749,19 @@ class Request:
     asked: str
     ended: str | None = None
     end_reason: str | None = None
+    #: What `asked_by` is: `comms` (a comms name), `harness` (a harness's name) or
+    #: `none` (no session); None for a request recorded before the kind was kept.
+    asker: str | None = None
 
 
 @dataclass(frozen=True)
 class Approval:
-    """An approval of row `row` at `digest`: how it was given (`terminal` or `comms`),
-    its pointer (`comms:<id>` for a message), when and by whom, its last use and pause,
-    and when and why it ended (None while it stands)."""
+    """An approval of row `row` at `digest`: how it was given (`terminal`, `comms`,
+    `install` for a yes typed at `moxi install`, or `prompt` for one typed to the asking
+    agent's Claude session), its pointer (`comms:<id>` for a message,
+    `<session id>@<UTC time>` for a prompt), when and by whom, its last use and pause, and when and why it ended (None
+    while it stands). `block` is the block it approved, and `units` a module row's digest
+    of each unit its switch covers, by row id (JSON); both None where not kept."""
 
     id: int
     row: str
@@ -565,6 +776,18 @@ class Approval:
     paused_by: str | None = None
     ended: str | None = None
     end_reason: str | None = None
+    block: str | None = None
+    units: str | None = None
+
+    def unit_digests(self) -> dict[str, str] | None:
+        """`units` read back, or None when it isn't kept or doesn't read."""
+        if self.units is None:
+            return None
+        try:
+            found = json.loads(self.units)
+        except ValueError:
+            return None
+        return found if isinstance(found, dict) else None
 
 
 @dataclass(frozen=True)
@@ -586,6 +809,29 @@ class Ledger:
     requests: tuple[Request, ...] = ()
     approvals: tuple[Approval, ...] = ()
     declines: tuple[Decline, ...] = ()
+    #: The marks still to finish, the holds placed, and each yes typed at `moxi install`
+    #: already taken, as `(row, digest)`.
+    marks: tuple[Mark, ...] = ()
+    holds: tuple[Hold, ...] = ()
+    taken: frozenset[tuple[str, str]] = frozenset()
+    notes: tuple[Note, ...] = ()
+
+    def mark(self, row: str) -> Mark | None:
+        """Row `row`'s mark, or None."""
+        return next((m for m in self.marks if m.row == row), None)
+
+    def hold(self, row: str) -> Hold | None:
+        """Row `row`'s hold, or None."""
+        return next((h for h in self.holds if h.row == row), None)
+
+    def note(self, row: str) -> Note | None:
+        """Row `row`'s note, or None."""
+        return next((n for n in self.notes if n.row == row), None)
+
+    def last_asked(self, row: str) -> Request | None:
+        """Row `row`'s request asked last, waiting or ended, or None."""
+        found = [r for r in self.requests if r.row == row]
+        return found[-1] if found else None
 
     def waiting(self, row: str) -> Request | None:
         """Row `row`'s waiting request, or None."""
@@ -608,25 +854,129 @@ class Ledger:
         return next((r for r in self.requests if r.id == request_id), None)
 
 
+@dataclass(frozen=True)
+class Mark:
+    """A row whose approval ended and whose turn-off (`to turn off`) or hold
+    (`to hold back`) is still to be done, with the message that tells of it."""
+
+    row: str
+    mark: str
+    message: str | None
+    made: str
+
+
+@dataclass(frozen=True)
+class Hold:
+    """An adopted daemon row whose changed definition is held back at `unit`."""
+
+    row: str
+    unit: str
+    held: str
+
+
+@dataclass(frozen=True)
+class Note:
+    """An agent's pointer to a record of the operator's yes for row `row`, and who put it
+    there. It approves nothing."""
+
+    row: str
+    pointer: str
+    noted_by: str
+    noted: str
+
+
+@dataclass(frozen=True)
+class Message:
+    """A message the operator must hear, with what was done with it: `state` is `owed`,
+    `mailed`, `heard` or `joined` (to `joined_to`). `try_n` is its mail's last try and
+    `tried` when it started; `rows` the row ids and units it tells of (JSON); `agent` the
+    comms name of the agent that gets a copy, with that copy's try and when it was done."""
+
+    id: str
+    subject: str
+    text: str
+    state: str
+    joined_to: str | None
+    try_n: int | None
+    tried: str | None
+    made: str
+    mailed: str | None = None
+    heard: str | None = None
+    heard_by: str | None = None
+    rows: str = "[]"
+    agent: str | None = None
+    agent_try: int | None = None
+    agent_tried: str | None = None
+    agent_done: str | None = None
+
+    def about(self) -> list[str]:
+        """The row ids and units it tells of."""
+        try:
+            found = json.loads(self.rows)
+        except ValueError:
+            return []
+        return [str(x) for x in found] if isinstance(found, list) else []
+
+
+@dataclass(frozen=True)
+class Watch:
+    """The approval watch as the store holds it: its name, when services last read its
+    unit there, and when a pass last ran."""
+
+    name: str
+    seen: str | None = None
+    checked: str | None = None
+
+
+@dataclass(frozen=True)
+class Ring:
+    """The last ring for mailed messages: its answer, when, why, and the earliest time
+    the next one is tried (None: at the next pass)."""
+
+    state: str
+    at: str
+    why: str | None = None
+    next_at: str | None = None
+
+
 _REQUESTS = ("id", "row", "digest", "code", "block", "asked_by", "asked", "ended",
              "end_reason")
 _APPROVALS = ("id", "row", "digest", "way", "pointer", "given", "given_by", "used",
               "used_by", "paused", "paused_by", "ended", "end_reason")
 _DECLINES = ("row", "digest", "declined", "declined_by", "live")
+_MESSAGES = ("id", "subject", "text", "state", "joined_to", "try", "tried", "made",
+             "mailed", "heard", "heard_by", "rows", "agent", "agent_try", "agent_tried",
+             "agent_done")
+#: The first schema version that holds messages, marks, holds, notes and the watch.
+TOLD_VERSION = 6
 
 
 def ledger_of(conn: sqlite3.Connection, version: int | None = None) -> Ledger:
-    """The ledger as connection `conn` sees it; empty in a store before version 5."""
+    """The ledger as connection `conn` sees it; empty in a store before version 5, and
+    with no asker kind, block, unit digests, mark, hold, taken yes or note before
+    version 6."""
     version = _version(conn) if version is None else version
     if version < 5:
         return Ledger()
+    told = version >= TOLD_VERSION
+    request_cols = _REQUESTS + (("asker",) if told else ())
+    approval_cols = _APPROVALS + (("block", "units") if told else ())
     requests = tuple(Request(*r) for r in conn.execute(
-        f"SELECT {', '.join(_REQUESTS)} FROM requests ORDER BY asked, rowid").fetchall())
+        f"SELECT {', '.join(request_cols)} FROM requests ORDER BY asked, rowid").fetchall())
     approvals = tuple(Approval(*r) for r in conn.execute(
-        f"SELECT {', '.join(_APPROVALS)} FROM approvals ORDER BY id").fetchall())
+        f"SELECT {', '.join(approval_cols)} FROM approvals ORDER BY id").fetchall())
     declines = tuple(Decline(*r[:4], live=bool(r[4])) for r in conn.execute(
         f"SELECT {', '.join(_DECLINES)} FROM declines ORDER BY row").fetchall())
-    return Ledger(requests, approvals, declines)
+    if not told:
+        return Ledger(requests, approvals, declines)
+    marks = tuple(Mark(*r) for r in conn.execute(
+        "SELECT row, mark, message, made FROM marks ORDER BY made, row").fetchall())
+    holds = tuple(Hold(*r) for r in conn.execute(
+        "SELECT row, unit, held FROM holds ORDER BY row").fetchall())
+    taken = frozenset((r[0], r[1]) for r in conn.execute("SELECT row, digest FROM taken"))
+    notes = tuple(Note(*r) for r in conn.execute(
+        "SELECT row, pointer, noted_by, noted FROM notes ORDER BY row").fetchall())
+    return Ledger(requests, approvals, declines, marks, holds, taken, notes)
 
 
 def read_ledger(where: str | None = None) -> Ledger:
@@ -648,11 +998,14 @@ def read_waiting_codes(where: str | None = None) -> set[str]:
 
 
 def insert_request(conn: sqlite3.Connection, request: Request) -> None:
-    """Record `request`, waiting."""
-    conn.execute(f"INSERT INTO requests ({', '.join(_REQUESTS)}) VALUES "
-                 f"({', '.join('?' for _ in _REQUESTS)})",
-                 (request.id, request.row, request.digest, request.code, request.block,
-                  request.asked_by, request.asked, None, None))
+    """Record `request`, waiting, with its asker's kind where the store keeps it."""
+    values = (request.id, request.row, request.digest, request.code, request.block,
+              request.asked_by, request.asked, None, None)
+    cols = _REQUESTS
+    if _version(conn) >= TOLD_VERSION:
+        cols, values = cols + ("asker",), values + (request.asker,)
+    conn.execute(f"INSERT INTO requests ({', '.join(cols)}) VALUES "
+                 f"({', '.join('?' for _ in cols)})", values)
 
 
 def end_request(conn: sqlite3.Connection, row: str, reason: str) -> bool:
@@ -662,11 +1015,22 @@ def end_request(conn: sqlite3.Connection, row: str, reason: str) -> bool:
 
 
 def insert_approval(conn: sqlite3.Connection, *, row: str, digest: str, way: str,
-                    pointer: str | None, by: str) -> None:
-    """Record an approval of row `row` at `digest`, ending the one that stood before."""
+                    pointer: str | None, by: str, block: str | None = None,
+                    units: dict[str, str] | None = None) -> None:
+    """Record an approval of row `row` at `digest`, ending the one that stood before.
+    `block` is what it approved, and `units` a module row's digest of each unit its
+    switch covers; a store before version 6 keeps neither. What the operator was told of
+    the row running without approval is dropped, so a later such run is told again."""
     end_approval(conn, row, "replaced by a new approval")
-    conn.execute("INSERT INTO approvals (row, digest, way, pointer, given, given_by) "
-                 "VALUES (?, ?, ?, ?, ?, ?)", (row, digest, way, pointer, now(), by))
+    if _version(conn) < TOLD_VERSION:
+        conn.execute("INSERT INTO approvals (row, digest, way, pointer, given, given_by) "
+                     "VALUES (?, ?, ?, ?, ?, ?)", (row, digest, way, pointer, now(), by))
+        return
+    conn.execute("DELETE FROM told WHERE key = ?", (row,))
+    conn.execute("INSERT INTO approvals (row, digest, way, pointer, given, given_by, block, "
+                 "units) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                 (row, digest, way, pointer, now(), by, block,
+                  None if units is None else json.dumps(units, sort_keys=True)))
 
 
 def end_approval(conn: sqlite3.Connection, row: str, reason: str) -> bool:
@@ -704,13 +1068,173 @@ def clear_decline(conn: sqlite3.Connection, row: str) -> None:
 
 
 def forget_approvals(conn: sqlite3.Connection, row: str) -> None:
-    """For a row removed: end its approval and its waiting request, and keep its decline
-    to show, no longer holding a retry back."""
+    """For a row removed: end its approval and its waiting request, keep its decline to
+    show, no longer holding a retry back, and drop its mark, hold and note."""
     if _version(conn) < 5:
         return
     end_approval(conn, row, "the row was removed")
     end_request(conn, row, "the row was removed")
     conn.execute("UPDATE declines SET live = 0 WHERE row = ?", (row,))
+    if _version(conn) >= TOLD_VERSION:
+        for table in ("marks", "holds", "notes"):
+            conn.execute(f"DELETE FROM {table} WHERE row = ?", (row,))
+
+
+# --- what the operator is told ----------------------------------------------------------
+
+#: A request's asker kind: a comms name, a harness's name, no session, or services' own
+#: request for a changed row's new version.
+ASKER_COMMS, ASKER_HARNESS, ASKER_NONE, ASKER_SERVICES = "comms", "harness", "none", "services"
+
+
+def is_told_store_at(where: str | None = None) -> bool:
+    """Whether the store at `where` is there and holds messages (version 6 on). Never
+    writes. Raises as `read_rows` does."""
+    return _read(where, lambda conn, _: is_told_store(conn), empty=False)
+
+
+def read_ring(where: str | None = None) -> Ring | None:
+    """`ring_of`, read. Never writes."""
+    return _read(where, lambda conn, _: ring_of(conn), None)
+
+
+def is_told_store(conn: sqlite3.Connection) -> bool:
+    """Whether the store holds messages, marks and the watch (version 6 on)."""
+    return _version(conn) >= TOLD_VERSION
+
+
+def messages_of(conn: sqlite3.Connection) -> tuple[Message, ...]:
+    """Every message, oldest first; none before version 6."""
+    if not is_told_store(conn):
+        return ()
+    return tuple(Message(*r) for r in conn.execute(
+        f"SELECT {', '.join(_MESSAGES)} FROM messages ORDER BY made, rowid").fetchall())
+
+
+def read_messages(where: str | None = None) -> tuple[Message, ...]:
+    """Every message, oldest first. Never writes. A missing store, and one before schema
+    version 6, has none. Raises as `read_rows` does."""
+    return _read(where, lambda conn, _: messages_of(conn), ())
+
+
+def insert_message(conn: sqlite3.Connection, *, ident: str, subject: str, text: str,
+                   about: list[str], agent: str | None = None) -> None:
+    """Record message `ident`, owed."""
+    conn.execute("INSERT INTO messages (id, subject, text, state, made, rows, agent) "
+                 "VALUES (?, ?, ?, 'owed', ?, ?, ?)",
+                 (ident, subject, text, now(), json.dumps(about), agent))
+
+
+def set_message(conn: sqlite3.Connection, ident: str, **fields) -> bool:
+    """Set `fields` of message `ident` (`try_n` is the `try` column); True when it was
+    there."""
+    if not fields:
+        return False
+    cols = {("try" if key == "try_n" else key): value for key, value in fields.items()}
+    sets = ", ".join(f'"{col}" = ?' for col in cols)
+    return conn.execute(f"UPDATE messages SET {sets} WHERE id = ?",
+                        (*cols.values(), ident)).rowcount > 0
+
+
+def marks_of(conn: sqlite3.Connection) -> tuple[Mark, ...]:
+    if not is_told_store(conn):
+        return ()
+    return tuple(Mark(*r) for r in conn.execute(
+        "SELECT row, mark, message, made FROM marks ORDER BY made, row").fetchall())
+
+
+def set_mark(conn: sqlite3.Connection, row: str, mark: str, message: str | None) -> None:
+    """Mark row `row` `to turn off` or `to hold back`, in place of a mark before."""
+    conn.execute("INSERT INTO marks (row, mark, message, made) VALUES (?, ?, ?, ?) "
+                 "ON CONFLICT (row) DO UPDATE SET mark = excluded.mark, "
+                 "message = excluded.message, made = excluded.made",
+                 (row, mark, message, now()))
+
+
+def clear_mark(conn: sqlite3.Connection, row: str) -> None:
+    """Clear row `row`'s mark."""
+    conn.execute("DELETE FROM marks WHERE row = ?", (row,))
+
+
+def set_hold(conn: sqlite3.Connection, row: str, unit: str) -> None:
+    """Record that adopted daemon row `row`'s changed definition is held at `unit`."""
+    conn.execute("INSERT INTO holds (row, unit, held) VALUES (?, ?, ?) ON CONFLICT (row) "
+                 "DO UPDATE SET unit = excluded.unit, held = excluded.held",
+                 (row, unit, now()))
+
+
+def clear_hold(conn: sqlite3.Connection, row: str) -> None:
+    """Forget row `row`'s hold."""
+    conn.execute("DELETE FROM holds WHERE row = ?", (row,))
+
+
+def told_of(conn: sqlite3.Connection) -> dict[str, str]:
+    """What the operator was told of once, by key: a row id (until the row is approved),
+    or `unit:<ref>`."""
+    if not is_told_store(conn):
+        return {}
+    return dict(conn.execute("SELECT key, message FROM told").fetchall())
+
+
+def read_told(where: str | None = None) -> dict[str, str]:
+    """`told_of`, read. Never writes; none before version 6."""
+    return _read(where, lambda conn, _: told_of(conn), {})
+
+
+def set_told(conn: sqlite3.Connection, key: str, message: str) -> None:
+    """Record that the operator is told of `key` by `message`."""
+    conn.execute("INSERT INTO told (key, message, told) VALUES (?, ?, ?) "
+                 "ON CONFLICT (key) DO NOTHING", (key, message, now()))
+
+
+def set_taken(conn: sqlite3.Connection, row: str, digest: str) -> None:
+    """Record that the yes typed at `moxi install` for row `row` at `digest` is taken."""
+    conn.execute("INSERT INTO taken (row, digest, taken) VALUES (?, ?, ?) "
+                 "ON CONFLICT (row, digest) DO NOTHING", (row, digest, now()))
+
+
+def set_note(conn: sqlite3.Connection, row: str, pointer: str, *, by: str) -> None:
+    """Record an agent's pointer to the operator's yes for row `row`."""
+    conn.execute("INSERT INTO notes (row, pointer, noted_by, noted) VALUES (?, ?, ?, ?) "
+                 "ON CONFLICT (row) DO UPDATE SET pointer = excluded.pointer, "
+                 "noted_by = excluded.noted_by, noted = excluded.noted",
+                 (row, pointer, by, now()))
+
+
+def watch_of(conn: sqlite3.Connection) -> Watch | None:
+    """The approval watch's record; None before version 6."""
+    if not is_told_store(conn):
+        return None
+    found = conn.execute("SELECT name, seen, checked FROM watch WHERE id = 1").fetchone()
+    return None if found is None else Watch(*found)
+
+
+def read_watch(where: str | None = None) -> Watch | None:
+    """`watch_of`, read. Never writes. None for a missing store and one before version
+    6. Raises as `read_rows` does."""
+    return _read(where, lambda conn, _: watch_of(conn), None)
+
+
+def set_watch(conn: sqlite3.Connection, **fields) -> None:
+    """Set `seen` or `checked` of the watch's record."""
+    sets = ", ".join(f"{col} = ?" for col in fields)
+    conn.execute(f"UPDATE watch SET {sets} WHERE id = 1", tuple(fields.values()))
+
+
+def ring_of(conn: sqlite3.Connection) -> Ring | None:
+    """The last ring's record; None when there is none or before version 6."""
+    if not is_told_store(conn):
+        return None
+    found = conn.execute("SELECT state, at, why, next_at FROM ring WHERE id = 1").fetchone()
+    return None if found is None else Ring(*found)
+
+
+def set_ring(conn: sqlite3.Connection, ring: Ring) -> None:
+    """Record the last ring's answer."""
+    conn.execute("INSERT INTO ring (id, state, at, why, next_at) VALUES (1, ?, ?, ?, ?) "
+                 "ON CONFLICT (id) DO UPDATE SET state = excluded.state, at = excluded.at, "
+                 "why = excluded.why, next_at = excluded.next_at",
+                 (ring.state, ring.at, ring.why, ring.next_at))
 
 
 __all__ = [
@@ -720,4 +1244,43 @@ __all__ = [
     "set_module_stop", "delete", "Request", "Approval", "Decline", "Ledger", "ledger_of",
     "read_ledger", "read_waiting_codes", "waiting_codes", "insert_request", "end_request", "insert_approval",
     "end_approval", "mark_used", "mark_paused", "set_decline", "clear_decline",
-    "forget_approvals"]
+    "forget_approvals",
+    # keep-sorted start
+    "ASKER_COMMS",
+    "ASKER_HARNESS",
+    "ASKER_NONE",
+    "ASKER_SERVICES",
+    "Hold",
+    "Mark",
+    "Message",
+    "Note",
+    "Ring",
+    "TOLD_VERSION",
+    "WATCH_NAME",
+    "Watch",
+    "clear_hold",
+    "clear_mark",
+    "clock",
+    "insert_message",
+    "is_told_store",
+    "is_told_store_at",
+    "marks_of",
+    "messages_of",
+    "read_messages",
+    "read_ring",
+    "read_told",
+    "read_watch",
+    "ring_of",
+    "set_hold",
+    "set_mark",
+    "set_message",
+    "set_note",
+    "set_ring",
+    "set_taken",
+    "set_told",
+    "set_watch",
+    "stamp",
+    "told_of",
+    "watch_of",
+    # keep-sorted end
+]

@@ -239,6 +239,13 @@ from the internet through the connector, behind its sign-in.
 - While the connector module is installed, only the connector binds its names: a session
   that asks for one is refused, and mail for it waits in comms until the connector binds
   it. The connector's status still names whoever holds a name.
+- With the launcher installed, a seat preset's name is bound by the session the launcher
+  started under that name. A session it started as another name, or with no comms name,
+  is refused. A session started outside the launcher binds the name while no session
+  holds it, and so does one whose wrapper sent no launch, or whose launch the launch log
+  doesn't have or can't read. `moxi comms agents` and `moxi doctor comms` mark such a
+  binding. The mark changes neither the tier nor the attribution of its messages. A bind
+  of kind `connector` and an auto-named one aren't asked about.
 - With `[connector] identities` listing names, the tools act for several names, and a
   call picks one by its Moxi identifier. A call reads only the mail of the name its
   identifier picks, and sends only as that name. The identifier is a selector, not a
@@ -250,11 +257,13 @@ from the internet through the connector, behind its sign-in.
   nothing. Nothing new is reachable from outside: each listed name is reached through
   the same connector and its sign-in, and every listed name's mail is open to every
   signed-in chat.
-- The connector's `startup` tool, which a new chat calls first, carries one line from
-  comms: the name the chat's identifier picks, how many messages wait for it, how old
-  the oldest is and who sent them. It holds no message text and no id, marks nothing read, and passes through
+- The connector's `startup` tool, which a new chat calls first, carries up to two lines
+  from comms: the name the chat's identifier picks, how many of its unread messages wait,
+  how old the oldest is and who sent them, and, while late replies or urgent mail wait
+  for it, how many of each. They hold no message text and no id, mark nothing read and
+  release nothing held back, and each passes through
   secrets' chat redaction first, which the `connector` extra brings; while that
-  redaction can't run, comms gives no line.
+  redaction can't run, comms gives no line and doesn't ask its daemon.
 - With the connector 0.1.2, comms keeps the session id a chat passes to `startup` as that
   chat's address, and rings it: on a verified agent's mail it runs the machine's
   `claude -p --cloud` under your claude.ai sign-in, which puts the agents' framed,

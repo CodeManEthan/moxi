@@ -5,7 +5,9 @@ and appends one event, `verdict.recorded`. That event is the whole of the verdic
 holds the kind of report, what the pass was, the verdict's word, the version of the
 design the pass read, the model and the author the report names, the report's file
 and the SHA-256 of its bytes, every finding of its block, and what the verdict takes
-out of the record. The report's file is read and never written.
+out of the record. Recorded inside a launch, it also carries the launch's request id
+(`launch`, read as a claim reads it with `acts.launch_id`). The report's file is read
+and never written.
 
 A report of a design, of a build, of a step of the user's own, of a round's major
 decisions or a retrospective is recorded here.
@@ -111,6 +113,11 @@ rows did not run on, and a publishable one on a version that fails it; a fold-fi
 report on a version that fails it is recorded (`tracing.outcome`). A version frozen
 where the check was not asked for refuses nothing.
 
+**What exists.** A design report of a full pass over a version that declares
+`[[exists]]` rows says `exists = "searched"`, and is refused without it
+(`exists.report_unmet`); a re-check, or a version with none, may say it or not. The
+event keeps the word, and each finding's `missed`.
+
 **Noted, not refused.** One full pass reads a design. A report of a full pass
 recorded after another one is recorded all the same, with the flag
 `brake.EXTRA_FULL_PASS`. A report whose model the `models` setting places in a weaker
@@ -136,8 +143,8 @@ from pathlib import Path
 
 from moxi import times
 
-from . import (brake, builds, checking, decisions, done_when, ending, findings,
-               finish_gates, flows,
+from . import (acts, brake, builds, checking, decisions, done_when, ending, exists,
+               findings, finish_gates, flows,
                folders, model_tiers, open_builds, places, questions, quiet, render_step,
                report_block, stages, stepping, switch_scan, switches, tracing, versions,
                waits, write)
@@ -653,6 +660,8 @@ def _finding(one: report_block.Finding) -> dict:
         entry["page"] = one.page
     if one.before:
         entry["before"] = True
+    if one.missed is not None:
+        entry["missed"] = one.missed
     return entry
 
 
@@ -843,7 +852,15 @@ def _record_gated(name: str, report: Path | str, *, by: str, settings=None,
             return _Read(error=exc)
         return _Read(block=block, fenced=_fenced(block))
 
+    launch = acts.launch_id()
+
     def recorded(view, result):
+        entry = _recorded(view, result)
+        if launch is not None:
+            entry = replace(entry, fields={**entry.fields, "launch": launch})
+        return entry
+
+    def _recorded(view, result):
         if view.facts.error is not None:
             raise view.facts.error
         block = view.facts.block
@@ -880,6 +897,7 @@ def _record_gated(name: str, report: Path | str, *, by: str, settings=None,
         traced = _traced(state, block, name=name)
         if traced is not None:
             unmet.append(traced)
+        unmet += exists.report_unmet(state, block, name=name)
         if unmet:
             raise Refused(unmet)
         fields: dict[str, object] = {
@@ -887,6 +905,8 @@ def _record_gated(name: str, report: Path | str, *, by: str, settings=None,
             "design": block.design, "model": block.model, "by": block.by,
             "report": path(report, round_dir), "sha256": block.sha256,
             **lists(block)}
+        if block.exists is not None:
+            fields[exists.KEY] = block.exists
         if block.verdict == report_block.PUBLISHABLE:
             applied, left = applies(state, block.design, name=name)
             fields["applied"] = [_entry(one) for one in applied]

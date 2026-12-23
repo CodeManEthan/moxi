@@ -17,7 +17,10 @@ loop's), and every `match` regex finds its input field, which must be a string. 
 named `*` instead finds a matching string at any depth of the input, through table values
 and list items. The decision for a call: no covering guard lets it run with no trip; else
 the first covering data-only guard, in table order, refuses it with its `deny`; else the
-covering judge guards are asked, in table order. Only the entries of the step at hand are
+covering judge guards are asked, in table order. On a harness of `TOOL_NAMES`, a row's
+patterns also hold every other name of each tool one of the guard's patterns matches by any
+name, so a guard that names `shell` on OpenCode covers `bash` too, at every point that reads
+the table. Only the entries of the step at hand are
 matched: a call-step entry at a tool call, an ask-step entry at a permission ask.
 
 **The ask step.** An ask is judged the same way, with the call's `permission_mode`. Only a
@@ -37,8 +40,10 @@ reload, so a new table brings no new threads for a hung guard.
 **Breaks.** A guard is broken for a call when its judge raised, overran the deadline,
 answered something other than None, `Allow` or `Deny`, or its module did not load; or no
 thread freed in time. A broken guard lets the call through with one line the model reads
-after the tool, unless it declared `on_error = "deny"`, which refuses the call. Other
-guards covering the call are unaffected. Every break leaves a doctor record keyed
+after the tool, unless it declared `on_error = "deny"`, which refuses the call. A guard
+its module's file names in `LOG_ONLY_BREAKS` (its entry's `log_only`) gives no such line:
+the call runs and the break goes to the log and the doctor alone. Other guards covering
+the call are unaffected. Every break leaves a doctor record keyed
 `guard:<id>`, the newer replacing the older, and the guard's next clean judge clears it.
 A guard on the list that does not load gets one line in the next `ready`'s start context,
 once per reason.
@@ -92,8 +97,8 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from . import (MAX_WAIT_KEY, MAX_WAIT_MS, ON_KEY, Allow, Deny, Found, Loaded, Prompt,
-               ToolCall, compile_match, judge_of)
+from . import (MAX_WAIT_KEY, MAX_WAIT_MS, ON_KEY, TOOL_NAMES, Allow, Deny, Found, Loaded,
+               Prompt, ToolCall, compile_match, is_log_only, judge_of)
 from .question import GUARD_ID as QUESTION_MODE_ID
 from .seen import FACTS
 
@@ -211,6 +216,9 @@ class Entry:
     #: Whether only its `calls.acp` patterns apply, matched against the call's ACP kind:
     #: the guard has no entry for a harness whose tool names are read.
     by_kind: bool = False
+    #: Whether a break of it gives no line an agent reads (`is_log_only`); a leg form
+    #: without the key reads as false.
+    log_only: bool = False
 
     @classmethod
     def of(cls, guard_id: str, data: Mapping[str, Any], *, found: Found | None = None,
@@ -229,7 +237,8 @@ class Entry:
                    tuple(glob_regex(p) for p in calls),
                    {k: re.compile(v, rx) for k, v in (match or {}).items()},
                    data.get("step") or "call", tuple(acp_calls),
-                   tuple(glob_regex(p) for p in acp_calls), by_kind)
+                   tuple(glob_regex(p) for p in acp_calls), by_kind,
+                   data.get("log_only") is True)
 
     def to_leg(self) -> dict[str, Any]:
         """The entry as the leg carries it: plain JSON."""
@@ -237,7 +246,8 @@ class Entry:
                 "match": dict(self.match) if self.match else None,
                 "match_flags": self.match_flags, "judge": self.judge, "deny": self.deny,
                 "wants": list(self.wants), "on_error": self.on_error,
-                "deadline_ms": self.deadline_ms, "step": self.step}
+                "deadline_ms": self.deadline_ms, "step": self.step,
+                "log_only": self.log_only}
 
     def names(self, tool: str, kind: str | None = None) -> bool:
         """Whether its patterns name `tool`, or the call's ACP `kind` when `by_kind`."""
@@ -269,6 +279,18 @@ class Entry:
         return True
 
 
+def with_other_names(harness: str, patterns: Iterable[str]) -> tuple[str, ...]:
+    """`patterns`, then each other name of a tool of `TOOL_NAMES` one of them matches by
+    any of its names, where no pattern matches that name already."""
+    out = list(patterns)
+    rxs = [glob_regex(p) for p in out]
+    for names in TOOL_NAMES.get(harness, ()):
+        if any(rx.fullmatch(name) for rx in rxs for name in names):
+            out.extend(name for name in names
+                       if not any(rx.fullmatch(name) for rx in rxs) and name not in out)
+    return tuple(out)
+
+
 def entry_for(on, harness: str, max_wait_ms: int, *, reads_name: bool = False,
               acp_match: bool = False) -> Entry | None:
     """`on`'s row in `harness`'s table, or None when it names no pattern there. Raises
@@ -280,11 +302,14 @@ def entry_for(on, harness: str, max_wait_ms: int, *, reads_name: bool = False,
         if acp_match and isinstance(getattr(g, "calls", None), Mapping) else ()
     if not patterns and not acp_calls:
         return None
+    if g.patterns(harness):
+        patterns = with_other_names(harness, patterns)
     compile_match(g)                     # the loader checked; this raises if it lied
     return Entry.of(on.id, {
         "calls": patterns, "who": g.who, "match": g.match, "match_flags": g.match_flags,
         "judge": g.judge is not None, "deny": g.deny, "wants": g.wants,
-        "on_error": g.on_error, "deadline_ms": g.deadline(max_wait_ms), "step": g.step},
+        "on_error": g.on_error, "deadline_ms": g.deadline(max_wait_ms), "step": g.step,
+        "log_only": on.found is not None and is_log_only(on.found)},
         found=on.found, by=on.by, acp_calls=acp_calls,
         by_kind=bool(acp_match and reads_name and acp_calls and not g.patterns(harness)))
 
@@ -324,17 +349,20 @@ def decide(entries: Iterable[Entry], tool: str, agent_id: str | None,
 
 @dataclass(frozen=True)
 class Break:
-    """One guard broken for one call: why, and whether its break refused the call."""
+    """One guard broken for one call: why, whether its break refused the call, and
+    whether its entry is `log_only`."""
 
     id: str
     why: str
     denied: bool
+    log_only: bool = False
 
 
 @dataclass(frozen=True)
 class Answer:
     """The answer to one ask. `deny` refuses the call; else `lines` (the judges' allow
-    lines) and `broken` (one line per broken guard that let it through) go after the
+    lines) and `broken` (one line per broken guard that let it through and is not
+    `log_only`) go after the
     tool's result, in that order."""
 
     deny: str | None = None
@@ -894,10 +922,10 @@ class GuardRunner:
                 continue
             if o.why is not None:
                 denied = e.on_error == "deny" or (o.unloaded and of_the_three(e))
-                breaks.append(Break(e.id, o.why, denied))
+                breaks.append(Break(e.id, o.why, denied, log_only=e.log_only))
                 if denied:
                     deny = deny if deny is not None else break_deny(e.id, o.why)
-                else:
+                elif not e.log_only:
                     broken.append(break_line(e.id, o.why))
                 self._broke(e, call, o.why, denied=denied, step=step)
                 continue

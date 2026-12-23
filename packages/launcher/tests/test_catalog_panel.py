@@ -79,7 +79,8 @@ ASSIGNED = {
         "settings",
     },
     ("config", "Roots"): {"account", "profile_dir", "usage_state_home", "memory_snapshot",
-                          "memory_snapshot_sandboxed"},
+                          "memory_snapshot_sandboxed",
+                          "memory_snapshot_session"},
     ("config", "Pass-through"): {"extra_flags"},
     ("config", None): {"scratch"},
 }
@@ -134,6 +135,7 @@ LABELS = {
     "memory": "Memory",
     "memory_snapshot": "Memory snapshot",
     "memory_snapshot_sandboxed": "Memory snapshot sandboxed",
+    "memory_snapshot_session": "Memory snapshot session",
     "minimal": "Minimal rendering",
     "mode": "Mode",
     "model": "Model",

@@ -86,8 +86,20 @@ OpenCode call runs in the folder its assistant message names (`path.cwd`). `stop
 a request at or past its notice mark (`MOXI_USAGE_WARN_AT`) in its record, the mark read
 as the notice reads it, an estimate included.
 
-**Fail open.** A latch that can't be read is no latch, and the guard's breaks let the call
-run; each is logged once per kind.
+**What raises.** A judge that can't check a call raises, and None means it looked. The
+judge raises (`Unchecked`, or the error a read met) when the session's record can't be
+found or read; when the stop mark can't be worked out at the newest request (the model
+has no price, or a row of the model table doesn't read; a mark that is an estimate is
+worked out), and with the commit switch the warn mark too; once a compaction comes whose
+warn mark can't be worked out, until the session latches; when the latch is there and
+can't be read and the record doesn't show the stop itself; and on any other error of its
+own. A session already latched is refused before its record is read, so a record that is
+gone costs no refusal; and while usage's config can't be read the refusal keeps the
+shipped words. A session with no stop mark, one not past it and a record that holds no
+request yet are no fault. Each fault is logged once per kind and process. The guard's
+`on_error` is `allow`, so where someone is asked turns lets the call run with one line that
+says it was not checked. A latch that can't be read is still no latch to `latched`, which
+the warn-at listener reads too.
 
 Importing this module imports nothing beyond `_thread`, `os` and usage's `mark`; the core
 and the allowlist load at the first call that needs them.
@@ -193,7 +205,7 @@ class _RecordReader:
     """The forward read of one marked run's record."""
 
     __slots__ = ("source", "cursor", "fold", "open_ids", "context_window", "provider",
-                 "commits", "rereads", "lock")
+                 "commits", "rereads", "lock", "unworked", "unjudged")
 
     def __init__(self, harness: str | None = None):
         from .thresholds import Fold
@@ -207,6 +219,10 @@ class _RecordReader:
         self.commits: CommitWatch | None = None
         self.rereads = Rereads(harness)
         self.lock = _thread.allocate_lock()
+        #: Why a mark the newest request needs can't be worked out, else None.
+        self.unworked: str | None = None
+        #: Why a compaction's warn mark couldn't be worked out, kept until the run latches.
+        self.unjudged: str | None = None
 
 
 class Rereads:
@@ -255,8 +271,8 @@ _record_readers: dict[tuple[str, str], _RecordReader] = {}
 
 def latched(harness: str, session_id: str, env=None) -> dict | None:
     """The session's latch, or None when it has none: held in memory once found, else one
-    `stat` of its file. A file that is there and can't be read is no latch (logged
-    once)."""
+    `stat` of its file. A file that is there and can't be read is no latch here (logged
+    once); the guard's `decide` raises for it unless the record shows the stop."""
     key = (harness, session_id)
     with _lock:
         found = _latched.get(key)
@@ -271,7 +287,7 @@ def latched(harness: str, session_id: str, env=None) -> dict | None:
         return None
     found = read_latch(path)
     if found is None:
-        _warn("latch", f"the stop latch {path} can't be read; it counts as no latch")
+        _warn("latch", f"the stop latch {path} can't be read")
         return None
     with _lock:
         _latched[key] = found
@@ -470,12 +486,17 @@ def on_for(env) -> bool:
 
 
 def judge(call):
-    """turns' judge for `usage.stop`: None, or turns' `Deny(reason)`."""
+    """turns' judge for `usage.stop`: None, or turns' `Deny(reason)`. Raises what `decide`
+    raises, logged once per kind."""
+    from .ceiling import Unchecked
+
     try:
         reason = decide(call)
-    except Exception:  # noqa: BLE001 - fail open
-        _warn("judge", "the stop could not judge a call; it was allowed", exc_info=True)
-        return None
+    except Unchecked:
+        raise                                # logged where it was found
+    except Exception:
+        _warn("judge", "the stop could not check a call", exc_info=True)
+        raise
     if reason is None:
         return None
     from moxi import modules
@@ -484,8 +505,9 @@ def judge(call):
 
 
 def decide(call, *, env=None) -> str | None:
-    """The refusal for `call`, or None to let it run, as `judge` gives it but letting
-    errors out. `env` locates usage's state and config, the process's when None."""
+    """The refusal for `call`, or None to let it run, as `judge` gives it. `env` locates
+    usage's state and config, the process's when None. Raises `Unchecked`, or the error a
+    read met, when it can't check the call (the module's "What raises")."""
     if getattr(call, "agent_id", None):
         return None
     harness, session_id = getattr(call, "harness", None), getattr(call, "session_id", None)
@@ -493,6 +515,7 @@ def decide(call, *, env=None) -> str | None:
         return None
     held = latched(harness, session_id, env)
     if held is None:
+        unread = _unread_latch(harness, session_id, env)
         session_env = getattr(call, "env", None)
         from collections.abc import Mapping
 
@@ -502,10 +525,12 @@ def decide(call, *, env=None) -> str | None:
             cause = _read_cause(call, hard_mark, session_env, env)
             if cause is not None:
                 mark_name, tokens, threshold, model, at, kept = cause
-                latch(harness, session_id, mark=mark_name, tokens=tokens,
-                      threshold=threshold, model=model, at=at,
-                      purpose=way_out(session_env), env=env, estimate=kept)
+                _latch_kept(harness, session_id, mark=mark_name, tokens=tokens,
+                            threshold=threshold, model=model, at=at,
+                            purpose=way_out(session_env), env=env, estimate=kept)
                 held = latched(harness, session_id, env)
+        if held is None and unread is not None:
+            raise _unchecked("latch", unread)
     if held is None:
         return None
     tool = getattr(call, "tool", None)
@@ -542,6 +567,49 @@ def decide(call, *, env=None) -> str | None:
     return f"{text} ({why})" if why else text
 
 
+def _unread_latch(harness: str, session_id: str, env) -> str | None:
+    """Why the session's latch is there and can't be read, else None (none is there, or
+    the id names no file)."""
+    path = latch_file(harness, session_id, env)
+    if path is None:
+        return None
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"the stop latch {path} can't be read: {exc.strerror or exc}"
+    if read_latch(path) is None:
+        return f"the stop latch {path} is there and can't be read"
+    return None
+
+
+def _latch_kept(harness: str, session_id: str, **fields) -> None:
+    """`latch`, held in memory when the file can't be written (logged once): the stop
+    the record shows stands either way."""
+    try:
+        latch(harness, session_id, **fields)
+    except Exception:  # noqa: BLE001 - a latch not written leaves the stop as it is
+        _warn("latch-write", "the stop could not write a latch; the stop stands",
+              exc_info=True)
+        body = {"schema": SCHEMA, "harness": harness, "session_id": session_id,
+                "mark": fields["mark"], "tokens": fields["tokens"],
+                "threshold": fields["threshold"], "model": fields["model"],
+                "fired_at": fields["at"], "purpose": fields["purpose"]}
+        if fields.get("estimate") is not None:
+            body[ESTIMATE_KEY] = dict(fields["estimate"])
+        with _lock:
+            _latched[(harness, session_id)] = body
+
+
+def _unchecked(kind: str, why: str):
+    """`why` as the error a judge raises, logged once per kind."""
+    from .ceiling import Unchecked
+
+    _warn(kind, f"the stop could not check a call: {why}")
+    return Unchecked(why)
+
+
 def _kept(point, provider) -> dict | None:
     """What `point`'s mark rested on when it is an estimate (`estimates.record`)."""
     if point.estimate is None or point.estimate.words is None:
@@ -568,7 +636,8 @@ def _read_cause(call, hard_mark: str, session_env, env) -> tuple | None:
 
 def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
                        env) -> tuple | None:
-    """`_read_cause` with the run's reader held."""
+    """`_read_cause` with the run's reader held. Raises `Unchecked` when the record can't
+    be found or a mark it needs can't be worked out (the module's "What raises")."""
     from .mark import selected
 
     warn_mark = selected(session_env)[0]
@@ -578,8 +647,6 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
         head = read_head(getattr(call, "cwd", None))
         watch.before_call(getattr(call, "tool_use_id", None), head)
     source = _record_source(reader, call)
-    if source is None:
-        return None
     from moxi_sessions import api as sessions
 
     from . import thresholds
@@ -593,6 +660,7 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
         reader.open_ids.clear()
         reader.context_window = reader.provider = None
         reader.rereads.clear()
+        reader.unworked = reader.unjudged = None
         if watch is not None:
             watch.restart()
     cause = None
@@ -620,6 +688,9 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
                 continue
             folded = thresholds.call_of(record)
             if folded is None or (folded.cache_read is None and not final):
+                if folded is None and final:
+                    reader.unworked = "the session's newest request does not say its input " \
+                                      "tokens"
                 if watch is not None and final:
                     watch.request(None)
                 continue
@@ -632,6 +703,7 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
                              reported_window=reader.context_window,
                              provider=reader.provider, env=env)
             limit = point.marks[hard_mark].tokens
+            reader.unworked = None if limit is not None else _unworked(point, hard_mark)
             if cause is None and limit is not None and folded.context >= limit:
                 cause = (hard_mark, folded.context, limit, point.model,
                          _record_time(record), _kept(point, reader.provider))
@@ -641,6 +713,8 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
                                  reported_window=reader.context_window,
                                  provider=reader.provider, env=env)
                 warn_limit = warn.marks[warn_mark].tokens
+                if warn_limit is None and reader.unworked is None:
+                    reader.unworked = _unworked(warn, warn_mark)
                 crossed = warn_limit is not None and folded.context >= warn_limit
                 watch.request((folded.context, warn_limit, warn.model,
                                _kept(warn, reader.provider)) if crossed else None)
@@ -656,6 +730,8 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
             if cause is None and limit is not None and before is not None and before >= limit:
                 cause = (warn_mark, before, limit, point.model, _record_time(record),
                          _kept(point, reader.provider))
+            elif limit is None and before is not None and reader.fold.calls:
+                reader.unjudged = reader.unjudged or _unworked(point, warn_mark)
     for request_id in batch.closed:
         reader.open_ids.discard(request_id)
     reader.cursor = batch.cursor
@@ -664,7 +740,17 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
         import time
 
         cause = (warn_mark, tokens, limit, model, time.time(), kept)
+    if cause is None:
+        why = reader.unworked or reader.unjudged
+        if why is not None:
+            raise _unchecked("mark", why)
     return cause
+
+
+def _unworked(point, mark_name: str) -> str:
+    """Why `point`'s mark `mark_name` has no tokens."""
+    return (f"the {mark_name} mark for {point.model or 'an unnamed model'} can't be worked "
+            f"out: {point.marks[mark_name].reason}")
 
 # --- the commit switch ------------------------------------------------------------------
 
@@ -777,6 +863,8 @@ class CommitWatch:
 
 
 def _record_source(reader: _RecordReader, call):
+    """The run's record: the call's `record_path`, else the session found by its id.
+    Raises `Unchecked` when no record of the session is found."""
     if reader.source is not None:
         return reader.source
     path = getattr(call, "record_path", None)
@@ -789,7 +877,9 @@ def _record_source(reader: _RecordReader, call):
 
     from .context import _source
 
-    found, _held_by, _why = _source(sessions, call.session_id, call.harness)
+    found, _held_by, why = _source(sessions, call.session_id, call.harness)
+    if found is None:
+        raise _unchecked("record", why)
     reader.source = found
     return found
 

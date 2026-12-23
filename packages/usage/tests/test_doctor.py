@@ -623,7 +623,7 @@ def test_the_marks_row_sweeps_old_files_and_counts():
         os.utime(marks_dir / name, (NOW - age * 86400, NOW - age * 86400))
     found = row("marks")
     assert found.state == "ok"
-    assert found.detail == ("1 session with fired marks kept; deleted 1 fired-mark file "
+    assert found.detail == ("1 session with marks files kept; deleted 1 marks file "
                             "and 0 stop latches older than 7 days and the ceiling markers "
                             "of 0 agents older than 7 days")
     assert sorted(p.name for p in marks_dir.iterdir()) == ["claude-new.json"]
@@ -642,8 +642,37 @@ def test_the_marks_row_sweeps_old_stop_latches_at_marks_max_age_days():
         os.utime(stop_dir / name, (NOW - age * 86400, NOW - age * 86400))
     found = row("marks")
     assert found.state == "ok"
-    assert "deleted 0 fired-mark files and 1 stop latch older than 7 days" in found.detail
+    assert "deleted 0 marks files and 1 stop latch older than 7 days" in found.detail
     assert sorted(p.name for p in stop_dir.iterdir()) == ["claude-new.json"]
+
+
+def test_the_marks_row_counts_safety_stamped_sessions_unread_and_on_an_assumed_window():
+    from moxi_usage import mark
+
+    usage = sessions.testing.usage
+    marks_dir = mark.state_dir()
+    marks_dir.mkdir(parents=True)
+    ids = {"gone": "0190b000-0000-7000-8000-0000000005a1",
+           "assumed": "0190b000-0000-7000-8000-0000000005a2",
+           "unstamped": "0190b000-0000-7000-8000-0000000005a3"}
+    for kind, session_id in ids.items():
+        stamps = {"notice": "1x", "crossing": "off"}
+        if kind != "unstamped":
+            stamps["safety"] = "60%"
+        mark.state_file("claude", session_id).write_text(json.dumps(
+            {"schema": 1, "harness": "claude", "session_id": session_id, "marks": stamps,
+             "readers": {}, "updated_at": NOW}))
+    t = sessions.testing.ClaudeTranscript(Path(sessions.root("claude")),
+                                          session_id=ids["assumed"])
+    t.user("go")
+    t.request(usage_block=usage(input_tokens=90_000, cache_read=1000, cache_write=0),
+              model="claude-nobody-9").text("ok")
+    t.flush()
+    found = row("marks")
+    assert found.state == "ok"
+    assert found.detail.endswith("; 2 sessions with a safety limit, 1 whose size can't be "
+                                 "read and 1 on an assumed window")
+    assert found.detail.startswith("3 sessions with marks files kept")
 
 
 def test_the_marks_row_with_nothing_kept_is_ok():
@@ -662,6 +691,7 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
     assert set(found.session_env) == {
         "MOXI_USAGE_ACCOUNT",
         "MOXI_USAGE_CROSSING_AT",
+        "MOXI_USAGE_SAFETY_AT",
         "MOXI_USAGE_STOP_AT",
         "MOXI_USAGE_STOP_AT_COMMIT",
         "MOXI_USAGE_STOP_HANDOFF",

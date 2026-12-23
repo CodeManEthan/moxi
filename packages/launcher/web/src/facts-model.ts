@@ -183,10 +183,13 @@ function slotNumber(text: string | null): number | null {
   return text !== null && /^\d+$/.test(text) ? Number(text) : null;
 }
 
-/** Where a running launch runs, in `agents`: `in slot 4`, `in your terminal`, `headless`;
- * null for a slot with no number or a target the launcher doesn't name. */
+/** Where a running launch runs, in `agents`: `in slot 4`, `in your terminal`, `headless`,
+ * `on the Sessions page`; null for a slot with no number or a target the launcher doesn't
+ * name. */
 export function runningWhere(where: Where): string | null {
-  if (where.target === "terminal" || where.target === "headless") return runWords({ target: where.target });
+  if (where.target === "terminal" || where.target === "headless" || where.target === "acp") {
+    return runWords({ target: where.target });
+  }
   if (where.target !== "slot") return null;
   const slot = slotNumber(where.slot);
   return slot === null ? null : runWords({ target: "slot", slot, named: true });

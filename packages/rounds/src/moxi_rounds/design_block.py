@@ -8,12 +8,14 @@ it came from, or raises `BadBlock` with every problem, each with its line and it
 ```toml
 checklist = ["public-surface"]   # the checklist items the work touches; [] for none
 done_when = "a search for an archived note finds it on the page"   # the round's line
+exists_at = "9234723c6"    # the commit the rows were read at; per repo key where a design spans repos
 
 [[question]]
 id = "Q4"
 text = "Should search read archived notes too?"
 blocks = ["B2"]            # left out: every stage; "none": no stage
-options = { a = "yes, all notes", b = "no, live notes only" }
+options = { a = "yes, all notes", b = "no, rebuild the index for every note" }
+rebuilds = { b = ["E1"] }  # optional: options that build again what a row found
 tags = ["search"]          # optional: index words its answer or pick takes
 
 [[stage]]
@@ -59,7 +61,21 @@ text = "A search never reads a note that was deleted."
 [[expect]]
 metric = "red-rate"        # landed, check-to-land, red-rate, runner-wait or run-length
 way = "down"               # up or down
+
+[[exists]]
+id = "E1"
+mechanism = "an index of the notes"
+found = ["src/search/index.py:40"]   # repo paths with a line, a command, or [] for none
+use = "extend"             # reuse | extend | new
+why = "it reads archived notes too"  # for new, why not what exists; for extend, what is added
+stages = ["B1"]
 ```
+
+Each mechanism the design adds has an `[[exists]]` row: the existing code or command
+that does the same or nearly the same, and whether it is reused, extended or built new;
+`exists_at` is the commit the rows' paths were read at. A question's `rebuilds` names
+the options that build again what a row found. `exists` says what each holds and what
+the freezing checks of them.
 
 The top-level `checklist` lists the marks of the checklist items that apply, a bare id
 for an item of the home project and `<key>:<id>` for another project's; whether each
@@ -102,7 +118,14 @@ that an id is used once among the entries of its kind (a slice's among its stage
 slices, an expected effect's metric among the expected effects), that a stage is a build (`repo` and `branch`) or a round and not both, that a
 stage does not wait for itself, that a question's options are two to four, and that a
 prepared answer recommends one of the options it speaks of and speaks of each once. A trace row and a commitment
-may share an id: the row is where the design says what became of that commitment.
+may share an id: the row is where the design says what became of that commitment. Of
+the `[[exists]]` rows (`exists.between`): an entry of `found` that is neither a path with
+its line nor a command, or is given twice; an id used twice; a `new` row over something
+found with no `why`; a row of a stage the block does not declare; `exists_at` that is not
+a commit or a table of commits, missing where a row names a path, or text where the build
+stages are in more repos than one; a `rebuilds` of an option the question does not give
+in the block, of a row the block does not declare, or on an option whose text does not
+say rebuild.
 
 A trace row may cite a ruling of another round of the same project as
 `<project>/<slug>:C<n>`, the id the ruling search gives it. A `[[search]]` is one ruling
@@ -114,7 +137,9 @@ search the design ran (`moxi rounds search`): its `words`, its `tags`, or both, 
 **What is not** is all that needs the round's record: whether a question's id was used
 before, whether a stage it names is one the round has, whether a key was retired,
 whether a prepared answer speaks of every option of its question and of no other,
-and whether a round another round's ruling is cited from exists.
+whether a round another round's ruling is cited from exists, whether every build stage
+still to finish has an `[[exists]]` row, and whether each path is in the tree at
+`exists_at`.
 """
 
 from __future__ import annotations
@@ -123,7 +148,7 @@ import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import datablock, folders, needs, options, pointers, questions, tagging
+from . import datablock, exists, folders, needs, options, pointers, questions, tagging
 from . import settings as own
 from .datablock import Entry, Found, Table, count, ident, idents, line, word
 from .errors import BadBlock, Problem
@@ -216,6 +241,9 @@ class Question(Entry):
     prepared: Prepared | None
     #: Its tags, in the block's order; empty when the block gives none.
     tags: tuple[str, ...] = ()
+    #: Each option that builds again what rows found, with the rows' ids, in the
+    #: block's order; empty when the block gives none.
+    rebuilds: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -298,6 +326,21 @@ class Expect(Entry):
     way: str
 
 
+@dataclass(frozen=True, kw_only=True)
+class Exists(Entry):
+    """A row that names, for a mechanism the design adds, the code or command that does
+    the same or nearly the same (`found`, each a path with its line or a command), and
+    whether it is reused, extended or built `new` (`use`), and `why` (None when the row
+    gives none), for the stages that add it."""
+
+    id: str
+    mechanism: str
+    found: tuple[str, ...]
+    use: str
+    why: str | None
+    stages: tuple[str, ...]
+
+
 @dataclass(frozen=True)
 class DesignBlock:
     """A design's data block as read: the `file`, the `line` its block opens on, the
@@ -322,6 +365,13 @@ class DesignBlock:
     done_when: str | None = None
     #: The line the round's `done_when` key is on, the block's own when it has none.
     done_when_line: int = 0
+    #: What exists already for what the design adds, in the block's order.
+    exists: tuple[Exists, ...] = ()
+    #: The commit the rows were read at, as text, or each repo's as `(key, commit)`
+    #: pairs; None when the block gives none.
+    exists_at: str | tuple[tuple[str, str], ...] | None = None
+    #: The line the `exists_at` key is on, the block's own when it has none.
+    exists_at_line: int = 0
 
 
 # The schema.
@@ -497,6 +547,11 @@ QUESTION = Table("question", "one for each question put to the operator", (
                   'two to four choices, as { a = "one line", b = "another" }',
                   "two to four choices, a line each under a short key",
                   blank="{}", required=False),
+    datablock.Key(exists.REBUILDS, exists.rebuilds_problem,
+                  '{ b = ["E1"] }, an option with the ids of the rows whose found code it '
+                  "builds again",
+                  'the options that build again what an [[exists]] row found, as { b = '
+                  '["E1"] }; each says rebuild in its text', blank="{}", required=False),
     datablock.Key("tags", _tags, 'a list of tags, as ["search", "page-acts"]',
                   "index words its answer or pick takes; none when left out",
                   blank="[]", required=False),
@@ -572,6 +627,20 @@ COMMITMENT = Table("commitment", "one for each thing the design commits to", (
     line("where", "the section of the design that keeps it", required=False),
 ))
 
+EXISTS = Table(exists.KEY, "one for each mechanism the design adds: the code or command "
+               "that does the same or nearly the same", (
+    ident("id", exists.ROW_ID, "E<n>", "E<n>, once in the block"),
+    line("mechanism", "what the design adds, in one line"),
+    datablock.Key("found", exists.found_problem, f"[{exists.FORMS}], or [] for none",
+                  "repo paths with a line, commands, or [] for none", blank="[]"),
+    word("use", exists.USES, "what the design does with what was found"),
+    line("why", "for new over something found, why not it; for extend, what is added; "
+                "a new row over something no question's option names argues it here",
+         required=False),
+    idents("stages", questions.STAGE, "B<n>", "the stages that add it", required=True,
+           fewest=1),
+))
+
 EXPECT = Table("expect", "optional: one for each build-throughput figure the work expects "
                "to move", (
     word("metric", METRICS, "the figure it expects to move"),
@@ -595,8 +664,14 @@ DONE_WHEN = line("done_when", "the round's done-when line, which its retrospecti
                               "answers; asked for with two or more build stages",
                  required=False)
 
-SCHEMA = Table("", keys=(CHECKLIST, DONE_WHEN),
-               tables=(QUESTION, STAGE, TRACE, SEARCH, COMMITMENT, EXPECT))
+#: The commit the `[[exists]]` rows were read at, at the block's top.
+EXISTS_AT = datablock.Key(
+    exists.AT, exists.at_problem, '"<commit>", or { <project key> = "<commit>" } for '
+    "each repo", "the commit the rows were read at; per repo key where a design spans "
+    "repos; needed where a row names a path", required=False)
+
+SCHEMA = Table("", keys=(CHECKLIST, DONE_WHEN, EXISTS_AT),
+               tables=(QUESTION, STAGE, TRACE, SEARCH, COMMITMENT, EXPECT, EXISTS))
 
 #: A stage's keys in each of its two forms: a build, and a round in place of one.
 _BUILD = ("id", "repo", "branch", "after", "needs", "why", "files", "packages",
@@ -607,10 +682,10 @@ _CHILD = ("id", "round", "after")
 def empty() -> str:
     """The empty block of a design: every table once, a stage in each of its two
     forms, each key with an empty value and its comment."""
-    return datablock.empty(Table("", keys=(CHECKLIST, DONE_WHEN), tables=(
+    return datablock.empty(Table("", keys=(CHECKLIST, DONE_WHEN, EXISTS_AT), tables=(
         QUESTION, _form_of(_BUILD, "one for each planned build"),
         _form_of(_CHILD, "one for each round planned in place of a build"),
-        TRACE, SEARCH, COMMITMENT)))
+        TRACE, SEARCH, COMMITMENT, EXISTS)))
 
 
 def _form_of(names: tuple[str, ...], says: str) -> Table:
@@ -651,6 +726,10 @@ def read(file: Path | str) -> DesignBlock:
         checklist=None if "checklist" not in data else tuple(data["checklist"]),
         checklist_line=found.line_of("checklist"),
         done_when=data.get("done_when"), done_when_line=found.line_of("done_when"),
+        exists=tuple(_exists(found, number, one)
+                     for number, one in enumerate(data.get(exists.KEY, ()))),
+        exists_at=_exists_at(data.get(exists.AT)),
+        exists_at_line=found.line_of(exists.AT),
         expects=tuple(Expect(metric=one["metric"], way=one["way"],
                              **_placed(found, ("expect", number), one))
                       for number, one in enumerate(data.get("expect", ()))),
@@ -693,7 +772,7 @@ def _between(found: Found) -> list[Problem]:
                 found.line_of(*at, "after"),
                 f"`after` names {stage['id']}, the stage it is in: a stage can't wait "
                 "for itself", f"take {stage['id']} out of its own after"))
-    return problems
+    return problems + exists.between(found)
 
 
 def prepared_between(found: Found, at: tuple, prepared: dict,
@@ -774,7 +853,10 @@ def _question(found: Found, number: int, one: dict) -> Question:
         blocks=blocks if isinstance(blocks, str) else tuple(blocks),
         options=None if offered is None else tuple(offered.items()),
         prepared=prepared_of(found, at + ("prepared",), one.get("prepared")),
-        tags=tuple(one.get("tags") or ()), **_placed(found, at, one))
+        tags=tuple(one.get("tags") or ()),
+        rebuilds=tuple((key, tuple(ids))
+                       for key, ids in one.get(exists.REBUILDS, {}).items()),
+        **_placed(found, at, one))
 
 
 def prepared_of(found: Found, at: tuple, one: dict | None) -> Prepared | None:
@@ -811,6 +893,16 @@ def _stage(found: Found, number: int, one: dict) -> Stage:
         **_placed(found, at, one))
 
 
+def _exists(found: Found, number: int, one: dict) -> Exists:
+    return Exists(id=one["id"], mechanism=one["mechanism"], found=tuple(one["found"]),
+                  use=one["use"], why=one.get("why"), stages=tuple(one["stages"]),
+                  **_placed(found, (exists.KEY, number), one))
+
+
+def _exists_at(value) -> str | tuple[tuple[str, str], ...] | None:
+    return tuple(value.items()) if isinstance(value, dict) else value
+
+
 def _trace(found: Found, number: int, one: dict) -> Trace:
     return Trace(
         id=one["id"], how=one["as"], where=one.get("where", ""),
@@ -830,7 +922,10 @@ __all__ = [
     "Commitment",
     "DONE_WHEN",
     "DesignBlock",
+    "EXISTS",
+    "EXISTS_AT",
     "EXPECT",
+    "Exists",
     "Expect",
     "HIT_ID",
     "METRICS",

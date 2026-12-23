@@ -6,7 +6,9 @@ command the user adds becomes a unit through the core's writer, from services' r
 declarations (`UNITS_FROM`). Its one timer of its own, `alerts`, behind
 `alerts.enabled`, runs a pass every 15 minutes that tells the queue owner, through comms,
 when a doctor row or a timer's run starts failing, reminds daily and says when it clears.
-With the `ui` extra, it has a page in the browser UI shell and a block on the shell's
+Its approval watch, `approvals`, a run-time declaration with no switch, runs every 15
+minutes while something is approved or owed to the operator: it turns a changed approved
+timer off and tells the operator. With the `ui` extra, it has a page in the browser UI shell and a block on the shell's
 home.
 """
 
@@ -31,7 +33,10 @@ OPTIONAL = {
     "turns": "The schedule guard: an agent's shell command that would turn on a timer, "
              "a scheduled job or a login service is refused and sent to moxi services, "
              "which asks the operator's approval, while schedule_guard.enabled is on; "
-             "without turns nothing refuses such a command.",
+             "while prompt_approval.enabled is on, a prompt typed to the asking Claude "
+             "session that says approve and the request's code approves it; without "
+             "turns nothing refuses such a command, and only the terminal and comms "
+             "approve.",
     "ui": "The services page in the browser UI shell: every row with its verdict, start, "
           "stop, restart, run, enable, disable, add and remove, and a count of the rows "
           "by verdict on the shell's home.",
@@ -56,7 +61,8 @@ SETUP = "moxi_services.lifecycle:setup"
 TEARDOWN = "moxi_services.lifecycle:teardown"
 SEGMENT = None
 ANNOUNCES = 1
-#: The user's written rows, as run-time declarations the core's writer makes units from.
+#: The user's written rows, and the approval watch while it is needed, as run-time
+#: declarations the core's writer makes units from.
 UNITS_FROM = "moxi_services.units:declared"
 #: The registry of the user's rows. The first add makes it, so the core's doctor reads
 #: it as fine while it is missing. It holds what the user typed, so nothing can rebuild

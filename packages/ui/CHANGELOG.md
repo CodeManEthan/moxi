@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi ui gateway enable` turns the gateway on only for the operator at their own terminal,
+  by the test `moxi config set` now takes before it turns a daemon on. From any other run (an
+  agent's, one with no terminal, a window Moxi started) it changes nothing, says why, and
+  exits 3; with the gateway on already it goes on as before. `disable` is open to every run.
+- Settings turns a module's timer or daemon on only from a page signed in with `moxi ui
+  open` at the operator's own terminal. From another page that one change is refused, with
+  the core's reason; the rest of the save is made, and turning off works from every page.
 - For module authors: `moxi_ui.testing.browser.fetch_read(route, **fetch_args)` is
   `route.fetch` for a read (GET or HEAD), sent again up to twice when its kept-alive
   connection is reset before any answer, as when the shell's listener closes it as idle

@@ -29,8 +29,9 @@ Each session turns can reach has one endpoint: one turns process, keyed by its l
   the lock `RUNTIME/turns/v2/<harness>-<nonce>.lock` (`moxi.files.lock`) from before it
   makes the directory until it has removed it, and then removes the lock file.
 - `hello.json` holds `address` (the caller address), `protocol: 2`, and every field of the
-  `session` method's answer. It is written after the endpoint listens, and rewritten,
-  atomically, when the session id changes.
+  `session` method's answer but `window` and `guards`, which can change at any
+  `session.ready`. It is written after the endpoint listens, and rewritten, atomically,
+  when the session id changes.
 - A directory with no readable `hello.json` is an endpoint starting, and is left alone
   while its lock is held or has no file. When its lock is free, its endpoint ended before
   it opened, and a caller removes the directory's files, the directory and the lock file.
@@ -491,7 +492,7 @@ own events without blocking the loop.
 
 Result: `{harness, pid, endpoint_pid, session_id, earlier, cwd, nonce, started,
 endpoint_version, mod_version, cache_source?, agent_model?, transport?, trouble?,
-after_tool_dropped?, code}`.
+after_tool_dropped?, window?, guards?, code}`.
 
 - `harness` is one of the names under "Finding an endpoint". A caller with no note for a
   name treats it as a harness it knows nothing about and reads what the session offers
@@ -521,6 +522,17 @@ after_tool_dropped?, code}`.
 - `after_tool_dropped` is absent until an after-tool row that names a tool got a call of
   it without the call's input and result, because they would not fit a message; then it
   maps each such row's id to how many calls came so.
+- `window` says whether a person is at the session's prompt, as the harness itself said.
+  On a Claude Code session's own endpoint it is the `isInteractive` Claude Code gave at the
+  session's start, as the runner passed it on at the last ready (a start, resume, clear or
+  compaction): `true` or `false`, and absent for any other value, for none, and before the
+  first ready. Turns' headless Claude host sends `false`. Every other endpoint leaves it
+  out. Absent means turns can't tell, and a caller counts it as no window.
+- `guards` lists the ids of the guard table the session runs now: on a Claude Code
+  session's own endpoint, the table it last handed the runner, in its first line or at a
+  ready, whichever came later. A guard switched on since is not in it until the next ready;
+  an empty table is `[]`. It is absent before any table went out, and on every other
+  endpoint.
 - `code` is `{state, packages, since, why, asked, asks}`. `state` is `current`, `old` or
   `unknown`; `packages` lists the short names of changed packages when old; `since` is
   the update's Unix time when known, and null unless old; `why` explains an unknown

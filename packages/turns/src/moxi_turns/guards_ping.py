@@ -2,7 +2,7 @@
 nobody watches.
 
 It reads one hook payload on stdin, loads the guards that are on for `--harness` (`claude`,
-`codex` or `opencode`) with a `GuardRunner` made with `watched` false, so the removal,
+`codex`, `grok` or `opencode`) with a `GuardRunner` made with `watched` false, so the removal,
 no-nested-agents and ask-step entries refuse when their judge doesn't answer
 (`on_error = "deny"`) and question mode is left out. It matches the call against that
 table (`guards.run.decide`), runs the judges it names, and prints the answer in the
@@ -22,6 +22,19 @@ The answer:
   allow lines and the break lines as `additionalContext`; nothing when the call runs.
 - OpenCode: one JSON line, `{"deny": reason}` or `{}`. A ping that prints no line has
   not answered.
+- Grok: Codex's form, which Grok reads at exit 0.
+
+A Grok call (`GrokPing`, `grok_user`). Grok's payload carries each field in camel case
+too, and a subagent's call carries `subagentType` (or `agent_type`) and the child's own
+`session_id`, which is then the call's agent id; there is never an `agent_id`. The ping
+drops an inherited `MOXI_TURNS_RUN_LIMIT`, `MOXI_TURNS_TOOLS` and `MOXI_TURNS_REFUSE`
+before any guard reads them: they belong to the session whose shell started this Grok. A
+payload with no tool name ends the ping with a non-zero code and no answer, so the hook's
+script decides. A refusal made because turns itself is broken (a stand-in's, a broken
+guard's `on_error = "deny"`, the wall's) names the one way out first, the hook file to
+delete, and then its reason (`grok_user.way_out`). With `grok_user.HOST_ENV` set (turns'
+ACP host) the ping still judges, but passes every call no judge refused: no stand-in, no
+`on_error` refusal and no `CANNOT_CHECK`, whether the guard is turns' or the person's own.
 
 The wall. Everything (the read, the load, the judging) runs on a thread of its own, and
 the ping waits for it at most `--wait-s` seconds from its start, which is held under the
@@ -89,10 +102,13 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from .run_limit import RUN_LIMIT_ENV
+from .tool_list import REFUSE_ENV, TOOLS_ENV
+
 log = logging.getLogger("moxi.turns.guards.ping")
 
 #: The harnesses the guards-only ping answers for.
-HARNESSES = ("claude", "codex", "opencode")
+HARNESSES = ("claude", "codex", "grok", "opencode")
 #: The ping's wall by default, in seconds: under the OpenCode plugin's 10 s wall.
 WAIT_S = 8.0
 #: How much of the wall a judge's bound leaves for the load and the answer, in seconds.
@@ -111,6 +127,8 @@ POINTS = ("pre", "after", "ask")
 POINT_EVENTS = {"after": "PostToolUse", "pre": "PreToolUse"}
 #: The hook event Codex's output names.
 CODEX_EVENT = "PreToolUse"
+#: The exit code of a Grok ping that didn't answer: its hook's script decides.
+NO_ANSWER = 1
 #: The hook event Claude Code gives at each point.
 CLAUDE_EVENTS = {"ask": "PermissionRequest", "pre": "PreToolUse"}
 #: The permission modes a guard at the ask step is told in place of the session's own.
@@ -120,6 +138,12 @@ PLAN_MODE = "plan"
 
 def _text(value) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+def grok_dropped() -> tuple[str, ...]:
+    """The stamps a Grok ping drops from what it inherits: a run limit, a tool list and a
+    parent's reserved calls, which belong to the session whose shell started that Grok."""
+    return (REFUSE_ENV, RUN_LIMIT_ENV, TOOLS_ENV)
 
 
 def codex_deny(reason: str) -> str:
@@ -163,6 +187,8 @@ class Ping:
         #: The monotonic time the host's answer must come by; None for no bound.
         self.host_deadline = host_deadline
         self.env = dict(os.environ if env is None else env)
+        #: The exit code: `NO_ANSWER` for a Grok payload with no tool name.
+        self.code = 0
         self.seen_path = Path(seen_path) if seen_path is not None \
             else seen.record_path(self.env)
         self.judge_cap_ms = judge_cap_ms
@@ -219,6 +245,11 @@ class Ping:
 
         data = read_event(stream, on_error=lambda exc, where: log.warning(
             "the guards-only ping could not read its payload (%s): %s", where, exc))
+        given = data.get("tool_input") if isinstance(data, dict) else None
+        if self.harness == "opencode" and isinstance(given, Mapping):
+            from .guards import opencode_input
+
+            data["tool_input"] = opencode_input(data.get("tool_name"), given)
         self.data = data
         return data
 
@@ -376,6 +407,110 @@ class Ping:
             self.guards.close()
 
 
+class GrokPing(Ping):
+    """One check of a Grok call (the module's docstring). A refusal made because turns is
+    broken gets the way out (`way_out`); with turns' ACP host's mark, only a judge's own
+    refusal stops the call."""
+
+    def __init__(self, harness: str = "grok", *, env: Mapping[str, str] | None = None,
+                 **rest):
+        from .grok_user import HOST_ENV
+
+        dropped = grok_dropped()
+        super().__init__(harness, env={
+            name: value for name, value in (os.environ if env is None else env).items()
+            if name not in dropped}, **rest)
+        #: Whether turns' ACP host marked this Grok (`grok_user.HOST_ENV`).
+        self.marked = bool(self.env.get(HOST_ENV))
+
+    def read(self, stream) -> dict:
+        self.data = self.fields(super().read(stream))
+        return self.data
+
+    def fields(self, data: Mapping[str, Any]) -> dict:
+        """The payload with Codex's field names, read in either case, a subagent's
+        `session_id` as the agent id."""
+        out = {}
+        for snake, camel in (("tool_name", "toolName"), ("tool_input", "toolInput"),
+                             ("session_id", "sessionId"), ("tool_use_id", "toolUseId"),
+                             ("cwd", "cwd"), ("transcript_path", "transcriptPath")):
+            value = data.get(snake)
+            out[snake] = value if value is not None else data.get(camel)
+        child = _text(data.get("subagentType")) or _text(data.get("agent_type")) \
+            or _text(data.get("agentType"))
+        out["agent_id"] = _text(out.get("session_id")) if child else None
+        return out
+
+    def way_out(self, reason: str) -> str:
+        """A refusal made because turns is broken: the hook file to delete, then `reason`
+        (`grok_user.way_out`)."""
+        from . import grok_user
+
+        return grok_user.way_out(reason, self.env)
+
+    def judge(self, data: Mapping[str, Any]) -> str | None:
+        from .guards import ToolCall
+        from .guards.run import break_deny, break_line, decide
+        from .guards.seen import STAND_IN_PREFIX
+
+        tool = _text(data.get("tool_name"))
+        if tool is None:
+            self.code = NO_ANSWER
+            return None
+        runner = self._runner()
+        runner.reload()
+        self.entries = runner.entries
+        agent_id = _text(data.get("agent_id"))
+        given = data.get("tool_input")
+        given = dict(given) if isinstance(given, Mapping) else {}
+        entries = self.entries
+        if self.marked:
+            entries = tuple(e for e in entries if not e.id.startswith(STAND_IN_PREFIX))
+        decision = decide(entries, tool, agent_id, given)
+        if decision.deny is not None:
+            stand_in = next((e for e in entries if e.id in decision.covering
+                             and not e.judge), None)
+            if stand_in is not None and stand_in.id.startswith(STAND_IN_PREFIX):
+                return render(self.harness, deny=self.way_out(decision.deny))
+            return render(self.harness, deny=decision.deny)
+        if not decision.ask:
+            return render(self.harness)
+        cwd = data.get("cwd")
+        cwd = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else os.getcwd()
+        call = ToolCall(self.harness, _text(data.get("session_id")), agent_id, tool,
+                        _text(data.get("tool_use_id")), given, cwd,
+                        _text(data.get("transcript_path")), self.env)
+        if not self.marked:
+            answer = runner.ask(call, decision.ask)
+            if answer.deny is None:
+                return render(self.harness, lines=[*answer.lines, *answer.broken])
+            if answer.deny in {break_deny(b.id, b.why) for b in answer.breaks if b.denied}:
+                return render(self.harness, deny=self.way_out(answer.deny))
+            return render(self.harness, deny=answer.deny)
+        # Marked: each judge asked alone, so a break's refusal never hides a judge's own.
+        lines: list[str] = []
+        broken: list[str] = []
+        for gid in decision.ask:
+            answer = runner.ask(call, [gid])
+            denied = [b for b in answer.breaks if b.denied]
+            if answer.deny is not None and not denied:
+                return render(self.harness, deny=answer.deny)
+            lines += answer.lines
+            broken += [*answer.broken, *(break_line(b.id, b.why) for b in denied)]
+        return render(self.harness, lines=[*lines, *broken])
+
+    def unanswered(self) -> str | None:
+        """The answer when the ping didn't answer in time: none, with `NO_ANSWER`, when
+        the payload didn't read; the pass with the mark; else the refusal with the way
+        out when an entry that refuses on error covers the call, or the pass."""
+        if _text((self.data or {}).get("tool_name")) is None:
+            self.code = NO_ANSWER
+            return None
+        if self.marked or super().unanswered() is None:
+            return render(self.harness)
+        return render(self.harness, deny=self.way_out(CANNOT_CHECK))
+
+
 def claude_line(point: str, *, deny: str | None = None, allow: bool = False,
                 lines=()) -> str | None:
     """The answer in Claude Code's hook form at `point`: a refusal, an allow with the
@@ -529,7 +664,8 @@ class ClaudePing(Ping):
             return claude_line(self.point, deny=self._refused())
         lines = () if answer is None else (
             *answer.lines, *(f"[turns] guard {b.id} could not check this call ({b.why}), so "
-                             "turns left it to Claude Code." for b in answer.breaks))
+                             "turns left it to Claude Code." for b in answer.breaks
+                             if not b.log_only))
         judged = set() if answer is None else set(answer.judged)
         allow = (self._remote and set(decision.covering) <= judged
                  and not (answer is not None and answer.breaks)
@@ -586,7 +722,8 @@ def run(harness: str, *, wait_s: float = WAIT_S, stream=None, out=None,
         sealed=None) -> int:
     """One ping: answer the payload on `stream` (default stdin) on `out` (default stdout)
     within `wait_s` of `started` (default now), at `point`; with `host`, OpenCode's host
-    is asked first. `placed`, `own_process` and `sealed` are `ClaudePing`'s. Returns 0."""
+    is asked first. `placed`, `own_process` and `sealed` are `ClaudePing`'s. Returns 0,
+    or `NO_ANSWER` for a Grok payload with no tool name."""
     started = time.monotonic() if started is None else started
     # What the wall's refusal needs is imported here, not on the thread that may hang.
     from .guards import run as _guards_run, seen as _seen  # noqa: F401 -- loaded early
@@ -599,9 +736,10 @@ def run(harness: str, *, wait_s: float = WAIT_S, stream=None, out=None,
                           sealed=sealed, guards=guards, seen_path=seen_path, out=out,
                           point=point)
     else:
-        ping = Ping(harness, env=env, guards=guards, seen_path=seen_path,
-                    judge_cap_ms=cap_ms, out=out, point=point, host=host,
-                    host_deadline=started + wait_s - MARGIN_S)
+        ping_class = GrokPing if harness == "grok" else Ping
+        ping = ping_class(harness, env=env, guards=guards, seen_path=seen_path,
+                          judge_cap_ms=cap_ms, out=out, point=point, host=host,
+                          host_deadline=started + wait_s - MARGIN_S)
     worker = threading.Thread(target=ping.work, args=(sys.stdin if stream is None
                                                       else stream,),
                               name="turns-guards-ping", daemon=True)
@@ -617,7 +755,7 @@ def run(harness: str, *, wait_s: float = WAIT_S, stream=None, out=None,
         # The thread failed before answering.
         ping.say(ping.unanswered())
     ping.close()
-    return 0
+    return ping.code
 
 
 class _Stdout:
@@ -695,6 +833,11 @@ def _main(argv: list[str]) -> int:
         parser.error("--env is Claude Code's")
     if args.harness == "claude":
         return _run_claude(args, started)
+    if args.harness == "grok":
+        # A Grok started in a stamped session's shell inherits that session's stamps.
+        os.environ.pop(REFUSE_ENV, None)
+        os.environ.pop(RUN_LIMIT_ENV, None)
+        os.environ.pop(TOOLS_ENV, None)
     return run(args.harness, wait_s=args.wait_s, started=started, point=args.point,
                host=not args.guards_only)
 
@@ -704,9 +847,11 @@ __all__ = [
     "CANNOT_CHECK",
     "CLAUDE_EVENTS",
     "ClaudePing",
+    "GrokPing",
     "HARNESSES",
     "JUDGE_MARGIN_S",
     "MARGIN_S",
+    "NO_ANSWER",
     "PLAN_MODE",
     "POINTS",
     "POINT_EVENTS",
@@ -716,6 +861,7 @@ __all__ = [
     "claude_line",
     "claude_shaped",
     "codex_deny",
+    "grok_dropped",
     "main",
     "render",
     "run",

@@ -87,6 +87,15 @@ read = "use"
 label = "Trigger gate: setup half"
 line = "Every trigger runs in a named environment with the loadout repo attached."
 
+[session_guards.enabled]
+type = "bool"
+default = false
+doc = "Carry your guards into cloud sessions through moxi cloud script, with their settings and your guard files. In cloud sessions your guards then decide, and what they don't refuse runs without asking you: pushes to any branch of the attached repos, writes through your connectors (mail, calendar, chat), and everything in scheduled runs, where Claude's own safety check can be skipped. Unlike on your computer, writes to folders like .claude, .git and .vscode still ask, or are refused by a guard of yours that refuses such questions, and a guard file of yours that needs a program the session doesn't have may let calls through unless it stops with an error. It takes effect when you print and paste the script; turning it off, or changing a guard later, needs a new print and paste too, and until then cloud sessions keep the old guards."
+read = "use"
+label = "Your guards in cloud sessions"
+line = "Your guards decide in cloud sessions, and what they don't refuse runs without asking; it takes effect when you print and paste the script."
+hurts = { when = "on", says = "lets your guards decide in cloud sessions, where what they don't refuse runs without asking you", confirm = "In cloud sessions your guards will decide, and what they don't refuse runs without asking you. That includes pushes to any branch of the attached repos, writes through your connectors (mail, calendar, chat), and everything in scheduled runs, where Claude's own safety check can be skipped. Two things differ from your computer. Writes to folders like .claude, .git and .vscode still ask, or are refused if you have a guard that refuses such questions. And a guard file of yours that needs a program the session doesn't have may let calls through, unless it is written to stop with an error. Change a guard later, and cloud sessions keep the old one until you print and paste the script again.", stays = true }
+
 [triggers_check.tell]
 type = "list"
 items = "str"

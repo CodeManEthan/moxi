@@ -113,6 +113,14 @@ def test_snapshots_read_each_repo_once(git_repo, counted):
     assert sum("for-each-ref" in call for call in counted) == 1, counted
 
 
+def test_a_file_at_a_commit_is_told_from_a_tree_and_from_nothing(git_repo):
+    head = git_repo.commit("src/a.txt")
+    git = Git(git_repo.root)
+    assert git.is_file_at(head, "src/a.txt")
+    assert not git.is_file_at(head, "src")
+    assert not git.is_file_at(head, "src/b.txt")
+
+
 #: A file name whose bytes are not UTF-8 (`é` as Latin-1 writes it), and one that is.
 ODD_NAME, UTF8_NAME = b"caf\xe9.txt", "café.txt".encode()
 

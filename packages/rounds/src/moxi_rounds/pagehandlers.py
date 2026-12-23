@@ -6,8 +6,11 @@ that gather reads them again; reads each project's listing once, with no git; re
 each open round's cached part or makes it again (the round's show, `seen` read with
 that one reading of the open builds, `steps.of` once, the groups without any step's
 lines); keeps each open build's git state from this gather's reading for the records;
-makes the strip; and makes what waits on the operator and the closed rounds from the
-listing, with no git. Nothing is written: not a log, not the index.
+makes the strip; makes what waits on the operator and the closed rounds from the
+listing, with no git; and works out each project's usual building time (`usual`, by
+repo, `usual_time.usual`) from the span items of every round the listing gives, open,
+closed or dropped, so no log is folded for it, and a round whose log can't be read
+gives none. Nothing is written: not a log, not the index.
 
 **The token** (`Token`) is the stat (size, `mtime_ns`) of every round's log, every
 project's log, every round's `design.md` and rounds' config file, the listing of each
@@ -75,6 +78,7 @@ from moxi import aio, modules, times
 from . import board, builds, by_name, checking, corrections, folders, index
 from . import listing, log, needs, notices, queue_file, telling
 from . import open_builds, pageacts, paths, questions, showing, waits, workers
+from . import usual_time
 from . import settings as own
 from . import state as states
 from .errors import RoundsError, UnfencedTest
@@ -398,7 +402,8 @@ class Board:
             columns=columns, waiting=waiting,
             recent=board.strip([*open_parts, *(kept.part for kept in closed.values())]),
             rounds=board.ordered(rounds), closed=_closed(ended), unreadable=unreadable,
-            notices=telling.unresolved_rows())
+            notices=telling.unresolved_rows(),
+            usual=_usual(given))
         self.parts = parts
         self.closed = closed
         self.held = Held(
@@ -589,7 +594,17 @@ def _empty(now: str) -> dict:
             "state": "up", "detail": None, "columns": [],
             "waiting": {"questions": [], "parked_questions": [], "decisions": [],
                         "waits": [], "switches": [], "parked": 0},
+            "usual": {},
             "recent": [], "rounds": [], "closed": [], "unreadable": []}
+
+
+def _usual(given: listing.Projects) -> dict:
+    """Each repo's usual building time, from the span items of every round of the
+    listing `given`, whatever its status, taken by project, round and line."""
+    summaries = sorted((summary for project in given.found for summary in project.rounds),
+                       key=lambda summary: (summary.project, summary.slug))
+    return usual_time.usual(usual_time.from_item(one.id, one.body)
+                            for summary in summaries for one in summary.of(index.SPAN))
 
 
 def _home() -> str | None:
@@ -750,15 +765,31 @@ def _drafts(body: Mapping) -> list[pageacts.Draft]:
         raise lb.BadRequest(str(exc), "a draft's value can't be read") from None
 
 
+def person() -> bool:
+    """Whether the request this handler answers carries ui's person mark, read through ui
+    interface 4. A missing mark, a ui without that interface and a read that fails are
+    all no mark, never an error."""
+    try:
+        found = modules.load("ui", interface=4)
+        return bool(found.ok) and found.api.person() is True
+    except UnfencedTest:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a mark that can't be read is no mark
+        _log_once(exc, "reading the page's person mark failed")
+        return False
+
+
 async def answers(call: Any) -> dict:
     """`POST /api/answers`: the tray's drafts sent to `to` (`each`, or one agent's
     name): the page's kinds recorded, then one message per recipient; a receipt per
-    draft, in the order posted."""
+    draft, in the order posted. The person mark is read here, once, before the work goes
+    to a thread."""
     drafts = _drafts(call.body)
     to = call.body.get("to") or pageacts.EACH
     comms = comms_api()
+    marked = person()
     return await aio.offload(lambda: pageacts.send(drafts, to, receipts=RECEIPTS,
-                                                   comms=comms))
+                                                   comms=comms, person=marked))
 
 
 async def agents(call: Any) -> dict:

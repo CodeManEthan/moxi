@@ -27,6 +27,26 @@
   canary, and a shell call that set `dangerouslyDisableSandbox` and ran, and
   lists the shell calls, the harness versions, protected places made after launch and
   settings files changed since it.
+- The launch probe of a sandboxed seat, `moxi memory snapshot probe`, no longer reads the
+  run's `protected.json`, which Claude Code's sandbox hides, so a sandboxed launch is no
+  longer refused for it. It tells the seat's clone from the run folder
+  `MOXI_MEMORY_SNAPSHOT` names and the folder it was started in, reads no file for it,
+  and records it in the `launch` line as `work`. Where it can't tell the clone (a working
+  folder in no run's `work/` or inside another run's clone, or a variable that names no
+  run folder) it tries nothing else, prints a sentence that starts "the seat's clone
+  can't be told" and names the value at fault, writes it as the line's `refused` where
+  the run can be written, and exits 1; the public `probe_sandbox` raises `ValueError`
+  for a run folder that is no run folder. A settings file that is empty or no regular
+  file counts as absent, as Claude Code's sandbox on Linux binds an empty file over a
+  missing one. `snapshot check` lists each `launch` line whose clone isn't the run's own
+  and each that told none, and compares the settings files only when the first line's
+  clone is the run's. A new test runs the probe in a real sandbox (bubblewrap on Linux,
+  Seatbelt on macOS) and skips with what is missing where neither works, except under
+  `MOXI_TEST_BUBBLEWRAP=1`, which the repository's Linux check jobs set.
+- memory's guards file names, beside `GUARDS`, the setting the snapshot-read guard's
+  verdict depends on (`SETTING_KEYS`): `guard.snapshot_read`. turns reads it to carry the
+  guard to a Claude Code cloud session; a turns that knows no `SETTING_KEYS` loads the
+  file as before.
 - `moxi memory export` and `moxi memory import` run on Windows too; they no longer
   refuse there.
 - On Windows an archive folder that lists nothing is no longer taken as answering when
@@ -90,7 +110,7 @@
   when sessions stores uploaded sessions, memory starts one catch-up walk, which reads
   the upload store as it reads every root, its rows marked `uploaded`.
 - A seat on a snapshot (interface 5): `snapshot_plan` reads a snapshot and gives the
-  variables a seat runs with, making nothing; `make_snapshot_run` makes the run folder in
+  variables a seat runs with and the snapshot's cut list, making nothing; `make_snapshot_run` makes the run folder in
   the snapshot (the session table and recall log copied in, the run's lock, the run's
   clone of the frozen repo the working folder lies in under `work/`, and the
   run's protected paths: live notes folders, every installed module's folders but the

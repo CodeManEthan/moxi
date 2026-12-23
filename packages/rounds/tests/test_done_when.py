@@ -12,7 +12,8 @@ from pathlib import Path
 
 import design_kit
 import pytest
-from quiet_kit import update  # noqa: F401 -- a fixture
+from quiet_kit import begun_as, started_again_as, update  # noqa: F401 -- a fixture
+from test_lane_check import lanes  # noqa: F401 -- a fixture
 
 from moxi_rounds import (checking, cloud_check, commissioning, done_when, finish_gates,
                          finishing, freezing, log, opening, quiet, ruling, steps, verdicts, waits)
@@ -56,9 +57,9 @@ def stage(id_, *lines, round_=None) -> str:
 
 
 def design(round_dir, *entries) -> None:
-    (round_dir / "design.md").write_text(
+    (round_dir / "design.md").write_text(design_kit.with_rows(
         "# A design\n\nWhat the round builds.\n\n```toml rounds\n"
-        + "\n\n".join(entries) + "\n```\n", encoding="utf-8")
+        + "\n\n".join(entries) + "\n```\n"), encoding="utf-8")
 
 
 def fold():
@@ -546,6 +547,41 @@ def test_an_install_before_done_run_starts_a_check_if_due_again(
 
     # The fresh start, with the update through, yields to the pass and runs done_run.
     assert check("--if-due") == 0
+    assert len(runs(path, checking.CHECK)) == 1 and len(runs(path, done_when.STEP)) == 1
+
+
+def test_an_install_before_done_run_leaves_it_to_be_run_by_hand_after_a_run_on_a_lane(
+        opened, lanes, before_done_run):  # noqa: F811 -- the fixture's value
+    path, _tree = opened(done_when=LINE, done_run=SAYS_YES)
+    lanes.configure()
+    given: list = []
+
+    assert checking.check(ROUND, "B1", by="coder", lane="far",
+                          on_done_when=given.append).lane == "far"
+
+    [refused] = given
+    assert f"moxi rounds check {ROUND} B1 --step done-when" in refused.unmet[0].fix
+    assert before_done_run.held == []
+    assert len(runs(path, checking.CHECK)) == 1 and runs(path, done_when.STEP) == []
+
+
+@pytest.mark.parametrize("more", [(), ("--aga",)], ids=["as given", "with --again"])
+def test_a_check_if_due_on_a_lane_starts_again_with_its_own_words_less_again(
+        opened, lanes, before_done_run, monkeypatch, more):  # noqa: F811 -- the same
+    path, _tree = opened(done_when=LINE, done_run=SAYS_YES)
+    lanes.configure()
+    words = (ROUND, "B1", "--if-due", "--lane", "far")
+    begun_as(monkeypatch, *words, *more)
+
+    with pytest.raises(quiet.Restarted):
+        checking.check(ROUND, "B1", by="coder", if_due=True, lane="far")
+
+    assert before_done_run.was_met() and started_again_as(before_done_run, *words)
+    [ran] = runs(path, checking.CHECK)
+    assert ran["lane"] == "far" and runs(path, done_when.STEP) == []
+
+    # The fresh start yields to the lane's pass and runs done_run here.
+    assert check("--if-due", "--lane", "far") == 0
     assert len(runs(path, checking.CHECK)) == 1 and len(runs(path, done_when.STEP)) == 1
 
 

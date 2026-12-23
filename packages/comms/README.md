@@ -153,6 +153,16 @@ so these two are `planner` and `reviewer`; add `@scope` only to keep apart two a
 one name in different projects. Each session is shown a short block at start explaining
 how to send and reply, and the current roster.
 
+With the launcher installed, a seat preset's name is the seat's. A session the launcher
+started as another name, or with no comms name, is refused it and given the seat's
+command: `planner is the name of seat planner, and this session was launched as builder.
+Start the seat with: moxi launcher run --seat planner`. A session started outside the
+launcher, like the two above, binds a seat's name while no session holds it. So does one
+whose wrapper sent no launch, or whose launch the launch log doesn't have or can't read.
+`moxi comms agents` then ends its row with `not launched as seat planner: started outside
+the launcher` (or the other reason), and `moxi doctor comms` warns once for each such
+binding. With no launcher or no seat presets, nothing changes.
+
 The lower-level `moxi comms claude` and `moxi comms pi` wrappers pass everything after
 `--` to their harness unchanged and do not apply the launcher's permission or prompt
 checks. The launcher checks its own launches before they reach either wrapper.
@@ -480,6 +490,15 @@ cwd  = "/home/me/src/my-project"
 On Windows, write a roster folder in single quotes (a TOML literal string) or with
 forward slashes. If its name contains an apostrophe, use forward slashes.
 
+- **A tool in your own terminal**: `moxi comms terminal --harness grok --name <name> --
+  grok [WORDS...]` starts Grok in the terminal you run it from, under a comms name,
+  through Moxi turns' terminal host, on Linux. Everything after `--` is Grok's own
+  command line. comms never types into the input box: one message at a time goes into the
+  conversation by Grok's own way in, and the next waits until it has shown there or
+  someone chose for it with `moxi comms unseen`. There are no comms tools in such a
+  session, and no `--resume`, `--mode` or `--agent-arg`. turns' README, under "The
+  terminal host", gives its limits; [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/adapters.md) the detail.
+
 ### A headless session
 
 `moxi comms claude --name <name> --headless --brief "TEXT"` (or `--brief-file F`, and
@@ -787,11 +806,20 @@ ordinary mail that the check counted but could not list yet. Every cleared messa
 remains in `moxi comms history`.
 
 comms also gives the connector's `startup` tool, which a new chat calls first, its
-`mail` section, titled `Mail for you`: one line naming that name, how many messages wait
-for it, how old the oldest is and who sent them (`You are claude-app in comms. 2 messages
-wait, the oldest 14 minutes old, from planner and reviewer.`), or `No mail waits.` It
-holds no message text and no id, and marks nothing read, so `check_messages` still
-returns the mail. The line goes through secrets' chat redaction; while that can't run
+`mail` section, titled `Mail for you`: one line naming that name, how many of its unread
+messages wait, each counted once (mail held back for a next turn or open in another
+call's digest too), how old the oldest is and who sent them (`You are claude-app in
+comms. 2 messages wait, the oldest 14 minutes old, from planner and reviewer.`), or `No
+mail waits.` While some of that mail isn't handed to the connector yet, the senders read
+`some of them from planner`. While late replies or urgent mail under a day old wait, a
+second line counts them by kind: `First on your next send or check_messages: 2 late
+replies and 1 urgent message.` The count takes at most a second. When comms can't count
+the mail in that time, the line says `3 or more messages wait`, counting only the mail
+the connector already holds, or, with none held, `Your mail couldn't be counted now;
+check_messages reads it.` A comms daemon not restarted since the update counts only the
+held mail, at most `64 or more`. The lines hold no message text and no id, and mark
+nothing read, so `check_messages` still returns the mail. Each line goes through
+secrets' chat redaction; while that can't run
 (secrets removed, say) the section is off and the `comms mail section` row of
 `moxi connector status` says why. A connector older than 0.1.1 gets the four tools and no
 section.
@@ -832,7 +860,8 @@ four tools takes it as an optional `identifier`, and `startup` hands it to comms
 `mail` section and the session id:
 
 - an identifier that is a listed name acts for that name: its tools read and settle
-  only that name's mail and send as that name, its `Mail for you` line names that name,
+  only that name's mail and send as that name, its `Mail for you` lines name that name
+  and count only that name's unread and front mail,
   and its session id becomes that name's chat address, which that name's mail rings;
 - an identifier that names no listed name (a chat for another assistant or a project),
   or none, acts for `identity`, exactly as a call does with one name. So a chat that
@@ -865,14 +894,18 @@ Each name comms' connector acts for (`[connector] identity`, and each name in
 under that name, under the one `ring_chat` switch. Each name keeps its own address and
 ring state: the default name's in `chat-address.json` in comms' state folder, every
 other name's in `chat-addresses/<name>.json` there, each with its own lock, its own
-one-ring-a-minute gap and its own backoff. The connector keeps the names it read when it
-started: a change to either key takes effect when it starts again.
+ten-second gap between rings and its own backoff. The connector keeps the names it read
+when it started: a change to either key takes effect when it starts again.
 
 - **What rings.** Mail from any verified agent, whatever harness it runs on (Claude
   Code, Codex, OpenCode or another). The operator's mail, a module's post under a
   reserved name and any unverified post never ring; they wait for `check_messages`.
 - **When.** While `[connector] ring_chat` is on (the default), the connector is running
-  and an address is recorded and not stale. At most one ring a minute per chat. No ring
+  and an address is recorded and not stale. At most one ring every ten seconds per chat,
+  counted from the start of the last one, and never two at once: a ring still running
+  when the ten seconds are over holds the next until it ends. One ring carries all the
+  mail that waits, so messages that come inside the ten seconds go together in the next
+  ring. No ring
   starts while the chat's own `send_and_wait` call is waiting for a reply; once the last
   one ends, mail that came meanwhile rings.
 - **What it carries.** An opening line of comms' own (`[comms] mail for claude-app · 2
@@ -934,8 +967,8 @@ started: a change to either key takes effect when it starts again.
   chat: a rung turn may be one you don't see. The chat answers it as it answers mail,
   and may reply through `send`. A ring asks for no handoff, though if your own
   instructions to the app ask for a handoff every turn, a rung turn files one too. Each
-  ring is a turn of the chat, counted toward your usage like a typed prompt: at most 60
-  an hour per chat.
+  ring is a turn of the chat, counted toward your usage like a typed prompt: at most six
+  a minute per chat.
 - **What the command loads.** Nothing of yours: `--safe-mode` loads no hooks, plugins,
   MCP servers, skills or `CLAUDE.md`; `--strict-mcp-config` with no config loads no MCP
   server, so comms' own never starts; `--no-session-persistence` writes no local
@@ -970,7 +1003,7 @@ The settings, in `[connector]`:
 
 Another Moxi module can ring the chat with one line of its own fixed words through
 comms' API, `moxi_comms.api.ring_chat(by=..., what=...)`. It shares the address, the
-setting and the once-a-minute limit with the mail's rings, carries no message, and
+setting and the ten-second gap with the mail's rings, carries no message, and
 answers `rung`, `too-soon`, `off` or `failed` with why, which covers comms' config or the
 ring state that can't be read or written; it raises only for a bad `by` or `what`. Its
 attempt's row goes to the logger `moxi.connector.comms`: in the connector's process that
@@ -1120,6 +1153,10 @@ How messages are routed, delivered and attributed is in
   Or run the daemon in a terminal: `"$(uv tool dir)/moxi/bin/moxi-comms-daemon"`.
 - **The daemon refuses to start because a token is missing.** The token store lost
   credentials the store expects; see [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/security.md).
+- **A session says Moxi was updated while it ran.** A session with a comms name holds
+  comms' wire module from its start, so any change to that file, a compatible one
+  included, makes the session read as running old code. Restart it at a pause to run the
+  new code.
 
 ## Contributing
 

@@ -895,6 +895,9 @@ rounds = [
 secrets = [
     { name = "moxi-secrets" },
 ]
+sessions = [
+    { name = "moxi-sessions" },
+]
 turns = [
     { name = "moxi-turns" },
 ]
@@ -923,9 +926,10 @@ requires-dist = [
     { name = "moxi-repo", marker = "extra == 'repo'", editable = "packages/repo" },
     { name = "moxi-rounds", marker = "extra == 'rounds'", editable = "packages/rounds" },
     { name = "moxi-secrets", marker = "extra == 'secrets'", editable = "packages/secrets" },
+    { name = "moxi-sessions", marker = "extra == 'sessions'", editable = "packages/sessions" },
     { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
 ]
-provides-extras = ["memory", "projects", "turns", "rounds", "comms", "notes", "repo", "secrets"]
+provides-extras = ["memory", "projects", "turns", "rounds", "comms", "notes", "repo", "secrets", "sessions"]
 
 [package.metadata.requires-dev]
 dev = [

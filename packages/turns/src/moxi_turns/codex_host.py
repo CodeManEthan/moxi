@@ -275,6 +275,8 @@ def _put(config: dict, key: list[str], value) -> None:
 def _why(exc: BaseException) -> str:
     if isinstance(exc, OSError) and exc.strerror:
         return exc.strerror
+    if isinstance(exc, TimeoutError) and not str(exc):
+        return "the request did not answer in time"
     return str(exc) or type(exc).__name__
 
 

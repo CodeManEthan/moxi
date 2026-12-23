@@ -1860,7 +1860,9 @@ class UsageSession:
     """A Claude session's record, whose context the test sets request by request, and
     its events as turns hands them to usage's listeners."""
 
-    def __init__(self, sessions):
+    def __init__(self, sessions, moxi_home: str):
+        # A Moxi home of its own: with none, usage reads this machine's settings.
+        self.env = {**CROSSING_ONLY, "MOXI_HOME": moxi_home}
         self.t = sessions.testing.ClaudeTranscript(Path(sessions.root("claude")),
                                                    session_id=SID)
         self.usage = sessions.testing.usage
@@ -1875,7 +1877,7 @@ class UsageSession:
 
     def tool(self):
         return SimpleNamespace(
-            event="after-tool", harness="claude", session_id=SID, env=CROSSING_ONLY,
+            event="after-tool", harness="claude", session_id=SID, env=self.env,
             agent_id=None, tool="Bash", tool_use_id="toolu_1", is_error=False,
             point="after", record_path=str(self.t.path), cwd="/work")
 
@@ -1903,7 +1905,7 @@ def test_a_session_past_its_mark_is_told_and_reminded_through_usage_s_listeners(
     monkeypatch.setattr(usage_group.mark, "handler_wait", lambda: 5.0)
     limit(usage_group.conn, "relaunch")
     mark = usage_group.mark
-    s = UsageSession(sessions)
+    s = UsageSession(sessions, os.environ["MOXI_HOME"])
     for _ in range(4):
         s.context(40_000, read=20_000)
     assert mark.on_tool(s.tool()) is None

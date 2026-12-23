@@ -759,23 +759,29 @@ def command_steps(state: states.State) -> list[str]:
 def check_run(state: states.State, build: builds.Build,
                step: str = checking.CHECK) -> dict | None:
     """The newest run of `step` (the repo's check unless named) recorded for `build`, as
-    data: the step, its commit, exit code, duration, output file, when it was recorded
-    and the lane it ran on (None for a run on this machine); for a run read elsewhere,
-    `by` (`ci` or `cloud`), and for one in a cloud session its `branch` and
-    `result_commit`; None with no run."""
-    found = None
+    data: the step, its commit, exit code, duration, output file, when it was recorded,
+    its `place` (`checking.place_of`) and the lane it ran on (None for a run on this
+    machine); for a run read elsewhere, `by` (`ci` or `cloud`), and for one in a cloud
+    session its `branch` and `result_commit`; None with no run. Of the repo's check it is
+    the run that decides at the newest run's commit (`checking.decides`), so a cut hides
+    no green or red before it there."""
+    ran = []
     for event in state.history:
         if (event["n"] > build.n and event["type"] == checking.RAN
                 and event.get("stage") == build.stage
                 and event.get("step") == step):
-            found = event
+            ran.append(event)
         if (event["n"] > build.n and event.get("stage") == build.stage
                 and event["type"] == "build.commissioned"):
             break
-    if found is None:
+    if not ran:
         return None
+    found = ran[-1]
+    if step == checking.CHECK:
+        found = checking.decides(ran, tip=found.get("commit")) or found
     run = {key: found.get(key) for key in ("step", "commit", "exit_code", "duration_s",
                                            "output", "at", "lane", "by")}
+    run["place"] = checking.place_of(found)
     if found.get("by") == checking.BY_CLOUD:
         run.update(branch=found.get("branch"), result_commit=found.get("result_commit"))
     if isinstance(run["output"], str):

@@ -62,6 +62,18 @@ def test_interface_15_exports_read_only_signin_state():
     assert {"SigninResult", "signin_state", "signin_states"} <= set(found.api.__all__)
 
 
+def test_interface_17_exports_the_observed_account():
+    from moxi import modules
+    from moxi_usage import client, module
+
+    assert 17 in module.INTERFACES and 16 not in module.INTERFACES
+    found = modules.load("usage", interface=17)
+    assert found.ok, found.state
+    assert found.api.observed_account is client.observed_account
+    assert "observed_account" in found.api.__all__
+    assert not modules.load("usage", interface=16).ok
+
+
 def test_interface_18_exports_the_models_a_session_was_told_of():
     from moxi import modules
     from moxi_usage import estimates, module
@@ -72,5 +84,18 @@ def test_interface_18_exports_the_models_a_session_was_told_of():
     assert found.api.session_estimates is estimates.session_estimates
     assert found.api.SessionEstimate is estimates.SessionEstimate
     assert {"SessionEstimate", "session_estimates"} <= set(found.api.__all__)
-    for missing in (16, 17):
-        assert not modules.load("usage", interface=missing).ok
+    assert not modules.load("usage", interface=16).ok
+
+
+def test_interface_20_exports_the_test_of_a_warning_mark():
+    from moxi import modules
+    from moxi_usage import module, thresholds
+
+    assert 20 in module.INTERFACES
+    found = modules.load("usage", interface=20)
+    assert found.ok, found.state
+    assert found.api.is_mark is thresholds.is_mark
+    assert "is_mark" in set(found.api.__all__)
+    assert found.api.is_mark("30%") and not found.api.is_mark("95%")
+    assert found.api.MARKS == ("1x", "1.5x", "2x")
+    assert not modules.load("usage", interface=16).ok

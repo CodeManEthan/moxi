@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+- A module's guard file may name guards in `LOG_ONLY_BREAKS`, beside `GUARDS`: when such a
+  guard can't check a call, the agent reads no line about it, on any harness and in a
+  cloud session, and the reason goes to turns' log and `moxi doctor turns`. The table's
+  entries carry `log_only`; a runner that gets none gives the line as before. Every other
+  guard, a file of your own among them, keeps its line, and `on_error = "deny"` still
+  refuses. Claude Code's runner and Pi's extension leave out the lines they make
+  themselves for such a guard (a failed or late trip, a `match` that doesn't compile
+  there) and write the reason to their own log.
+- The Claude Code runner is 0.3.19, so that `moxi install turns` updates an installed copy.
+  An older copy doesn't pass on whether a person is at the prompt, and `Session.window` is
+  None there.
+
+- turns now guards Grok in a terminal: `moxi install turns` places a `PreToolUse` hook
+  (`moxi-turns.json` and its `moxi-turns.sh`, or `moxi-turns.cmd` on Windows) in Grok's
+  hooks folder that runs the ping with `--harness grok`, naming the tools of every
+  available guard, on or off. When the ping can't run, a call is refused only while the
+  guards record says a refusing guard was on. Each refusal made because Moxi's guards
+  can't run names the one file to delete first, and deleting it works at the next call, in
+  an open session too. Grok's ACP
+  host sets `MOXI_TURNS_GROK_HOST`, under which only a guard's own refusal stops a call.
+  `moxi uninstall turns` takes the hook out, `turns.grok_points` answers the launcher, and
+  doctor gains `Grok hook` and `Grok hook runs` rows.
+- turns no longer writes `unified_exec_tty = false` under `[features]` in your Codex config,
+  and asks Codex nothing about it. `moxi install turns` takes that line out of every file on
+  turns' record (`codex-terminal-shells.json`), whatever the guards, with its `[features]`
+  table when turns made it and nothing else is in it, and names each file; a line with no
+  record, or one set to `true`, stays. A file on the record that isn't valid TOML is left as
+  it is and fails the install where Codex is installed. `moxi uninstall turns` takes the
+  line out too. The doctor's "Codex terminal shells" row warns only while the line is still
+  in a file on the record. turns' moxi.installs listener, its codex_tty module and the ACP
+  profile's prompt_guard field are gone. The removal guard's install question and setting
+  say what it does in Codex now: a Codex Moxi started can't open a plain shell.
+
+- `Session.window` and `Session.guards` (interface 13): whether a session has a window,
+  True only when Claude Code itself said a person is at the prompt, False when it said
+  nobody is and for turns' Claude host, None when turns can't tell; and the ids of the
+  guards the session runs now, the table it read at its last start, clear or compaction.
+  The runner passes Claude Code's `isInteractive` on with each ready, and the `session`
+  answer gives `window` and `guards` where they are known; `hello.json` leaves both out.
+- Antigravity can run under the shared ACP host (`agy acp`, tested on 1.6.1). A launch
+  that names no mode runs where commands, file writes and MCP calls ask. While a
+  call-step guard is on, the host adds a folder of its own to the session holding a hook
+  under a name new for each launch, so turns' guards judge every call, a subagent's
+  included, whatever the mode or the person's settings; the folder is removed with the
+  launch, a file edit into it is refused, and a hook file gone or changed is found before
+  the next prompt. A steer goes in as a prompt and reads held, then opens its own turn
+  without being sent twice or marking an active subagent done; `compact` goes as
+  `/compact`. The model, thinking level and mode are set again after each load, resume and
+  clear. It gets no Moxi start context, instructions or per-prompt context.
+- `moxi-turns-acp-host` takes `--model`, `--effort`, `--mode` and `--add-dir`. A value the
+  agent doesn't offer ends the launch and names what it offers.
 - `moxi turns cloud-hook enable --expect -` lets the guards decide in a Claude Code cloud
   session: it places the guards' hook in Claude Code's user settings, and seals the
   expectations on its stdin when the guards, settings and files there match them. `moxi
@@ -26,6 +77,26 @@
 - `moxi_turns.guards.SETTING_KEYS` names, beside `GUARDS`, the settings each shipped guard
   depends on. Another module's file of guards may hold the same name; a turns that
   doesn't know it never reads it.
+- The ACP host writes plain, through the core's `moxi.mentions` and a lookup on the
+  session's folder, each file Grok Build would attach for an `@` before its name in a
+  delivery, a steer and the context of a first prompt; what you type on the Sessions page
+  goes as typed. A name it can't look up is written plain too. The launch and
+  `moxi doctor turns` no longer say that such a file is attached. It needs a core with
+  `moxi.mentions`; with an older one, each text goes as given.
+- A guard that names one name of an OpenCode tool covers it under both, on every version:
+  `bash` and `shell`, `task` and `subagent`, and `apply_patch` and `patch` (`TOOL_NAMES`,
+  `tool_names`). A guard that names only `shell`, only `subagent` or only `patch` now covers
+  1.x's `bash`, `task` or `apply_patch`, so it needs
+  turns' OpenCode plugin there too, and a launch without the plugin is refused. A guard
+  naming a tool OpenCode doesn't list is named at launch and by `moxi doctor turns`. On
+  OpenCode 2 the host sets a forced ask under that version's permission name, read with
+  `opencode --version`, and refuses a launch whose `initialize` reports another major
+  version; waits, with the session open and unannounced, for the plugin's mark until the
+  start's deadline; and answers a subagent's forced ask only where every agent of the
+  session allows the whole permission and every guard judged the call. It reads the agents'
+  rules there from `opencode --standalone debug agents`, since 2.x has no `agent list`, and
+  gives an edit's and a write's path, `path` on 2.x, to guards as `filePath` too. A guard
+  that matches a field 2.x's requests don't carry is named at launch and by the doctor.
 - A Grok Build session names itself `moxi` to Grok, so an "always allow" given in Moxi is
   saved apart from Grok's own terminal (those saved before still apply); takes the start
   context and the instructions as its rules on a new session and a clear; opens in the

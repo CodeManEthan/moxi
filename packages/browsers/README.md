@@ -2,9 +2,73 @@
 
 Browser profiles your agents may use: register them, open them, and have your rules checked
 
-This version registers the module with Moxi, declares its settings and checks them, and
-defines the records the module keeps. It has no command yet, and nothing acts on the
-settings.
+This version registers the module with Moxi, declares its settings and checks them,
+defines the records the module keeps, works out the account's folders, finds the agent
+session above the process that asks, and has the gate a person act will go through. It
+has no command yet, and nothing acts on the settings.
+
+## Folders
+
+browsers keeps its config, state and data in the account's default folders, worked out
+from the account itself: on Linux and macOS from its home in the system's user database,
+on Windows from the AppData folders the shell gives it. No variable, working folder or
+flag moves them.
+
+| | Linux and macOS | Windows |
+|---|---|---|
+| config file | `~/.config/moxi/browsers/config.toml` | `<Roaming>\moxi\config\browsers\config.toml` |
+| state | `~/.local/state/moxi/browsers` | `<Local>\moxi\state\browsers` |
+| data | `~/.local/share/moxi/browsers` | `<Local>\moxi\data\browsers` |
+
+`<Roaming>` and `<Local>` are the account's Roaming and Local AppData folders.
+
+So every process of one account meets one registry and one state. browsers works the
+three folders out a second time from the environment of the process that asks, and
+refuses to act while one of them is somewhere else. The refusal is one line: which folder,
+where the environment places it, where it must be, and the names of the folder variables
+that are set (`MOXI_HOME`, the `MOXI_BROWSERS_` folder variables, `HOME` and the
+`XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_DATA_HOME` variables on Linux and macOS, the
+AppData overrides on Windows). A variable that is set and still places a folder where the
+account's default is, or that moves none of the three, changes nothing. Folders compare as
+the system does: a link to the same folder is the same folder, and on Windows and macOS so
+is one in other letter case.
+
+That has a cost: if you moved Moxi's or the XDG folders on purpose, you can't use browsers
+in this version. Taking the variable away moves no data: what browsers' config, state and
+data folders held under the moved place stays there, and browsers reads the default
+folders above.
+
+## Callers
+
+browsers asks turns, its optional link, for the agent session above the process that asks:
+the nearest session whose endpoint answers, walking up from the process. Without turns,
+with a turns too old to ask, when the lookup fails, or when no session answers (a process
+detached from its session's processes among them), the caller is unplaced, and it counts
+as an agent with no session. No session found is not proof that a person asked.
+
+## Person acts
+
+Some acts are the person's alone: adding, retiring or clearing a profile, recording a
+network, repairing the audit, opening a profile for the person, writing the command
+shims, and closing a browser another session or the person has open. A person act needs
+the person's approval of that one act with its exact arguments, and the person's own
+command at their own terminal is that approval: it acts at once.
+
+Their own terminal is the one Moxi's terminal test places: a terminal on both standard
+streams, and no agent and nothing Moxi started above the command. That holds over SSH too
+when the login has a terminal. A command typed inside an agent's own session, such as a
+`!` command, is that agent's, and so is any command run below a session turns finds. Any
+other caller counts as an agent, one Moxi can't place included: it is refused with exit 3,
+nothing changes, and it prints the exact command for the person to run in a terminal
+window they opened themselves. A person whose terminal Moxi can't place is told the same.
+The printed command is for a POSIX shell on Linux and macOS and for PowerShell on Windows;
+there an argument holding a double quote together with a `|` or a `%NAME%` reads back the
+same in PowerShell 7.3 and later only.
+
+These checks run under your own account. They guide agents that aren't trying to get
+around them, and they catch mistakes and crashes. They don't stop a program that sets out
+to get past them: such a program can edit the files, pose as you at a terminal, or attach
+to an open browser's debugging port.
 
 ## Settings
 

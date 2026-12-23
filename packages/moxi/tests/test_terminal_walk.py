@@ -1419,3 +1419,74 @@ def test_held_programs_stops_where_the_walk_cannot_read():
     view = Table(chain(ME, p(["bash"]), p(["copilot"])), errors={102: Unread(102, "x", "no")})
     assert _walk.held_programs(["bash", "copilot"], view, pid=RUN) == ("bash",)
     assert _walk.held_programs(["bash"], Table([]), pid=RUN) == ()
+
+
+# -- the first Moxi program or unit, the start mark aside ----------------------------------
+
+#: The Settings page's write child, run by ui's shell, carrying the start mark as every
+#: program the shell starts does.
+UI_CHILD = p([f"{VENV}/python", "-P", "-m", "moxi", "config", "set", "--by", "ui"],
+             env={_mark.STARTED_BY_ENV: "moxi-ui-shell"})
+UI_SHELL = p([f"{VENV}/python", f"{VENV}/moxi-ui-shell"],
+             env={_mark.STARTED_BY_ENV: "moxi-launcher-job"})
+
+
+def first(*procs, view_kw=None, **run_kw):
+    run_kw.setdefault("started_by", "moxi-ui-shell")
+    return _walk.first_module(Table(chain(*procs), **(view_kw or {})), run(**run_kw))
+
+
+def test_the_ui_shell_above_the_run_is_its_first_module():
+    assert first(UI_CHILD, UI_SHELL, *PERSON[1:]) == "ui"
+
+
+def test_the_ui_shell_s_unit_on_the_run_itself_is_its_first_module():
+    child = dict(UI_CHILD, unit="moxi-ui-shell.service")
+    assert first(child, USER_MANAGER, INIT) == "ui"
+
+
+def test_a_marked_run_under_a_plain_shell_has_no_first_module():
+    marked = p(["-bash"], env={_mark.STARTED_BY_ENV: "moxi-ui-shell"})
+    assert first(UI_CHILD, marked, *PERSON[1:]) is None
+    assert first(UI_CHILD, *PERSON) is None
+
+
+def test_an_agent_before_ui_gives_no_first_module():
+    agent = p(["claude"])
+    assert first(UI_CHILD, SHELL, agent, UI_SHELL, *PERSON[1:]) is None
+
+
+def test_another_module_s_program_first_is_that_module():
+    assert first(UI_CHILD, p([f"{VENV}/moxi-launcher-job", "x"]), UI_SHELL,
+                 *PERSON[1:]) == "launcher"
+
+
+def test_on_windows_the_redirector_carrying_the_mark_is_passed_for_the_shell():
+    me = p([WIN_BASE, "-P", "-m", "moxi", "config", "set"], image=WIN_BASE)
+    redirector = p([WIN_EXE, "-P", "-m", "moxi", "config", "set"], image=WIN_EXE,
+                   env={_mark.STARTED_BY_ENV: "moxi-ui-shell"})
+    shell = p([WIN_EXE, WIN_SCRIPTS + r"\moxi-ui-shell.exe"], image=WIN_EXE)
+    got = _walk.first_module(Table(chain(me, redirector, shell, EXPLORER), is_windows=True),
+                             run(executable=WIN_EXE, argv0="-m",
+                                 started_by="moxi-ui-shell"))
+    assert got == "ui"
+
+
+# -- the page's mark ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("env, procs, passes", [
+    ({"MOXI_UI_PERSON": "1"}, (UI_CHILD, UI_SHELL, *PERSON[1:]), True),
+    ({"MOXI_UI_PERSON": "1"}, (UI_CHILD, SHELL, p(["claude"]), *PERSON[1:]), False),
+    ({"MOXI_UI_PERSON": "1"}, (UI_CHILD, UI_SHELL, p(["claude"]), *PERSON[1:]), False),
+    ({"MOXI_UI_PERSON": "1"}, (UI_CHILD, *PERSON), False),
+    ({"MOXI_UI_PERSON": "1"}, (UI_CHILD, p([f"{VENV}/moxi-launcher-job"]), UI_SHELL,
+                               *PERSON[1:]), False),
+    ({"MOXI_UI_PERSON": "0"}, (UI_CHILD, UI_SHELL, *PERSON[1:]), False),
+    ({}, (UI_CHILD, UI_SHELL, *PERSON[1:]), False),
+], ids=["ui-shell", "agent-sets-it", "agent-above-ui", "bash-parent", "other-module",
+        "not-1", "no-mark"])
+def test_the_page_s_mark_counts_only_from_ui_s_shell_with_no_agent(env, procs, passes):
+    from moxi.units import _turn_on
+
+    view = Table(chain(*procs))
+    assert _turn_on.page_person(env, view, run(started_by="moxi-ui-shell")) is passes

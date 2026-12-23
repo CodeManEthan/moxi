@@ -27,6 +27,7 @@ import sys
 import tomllib
 from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
+from moxi_turns.grok_user import HOST_ENV
 from moxi_turns.results import Agent
 
 from .profiles import Profile
@@ -52,8 +53,6 @@ HOOKS = {
     "PreToolUse": [{"hookCallbackIds": ["moxi-pre"]}],
     "PostToolUse": [{"hookCallbackIds": ["moxi-post"]}],
 }
-ATTACHMENT_NOTE = ("On Grok Build, a file named with @ in a message is still attached, "
-                   "including when an agent wrote the message.")
 #: The launcher's `permission_mode` values Grok takes over ACP, each with the field of a
 #: session's `_meta` that sets it as the session opens: always-approve and auto. The
 #: default sends neither.
@@ -558,11 +557,14 @@ PROFILE = Profile(
     is_agent=is_grok,
     sign_in_with="run `grok` and sign in there",
     key_env=("XAI_API_KEY", "GROK_CODE_XAI_API_KEY"),
-    spawn_env={"GROK_DISABLE_AUTOUPDATER": "1"},
+    # The mark: on Moxi's own screen turns' Grok hook lets a call run unless a guard's own
+    # judge refuses it.
+    spawn_env={"GROK_DISABLE_AUTOUPDATER": "1", HOST_ENV: "1"},
     session_meta=session_meta,
     initialize_meta={"clientIdentifier": "moxi"},
     rules_meta_key="rules",
     modes_at_open=True,
+    mentions="grok",
     stop_shell=(stop_task, task_stopped),
     prompts_off_gap=PROMPTS_OFF_GAP,
     client_meta={"x.ai/folderTrust": {"interactive": True}},
@@ -594,12 +596,10 @@ PROFILE = Profile(
         "_x.ai/subagent/list_running": listed_subagents,
         "_x.ai/task/list": listed_tasks,
     },
-    launch_notes=(ATTACHMENT_NOTE,),
     no_ask_modes=("bypassPermissions", "auto"),
     modes=MODES,
     off_posture=off_posture,
     doctor_notes={
-        "attachments": ATTACHMENT_NOTE,
         "sandbox": "Grok applies the sandbox your own Grok config or GROK_SANDBOX names; "
                    "it has no OS sandbox on Windows",
         "terms": "xAI's terms of service could not be read when this profile was written; "
@@ -608,6 +608,6 @@ PROFILE = Profile(
 )
 
 
-__all__ = ["ATTACHMENT_NOTE", "OFF_MODES", "OWN_OFF_MODES", "PROFILE",
+__all__ = ["OFF_MODES", "OWN_OFF_MODES", "PROFILE",
            "is_grok", "managed_files", "off_posture", "own_config",
            "requirements_files", "settings_files"]

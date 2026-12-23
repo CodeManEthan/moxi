@@ -24,8 +24,10 @@ Every id here is synthetic.
 
 As an executable (`install`), it answers `opencode serve ...`, `opencode attach URL
 --session ID` and `opencode --version`, driven by `FAKE_OPENCODE_DIR` (records:
-`events.jsonl`, and `sessions.json`, kept across restarts) and `FAKE_OPENCODE_AUTO` ("0"
-leaves turns running until a control call ends them). A control route on the server
+`events.jsonl`, and `sessions.json`, kept across restarts), `FAKE_OPENCODE_AUTO` ("0"
+leaves turns running until a control call ends them) and `FAKE_OPENCODE_VERSION` (what
+`--version` prints in place of `VERSION`). With a 2.x there it also answers `opencode
+--standalone debug agents`, in 2.4.5's shape (`debug_agents`). A control route on the server
 itself, `POST /__fake/<op>`, drives it. `attach` records a `window` event and runs until
 `quit-window` appears in the records folder (exit 0, the person closed it) or its server
 stops answering (exit 1). `FAKE_OPENCODE_WINDOW` may name `console-mode=N`, which makes
@@ -53,6 +55,65 @@ PROVIDER, MODEL = "fakeprovider", "fake-model"
 DROP_ADMITTED = ("drop", True)
 #: One that closes the connection unanswered and admits nothing.
 DROP_UNADMITTED = ("drop", False)
+
+
+def _rows(*rules) -> list[dict]:
+    return [dict(zip(("action", "resource", "effect"), rule, strict=True)) for rule in rules]
+
+
+_READS = (("*", "*", "allow"), ("read", "*.env", "ask"), ("read", "*.env.example", "allow"))
+#: What 2.4.5 puts after the person's own rules.
+_LAST = _rows(("browser", "*", "deny"), ("skill", "browser", "deny"))
+#: OpenCode 2.4.5's own agents as `opencode --standalone debug agents` printed them with no
+#: config of the person's, shortened: fewer agents and rules, no prompt texts, no home path.
+#: Each agent's last rules are `_LAST`.
+AGENTS_2 = [
+    {"id": "build", "name": "Build",
+     "request": {"settings": {}, "headers": {}, "body": {}},
+     "description": "The default agent. Executes tools based on configured permissions.",
+     "mode": "primary", "hidden": False,
+     "permissions": _rows(*_READS, ("question", "*", "allow"))},
+    {"id": "explore", "name": "Explore",
+     "request": {"settings": {}, "headers": {}, "body": {}}, "system": "(cut)",
+     "mode": "subagent", "hidden": False,
+     "permissions": _rows(*_READS, ("*", "*", "deny"), ("shell", "*", "allow"),
+                          ("webfetch", "*", "allow"), ("read", "*", "allow"),
+                          ("subagent", "*", "deny"))},
+    {"id": "general", "name": "General",
+     "request": {"settings": {}, "headers": {}, "body": {}},
+     "mode": "subagent", "hidden": False,
+     "permissions": _rows(*_READS, ("question", "*", "deny"), ("subagent", "*", "deny"))},
+    {"id": "plan", "name": "Plan",
+     "request": {"settings": {}, "headers": {}, "body": {}},
+     "mode": "primary", "hidden": False,
+     "permissions": _rows(*_READS, ("question", "*", "allow"), ("edit", "*", "deny"),
+                          ("edit", "/h/.opencode/plan/*", "allow"))},
+    {"id": "title", "name": "Title",
+     "request": {"settings": {}, "headers": {}, "body": {}}, "system": "(cut)",
+     "mode": "primary", "hidden": True,
+     "permissions": _rows(*_READS, ("*", "*", "deny"))},
+]
+#: The names 2.4.5 turns into its own in a config's `permission` table (its source).
+PERMISSION_NAMES_2 = {"apply_patch": "edit", "bash": "shell", "patch": "edit",
+                      "task": "subagent", "write": "edit"}
+
+
+def permission_rows_2(table: dict) -> list[dict]:
+    """An agent's `permission` table as 2.4.5 resolves it, in its order."""
+    return _rows(*((PERMISSION_NAMES_2.get(key, key), pattern, effect)
+                   for key, value in table.items()
+                   for pattern, effect in ({"*": value} if isinstance(value, str)
+                                           else value).items()))
+
+
+def debug_agents(config: dict) -> str:
+    """What `opencode --standalone debug agents` prints on 2.4.5 under `config`: its own
+    `permissions` list for every agent, kept as written, then each agent's `permission`."""
+    given = config.get("agent", {})
+    return json.dumps([{**agent, "permissions": [
+        *agent["permissions"], *config.get("permissions", []),
+        *permission_rows_2(given.get(agent["id"], {}).get("permission", {})), *_LAST]}
+        for agent in AGENTS_2], indent=2)
 
 
 class _Server(ThreadingHTTPServer):
@@ -652,7 +713,11 @@ def _set_console_mode(fd: int, mode: int) -> None:
 
 def main(argv) -> int:
     if "--version" in argv:
-        print(VERSION)
+        print(os.environ.get("FAKE_OPENCODE_VERSION", VERSION))
+        return 0
+    if argv == ["--standalone", "debug", "agents"] \
+            and "2." in os.environ.get("FAKE_OPENCODE_VERSION", "")[:12]:
+        print(debug_agents(json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT") or "{}")))
         return 0
     if argv[:1] == ["serve"]:
         return serve(argv)

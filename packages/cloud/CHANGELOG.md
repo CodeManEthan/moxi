@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- `session_guards.enabled`, off by default: `moxi cloud script` carries your guards
+  into cloud sessions, with turns (interface 11), the guards' modules, the settings they
+  name, your guard files, turns' `guards.run` and last `moxi turns cloud-hook enable`,
+  which seals only what matches; it says on stderr and in the script's first comments what
+  it carries and who can read it, and is refused, with no script, when the guards can't go
+  whole, turns can't carry them, or the text passes 64,000 bytes. `moxi cloud setup` says
+  whether the guards decide in the session, and the doctor has a `session guards` row. The
+  trigger gate's guard names its settings (`SETTING_KEYS`).
+- The notes watcher's installs of repo, secrets and turns get `install_from`'s `--from`
+  lines, and a module the session installs already isn't installed again.
+- `start --cli` on the private terminal hands the session link `claude` printed to
+  sessions' list of cloud sessions (`cloud_add(link, source="cloud-cli")`, sessions'
+  interface 18), also when `claude` ended badly or ran past `cli_wait_s`. sessions is a
+  new optional link, the `sessions` extra; without it nothing is handed over, and a
+  refusal or failure is one `warning` line.
 - The refusal of a `tasks` row names the task and the reason, as a fire's does.
 - On Windows, `moxi cloud start`'s memory export line and the doctor's memory export row
   say that cloud leaves that step out there.

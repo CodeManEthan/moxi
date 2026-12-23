@@ -376,6 +376,10 @@ class Binding:
     #: asks the daemon before each step (`hand_next`, `hand_report`): its bind said
     #: `asks: true`. The daemon then holds each message it sent there in `hands`.
     asks: bool = False
+    #: Why this binding of a seat's name has no launch that shows it is the seat's
+    #: (`name_holders.SeatMark`), from the seat question at its bind; None for any
+    #: other binding. Kept in memory only.
+    mark: name_holders_mod.SeatMark | None = None
 
 
 def _pulls(binding: Binding) -> bool:
@@ -1742,6 +1746,20 @@ class Daemon:
                         "connector module's state can't be read (%s)", exc)
             return frozenset()
 
+    def _seat_answer(self, adapter: str, frame: dict,
+                     connector_names: frozenset) -> name_holders_mod.SeatAnswer:
+        """The seat question for this bind (`name_holders.seat_answer`), in the scope
+        `_register` binds it in. Not asked for a bind of kind `connector`, an auto-named
+        one, or a name held for the connector, whose own rule decides it."""
+        name = frame.get("name")
+        if adapter == kinds_mod.CONNECTOR_KIND or not isinstance(name, str) or not name \
+                or name == "auto":
+            return name_holders_mod.PLAIN
+        scope = GLOBAL if frame.get("global") else (frame.get("scope") or GLOBAL)
+        if not isinstance(scope, str) or qualify(name, scope) in connector_names:
+            return name_holders_mod.PLAIN
+        return name_holders_mod.seat_answer(name, scope, frame.get("launch"))
+
     def _register(self, conn, frame: dict) -> dict:
         adapter = frame.get("adapter") or "claude-shim"
         if adapter not in self.kinds:
@@ -1773,6 +1791,9 @@ class Daemon:
         asked = frame.get("name")
         connector_names = (frozenset() if adapter == kinds_mod.CONNECTOR_KIND
                            or not asked or asked == "auto" else self._held_names())
+        # Whose launch the session is, for a seat's name: the launcher's answer, read
+        # before the lock too. Asked for neither of those two binds either.
+        seat = self._seat_answer(adapter, frame, connector_names)
         with self._lock, self._db() as db:
             if self._stopping:
                 # Checked under the lock the freeze took, so a register is either
@@ -1824,6 +1845,9 @@ class Daemon:
                 # names. A binding that holds one already keeps it until it ends.
                 raise Refusal(name_holders_mod.bind_refusal(q), code=wire.NAME_RESERVED,
                               name=q)
+            if seat.refusal is not None:
+                # The launch log shows the session was launched under another name.
+                raise Refusal(seat.refusal, code=wire.NAME_RESERVED, name=q)
             if q in self.bindings:
                 held = self.bindings[q]
                 raise Refusal(
@@ -1854,7 +1878,8 @@ class Daemon:
             hwm = max(hwm, self._seen_max, key=int)
             binding = Binding(conn=conn, qualified=q, name=name, scope=scope, tier=tier,
                               adapter=adapter, bound_at=self.clock(),
-                              replay_hwm=hwm, claim_key=claim_key, asks=asks)
+                              replay_hwm=hwm, claim_key=claim_key, asks=asks,
+                              mark=seat.mark)
             # The session behind the name, from the register itself: this frame is the
             # binding's own connection by construction. With it, the shim's evidence for
             # `fresh`; an id another live binding holds is refused.
@@ -1879,6 +1904,8 @@ class Daemon:
             # revoked, so a session that lost its name loses its tools with it.
             self.mcp_tokens.name_bound(q, claim_key)
             log.info("bind %s tier=%s adapter=%s", q, tier, adapter)
+            if seat.mark is not None:
+                log.info("bind %s: %s", q, seat.mark.text)
         # `high`, the catch-up boundary: the shim's registration high-water id. A `re:`
         # below it was sent before that shim could see payments.
         answer = {"identity": {"name": name, "scope": scope, "tier": tier, "qualified": q},
@@ -2391,10 +2418,12 @@ class Daemon:
             bindings = [{"qualified": b.qualified, "name": b.name, "scope": b.scope,
                          "tier": b.tier, "adapter": b.adapter,
                          "endpoint": b.endpoint, "endpoint_since": b.endpoint_since,
-                         "handed": len(b.delivered - b.handled), "asks": b.asks}
+                         "handed": len(b.delivered - b.handled), "asks": b.asks,
+                         "seat_mark": b.mark.as_dict() if b.mark is not None else None}
                         for b in sorted(self.bindings.values(), key=lambda x: x.qualified)]
-            waits = {b["qualified"]: sorted(self.queue.get(b["qualified"], {}), key=_as_id)
-                     for b in bindings if b["asks"]}
+            waits = {b.qualified: sorted(set(self.queue.get(b.qualified, {}))
+                                         | (b.delivered - b.handled), key=_as_id)
+                     for b in self.bindings.values() if b.asks}
             now = self.clock()
             waiting = self._waiting_view(now)
             unanswered = self._unanswered_rows(now)
@@ -2574,8 +2603,9 @@ class Daemon:
         that has not had its first look or turn event yet from one that never will.
         `endpoint` is whether the bound session has a turns endpoint its adapter delivers
         through (None when its adapter reports no such state), and `endpoint_for` how
-        long, on this daemon's clock, it has had it or lacked it. An unbound name answers `bound:
-        false` with every other field None; never a refusal.
+        long, on this daemon's clock, it has had it or lacked it. `asks` is whether the
+        binding asks before each text it puts into its terminal (`hand_next`). An unbound
+        name answers `bound: false` with every other field None; never a refusal.
         """
         identity = str(frame.get("identity") or "")
         now = self.clock()
@@ -2587,13 +2617,13 @@ class Daemon:
                         "bound_for": None, "cache_kind": None, "age_s": None,
                         "cache_reason": None, "cache_ttl": None, "cache_key": None,
                         "cache_code": None, "cache_source": None, "endpoint": None,
-                        "endpoint_for": None}
+                        "endpoint_for": None, "asks": None}
             answer = {"identity": identity, "bound": True, "adapter": b.adapter,
                       "session_id": b.session_id, "session_seen_at": b.session_seen_at,
                       "bound_at": b.bound_at, "bound_for": now - b.bound_at,
                       "cache_source": b.cache_source, "endpoint": b.endpoint,
                       "endpoint_for": (None if b.endpoint_since is None
-                                       else now - b.endpoint_since)}
+                                       else now - b.endpoint_since), "asks": b.asks}
         # The daemon's own read of the bound session's cache, by the function the gate
         # delivers by: the verb's hold and `moxi comms cache` read these.
         clock = self._read(b)
@@ -2742,6 +2772,7 @@ class Daemon:
             handed = {mid: at for (q, mid), at in self.handed_at.items() if q == identity}
             seen |= set(handed)
             waiting = sorted(self.queue.get(identity, {}), key=_as_id)
+            pushed = set(b.delivered - b.handled) if b is not None else set()
             through = self.injected_through.get(identity)
             digest = self.injected_digest.get(identity)
             activity = self.activity.get(identity)
@@ -2803,7 +2834,8 @@ class Daemon:
                 hand = {**unseen_mod.view(last),
                         "launch_bound": b is not None and b.claim_key == last.launch}
         unsent_reason = None
-        if b is not None and b.asks and message_id is not None and message_id in waiting:
+        if (b is not None and b.asks and message_id is not None
+                and (message_id in waiting or message_id in pushed)):
             unsent_reason = self.unseen.reason_for(identity, message_id)
         if delivery is not None:
             # The newest time the message was sent into the name's terminal, and why a

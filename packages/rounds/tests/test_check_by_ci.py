@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 from moxi.config import ConfigError
-from quiet_kit import comes_with_the_place, update  # noqa: F401 -- a fixture
+from quiet_kit import (begun_as, comes_with_the_place, started_again_as,  # noqa: F401
+                       update)
 from test_ci import Stub, bare_remote, run
 from test_queue_join import no_lander_process, repo, verify  # noqa: F401 -- fixtures
 
@@ -72,17 +73,18 @@ def configure(write_config, stub, tmp_path):
 
 @pytest.fixture
 def made(repo, configure, tmp_path, capsys):  # noqa: F811 -- repo is a fixture
-    """`made(branch="work")`: the round opened with B1 commissioned on `branch` and one
-    commit of work on it, a bare `origin` beside the repo. Returns `(round log, worktree
+    """`made(branch="work", **line)`: the round opened with B1, declared with `line`,
+    commissioned on `branch` and one commit of work on it, a bare `origin` beside the
+    repo. Returns `(round log, worktree
     repo, the bare remote)`."""
 
-    def make(branch: str = "work"):
+    def make(branch: str = "work", **line):
         bare = bare_remote(repo, tmp_path)
         opening.open_round(ROUND, description="a placeholder round", by="planner",
                            flow="fix")
         path = log.round_log(tmp_path / "notes" / "rounds" / "a-round")
         log.append(path, "stage.declared",
-                   {"id": "B1", "repo": "proj-a", "branch": branch, "after": []},
+                   {"id": "B1", "repo": "proj-a", "branch": branch, "after": [], **line},
                    by="planner")
         done = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
         tree = type(repo)(done.worktree)
@@ -195,12 +197,40 @@ def test_a_green_check_by_ci_pushes_and_records_the_read_and_a_check_ran_by_ci(
     assert [one["path"] for one in read["workflows"]] == [BUILD]
     assert (ran["step"], ran["by"], ran["commit"], ran["merge_base"], ran["exit_code"]) == (
         checking.CHECK, checking.BY_CI, tree.rev(), repo.rev("main"), 0)
+    assert ran["place"] == "ci" and "declared" not in ran
     assert (ran["run"], ran["pushed"], ran["workflows"]) == ([77], pushed,
                                                              read["workflows"])
     assert "argv" not in ran
     assert done.passed and done.ran == ran and done.local is None
     assert not (tmp_path / "scoped-ran").exists() and not (tmp_path / "local-ran").exists()
     assert check_step(path).state == steps.DONE
+
+
+def test_a_run_by_ci_is_read_by_its_own_gate_beside_runs_here(made, stub):
+    from moxi_rounds import api
+
+    path, tree, _bare = made()
+    at(stub, tree.rev())
+    checking.check(ROUND, "B1", by="coder")
+    [green] = events(path, checking.RAN)
+
+    def record(**fields) -> None:
+        log.append(path, checking.RAN, {
+            **{key: value for key, value in green.items()
+               if key not in (*log.events.ENVELOPE, "by", "place")}, **fields},
+            by="coder")
+
+    # A red run here takes no green by CI away, and a later red by CI hides both a green
+    # by CI and one here.
+    record(argv=["make"], exit_code=1)
+    assert check_step(path).state == steps.DONE
+    record(**{"by": checking.BY_CI}, exit_code=1)
+    assert check_step(path).state != steps.DONE
+    assert api.check_due(ROUND, "B1")["reason"] == "check-passed-at-tip"
+    assert checking.check(ROUND, "B1", by="coder", full=True).passed
+    assert check_step(path).state == steps.DONE
+    record(**{"by": checking.BY_CI}, exit_code=1)
+    assert check_step(path).state != steps.DONE
 
 
 def test_a_red_check_by_ci_records_exit_1_and_leaves_the_check_owed(made, stub):
@@ -248,6 +278,35 @@ def test_an_update_of_the_install_goes_before_a_check_by_ci(
     pushed = repo.git("--git-dir", str(bare), "for-each-ref", "refs/heads/ci")
     assert bool(pushed) == (comes == "with the ticket")
     assert events(path, ci.READ) == events(path, checking.RAN) == []
+
+
+@pytest.mark.parametrize("more", [(), ("--aga",)], ids=["as given", "with --again"])
+def test_an_update_before_done_run_has_a_check_by_ci_read_its_pass_again(
+        made, stub, update, monkeypatch, more):  # noqa: F811 -- fixtures
+    path, tree, _bare = made(done_when="a search finds the note",
+                             done_run=[PY, "-c", "print('yes')"])
+    at(stub, tree.rev())
+    begun_as(monkeypatch, ROUND, "B1", *more)
+    after = checking.done_when_after
+
+    def as_it_comes(*args, **options):
+        if not update.held:
+            update.start()
+        return after(*args, **options)
+
+    monkeypatch.setattr(checking, "done_when_after", as_it_comes)
+
+    def done_runs() -> list[dict]:
+        return [one for one in events(path, checking.RAN) if one["step"] == "done-when"]
+
+    with pytest.raises(quiet.Restarted):
+        checking.check(ROUND, "B1", by="coder")
+    assert update.was_met() and started_again_as(update, ROUND, "B1")
+    assert done_runs() == []
+
+    # The fresh start reads the same run of CI and runs done_run.
+    assert checking.check(ROUND, "B1", by="coder").passed
+    assert [one["exit_code"] for one in done_runs()] == [0]
 
 
 def test_a_check_by_ci_holds_a_ticket_from_its_read_to_its_record(made, stub, monkeypatch):

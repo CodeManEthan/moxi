@@ -283,7 +283,14 @@ is in [adapters.md](adapters.md).
    transaction the daemon deletes the handled rows and advances the name's cursor, the
    newest id seen in a completed turn: to the lower of the highest id handled and one
    below the lowest id still with a row. "Handled" means exactly that, and nothing
-   stronger is claimed. An unhandled digest's rows wait again.
+   stronger is claimed. An unhandled digest's rows wait again. A message belongs to the
+   launch it was handed to: when the daemon hands again a row whose message the
+   adapter's session already has (after a restart or a dropped connection), the adapter
+   does not put it in again. It takes the row into a digest of its new binding and
+   reports that digest as the turn that has the message ends: handled when the turn
+   answered, unhandled when it did not, so the message is put in again only then. When
+   the adapter cannot tell whether the session read a message, the message is handed
+   again and may be seen twice; it is never acked on a guess.
 2. **Delivery waits for a turn boundary.** An adapter queues mail and injects one digest
    when a turn ends or the session is idle. A session sitting at its prompt never ends a
    turn, so an idle session (no turn running, the queue unchanged for `IDLE_SETTLE`)
@@ -310,7 +317,10 @@ is in [adapters.md](adapters.md).
    restart. At its start it closes the binding intervals and digests the last daemon left
    open and puts every row a binding held back to waiting. Every adapter must bind again
    and receives a fresh binding token; a send under the old token is refused, and the
-   name's mail waits for the rebind.
+   name's mail waits for the rebind. The bind says nothing of what the adapter had: the
+   daemon hands the rows again as for any bind, and the adapter settles a row whose
+   message its session already has as rule 1 says. An adapter that keeps nothing across
+   a bind puts the message in again, as before.
 
 ### Delete and expiry
 
@@ -637,7 +647,8 @@ choice or a sighting stands) and `dropped`; it is refused `unknown-message` for 
 message never sent into that recipient's terminal. `remove` answers `handed` too, the
 names with an open hand of the message; with nothing else withdrawn it is refused
 `already-delivered`, with `handed` in its data. `agents` gives each binding `asks` and,
-for one that asks, `unsent_reason`; `explain` gives the delivery's `hand` and
+for one that asks, `unsent_reason`; `session` answers `asks` too (None for an unbound
+name), which `moxi comms send` reads; `explain` gives the delivery's `hand` and
 `unsent_reason`. The
 daemon pushes `deliver` (a payload), `replay_complete` (after a bind's catch-up) and
 `notice`. It keeps at most 64 rows per binding pushed and not yet in a digest; further
@@ -684,7 +695,12 @@ lists are the person's own turn ending. `answered: true`, when the adapter sets 
 the turn itself ended with the model's answer (see "Held mail"); a daemon that predates
 it ignores it. `hand_in_failed: true` says the frame only settles a hand-in that failed
 before any turn. It opens or closes no settle window, records no turn and releases no
-mail. Its unhandled rows wait for the next release point. When a turn takes a digest, at
+mail. Its unhandled rows wait for the next release point. An adapter also sends it to
+ack a digest it opened, on a new binding, for a message handed again whose turn had
+already ended with an answer: that digest is `handled`, and the frame releases nothing
+since no turn ended then. When a real turn end that was not delivered is still owed,
+the frame carries that one instead, unmarked, with `answered: true` when it was
+answered. When a turn takes a digest, at
 its start or by a steer, the
 adapter sends `activity` with that digest's id as `ref`; `explain` reads it for
 `delivered-but-the-turn-never-completed`, and `readable` for an open thread's hour. It is
@@ -710,7 +726,11 @@ absolute path of the folder its session was launched in (a Claude adapter's own 
 folder, a Codex or OpenCode roster row's `cwd`, a module's own process's). The daemon
 keeps it on the binding, taken only from the `bind` that made it, and a relative path is
 dropped; comms' tools hand it to a module that keeps questions as the sender's folder,
-and it is never answered to anyone. A turn's start sends an `activity` at once, so the daemon learns
+and it is never answered to anyone. Every adapter's `bind` names `launch` too: the
+launcher's request id stamped in its session's environment (`MOXI_LAUNCHER_REQUEST`), read
+at its first bind and sent the same on every bind after. It is an empty string when no
+launch stamped the session, and is left out when the adapter can't load the launcher's
+API. A turn's start sends an `activity` at once, so the daemon learns
 `turned` before the turn ends; it releases nothing. The daemon reads a missing transcript
 as `fresh` only on that evidence. A bound name whose adapter reports `endpoint: false`
 reads `waiting` to a sender (`session` answers `endpoint` and `endpoint_for`, `agents`
@@ -925,7 +945,8 @@ seconds>}}`, read from the queue, and `pending: {}`, always empty. Each of its
 `bindings` carries `handed`, the number of messages the daemon handed that binding and
 has not had acked: pushed, waiting in its overflow, or in a digest not yet settled.
 `waiting` leaves those out, so a name's unread mail is its `waiting` count plus its
-binding's `handed`.
+binding's `handed`. A binding of a seat's name whose bind showed no launch of that seat
+carries `seat_mark`, `{"seat": <seat>, "reason": <why>}`; every other binding's is null.
 
 ## Data layout
 

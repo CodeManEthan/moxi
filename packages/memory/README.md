@@ -643,7 +643,16 @@ reach and the probe that shows it holds:
 - `moxi memory snapshot probe`, run inside the seat by the launch's probe turn, tries the
   canary and a write and read in the run's `state/`, appends its line to the run's
   `state/sandbox-signs.jsonl`, and exits 0 only when the canary was refused and the run
-  written and read. Every other memory command started in a sandboxed seat
+  written and read. It first tells the seat's clone, the run's `work/` folder, from the
+  run folder `MOXI_MEMORY_SNAPSHOT` names and the folder it was started in, and reads no
+  file for it, since the sandbox hides the run's `protected.json`. The line records the
+  clone as `work`, and the probe hashes the Claude Code settings files the seat reads
+  there. Started in no run's `work/`, or in a folder inside another run's clone, or with
+  the variable naming no run folder, it tries nothing else: it prints a sentence that
+  starts "the seat's clone can't be told" and names the value at fault, writes that
+  sentence as the line's `refused` where the run can be written, and exits 1. A settings
+  file that is empty or no regular file counts as absent, since Claude Code's sandbox on
+  Linux binds an empty file over one that is missing. Every other memory command started in a sandboxed seat
   (`MOXI_MEMORY_SNAPSHOT_SANDBOXED` set) writes such a line first and refuses, exit 3,
   when it can read the canary, since it then runs outside the sandbox.
 - In a sandboxed seat the guard also refuses a Write or Edit of a Claude Code
@@ -655,7 +664,10 @@ reach and the probe that shows it holds:
   shell call that set `dangerouslyDisableSandbox` and ran, also when it printed nothing.
   It lists the shell calls beside the seat lines, the Claude Code version the transcripts
   record beside the one the launch read, each hidden place that didn't exist at launch and
-  does now, and each settings file that differs from what the launch's probe found.
+  does now, and each settings file that differs from what the launch's probe found. It
+  also lists each `launch` line whose clone isn't the run's own, from `protected.json`,
+  and each one that told no clone; the settings files are compared from the first line,
+  and only when its clone is the run's own.
 
 The sandbox fences a test agent's reach; it is no defence against the agent, which can
 write its own signs file.
@@ -1368,7 +1380,8 @@ a snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
   nothing: `env` (the variables the seat runs with), `run_dir`, `work_dir`, `seat_dir`
   (the seat's working folder: the place in the run's clone that `work_dir` has in the
   live repo, or `work_dir` itself when it lies in the caller's run clone), `notes` (each
-  live notes folder mapped to its frozen copy), `snapshot_dir` and `at`. Raises
+  live notes folder mapped to its frozen copy), `snapshot_dir`, `cut_list` (sessions' cut
+  list in the snapshot) and `at`. Raises
   `SnapshotRefused` (what and fix) for a snapshot that isn't there or can't be run, for a
   `work_dir` in no git repository (a limit of this version), and for one in a work tree
   the snapshot holds no clone of, naming `--repo-dir`.
@@ -1389,8 +1402,11 @@ a snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
   seat, try the canary and a write and read in the run's `state/` and append the line,
   kind `launch` or `seat`, to `state/sandbox-signs.jsonl`. `SandboxProbe.ok` is true when
   the canary was refused and the run written and read; `failed()` names each part that
-  wasn't. A `launch` line also holds the SHA-256 of each Claude Code settings file the
-  seat reads.
+  wasn't. A `launch` line also holds the clone it told from `run_dir` and `cwd`, as
+  `work`, and the SHA-256 of each Claude Code settings file the seat reads; where it
+  can't tell the clone, it holds the sentence why, as `refused`, and `ok` is False. With
+  `run_dir` naming no run folder a `launch` probe writes no line and raises
+  `ValueError`, its message the sentence.
 - `record_sandbox_launch(run_dir, *, harness, version)`: note the harness version the
   launch read, which `snapshot check` sets beside the transcripts'.
 - `SNAPSHOT_SANDBOXED_ENV` (`MOXI_MEMORY_SNAPSHOT_SANDBOXED`): set to `1` by a launch in

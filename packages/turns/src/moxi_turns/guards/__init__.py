@@ -36,7 +36,11 @@ Guards come from two places:
 
 Beside its `GUARDS` a module's file may hold `SETTING_KEYS`, a dict from a guard's name to
 the dotted names of the module's settings that can move its verdict. The loader never
-reads it; `setting_keys` does, for the cloud setup script and its seal.
+reads it; `setting_keys` does, for the cloud setup script and its seal. It may also hold
+`LOG_ONLY_BREAKS`, a tuple of its guards' names: a failed check of a guard named there
+goes to the log and the doctor alone, and no agent reads a line about it. `is_log_only`
+reads it. Both are names of their own and no field of `Guard`, since a loader refuses a
+guard that sets a field it doesn't know, and ignores a name.
 
 A guard runs only when its id or its file is on `guards.run`, or its `switch` passes the
 core's switch check and reads true, or its `sessions` function says yes for the session.
@@ -48,6 +52,13 @@ session's start and keeps the answer for the session's life. One that does not i
 raises or answers something other than a bool reads off and is a problem, listed or not.
 A custom file has no module and is on the list already, so a `switch` or `sessions` there
 is refused.
+
+A harness may give one tool another name in another version. `TOOL_NAMES` holds, per
+harness, each tool's names, a pair going in only once a run or the harness's own source
+showed it: OpenCode's shell tool is `bash` on 1.x and `shell` on 2.x, its tool that starts
+a subagent `task` and `subagent`, and its patch tool `apply_patch` and `patch`. A guard's
+pattern that matches any name of such a tool covers the tool under all its names
+(`tool_names`); the call keeps the name the harness gave it.
 
 Codex's hook matcher also selects by alias (`Agent` for `spawn_agent`, `Write` and `Edit`
 for `apply_patch`), but turns matches the canonical tool name the hook input carries, so a
@@ -136,6 +147,11 @@ MAX_WAIT_MS = 3000
 CODEX_ALIASES = {"Agent": "spawn_agent", "Write": "apply_patch", "Edit": "apply_patch"}
 #: The Codex version `CODEX_ALIASES` was read from.
 CODEX_ALIASES_VERSION = "0.153.0"
+#: Per harness, the names one tool has had across the harness's versions, each tuple one
+#: tool's, its oldest name first. A pair goes in only once a run or the harness's own source
+#: showed it.
+TOOL_NAMES = {"opencode": (("bash", "shell"), ("task", "subagent"),
+                           ("apply_patch", "patch"))}
 #: The custom file forms.
 FILE_SUFFIXES = (".toml", ".py")
 #: Where a guard came from: a module's entry, or a custom file of either form.
@@ -304,6 +320,24 @@ class Guard:
         return max(1, min(int(self.deadline_ms), int(max_wait_ms)))
 
 
+def tool_names(harness: str, tool: str) -> tuple[str, ...]:
+    """Every name `harness` has given the tool `tool` names, oldest first; `(tool,)` for a
+    tool with one name."""
+    for names in TOOL_NAMES.get(harness, ()):
+        if tool in names:
+            return names
+    return (tool,)
+
+
+def opencode_input(tool: str, given: Mapping) -> Mapping:
+    """An OpenCode call's input as guards read it: an `edit`'s and a `write`'s path, which
+    OpenCode 2 names `path`, under OpenCode 1's `filePath` too."""
+    if tool in ("edit", "write") and "filePath" not in given \
+            and isinstance(given.get("path"), str):
+        return {**given, "filePath": given["path"]}
+    return given
+
+
 # -- the files a call touches ------------------------------------------------------------
 
 #: The kinds of `TouchedFile`: a whole write by a write tool, and each section kind of a
@@ -311,12 +345,14 @@ class Guard:
 TOUCH_KINDS = ("write", "add", "update", "delete", "moved-from", "moved-to")
 
 #: Each write tool's path fields, the first its input holds counting, and its text field,
-#: per harness. OpenCode 1 names the path `filePath`, OpenCode 2 `path`. Pi's `edit` and
+#: per harness. Antigravity's are the names its ACP profile adds. OpenCode 1 names the path `filePath`, OpenCode 2 `path`. Pi's `edit` and
 #: Claude Code's `MultiEdit`, which hold their new text in a list, are read by
 #: `_pi_edit_text` and `_multi_edit_text`. Copilot names the path `path` and the new text
 #: `file_text` or `new_str`. Muse's `write_file` and `edit_file` name the path `path` and
 #: the new text `content` or `replace`.
-_WRITE_FIELDS = {("claude", "Write"): (("file_path",), "content"),
+_WRITE_FIELDS = {("antigravity", "edit_file"): (("file_path",), "content"),
+                 ("antigravity", "write_file"): (("file_path",), "content"),
+                 ("claude", "Write"): (("file_path",), "content"),
                  ("claude", "Edit"): (("file_path",), "new_string"),
                  ("claude", "NotebookEdit"): (("notebook_path",), "new_source"),
                  ("copilot", "Edit"): (("path",), "new_str"),
@@ -867,6 +903,23 @@ def setting_keys(found: Found) -> tuple[str, ...] | None:
     return tuple(dict.fromkeys(keys))
 
 
+def is_log_only(found: Found) -> bool:
+    """Whether module guard `found` is named in its file's `LOG_ONLY_BREAKS`: a failed
+    check of it gives no line an agent reads, only the log and the doctor's record. A
+    custom file isn't read for the name. A value that isn't a tuple or list of the
+    file's own guard names (a bare string among them) names none: the line then stays,
+    which tells too much rather than too little."""
+    if found.source != "module":
+        return False
+    names = getattr(found.space, "LOG_ONLY_BREAKS", None)
+    if not isinstance(names, (tuple, list)):
+        return False
+    own = {getattr(g, "name", None) for g in getattr(found.space, "GUARDS", None) or ()}
+    if not all(isinstance(n, str) and n in own for n in names):
+        return False
+    return found.guard.name in names
+
+
 def _toml_guards(data: Mapping) -> list[Guard]:
     tables = data.get("guard")
     extra = sorted(set(data) - {"guard"})
@@ -1082,15 +1135,19 @@ NO_NESTED_AGENTS_DENY = (
 #: no-nested-agents names both, and judges by the call's `agent_id` (none on the main
 #: loop). On OpenCode a subagent runs in a child session, whose id is the call's agent id.
 #: OpenCode 1 names the shell call `bash` and a spawn `task`, OpenCode 2 `shell` and
-#: `subagent`; the names don't collide, so each guard names both. Pi's shell tools are
-#: `bash` and `powershell`, the extension's own `SHELL_TOOLS`; Pi has no subagent and no
-#: question tool, so no-nested-agents and question mode name nothing there. Muse runs a
-#: command by `bash` or `powershell` and `monitor`, and types into a live shell by
-#: `bash_input` or `powershell_input`, whose text its profile gives as `command`. Muse
-#: starts subagents by `workflow`. Copilot's hooks give Claude Code's tool names.
+#: `subagent`; each guard names both, though one name would cover the other
+#: (`TOOL_NAMES`). Pi's shell tools are `bash` and `powershell`, the extension's own
+#: `SHELL_TOOLS`; Pi has no subagent and no question tool, so no-nested-agents and
+#: question mode name nothing there. Antigravity's subagent call never asks, so
+#: no-nested-agents names no Antigravity call; its question name is the one its ACP call
+#: carries. Muse runs a command by `bash` or `powershell` and `monitor`, and types into a
+#: live shell by `bash_input` or `powershell_input`, whose text its profile gives as
+#: `command`. Muse starts subagents by `workflow`. Copilot's hooks give Claude Code's tool
+#: names.
 GUARDS = (
     Guard(name="removal",
-          calls={"claude": ("Bash",), "codex": ("Bash",), "copilot": ("Bash",),
+          calls={"antigravity": ("run_command",),
+                 "claude": ("Bash",), "codex": ("Bash",), "copilot": ("Bash",),
                  "grok": ("run_terminal_command", "monitor"),
                  "muse": ("bash", "bash_input", "monitor", "powershell",
                           "powershell_input"),
@@ -1118,8 +1175,8 @@ GUARDS = (
           deny=NO_NESTED_AGENTS_DENY, switch="guards.no_nested_agents",
           doc="Stop subagents from starting subagents of their own."),
     Guard(name="question-mode",
-          calls={"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",),
-                 "grok": ("ask_user_question",)},
+          calls={"antigravity": ("ask_question",), "claude": ("AskUserQuestion",),
+                 "copilot": ("AskUserQuestion",), "grok": ("ask_user_question",)},
           judge="moxi_turns.guards.question:judge", wants=("prompts",), on_error="deny",
           deadline_ms=3000, switch="guards.question_mode",
           doc="Let agents ask the person questions only in a turn where they typed something "
@@ -1162,9 +1219,10 @@ LISTENERS = (
 
 __all__ = ["GROUP", "ON_KEY", "MAX_WAIT_KEY", "HARNESSES", "WHO", "WANTS", "ON_ERROR",
            "MATCH_FLAGS", "DEADLINE_MS", "MAX_WAIT_MS", "CODEX_ALIASES",
-           "CODEX_ALIASES_VERSION", "FILE_SUFFIXES", "SOURCES", "Prompt", "ToolCall",
+           "CODEX_ALIASES_VERSION", "TOOL_NAMES", "tool_names", "opencode_input",
+           "FILE_SUFFIXES", "SOURCES", "Prompt", "ToolCall",
            "Allow", "Deny", "Guard", "Found", "On", "Problem", "Loaded", "SwitchReader",
            "SessionsReader", "regex_problem", "compile_match", "is_file_entry", "load",
            "read_switch", "read_sessions", "TOUCH_KINDS", "TouchedFile", "touched_files",
-           "judge_of", "setting_keys", "REMOVAL_MATCH", "KILL_MATCH", "NO_NESTED_AGENTS_DENY", "GUARDS",
+           "judge_of", "setting_keys", "is_log_only", "REMOVAL_MATCH", "KILL_MATCH", "NO_NESTED_AGENTS_DENY", "GUARDS",
            "LISTENERS", "SETTING_KEYS"]

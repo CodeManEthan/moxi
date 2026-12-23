@@ -249,7 +249,7 @@ class DaemonClient:
     def bind(self, *, name=None, scope=None, global_=False, project=None,
              adapter="claude-shim", session_id=None, projects_root=None,
              turned=None, report=None, endpoint=None, claim=None,
-             work_dir=None) -> dict:
+             work_dir=None, launch=None, asks: bool = False) -> dict:
         """`bind`: the result's `identity`, `token` and `high`.
 
         `session_id`, `projects_root` and `turned` are the claude-shim's: which live
@@ -260,7 +260,13 @@ class DaemonClient:
         say. `endpoint` is a Claude adapter's word on whether its session has a turns
         endpoint yet; None sends nothing. `claim` is the adapter's claim key, which the
         session's tool token maps to (`mcp_token`); None sends nothing. `work_dir` is
-        the session's working folder at launch, sent as `folder`; None sends nothing."""
+        the session's working folder at launch, sent as `folder`; None sends nothing.
+        `launch` is the launcher's request id stamped in the adapter's environment
+        (`LauncherRequest`): "" says there is none, and None sends nothing, for an adapter
+        that can't read the launcher's stamp.
+        `asks` True is the bind of a session that asks the daemon before each text it
+        puts into its terminal (`hand_next`, `hand_report`); it goes only when True, so
+        every other bind is the same frame it always was."""
         params = {key: value for key, value in dict(report or {}).items()
                   if key in REPORT_FIELDS}
         if session_id:
@@ -275,6 +281,10 @@ class DaemonClient:
             params["claim"] = claim
         if work_dir:
             params["folder"] = str(work_dir)
+        if launch is not None:
+            params["launch"] = str(launch)
+        if asks:
+            params["asks"] = True
         params.update(name=name, scope=scope, project=project, adapter=adapter)
         params["global"] = global_
         return self.call("bind", params)
@@ -380,3 +390,36 @@ def own_work_dir() -> str | None:
         return os.path.abspath(os.getcwd())
     except OSError:
         return None
+
+
+def launcher_request(env=None) -> str | None:
+    """The launcher's request id in `env` (this process's environment when None), as a
+    bind sends it: "" when the launcher's variable isn't set, and None when the
+    launcher's API can't be loaded, since then the variable's name isn't known."""
+    from moxi import modules
+
+    found = modules.load("launcher", interface=10)
+    if found.state != modules.PRESENT or found.api is None:
+        return None
+    variable = getattr(found.api, "REQUEST_ENV", None)
+    if not isinstance(variable, str) or not variable:
+        return None
+    return ((os.environ if env is None else env).get(variable) or "").strip()
+
+
+class LauncherRequest:
+    """An adapter's `launcher_request`, read at its first bind and kept: each reconnect
+    builds a new `DaemonClient`, and none of them loads the launcher again."""
+
+    def __init__(self, env=None):
+        self._env = env
+        self._lock = threading.Lock()
+        self._read = False
+        self._value: str | None = None
+
+    def value(self) -> str | None:
+        with self._lock:
+            if not self._read:
+                self._value = launcher_request(self._env)
+                self._read = True
+            return self._value

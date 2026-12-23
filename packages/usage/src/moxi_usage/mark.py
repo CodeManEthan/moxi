@@ -9,24 +9,33 @@ notes that a main-loop turn ended. `gone(event)` is called when
 the endpoint is ending. turns may call `on_tool` on several threads at once.
 
 **Readers and purposes.** A reader is the main session or one of its agents; each has
-its own context and its own marks. A reader carries up to three purposes, each with a mark
-(`1x`, `1.5x`, `2x`, a multiple of the restart point, `moxi_usage.thresholds`):
+its own context and its own marks. A reader carries up to four purposes, each with a mark
+(`1x`, `1.5x`, `2x`, a multiple of the restart point, `moxi_usage.thresholds`; or for the
+notice and the crossing a percent mark `<n>%`, n% of the context window, n from 1 to 90):
 
 * the **notice**, one line to the model. Its mark is the launch's `MOXI_USAGE_WARN_AT`.
   With nothing stamped, a stamp of `off`, or one that names no mark, it is off: a session
-  its launch warned at no mark, and one no launcher started, get no notice.
+  its launch warned at no mark, and one no launcher started, get no notice. A percent mark
+  holds for the main session alone: an agent's notice is then at `AGENT_PERCENT_MARK`,
+  while the session's file keeps the launch's own mark as the one in force.
 * the **crossing**, for the main session only: handlers other modules register on the
   group `moxi.usage.crossings` are called with a `Crossing`. Its mark is
   `MOXI_USAGE_CROSSING_AT`, which the launcher stamps when its recycle at limit is on;
   there is no config default.
+* the **safety**, for the main session only: one line to the model past this machine's
+  safety limit, a percent mark `<n>%` the launcher stamps as `MOXI_USAGE_SAFETY_AT` on
+  every launch from usage's `marks.safety_limit_percent` (`moxi_usage.safety`). Its line
+  says what the session is past and how it hands off, by the launch's own stamps. With
+  the notice it follows one rule (see "The safety and the notice").
 * the **stop**, for the main session only. Its mark is `MOXI_USAGE_STOP_AT`, a multiple
   `<k>x` (`thresholds.cost_multiple`), which the launcher stamps from its `stop_at`.
   Firing writes the session's latch and adds the stop text as one line
   (`moxi_usage.stop`). A fired stop never re-arms: the latch is on disk, outlives a
   compaction and `gone`, and only the doctor's sweep removes it.
 
-With all three off the listener returns at once, having imported nothing beyond this
-module and read no config.
+With all four off the listener returns at once, having imported nothing beyond this
+module and read no config; a stamp that names no mark (`3x`) costs the same, and only a
+stamp that ends in `%` imports `moxi_usage.thresholds` to be read.
 
 **Reading.** Each reader keeps a cursor in memory and reads the requests written since
 it with sessions' `records_since`, at most `READ_MAX_MIB` a call (OpenCode's database
@@ -64,7 +73,12 @@ floor at 0, and the next call fires what the folded state calls for.
 
 **Firing.** A purpose fires the first time its reader's context is at or above its
 live threshold while it is armed, and is then fired, keeping the threshold it fired at.
-For a model the table can't price the live threshold is an estimate
+A percent mark's threshold is the smallest whole token count at or above n% of the
+reader's window (`bound_thresholds`): the window the harness reported, else the model
+table's row for the model id the newest call names, else the previous version's, else
+the assumed one, and in those last two it is an estimate. It needs no price and no
+restart point, and no 90% cap applies to it.
+For a model the table can't price the live threshold of another mark is an estimate
 (`moxi_usage.estimates`, through `bound_thresholds`): the notice and the crossing fire at
 it, capped by an assumed window when no window is known, and the stop at it, never capped
 by the assumed one.
@@ -77,7 +91,10 @@ session and stays latched.
 
 **Delivery.** The notice is one line, `context 412k: past the 1x mark for <model>` (the
 context in thousands, halves up); at an estimated mark the estimate's words follow in
-brackets, `(estimated from <row>; for the real numbers run moxi usage prices update)`.
+brackets, `(estimated from <row>; for the real numbers run moxi usage prices update)`;
+at a percent mark on a borrowed or assumed window, the words for that window
+(`estimate_words` with the mark), such as `(estimated from an assumed 200,000-token
+window; ...)`.
 The lines crossing handlers return on the same call are appended to it, each after `. `,
 so the model sees one line; a crossing on a call with no notice gives its handlers' lines
 on their own. The stop text follows on its own line, and at an estimated stop mark the
@@ -86,7 +103,8 @@ agent's own line, and leaves one line for its parent, `subagent agent-<id> <line
 main session's next call adds the waiting lines after its own.
 
 **The estimate's line.** The first step of a reader whose read is no catch-up and whose
-marks are estimated (`estimate_words`) tells the main session so, once per model by its
+restart-point marks are estimated (`estimate_words`) tells the main session so, once per
+model by its
 base id, whichever reader found it: `moxi_usage.estimates.line_of`, `context marks for
 <model> are estimated from <row>; for the real numbers run moxi usage prices update. They
 are capped at 90% of its 1,000,000-token window.` It joins the session's waiting lines, so
@@ -94,7 +112,8 @@ the main session's call sends it in the same answer, after the notice that fired
 an agent's call leaves it for the main session's next call or prompt. A model counts as
 told once its line waits, under the session's lock, so two readers can't both say it, and
 the cap on waiting lines may drop it like any other. A model whose marks are exact is
-never told, and a session whose model the table prices pays nothing for it.
+never told, and a session whose model the table prices pays nothing for it. A reader
+whose marks are all percents gets no such line: the notice's own words say it.
 
 **Sent only in time.** turns drops an after-tool answer that comes back after the event's
 `deadline` (a `time.monotonic()` time). So the reader's step works out what fires, and
@@ -163,7 +182,8 @@ any older than `marks.max_age_days`.
 it, and after an agent's call the parent's next call must come, to take its line. For
 the main session it is the lowest, over its armed purposes (the stop counts until it has
 latched), of each mark's threshold worked out at a quarter of the reader's growth:
-halfway from S to the mark (`thresholds.floor_of`). A live threshold moves while calls
+halfway from S to the mark (`thresholds.floor_of`); for a percent mark, which can sit
+below S, the lower of halfway and its threshold. A live threshold moves while calls
 are skipped, and halfway keeps the mark from slipping under the floor unless the skipped
 calls grew far slower than the reader has. It is 0 while a line waits or a main purpose
 is fired (so the reading that re-arms it is seen), while the main reader has no folded
@@ -175,6 +195,24 @@ next tool call another mark reads 0 for it. With no threshold known it is 0; wit
 purpose off, the stop latched or off, it is `NEVER`, since the listener has nothing to do.
 turns reads the floor again at each `ready` and after each call.
 
+**The safety and the notice.** The two are near when their thresholds are less than
+`NEAR_POINTS` points of the safety's window apart (a percent mark's points are its n,
+another mark's its threshold as a share of that window; a notice with no threshold is
+never near), measured once, on the reading on which the first of them fires while both
+are armed. When near, one line speaks for both, whichever is reached first, and it
+carries the safety's hand-off sentence; the other is marked fired with it, and both count
+as fired at the lower of the two thresholds, so they arm again together. When not near,
+each speaks at its own mark and counts as fired at its own threshold. Both reached on one
+reading give one line, the safety's, whatever the distance; near or not still decides
+the thresholds they count as fired at. The crossing is untouched.
+
+**The rise.** A stamped main session's file holds `ARMED_AT_KEY`, the UTC time its safety
+was last armed: written by the first write of the file, which the main session's first
+after-tool step makes when nothing else does, and again each time the safety arms again.
+The session is told once per rise, and the launcher's watch keys its own tell on the same
+time (`moxi_usage.safety.session_safety`). A session with no safety stamp writes nothing
+more than it would without one.
+
 **Fail open.** Every error is logged once per kind and the listener answers None. A
 crossing handler's error, or one that runs past `marks.handler_wait_ms`, holds up only its
 own line.
@@ -185,26 +223,37 @@ from __future__ import annotations
 import _thread
 import os
 
-#: The launcher's stamps: the notice's mark, the crossing's, the stop's (a multiple
-#: `<k>x`), and the stop mode's hand-off destination.
+#: The launcher's stamps: the notice's mark, the crossing's, the safety's (a percent mark
+#: `<n>%`), the stop's (a multiple `<k>x`), and the stop mode's hand-off destination.
 WARN_AT_ENV = "MOXI_USAGE_WARN_AT"
 CROSSING_AT_ENV = "MOXI_USAGE_CROSSING_AT"
+SAFETY_AT_ENV = "MOXI_USAGE_SAFETY_AT"
 STOP_AT_ENV = "MOXI_USAGE_STOP_AT"
 STOP_HANDOFF_ENV = "MOXI_USAGE_STOP_HANDOFF"
 STOP_HANDOFFS_ENV = "MOXI_USAGE_STOP_HANDOFFS"
 STOP_WAY_OUT_ENV = "MOXI_USAGE_STOP_WAY_OUT"
 #: The public `STOP_WAY_OUT_ENV` value for a stop whose next run belongs to the queue.
 QUEUE_STOP_WAY_OUT = "queue"
-#: The selectable marks (`moxi_usage.thresholds.MARKS`, repeated so the off path imports
-#: nothing), and the absence of one.
+#: The named marks (`moxi_usage.thresholds.MARKS`, repeated so the off path imports
+#: nothing), and the absence of one. A notice or crossing stamp may also be a percent mark
+#: `<n>%` (`moxi_usage.thresholds.window_percent`), read only for a stamp that ends in `%`.
 MARKS = ("1x", "1.5x", "2x")
 OFF = "off"
+#: The mark an agent's notice takes when the launch stamped a percent mark: a percent of
+#: the window holds for the main session alone, and an agent, whose window and work are
+#: its own, is warned at its own restart point's 2x instead.
+AGENT_PERCENT_MARK = "2x"
 #: The purposes a reader can carry. `PURPOSES` are the ones the file of fired purposes
 #: keeps; the stop keeps its own latch (`moxi_usage.stop`).
 NOTICE = "notice"
 CROSSING = "crossing"
 STOP = "stop"
-PURPOSES = (NOTICE, CROSSING)
+SAFETY = "safety"
+PURPOSES = (NOTICE, CROSSING, SAFETY)
+#: The file's key for the UTC time the safety was last armed: the rise.
+ARMED_AT_KEY = "safety_armed_at"
+#: Thresholds less than this many points of the safety's window apart are near.
+NEAR_POINTS = 10
 #: The group crossing handlers register on.
 GROUP = "moxi.usage.crossings"
 #: The fired purposes' directory under usage's state directory, and the file's schema.
@@ -244,8 +293,16 @@ LOGGER = "moxi.usage"
 # --- selection --------------------------------------------------------------------------
 
 def _stamped(value) -> str | None:
-    """A stamp's mark; None for off, for no stamp, and for a value that names no mark."""
-    return value if value in MARKS else None
+    """A stamp's mark: one of `MARKS`, or a percent mark (`thresholds.is_mark`, imported
+    only for a text that ends in `%`); None for off, for no stamp, and for a value that
+    names no mark."""
+    if value in MARKS:
+        return value
+    if isinstance(value, str) and value.endswith("%"):
+        from .thresholds import is_mark
+
+        return value if is_mark(value) else None
+    return None
 
 
 def _env(event) -> dict:
@@ -254,9 +311,27 @@ def _env(event) -> dict:
 
 
 def selected(env) -> tuple[str | None, str | None]:
-    """The notice's mark and the crossing's, each None for off, from a session's
-    environment alone: an unstamped purpose is off."""
+    """The notice's mark and the crossing's, each a named mark or a percent mark `<n>%`
+    and None for off, from a session's environment alone: an unstamped purpose is off."""
     return _stamped(env.get(WARN_AT_ENV)), _stamped(env.get(CROSSING_AT_ENV))
+
+
+def safety_selected(env) -> str | None:
+    """The safety's mark from a session's environment, a percent mark `<n>%`; None for no
+    stamp and for one that is not a percent mark. With no stamp nothing is imported."""
+    value = env.get(SAFETY_AT_ENV)
+    if not isinstance(value, str) or not value.endswith("%"):
+        return None
+    return _stamped(value)
+
+
+def _marks_of(notice: str | None, crossing: str | None, safety: str | None) -> dict:
+    """The marks a session's file records: the notice's and the crossing's, `off` for
+    none, and the safety's only when it is stamped."""
+    out = {NOTICE: notice or OFF, CROSSING: crossing or OFF}
+    if safety is not None:
+        out[SAFETY] = safety
+    return out
 
 
 def stop_selected(env) -> str | None:
@@ -318,7 +393,7 @@ class Crossing:
 class _Purpose:
     """One purpose of one reader: armed (`fired_at` None) or fired."""
 
-    __slots__ = ("mark", "fired_at", "tokens", "threshold", "model")
+    __slots__ = ("mark", "fired_at", "tokens", "threshold", "model", "window")
 
     def __init__(self, mark: str):
         self.mark = mark
@@ -326,10 +401,17 @@ class _Purpose:
         self.tokens: int | None = None
         self.threshold: int | None = None
         self.model: str | None = None
+        self.window: int | None = None           # the safety's window, when it fired
 
     def as_record(self) -> dict:
-        return {"mark": self.mark, "fired_at": self.fired_at, "tokens": self.tokens,
-                "threshold": self.threshold, "model": self.model}
+        out = {"mark": self.mark, "fired_at": self.fired_at, "tokens": self.tokens,
+               "threshold": self.threshold, "model": self.model}
+        if self.window is not None:
+            out["window"] = self.window
+        return out
+
+    def rearm(self) -> None:
+        self.fired_at = self.tokens = self.threshold = self.model = self.window = None
 
 
 class _Reader:
@@ -401,11 +483,13 @@ class _Session:
     crossing's last line went out, None while none has in this process, and `signs`
     whether something has shown a new request of the main session since; both are kept
     in memory only. `models_told` holds, by base model id and oldest first, each model the
-    session was told has estimated marks (`told_record`'s shape)."""
+    session was told has estimated marks (`told_record`'s shape). `rise` is the UTC time
+    the safety was last armed, as the file keeps it (`ARMED_AT_KEY`), None until the file
+    of a stamped session is first written."""
 
     __slots__ = ("harness", "session_id", "lock", "source", "readers", "pending", "dropped",
                  "readies", "unsettled", "cycle_at", "owed", "told_at", "signs",
-                 "models_told")
+                 "models_told", "rise")
 
     def __init__(self, harness: str, session_id: str):
         self.harness = harness
@@ -422,6 +506,7 @@ class _Session:
         self.told_at: float | None = None
         self.signs = False
         self.models_told: dict[str, dict] = {}
+        self.rise: str | None = None
 
     def reader(self, agent_id: str | None) -> _Reader:
         found = self.readers.get(agent_id)
@@ -625,14 +710,40 @@ def told_record(rec) -> dict | None:
     return out
 
 
+def rise_text(now: float, after: str | None = None) -> str:
+    """The UTC time `now` as the file keeps a rise, `2026-12-22T21:40:01.123456Z`; one
+    microsecond on from `after` when it would not come after it, so a rise never
+    repeats."""
+    import datetime
+
+    at = datetime.datetime.fromtimestamp(now, datetime.UTC)
+    if after is not None:
+        try:
+            held = datetime.datetime.strptime(after, RISE_FORMAT).replace(
+                tzinfo=datetime.UTC)
+        except ValueError:
+            held = None
+        if held is not None and at <= held:
+            at = held + datetime.timedelta(microseconds=1)
+    return at.strftime(RISE_FORMAT)
+
+
+#: How a rise is written: UTC, to the microsecond.
+RISE_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
+
+
 def _load(session: _Session) -> None:
-    """Take the models told, the fired purposes and the waiting lines an earlier endpoint
-    of this session left on disk."""
+    """Take the models told, the fired purposes (at a named or a percent mark) and the
+    waiting lines an earlier endpoint of this session left on disk."""
     try:
         path = state_file(session.harness, session.session_id)
         doc = read_record(path) if path is not None else None
         if doc is None:
             return
+        rise = doc.get(ARMED_AT_KEY)
+        if isinstance(rise, str) and rise:
+            with session.lock:
+                session.rise = rise
         told = doc.get(TOLD_KEY)
         if isinstance(told, list):
             with session.lock:
@@ -660,12 +771,14 @@ def _load(session: _Session) -> None:
                 for name, rec in purposes.items():
                     if name not in PURPOSES or not isinstance(rec, dict):
                         continue
-                    if rec.get("mark") not in MARKS or not _number(rec.get("fired_at")):
+                    if _stamped(rec.get("mark")) is None or not _number(rec.get("fired_at")):
                         continue
                     held = reader.purpose(name, rec["mark"])
                     held.fired_at = float(rec["fired_at"])
                     held.tokens, held.threshold = rec.get("tokens"), rec.get("threshold")
                     held.model = rec.get("model")
+                    window = rec.get("window")
+                    held.window = int(window) if _number(window) and window > 0 else None
             session.owed = _owed_of(session, doc.get("owed"))
     except Exception:  # noqa: BLE001 - fail open: the file is a guard, not the state
         _fail("load", "the fired marks on disk could not be read; this session starts "
@@ -691,7 +804,8 @@ def _owed_of(session: _Session, rec) -> _Owed | None:
 def _persist(session: _Session, reader: _Reader, marks: dict, now: float) -> None:
     """Write `reader`'s fired purposes, the session's waiting lines and the models it
     was told of into the session's file, as they are in memory when the file's lock is
-    held."""
+    held. With the safety among `marks`, the rise too, first set to `now` when the
+    session has none yet."""
     path = state_file(session.harness, session.session_id)
     if path is None:
         return
@@ -708,6 +822,9 @@ def _persist(session: _Session, reader: _Reader, marks: dict, now: float) -> Non
             owed = session.owed
             owing = owed.as_record() if owed is not None and owed.is_open() else None
             told = [dict(rec) for rec in session.models_told.values()]
+            if SAFETY in marks and session.rise is None:
+                session.rise = rise_text(now)
+            rise = session.rise if SAFETY in marks else None
         doc = None
         if old is not None:
             try:
@@ -733,6 +850,8 @@ def _persist(session: _Session, reader: _Reader, marks: dict, now: float) -> Non
             doc[TOLD_KEY] = told
         else:
             doc.pop(TOLD_KEY, None)
+        if rise is not None:
+            doc[ARMED_AT_KEY] = rise
         doc.update({"schema": SCHEMA, "harness": session.harness,
                     "session_id": session.session_id, "marks": marks,
                     "updated_at": now, "readers": readers})
@@ -898,14 +1017,29 @@ def _number(value) -> bool:
 
 def bound_thresholds(point, *, hard_mark: str | None, reported_window: int | None,
                      provider: str | None = None, env=None) -> int | None:
-    """Cap `point`'s marks at 90% of its context window and return that bound.
+    """Work out `point`'s percent marks, then cap its other marks at 90% of its context
+    window and return that bound.
+
+    A percent mark `<n>%` comes first, whatever the point's restart point: its threshold
+    is the smallest whole token count at or above n% of the window (`_percent_window`),
+    with no cap, and when that window is borrowed or assumed the mark's `words` say so. A
+    point with no call keeps it unavailable. When the point asks for percents alone,
+    nothing more is done and the answer is None.
 
     The harness-reported window wins over the model table. For a model the table can't
-    price (`point.estimate` set), the marks are first estimated and capped by
+    price (`point.estimate` set), the other marks are first estimated and capped by
     `moxi_usage.estimates.apply`, which returns None; a model the table prices goes
     straight on here, with no search. If the point still has no restart point, only
     `hard_mark` takes the bound; the other marks stay unavailable.
     """
+    from .thresholds import window_percent
+
+    shares = {name: n for name in point.marks
+              if (n := window_percent(name)) is not None}
+    if shares:
+        _bound_percents(point, shares, reported_window, provider, env)
+        if len(shares) == len(point.marks):
+            return None
     if point.estimate is not None:
         from . import estimates
 
@@ -922,6 +1056,8 @@ def bound_thresholds(point, *, hard_mark: str | None, reported_window: int | Non
         return None
     bound = int(window * WINDOW_SHARE)
     for mark_name, found in point.marks.items():
+        if mark_name in shares:
+            continue
         if found.tokens is None:
             if mark_name == hard_mark:
                 found.tokens = bound
@@ -932,6 +1068,62 @@ def bound_thresholds(point, *, hard_mark: str | None, reported_window: int | Non
             found.tokens = bound
             found.exact = float(bound)
     return bound
+
+
+def _window_size(value) -> int | None:
+    """A window in tokens, or None for a value that is no positive number."""
+    if _number(value) and value > 0:
+        return int(value)
+    return None
+
+
+def _percent_window(point, reported_window, provider, env) -> tuple[int, str | None]:
+    """The window `point`'s percent marks are measured against, as `moxi usage context`
+    measures it, and None; or a borrowed or assumed one and the words that say so.
+
+    The harness-reported window, else the table's row for the model id as the newest call
+    names it (`point.model_id`, else `point.model`), looked up with the request's
+    provider: in the point's own table when it has an `estimate`, else by
+    `models.context_window`. With neither, `moxi_usage.estimates.percent_window`."""
+    from moxi_sessions.api import UNKNOWN
+
+    model_id = point.model_id or point.model
+    held = point.estimate
+    found = _window_size(reported_window)
+    if found is None:
+        if held is not None:
+            found = _window_size(held.table.lookup(model_id or UNKNOWN,
+                                                   provider=provider).window)
+        else:
+            from .models import context_window
+
+            found = _window_size(context_window(model_id or UNKNOWN, None,
+                                                provider=provider, env=env))
+    if found is not None:
+        return found, None
+    from . import estimates
+
+    if held is not None:
+        table = held.table
+    else:
+        from .models import table as current
+
+        table = current(env)
+    return estimates.percent_window(model_id, table=table, provider=provider, env=env)
+
+
+def _bound_percents(point, shares: dict[str, int], reported_window, provider, env) -> None:
+    """Set each percent mark of `shares` (mark to n) on `point` to n% of its window;
+    nothing for a point with no call."""
+    if not point.calls:
+        return
+    window, words = _percent_window(point, reported_window, provider, env)
+    for name, n in shares.items():
+        found = point.marks[name]
+        found.tokens = -(-window * n // 100)         # whole numbers: floats run one high
+        found.exact = window * n / 100
+        found.reason = None
+        found.words = words
 
 
 # --- the listener -----------------------------------------------------------------------
@@ -949,10 +1141,17 @@ def notice_line(tokens: int, mark: str, model: str | None, *, words: str | None 
     return f"{line} ({words})" if words else line
 
 
-def estimate_words(point) -> str | None:
-    """The words of an estimated mark (`moxi_usage.estimates.words`), None when `point`'s
-    marks are no estimate."""
-    held = point.estimate if point is not None else None
+def estimate_words(point, mark: str | None = None) -> str | None:
+    """The words of an estimated mark, None when it is no estimate. For a percent mark
+    `mark`, the words its own window calls for (`bound_thresholds`), None for a window the
+    harness or the model's own row gave; for another mark, or with no `mark`, those of
+    `point`'s restart-point marks (`moxi_usage.estimates.words`)."""
+    if point is None:
+        return None
+    if mark is not None and mark.endswith("%"):
+        found = point.marks.get(mark)
+        return found.words if found is not None else None
+    held = point.estimate
     return held.words if held is not None else None
 
 
@@ -962,29 +1161,31 @@ def agent_label(agent_id: str) -> str:
 
 
 def on_tool(event) -> str | None:
-    """turns' after-tool listener: the notice when one fired, the crossing handlers'
-    lines, the stop text when the stop fired, and for the main session the waiting
-    lines; else None, and None too when too little is left before the event's
-    `deadline` for the answer to count."""
+    """turns' after-tool listener: the notice or the safety's line when one fired, the
+    crossing handlers' lines, the stop text when the stop fired, and for the main session
+    the waiting lines; else None, and None too when too little is left before the
+    event's `deadline` for the answer to count."""
     try:
         env = _env(event)
         notice, crossing = selected(env)
         stop = stop_selected(env)
-        if notice is None and crossing is None and stop is None:
+        safety = safety_selected(env)
+        if notice is None and crossing is None and stop is None and safety is None:
             return None
         if getattr(event, "agent_id", None) is not None and notice is None:
-            return None                          # an agent has no crossing and no stop
-        return observe(event, notice=notice, crossing=crossing, stop=stop)
+            return None                  # an agent has no crossing, no safety and no stop
+        return observe(event, notice=notice, crossing=crossing, stop=stop, safety=safety)
     except Exception:  # noqa: BLE001 - the listener fails open
         _fail("listener", "the warn-at mark failed on a tool call; it adds nothing")
         return None
 
 
 def observe(event, *, notice: str | None, crossing: str | None, stop: str | None = None,
-            now: float | None = None) -> str | None:
+            safety: str | None = None, now: float | None = None) -> str | None:
     """One after-tool event with the marks in force (`on_tool` without the selection
     and the fail-open wrap). `now` stands in for the wall clock; the time left before
-    the event's `deadline` is read on `time.monotonic()`."""
+    the event's `deadline` is read on `time.monotonic()`. The main session's first step
+    with a safety stamped writes the session's file, so it holds the rise from then on."""
     harness = _text(getattr(event, "harness", None))
     session_id = _text(getattr(event, "session_id", None))
     if harness is None or session_id is None or not _reads(harness):
@@ -999,12 +1200,15 @@ def observe(event, *, notice: str | None, crossing: str | None, stop: str | None
         reader = session.reader(agent_id)
         if agent_id is None and crossing is not None:
             session.signs = True                 # the main session made a request
-    wanted = {NOTICE: notice} if agent_id is not None else {NOTICE: notice,
-                                                           CROSSING: crossing}
+    if agent_id is not None:                     # a percent is the main session's alone
+        wanted = {NOTICE: notice if notice is None or notice in MARKS
+                  else AGENT_PERCENT_MARK}
+    else:
+        wanted = {NOTICE: notice, CROSSING: crossing, SAFETY: safety}
     wanted = {name: mark for name, mark in wanted.items() if mark is not None}
     stop = stop if agent_id is None else None
-    marks = {NOTICE: notice or OFF, CROSSING: crossing or OFF}
-    due: tuple | None = None                     # the notice to send: (mark, tokens, ...)
+    marks = _marks_of(notice, crossing, safety)
+    due: _Due | None = None                      # the line to send and what it fires
     crossed: Crossing | None = None
     stopped: str | None = None
     changed = stepped = False
@@ -1015,6 +1219,9 @@ def observe(event, *, notice: str | None, crossing: str | None, stop: str | None
                                                    now)
         finally:
             reader.lock.release()
+    if safety is not None and agent_id is None:
+        with session.lock:
+            changed = changed or session.rise is None     # the file's first write
     reminded = (agent_id is None and crossing is not None and crossed is None
                 and _remind_at_tool(session, event, crossing))
     owed, entries = (_due(session, crossed) if (stepped or reminded) and CROSSING in wanted
@@ -1037,17 +1244,13 @@ def observe(event, *, notice: str | None, crossing: str | None, stop: str | None
         handed = _standing(session, owed, handed)
         if handed:
             session.told(now)
-        if due is not None:
-            mark, tokens, limit, shown, when, words = due
-            held = reader.purpose(NOTICE, mark)
-            if held.fired_at is None:            # no other call has sent it meanwhile
-                held.fired_at, held.tokens, held.threshold = when, tokens, limit
-                held.model = shown
-                own = notice_line(tokens, mark, shown, words=words)
-                if agent_id is not None:
-                    session.wait([f"subagent {agent_label(agent_id)} {own}"])
+        if due is not None and due.fire(reader):  # no other call has sent it meanwhile
+            own = due.line
+            if agent_id is not None:
+                session.wait([f"subagent {agent_label(agent_id)} {own}"])
         if own is not None and agent_id is None and handed:
-            own = ". ".join([own, *handed])      # one line: the notice, then each handler's
+            # one line: the notice or the safety's, then each handler's
+            own = (own + " " if own.endswith(".") else own + ". ") + ". ".join(handed)
             handed = []
         lines = ([own] if own else []) + handed + ([stopped] if stopped else [])
         sent = agent_id is None and session.sendable()
@@ -1071,7 +1274,9 @@ def on_prompt(event) -> str | None:
     try:
         env = _env(event)
         notice, crossing = selected(env)
-        if notice is None and crossing is None and stop_selected(env) is None:
+        safety = safety_selected(env)
+        if (notice is None and crossing is None and safety is None
+                and stop_selected(env) is None):
             return None
         harness = _text(getattr(event, "harness", None))
         session_id = _text(getattr(event, "session_id", None))
@@ -1081,7 +1286,7 @@ def on_prompt(event) -> str | None:
         import time
 
         now = time.time()
-        marks = {NOTICE: notice or OFF, CROSSING: crossing or OFF}
+        marks = _marks_of(notice, crossing, safety)
         session = _session(harness, session_id)
         with session.lock:
             reader = session.reader(None)
@@ -1267,17 +1472,83 @@ def _remind(session: _Session, crossing: str) -> bool:
     return True
 
 
+class _Due:
+    """The line a reading calls for, of the notice, the safety or one for both, which
+    `observe` sends only when its answer goes out in time. `fires` holds what the line
+    fires, the speaking purpose first: `(purpose, mark, threshold, window)` each, all at
+    the reading's `tokens`, `model` and time `when`."""
+
+    __slots__ = ("line", "fires", "tokens", "model", "when")
+
+    def __init__(self, line: str, fires: list, tokens: int, model: str | None,
+                 when: float):
+        self.line, self.fires = line, fires
+        self.tokens, self.model, self.when = tokens, model, when
+
+    def fire(self, reader: _Reader) -> bool:
+        """Mark what the line fires, unless another call fired its speaking purpose
+        meanwhile; True when it did. Hold the session's lock."""
+        name, mark = self.fires[0][:2]
+        if reader.purpose(name, mark).fired_at is not None:
+            return False
+        for name, mark, limit, window in self.fires:
+            held = reader.purpose(name, mark)
+            if held.fired_at is None:
+                held.fired_at, held.tokens, held.threshold = self.when, self.tokens, limit
+                held.model, held.window = self.model, window
+        return True
+
+
+def _due_line(found, reader: _Reader, reached: set, armed: dict, tokens: int,
+              shown: str | None, when: float, env) -> _Due | None:
+    """The line the notice and the safety call for on one reading, by the rule of "The
+    safety and the notice": `armed` maps each of the two still armed to `(mark,
+    threshold)`, and `reached` those of them the reading is at or past."""
+    if not reached:
+        return None
+    notice, safety = armed.get(NOTICE), armed.get(SAFETY)
+    if safety is None:                           # the notice alone, in its own words
+        mark, limit = notice
+        line = notice_line(tokens, mark, shown, words=estimate_words(found, mark))
+        return _Due(line, [(NOTICE, mark, limit, None)], tokens, shown, when)
+    from . import safety as safe
+    from .thresholds import window_percent
+
+    window, words = _percent_window(found, reader.context_window, reader.provider, env)
+    n = window_percent(safety[0])
+    near = False
+    if notice is not None and notice[1] is not None:
+        points = window_percent(notice[0])
+        points = notice[1] * 100 / window if points is None else points
+        near = abs(points - n) < NEAR_POINTS
+    lower = min(safety[1], notice[1]) if near else None
+    if SAFETY in reached:
+        fires = [(SAFETY, safety[0], lower or safety[1], window)]
+        if notice is not None and (near or NOTICE in reached):
+            fires.append((NOTICE, notice[0], lower or notice[1], None))
+        line = safe.line(tokens, window, n, words=words, env=env)
+        return _Due(line, fires, tokens, shown, when)
+    mark, limit = notice
+    said = notice_line(tokens, mark, shown, words=estimate_words(found, mark))
+    if not near:
+        return _Due(said, [(NOTICE, mark, limit, None)], tokens, shown, when)
+    return _Due(safe.near_line(said, n, env=env),
+                [(NOTICE, mark, lower, None), (SAFETY, safety[0], lower, window)],
+                tokens, shown, when)
+
+
 def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
           stop: str | None, now: float) -> tuple:
     """The reader's one step, under its lock: read and fold, fire and re-arm, and publish
-    the floor's facts. Returns the notice that is due (`(mark, tokens, threshold, model,
-    at)`, which `observe` fires only when its answer goes out in time), the crossing,
-    the stop text and whether a fired purpose changed."""
+    the floor's facts. Returns the line that is due (`_Due`, of the notice, the safety or
+    both, which `observe` fires only when its answer goes out in time), the crossing,
+    the stop text and whether a fired purpose changed. The safety arming again starts a
+    new rise."""
     from . import thresholds
 
     with session.lock:
         began = session.readies
-    due: tuple | None = None
+    due: _Due | None = None
     crossed: Crossing | None = None
     stopped: str | None = None
     changed = False
@@ -1307,6 +1578,8 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
         tokens = state.last_context
         shown = found.model or thresholds.base_model(state.model) or state.model
         when = now if reader.at is None else reader.at
+        armed: dict[str, tuple] = {}             # the notice and the safety, still armed
+        reached: set[str] = set()
         with session.lock:
             for name, mark in wanted.items():
                 held = reader.purpose(name, mark)
@@ -1314,15 +1587,19 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
                 if held.fired_at is not None:
                     fired_at = held.threshold if held.threshold is not None else limit
                     if fired_at is not None and tokens < fired_at:
-                        held.fired_at = held.tokens = held.threshold = held.model = None
+                        held.rearm()
                         changed = True
                         if name == CROSSING:
                             session.forget_crossing()
+                        if name == SAFETY:
+                            session.rise = rise_text(now, session.rise)
+                    continue
+                if name in (NOTICE, SAFETY):     # fired by `observe`, once it is in time
+                    armed[name] = (mark, limit)
+                    if limit is not None and tokens >= limit:
+                        reached.add(name)
                     continue
                 if limit is None or tokens < limit:
-                    continue
-                if name == NOTICE:               # fired by `observe`, once it is in time
-                    due = (mark, tokens, limit, shown, when, estimate_words(found))
                     continue
                 held.fired_at, held.tokens, held.threshold = when, tokens, limit
                 held.model = shown
@@ -1331,6 +1608,7 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
                                    limit, shown, when)
                 session.forget_crossing()        # one of another mark, if any
                 session.owed = _Owed(crossed)
+        due = _due_line(found, reader, reached, armed, tokens, shown, when, _env(event))
         if stop is not None:
             stopped = _stop(session, stop, tokens, shown, when, _env(event),
                             found.marks[stop].tokens,
@@ -1414,7 +1692,8 @@ def floor(event) -> int:
         env = _env(event)
         notice, crossing = selected(env)
         stop = stop_selected(env)
-        if notice is None and crossing is None and stop is None:
+        safety = safety_selected(env)
+        if notice is None and crossing is None and stop is None and safety is None:
             return NEVER
         harness = _text(getattr(event, "harness", None))
         session_id = _text(getattr(event, "session_id", None))
@@ -1427,7 +1706,7 @@ def floor(event) -> int:
 
             if stopping.latched(harness, session_id) is not None:
                 stop = None                      # a latched stop never fires again
-        if notice is None and crossing is None and stop is None:
+        if notice is None and crossing is None and stop is None and safety is None:
             return NEVER
         session = _session(harness, session_id)
         if (getattr(event, "event", None) == "ready"
@@ -1439,7 +1718,8 @@ def floor(event) -> int:
                 session.unsettled = session.readies
                 session.cycle_at = time.time()
             return 0
-        wanted = [(name, mark) for name, mark in ((NOTICE, notice), (CROSSING, crossing))
+        wanted = [(name, mark) for name, mark in ((NOTICE, notice), (CROSSING, crossing),
+                                                  (SAFETY, safety))
                   if mark is not None]
         lowest = [mark for _name, mark in wanted] + ([stop] if stop is not None else [])
         with session.lock:
@@ -1724,6 +2004,8 @@ def _info(message: str) -> None:
 
 
 __all__ = [
+    "AGENT_PERCENT_MARK",
+    "ARMED_AT_KEY",
     "COMMIT_MARGIN_S",
     "CROSSING",
     "CROSSING_AT_ENV",
@@ -1732,12 +2014,16 @@ __all__ = [
     "GROUP",
     "MAIN_READER",
     "MARKS",
+    "NEAR_POINTS",
     "NEVER",
     "NOTICE",
     "OFF",
     "PURPOSES",
     "QUEUE_STOP_WAY_OUT",
     "READ_MAX_MIB",
+    "RISE_FORMAT",
+    "SAFETY",
+    "SAFETY_AT_ENV",
     "SCHEMA",
     "STATE_DIR",
     "STOP",
@@ -1763,8 +2049,10 @@ __all__ = [
     "on_turn",
     "read_record",
     "reset",
+    "rise_text",
     "run_handlers",
     "safe_id",
+    "safety_selected",
     "selected",
     "state_dir",
     "state_file",

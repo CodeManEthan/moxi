@@ -20,8 +20,9 @@ A launch is armed (its session can finish a self relaunch) when it is:
 
 It is told, at its warn-at mark, that it may, when it is armed and also
 
-6. **warned at a mark**: its `warn_at` is `1x`, `1.5x` or `2x`. The relaunch line rides
-   on usage's notice at that mark.
+6. **warned at a mark** (`is_mark`): its `warn_at` is `1x`, `1.5x` or `2x`, or a
+   percent of the context window such as `30%` where the usage here takes one. The
+   relaunch line rides on usage's notice at that mark.
 
 A launch armed with no mark keeps the self relaunch and is never told: nothing tells it
 when, and its agent may still run the verb. The composer stamps the relaunch crossing
@@ -29,6 +30,13 @@ only where the told test holds (`common.option_stamps`), the crossing handler an
 where it holds (`recycle.crossing_line`), and the self arm accepts where the armed test
 holds (`relaunch.may_recycle`). `presets.resolve` warns of a relaunch set for a launch
 that isn't armed.
+
+An armed launch is also asked to restart once Moxi is updated under it: the composer
+stamps `OLD_CODE_LINE` under turns' `OLD_CODE_LINE_ENV` where the armed test holds and
+`relaunch.after_update` is on (`common.option_stamps`), and turns gives the session the
+line once its own code is old. The doctor names an old session the launcher started that
+isn't asked only because it isn't set to relaunch (`doctor.old_code_rows`), by the armed
+test as if it were.
 """
 
 from __future__ import annotations
@@ -42,11 +50,25 @@ from . import catalog
 #: The row that lets a launch recycle at its limit, and the value that recycles it itself.
 RECYCLE_AT_LIMIT = "recycle_at_limit"
 RELAUNCH = "relaunch"
-#: The row holding the mark usage warns the session at, and the marks it takes.
+#: The row holding the mark usage warns the session at, and the named marks it takes; a
+#: percent of the context window is a mark too, by usage's word (`is_mark`).
 WARN_AT = "warn_at"
 MARKS = ("1x", "1.5x", "2x")
 #: Where a value came from when the launcher left the value out (`presets.LEFT_OUT`).
 LEFT_OUT = "left-out"
+
+#: What turns gives an armed launch's session once it holds old Moxi code, word for word,
+#: on one line. Its command is the one a session past its stop mark may still run.
+OLD_CODE_LINE = (
+    "Moxi was updated while this session ran, so part of it still runs the old version. "
+    "Finish what you're doing. Then, at your next pause: let your subagents finish, start "
+    "nothing new, and if the person is talking with you, finish that with them first. "
+    "Write a handoff with the handoff skill, stop your background shells, run `moxi "
+    "launcher relaunch --self --handoff FILE` as your last act and end your turn. If "
+    "anything comes to you after that, the restart is called off: deal with it, bring the "
+    "handoff up to date and run the command again. If you've just been given a long piece "
+    "of work, and not by the person, put it in the handoff and restart before you start "
+    "it. If your work is nearly done, finish it and stop as usual.")
 
 #: The items, in the order they are tested.
 OPTED_OUT, HARNESS, SLOT, SLOTS, SCRATCH, HANDOFFS, NO_MARK = (
@@ -61,6 +83,27 @@ class Missing:
     item: str
     problem: str
     hint: str
+
+
+def is_mark(value: object) -> bool:
+    """Whether `value` is a warning mark: one of `MARKS`, else usage's `is_mark` (its
+    interface `catalog.MARK_USAGE_INTERFACE`), true for a percent of the context window
+    such as `30%`. `off`, an unset value and anything that is no text ask usage nothing
+    and are no mark; a usage that is absent, broken or older says no. Never raises: the
+    crossing handler reads it too."""
+    if value in MARKS:
+        return True
+    if not isinstance(value, str) or value in ("", "off"):
+        return False
+    from moxi import modules
+
+    try:
+        found = modules.load("usage", interface=catalog.MARK_USAGE_INTERFACE)
+        if not found.ok or found.api is None:
+            return False
+        return found.api.is_mark(value) is True
+    except Exception:  # noqa: BLE001  (a usage that can't say knows no percent)
+        return False
 
 
 def source_of(values: Mapping[str, Any], name: str = RECYCLE_AT_LIMIT) -> str | None:
@@ -175,9 +218,11 @@ def _cannot(
     except handoffs.NoNotesDir as exc:
         return Missing(HANDOFFS, exc.problem.removeprefix("this launch "), exc.hint)
     mark = values.get(WARN_AT)
-    if told and mark not in MARKS:
+    if told and not is_mark(mark):
         return Missing(NO_MARK, f"warns at no mark (warn_at {mark or 'unset'}), so nothing "
-                                "tells it when to recycle", "set warn_at to 1x, 1.5x or 2x")
+                                "tells it when to recycle",
+                       "set warn_at to 1x, 1.5x or 2x, or to a percent of the context "
+                       "window such as 30%")
     return None
 
 
@@ -198,6 +243,7 @@ __all__ = [
     "MARKS",
     "Missing",
     "NO_MARK",
+    "OLD_CODE_LINE",
     "OPTED_OUT",
     "RECYCLE_AT_LIMIT",
     "RELAUNCH",
@@ -205,6 +251,7 @@ __all__ = [
     "SLOT",
     "SLOTS",
     "WARN_AT",
+    "is_mark",
     "missing",
     "missing_of_row",
     "source_of",

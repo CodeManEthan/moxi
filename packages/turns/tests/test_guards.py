@@ -704,3 +704,35 @@ def test_a_module_whose_config_does_not_load_reads_off(fakemod):
     assert value is False and "does not load" in problem
     value, problem = guards.read_switch("notamodule", "good", env=env)
     assert value is False and "do not read" in problem
+
+
+# -- one tool with two names -------------------------------------------------------------
+
+def test_the_names_table_holds_opencodes_three_pairs_and_no_other_harness():
+    assert guards.TOOL_NAMES == {"opencode": (("bash", "shell"), ("task", "subagent"),
+                                              ("apply_patch", "patch"))}
+    assert guards.tool_names("opencode", "patch") == ("apply_patch", "patch")
+    assert guards.tool_names("codex", "apply_patch") == ("apply_patch",)
+    assert guards.tool_names("opencode", "shell") == ("bash", "shell")
+    assert guards.tool_names("opencode", "task") == ("task", "subagent")
+    assert guards.tool_names("opencode", "read") == ("read",)
+    # Claude's and Codex's tools keep their own names; Codex's aliases stay refused.
+    assert guards.tool_names("claude", "Bash") == ("Bash",)
+    assert guards.tool_names("codex", "Agent") == ("Agent",)
+
+
+def test_opencode_2s_path_of_an_edit_is_read_by_opencode_1s_name_too():
+    given = {"path": "a.txt", "content": "x"}
+    for tool in ("edit", "write"):
+        assert guards.opencode_input(tool, given) == {**given, "filePath": "a.txt"}
+    assert given == {"path": "a.txt", "content": "x"}
+    for tool, same in (("read", given), ("write", {"path": 1}), ("write", {}),
+                       ("edit", {"filePath": "b.txt", "path": "a.txt"})):
+        assert guards.opencode_input(tool, same) == same
+
+
+def test_the_shipped_guards_name_both_of_an_opencode_tools_names():
+    for g in guards.GUARDS:
+        named = set(g.patterns("opencode"))
+        for names in guards.TOOL_NAMES["opencode"]:
+            assert named.isdisjoint(names) or named.issuperset(names), (g.name, names)

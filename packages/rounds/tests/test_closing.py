@@ -80,7 +80,7 @@ _folds = iter(range(1, 1000))
 def fold(round_dir, *entries):
     text = (f"# A design\n\nDraft {next(_folds)}.\n\n```toml rounds\n"
             + "\n\n".join(entries) + "\n```\n")
-    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
     return freezing.freeze(ROUND, by="scout")
 
 
@@ -90,7 +90,7 @@ _reports = iter(range(1, 1000))
 def verdict(round_dir, word="publishable", *, design=1):
     count = next(_reports)
     keys = ['kind = "design"', f'verdict = "{word}"', 'pass = "full"',
-            'by = "critic"', 'model = "a-model"', f"design = {design}"]
+            'by = "critic"', 'model = "a-model"', f"design = {design}", 'exists = "searched"']
     path = round_dir / f"report-{count}.md"
     path.write_text(f"# A report\n\nPass {count}.\n\n```toml rounds\n"
                     + "\n".join(keys) + "\n```\n", encoding="utf-8")
@@ -580,7 +580,8 @@ def report(round_dir, word="publishable"):
     path = round_dir / "a-report.md"
     path.write_text('# A report\n\n```toml rounds\nkind = "design"\n'
                     f'verdict = "{word}"\npass = "full"\nby = "critic"\n'
-                    'model = "a-model"\ndesign = 1\n```\n', encoding="utf-8")
+                    'model = "a-model"\ndesign = 1\nexists = "searched"\n```\n',
+                    encoding="utf-8")
     return str(path)
 
 
@@ -605,9 +606,9 @@ def test_a_verdict_that_closes_nothing_does_not_say_closed(round_dir, capsys):
 def test_the_ruling_that_answers_the_last_question_says_it_closed_the_round(
         opened, capsys):
     round_dir = opened("sketch")
-    (round_dir / "design.md").write_text(design_kit.with_round_line(
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
         "# A design\n\n```toml rounds\n" + question("Q1", blocks='"none"')
-        + "\n```\n"), encoding="utf-8")
+        + "\n```\n")), encoding="utf-8")
     assert CLOSED_LINE not in run(capsys, "fold", ROUND).splitlines()
     assert run(capsys, "rule", ROUND, "Q1", "--text", "They do.", "--said", "the operator's words", "--record",
                PTR).splitlines()[-1] == CLOSED_LINE

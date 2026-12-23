@@ -1425,30 +1425,24 @@ PERSON_ONLY_REFUSED = ("{what} is for the person at the keyboard, and this comma
 
 def _person_fence(module: str, key: str, op: str, value) -> str | None:
     """The refusal of a `set` or `unset` that only the person at the keyboard may make,
-    run from inside an agent's session (`moxi.terminal.agent()`), else None: one that
-    would turn one of the module's timers on, and one the module's own `CONFIG_FENCE`
-    names (`moxi.config.person_only`). A change the key refuses, or one that does
-    neither, is left to the change itself."""
-    from . import config
+    else None: one that would turn one of the module's timers or daemons on, from a run
+    that isn't the person's own (`moxi.units._turn_on`), and one the module's own
+    `CONFIG_FENCE` names (`moxi.config.person_only`), from inside an agent's session
+    (`moxi.terminal.agent()`). A change the key refuses, or one that does neither, is
+    left to the change itself."""
+    from . import config, terminal
+    from .units import _turn_on
 
-    if module == names.HARNESS or op not in ("set", "unset"):
-        return None
-    from . import terminal, units
-
-    what = None
+    refused = _turn_on.refusal(module, key, op, value)
+    if refused is not None:
+        return refused
     try:
-        turned_on = units.timer_turned_on(module, key, op, value)
-        if not turned_on:
-            what = config.person_only(module, key, op, value)
+        what = config.person_only(module, key, op, value)
     except config.ConfigError:
         return None
-    if not turned_on and what is None:
-        return None
-    harness = terminal.agent()
+    harness = None if what is None else terminal.agent()
     if harness is None:
         return None
-    if turned_on:
-        return units.TIMER_ON_REFUSED.format(harness=harness)
     return PERSON_ONLY_REFUSED.format(what=what, harness=harness)
 
 
