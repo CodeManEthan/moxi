@@ -17,6 +17,7 @@ import pytest
 from moxi import files, modules
 from moxi.paths import Layout
 from moxi_sessions import api as sessions
+from snapshot_format_one import make_format_one
 
 from moxi_memory import cli, index, links, snapshot, snapshot_seat
 
@@ -137,6 +138,26 @@ def test_list_and_show_count_the_transcript_files_that_no_longer_check_out(capsy
     assert "transcripts now: 1 of 2 transcript files no longer check out" in out
     assert f"sessions with a file changed or gone (1 of 2):\n    {SESSION}\n" in out
     assert "cut it again: moxi memory snapshot add NEW --like p5" in out
+
+
+def test_a_format_1_snapshot_counts_its_decay_and_a_recut_makes_it_format_2(capsys):
+    gone = plant()
+    plant(OTHER, "brindlecove")
+    added = cut()
+    make_format_one(added.path)
+    gone.unlink()
+    code, out, _ = run(["snapshot", "list"], capsys)
+    assert code == 0 and "1 of 2 transcript files no longer check out" in out
+    assert snapshot.NEWER_FORMAT not in out
+    code, out, _ = run(["snapshot", "show", "p5"], capsys)
+    assert code == 0 and "transcripts now: 1 of 2 transcript files no longer check out" in out
+
+    code, _, err = run(["snapshot", "add", "p5", "--like", "p5", "--replace"], capsys)
+    assert code == 0, err
+    again = snapshot.find("p5")
+    held = os.listdir(again.path)
+    assert "sessions.jsonl" in held and "cut-list.jsonl" not in held
+    assert again.manifest["format"] == 2
 
 
 def test_list_and_show_write_nothing(capsys):

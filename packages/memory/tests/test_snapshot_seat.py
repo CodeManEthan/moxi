@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from memory_old_sessions import sessions_at_12
+from snapshot_format_one import make_format_one
 from moxi import config, files, harnesses, modules
 from moxi.paths import Layout, claude_home
 from moxi_sessions import api as sessions
@@ -509,6 +510,48 @@ def test_a_snapshot_cut_under_an_index_schema_this_memory_cant_read_is_refused(t
     manifest.write_text(text.replace(f"schema = {len(index.SCHEMA)}",
                                      f"schema = {len(index.SCHEMA) + 1}"))
     with pytest.raises(snapshot.Refused, match="this memory can't read"):
+        snapshot_seat.snapshot_plan("p5", launch_id="l", work_dir=project())
+
+
+def test_a_snapshot_of_format_1_gives_a_plan_and_a_run_with_the_sandbox_off(
+        monkeypatch, capsys):
+    from moxi_sessions import cli as sessions_cli
+
+    plant()
+    added = cut()
+    old = make_format_one(added.path)
+    plan = snapshot_seat.snapshot_plan("p5", launch_id="l", work_dir=project())
+    assert plan.cut_list == old
+    with snapshot_seat.make_snapshot_run("p5", launch_id="l", work_dir=project()) as run:
+        transcripts = {e.path for e in snapshot_seat.load_protected(run.run_dir).entries
+                       if e.kind == "transcripts"}
+        assert str(sessions.root("claude")) in transcripts
+        for name, value in run.env.items():
+            monkeypatch.setenv(name, value)
+        capsys.readouterr()
+        assert sessions_cli.main(["read", SESSION]) == 0
+        out = capsys.readouterr().out
+        assert BEFORE in out and AFTER not in out
+    assert sorted(os.listdir(added.path / snapshot.RUNS_DIR)) == ["l"]
+    assert "cut-list.jsonl" in os.listdir(added.path)
+    assert "sessions.jsonl" not in os.listdir(added.path)
+
+
+def test_a_snapshot_holding_both_names_reads_the_new_one():
+    added = cut()
+    os.chmod(added.path, 0o700)
+    (added.path / "cut-list.jsonl").write_text("not json\n")
+    plan = snapshot_seat.snapshot_plan("p5", launch_id="l", work_dir=project())
+    assert plan.cut_list == added.path / "sessions.jsonl"
+
+
+def test_a_snapshot_of_a_newer_format_is_refused_as_cut_by_a_newer_memory():
+    added = cut()
+    manifest = added.path / snapshot.MANIFEST
+    unfreeze(manifest)
+    text = manifest.read_text()
+    manifest.write_text(text.replace("format = 2\n", "format = 3\n", 1))
+    with pytest.raises(snapshot.Refused, match="cut by a newer memory"):
         snapshot_seat.snapshot_plan("p5", launch_id="l", work_dir=project())
 
 

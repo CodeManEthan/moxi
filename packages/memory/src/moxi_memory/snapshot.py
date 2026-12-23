@@ -11,8 +11,10 @@ in its manifest. The folder holds:
   commits, the memory schema it was cut under and the versions of the packages that cut
   it. It holds names, ids, paths, hashes, counts and times, never a record's text;
 - `excluded.jsonl`, one line per session or notes file left out, with why;
-- `cut-list.jsonl`, sessions' list of the transcript files as they stood at the moment,
-  each with the byte it is read to (`moxi_sessions.api.make_cut_list`);
+- `sessions.jsonl`, the cut list: sessions' list of the transcript files as they stood
+  at the moment, each with the byte it is read to (`moxi_sessions.api.make_cut_list`).
+  A snapshot of format 1 holds it as `cut-list.jsonl` (`OLD_CUT_LIST`), and
+  `cut_list_file` finds it under either name;
 - `cache/memory/index/`, the trimmed copy of the index, laid out as memory's cache
   directory lays out the live one (`moxi_memory.snapshot_index`);
 - `state-template/`, memory's state as it stood at the moment: the session table with
@@ -103,7 +105,11 @@ SNAPSHOTS_LOCK = "snapshots.lock"
 #: A snapshot's own files and folders.
 MANIFEST = "snapshot.toml"
 EXCLUDED = "excluded.jsonl"
-CUT_LIST = "cut-list.jsonl"
+#: The cut list's file. Its name says only what it lists, since a sandboxed seat's agent
+#: is shown it.
+CUT_LIST = "sessions.jsonl"
+#: The cut list's file in a snapshot of format 1.
+OLD_CUT_LIST = "cut-list.jsonl"
 CACHE_DIR = "cache"
 STATE_TEMPLATE_DIR = "state-template"
 CONFIG_DIR = "config"
@@ -111,8 +117,8 @@ NOTES_DIR = "notes"
 RUNS_DIR = "runs"
 #: The folder of the notes root's frozen copy, under `NOTES_DIR`.
 NOTES_ROOT_DIR = "root"
-#: The manifest's format version.
-FORMAT = 1
+#: The manifest's format version: 2 names the cut list `CUT_LIST`, 1 `OLD_CUT_LIST`.
+FORMAT = 2
 #: The longest name a snapshot may take.
 NAME_MAX_CHARS = 40
 #: The sessions interface the cut speaks: the cut list and the marker sweep.
@@ -246,6 +252,18 @@ def snapshots_dir(env: Mapping[str, str] | None = None) -> Path:
 def ledger_path(env: Mapping[str, str] | None = None) -> Path:
     """The runs ledger."""
     return snapshots_dir(env) / RUNS_LEDGER
+
+
+def cut_list_file(snapshot_dir: Path) -> Path:
+    """The snapshot's cut list: `CUT_LIST` when that file is there, else `OLD_CUT_LIST`
+    (format 1) when that one is, else `CUT_LIST`, so an error about a missing list names
+    the file a snapshot holds now."""
+    snapshot_dir = Path(snapshot_dir)
+    new = snapshot_dir / CUT_LIST
+    if os.path.lexists(new):
+        return new
+    old = snapshot_dir / OLD_CUT_LIST
+    return old if os.path.lexists(old) else new
 
 
 # -- names -----------------------------------------------------------------------------
@@ -1161,7 +1179,7 @@ def _decay(snapshot_dir: Path) -> tuple[Any, str | None]:
         return None, (f"needs moxi-sessions with interface {DECAY_SESSIONS_INTERFACE}: "
                       f"{loaded.reason or loaded.state}")
     try:
-        return loaded.api.check_cut_list(snapshot_dir / CUT_LIST), None
+        return loaded.api.check_cut_list(cut_list_file(snapshot_dir)), None
     except (OSError, ValueError, ConfigError) as exc:
         return None, f"the cut list can't be checked ({exc})"
 
@@ -1245,6 +1263,7 @@ __all__ = [
     "NOTES_DIR",
     "NOTES_INTERFACE",
     "NOTES_ROOT_DIR",
+    "OLD_CUT_LIST",
     "OLD_SCHEMA",
     "PACKAGES",
     "RUNS_DIR",
@@ -1259,6 +1278,7 @@ __all__ = [
     "ask_like",
     "check_name",
     "copy_state",
+    "cut_list_file",
     "find",
     "freeze",
     "ledger_path",
