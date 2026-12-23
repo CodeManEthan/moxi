@@ -198,7 +198,7 @@ def test_the_trust_screen_with_the_marker_on_the_option_is_enter_alone():
     assert pane.sent() == ["Enter"]
 
 
-def test_the_own_directory_gets_one_down_then_enter():
+def test_the_own_dir_gets_one_down_then_enter():
     pane = add_dir()
     done = drive(pane, OWN, 5)
     assert (done.outcome, done.why) == ("gone", "")
@@ -208,7 +208,7 @@ def test_the_own_directory_gets_one_down_then_enter():
     assert enter_at >= down_at + pane.delay + answer.SETTLE_GAP
 
 
-def test_the_own_directory_with_the_marker_on_the_option_is_enter_alone():
+def test_the_own_dir_with_the_marker_on_the_option_is_enter_alone():
     pane = add_dir(marked=1)
     done = drive(pane, OWN, 5)
     assert (done.outcome, done.why) == ("gone", "")
@@ -218,7 +218,7 @@ def test_the_own_directory_with_the_marker_on_the_option_is_enter_alone():
 @pytest.mark.parametrize("wait", [0, 2])
 @pytest.mark.parametrize("marked", [0, 1])
 @pytest.mark.parametrize("screen", [OWN, CLAUDE_ADD_DIR], ids=["bound", "unbound"])
-def test_another_directory_gets_no_key(screen, marked, wait):
+def test_another_dir_gets_no_key(screen, marked, wait):
     pane = add_dir("/work/other", marked=marked)
     done = drive(pane, screen, wait)
     assert done.outcome == "mismatch" and "it names '/work/other'" in done.why

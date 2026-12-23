@@ -769,7 +769,7 @@ def own_match(*dir_rows: str, width: int = 120, own: tuple[str, ...] = (OWN_DIR,
 
 
 @pytest.mark.parametrize("name", ADD_DIR_OWN)
-def test_each_add_dir_capture_fully_matches_for_its_own_directory_alone(name):
+def test_each_add_dir_capture_fully_matches_for_own_dir_alone(name):
     text, width = fixture(name), width_of(name)
     held = match(CLAUDE_ADD_DIR.for_dir(OWN_DIR), text, width)
     assert held.full and held.names_own is True, held.why
@@ -781,7 +781,7 @@ def test_each_add_dir_capture_fully_matches_for_its_own_directory_alone(name):
 
 
 @pytest.mark.parametrize("kind", ["plain", "ansi"])
-def test_two_added_directories_are_asked_about_one_screen_each(kind):
+def test_two_added_dirs_are_asked_about_one_screen_each(kind):
     first, second = (fixture(f"claude-2.1.357-add-dir-{which}-of-two-120x40.{kind}.txt")
                      for which in ("first", "second"))
     held = match(CLAUDE_ADD_DIR.for_dir(OWN_DIR), first, 120)
@@ -804,7 +804,7 @@ def test_the_unbound_add_dir_screen_is_read_and_never_fully_matches():
 
 
 @pytest.mark.parametrize("width", [120, 80, 70, 60, 50, 41])
-def test_a_wrapped_own_directory_is_put_together_from_its_rows(width):
+def test_a_wrapped_own_dir_is_put_together_from_its_rows(width):
     rows = wrapped(OWN_DIR, width)
     assert (len(rows) > 1) is (width < len(OWN_DIR) + 2)
     assert own_match(*rows, width=width).full
@@ -830,7 +830,7 @@ def test_a_wrapped_own_directory_is_put_together_from_its_rows(width):
     [" " + OWN_DIR[:40], " " + OWN_DIR[40:]],
     [],
 ], ids=lambda rows: " | ".join(rows)[:60] or "none")
-def test_any_other_name_is_not_the_own_directory(dir_rows):
+def test_any_other_name_is_not_own_dir(dir_rows):
     held = own_match(*dir_rows)
     assert held.present and not held.full and held.names_own is False
     assert "not exactly the directory it may be answered for" in held.why
@@ -844,7 +844,7 @@ def test_any_other_name_is_not_the_own_directory(dir_rows):
     lambda rows: [*rows, " more"],                             # a row left over
     lambda rows: [rows[0][:-1], *rows[1:]],                    # a character missing
 ], ids=["end", "last-row", "first-row", "blank", "left-over", "character"])
-def test_a_wrapped_name_that_is_not_whole_is_not_the_own_directory(change):
+def test_a_wrapped_name_that_is_not_whole_is_not_own_dir(change):
     held = own_match(*change(wrapped(OWN_DIR, 60)), width=60)
     assert held.present and not held.full and held.names_own is False
 
@@ -873,7 +873,7 @@ def test_a_screen_bound_to_two_spellings_takes_either_and_no_third():
         assert own_match(" " + shown, own=(OWN_DIR, linked)).full is full
 
 
-def test_copy_mode_is_no_full_match_and_still_says_whose_directory_it_names():
+def test_copy_mode_is_no_full_match_and_still_says_whether_it_names_own_dir():
     held = own_match(" " + OWN_DIR, in_mode=True)
     assert not held.full and held.names_own is True and "copy mode" in held.why
 
@@ -900,7 +900,7 @@ def test_the_add_dir_question_and_the_other_claude_screens_never_match_each_othe
                            if screen is not CLAUDE_ADD_DIR), name
 
 
-def test_a_screen_is_bound_only_where_it_names_a_directory():
+def test_only_a_screen_with_named_dir_is_bound():
     bound = CLAUDE_ADD_DIR.for_dir(OWN_DIR)
     assert bound != CLAUDE_ADD_DIR and bound.name == CLAUDE_ADD_DIR.name
     assert bound == CLAUDE_ADD_DIR.for_dir(OWN_DIR) and CLAUDE_ADD_DIR.own_dirs == ()

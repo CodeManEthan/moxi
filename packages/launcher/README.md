@@ -595,7 +595,10 @@ launch passes its own scratch folder that way. The launcher answers "Yes, add it
 folder, with no setting, and only while the screen names exactly it. That answer lets
 Claude Code load skills, commands and agents from the folder, so a folder you passed with
 `add_dir` ends the launch at once, `screen-not-answered`: attach and answer it, or run
-`claude` once in that folder and trust it there, and it is not asked about again. A `bypassPermissions` slot
+`claude` once in that folder and trust it there, and it is not asked about again. A
+launch in this terminal watches for none of these screens: you answer them yourself, the
+question about the scratch folder too, and the launcher sends no first turn it owes when the
+session isn't ready by the end of `ready.wait_s`. A `bypassPermissions` slot
 launch passes Claude Code a settings file of its own, `<request id>.settings.json` among
 its run files, holding `skipDangerousModePermissionPrompt: true` for that launch only; a
 `--settings` you pass is read (never changed) and merged into it, so the session gets one.

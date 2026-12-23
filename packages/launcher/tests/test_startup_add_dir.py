@@ -41,7 +41,7 @@ def asks(*dirs: str) -> dict:
 
 
 @pytest.mark.slot_target
-def test_the_launchs_own_folder_is_added_and_the_first_turn_goes(work, harness, rig, turns):
+def test_the_launchs_own_dir_is_added_and_the_first_turn_goes(work, harness, rig, turns):
     settings_file()  # every startup setting off
     rig.plan(frames=[ASKS_OWN, {"screen": None}], answers=GONE)
     got = api.launch(request(work, brief=BRIEF))
@@ -62,7 +62,7 @@ def test_the_launchs_own_folder_is_added_and_the_first_turn_goes(work, harness, 
 @pytest.mark.slot_target
 @pytest.mark.parametrize("dirs", [[OTHER_DIR], ["own", OTHER_DIR], [OTHER_DIR, "own"], []],
                          ids=["other", "own-and-other", "other-and-own", "unread"])
-def test_any_other_folder_fails_the_launch_at_once(work, harness, rig, turns, dirs):
+def test_any_other_dir_fails_the_launch_at_once(work, harness, rig, turns, dirs):
     settings_file(trust_dialog=True, dev_channels_dialog=True, bypass_warning=True)
     rig.plan(frames=[asks(*dirs)], answers=GONE)
     got = api.launch(request(work, brief=BRIEF))
@@ -81,7 +81,7 @@ def test_any_other_folder_fails_the_launch_at_once(work, harness, rig, turns, di
 
 
 @pytest.mark.slot_target
-def test_another_folder_asked_about_after_the_own_one_is_not_added(work, harness, rig, turns):
+def test_another_dir_asked_about_after_the_own_one_is_not_added(work, harness, rig, turns):
     settings_file()
     rig.plan(frames=[ASKS_OWN, asks(OTHER_DIR)], answers=GONE)
     got = api.launch(request(work, brief=BRIEF))
@@ -90,7 +90,7 @@ def test_another_folder_asked_about_after_the_own_one_is_not_added(work, harness
 
 
 @pytest.mark.slot_target
-def test_a_screen_that_came_to_name_another_folder_is_not_a_mismatch(work, harness, rig):
+def test_a_screen_that_came_to_name_another_dir_is_not_a_mismatch(work, harness, rig):
     """slots pressed nothing, since the name changed between the read and its answer."""
     settings_file()
     rig.plan(frames=[ASKS_OWN, asks(OTHER_DIR)],
@@ -111,7 +111,7 @@ def test_a_launch_the_queue_made_is_told_no_slot_to_attach_to(work, harness, rig
     assert OTHER_DIR in got.line and "trust it there" in got.line
 
 
-def test_a_launch_with_no_scratch_folder_never_adds_one(work, rig):
+def test_a_launch_with_no_scratch_dir_never_adds_one(work, rig):
     settings_file()
     rig.plan(frames=[asks("/cache/launch-r1")])
     started, now = direct(work)  # composed with no scratch folder in its environment
@@ -122,7 +122,7 @@ def test_a_launch_with_no_scratch_folder_never_adds_one(work, rig):
 
 @pytest.mark.slot_target
 @pytest.mark.parametrize("dirs, sent", [(["own"], True), ([OTHER_DIR], False)])
-def test_a_relaunch_adds_its_own_new_folder_alone(work, harness, rig, turns, dirs, sent):
+def test_a_relaunch_adds_its_own_new_dir_alone(work, harness, rig, turns, dirs, sent):
     settings_file()
     rig.plan(slots={"1": {"state": "free", "launchable": True}})
     assert api.launch(request(work, slot="1")).state == "started"
@@ -149,7 +149,7 @@ def test_a_relaunch_adds_its_own_new_folder_alone(work, harness, rig, turns, dir
 # -- the folder's spellings -------------------------------------------------------------------
 
 
-def test_the_own_folder_is_also_known_with_the_links_above_it_resolved(tmp_path):
+def test_the_own_dir_is_also_known_with_the_links_above_it_resolved(tmp_path):
     real_dir = tmp_path / "real"
     (real_dir / "launch-r1").mkdir(parents=True)
     link = tmp_path / "link"
@@ -165,7 +165,7 @@ def test_the_own_folder_is_also_known_with_the_links_above_it_resolved(tmp_path)
     assert startup.own_dirs(None) == startup.own_dirs("") == ()
 
 
-def test_a_link_in_the_own_folders_place_is_not_followed(tmp_path):
+def test_a_link_in_place_of_the_own_dir_is_not_followed(tmp_path):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     link = tmp_path / "launch-r1"
@@ -256,7 +256,7 @@ def wrapped(path: str, width: int) -> list[str]:
 
 
 @pytest.mark.parametrize("width", [200, 120, 80, 60])
-def test_the_own_folder_takes_one_down_then_enter(watched, width):
+def test_the_own_dir_takes_one_down_then_enter(watched, width):
     got, pane, _ = watched(wrapped(OWN_DIR, width), width=width)
     assert got.ended == "ready" and got.answered == ((NAME, "gone"),)
     assert pane.keys == [("Down", 0), ("Enter", 1)]
@@ -287,7 +287,7 @@ def test_the_marker_already_on_yes_takes_enter_alone(watched):
         "only-starts-like-it", "below-it", "another-launch", "wrapped-first-row-only",
         "wrapped-last-row-only", "wrapped-and-more", "wrapped-another-launch",
         "wrapped-longer"])
-def test_a_screen_that_does_not_name_exactly_the_own_folder_gets_no_key(watched, width,
+def test_a_screen_that_does_not_name_exactly_the_own_dir_gets_no_key(watched, width,
                                                                       dir_rows, marked):
     got, pane, clock = watched(dir_rows, width=width, marked=marked)
     assert (got.ended, got.reason, got.screen) == ("failed", startup.SCREEN_NOT_ANSWERED, NAME)
@@ -295,14 +295,14 @@ def test_a_screen_that_does_not_name_exactly_the_own_folder_gets_no_key(watched,
     assert clock.now == 0.0  # at once: the first read decided
 
 
-def test_a_persons_folder_asked_about_after_the_own_one_gets_no_key(watched):
+def test_a_persons_dir_asked_about_after_the_own_one_gets_no_key(watched):
     got, pane, _ = watched([" " + OWN_DIR], [" " + OTHER_DIR])
     assert (got.ended, got.reason) == ("failed", startup.SCREEN_NOT_ANSWERED)
     assert got.answered == ((NAME, "gone"),) and repr(OTHER_DIR) in got.why
     assert pane.keys == [("Down", 0), ("Enter", 1)] and pane.asked == [[" " + OTHER_DIR]]
 
 
-def test_a_persons_folder_asked_about_first_leaves_the_own_one_unasked(watched):
+def test_a_persons_dir_asked_about_first_leaves_the_own_one_unasked(watched):
     got, pane, _ = watched([" " + OTHER_DIR], [" " + OWN_DIR])
     assert got.reason == startup.SCREEN_NOT_ANSWERED and pane.keys == []
 
