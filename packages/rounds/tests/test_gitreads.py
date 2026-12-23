@@ -154,3 +154,41 @@ def test_a_changed_path_that_is_not_utf_8_is_read_with_its_odd_bytes_written_out
     assert found == frozenset({"caf\\xe9.txt", "café.txt"})
     # Each can be written as UTF-8: no lone surrogate stands for a byte.
     assert [one.encode("utf-8") for one in sorted(found)] == [b"caf\\xe9.txt", UTF8_NAME]
+
+
+#: Names a line-based count would read wrong: one with a space, one with a line break,
+#: one that isn't ASCII and one that isn't UTF-8.
+COUNTED_NAMES = (b"two words.txt", b"line\nbreak.txt", UTF8_NAME, ODD_NAME)
+
+
+def test_a_commit_s_files_are_counted_one_per_name_whatever_it_holds(git_repo, counted):
+    base = git_repo.rev()
+    head = with_files(git_repo, base, {name: b"x\n" for name in COUNTED_NAMES})
+    git = Git(git_repo.root)
+    before = len(git_bytes(git_repo, "ls-tree", "-r", "-z", "--name-only", base)
+                 .split(b"\0")) - 1
+
+    assert git.file_count(head) == before + len(COUNTED_NAMES)
+    counted.clear()
+    assert git.file_count(head) == before + len(COUNTED_NAMES)
+    assert counted == []
+
+
+def test_a_file_under_a_tree_counts_and_the_tree_does_not(git_repo, counted):
+    head = git_repo.commit("src/deep/a.txt")
+    git = Git(git_repo.root)
+    names = git_bytes(git_repo, "ls-tree", "-r", "-z", "--name-only", head).split(b"\0")
+    assert b"src/deep/a.txt" in names
+    assert git.file_count(head) == len([one for one in names if one])
+
+
+def test_a_commit_the_repo_lacks_can_t_be_counted_and_is_asked_again(git_repo, counted):
+    git = Git(git_repo.root)
+    missing = "1" * 40
+    with pytest.raises(gitreads.GitError):
+        git.file_count(missing)
+    with pytest.raises(gitreads.GitError):
+        git.file_count(missing)
+    assert sum("ls-tree" in call for call in counted) == 2, counted
+    with pytest.raises(gitreads.GitError):
+        git.file_count("main")

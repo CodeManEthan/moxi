@@ -14,6 +14,7 @@ const BOARD = {
   waiting: { questions: [{ holder: "kestrel/a", id: "Q1", text: "Which?" }], parked_questions: [], decisions: [], waits: [],
              parked: 1 },
   recent: [], rounds: [ROUND], closed: [], unreadable: [], notices: [],
+  usual: { kestrel: { low_s: 600, high_s: 9000, builds: 40, needed: 20, guess: false } },
 };
 const UP = { now: 1000, ...BOARD };
 
@@ -33,6 +34,13 @@ test("parseBoard takes the route's and the topic's value", () => {
   assert.deepEqual(parseBoard(UP), BOARD);
   assert.equal(parseBoard({ ...BOARD, home: "" }).home, null);
   assert.equal(parseBoard({ ...BOARD, detail: 3 }).detail, null);
+});
+
+test("parseBoard keeps each repo's usual time it can read, and reads an older board's none as empty", () => {
+  const { usual, ...older } = BOARD;
+  assert.deepEqual(parseBoard(older).usual, {});
+  assert.deepEqual(parseBoard({ ...BOARD, usual: [] }).usual, {});
+  assert.deepEqual(parseBoard({ ...BOARD, usual: { ...usual, osprey: null, wren: { builds: "3" } } }).usual, usual);
 });
 
 test("parseBoard refuses what isn't the shape, and drops rows it can't draw", () => {

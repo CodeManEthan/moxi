@@ -10,7 +10,12 @@ makes the strip; makes what waits on the operator and the closed rounds from the
 listing, with no git; and works out each project's usual building time (`usual`, by
 repo, `usual_time.usual`) from the span items of every round the listing gives, open,
 closed or dropped, so no log is folded for it, and a round whose log can't be read
-gives none. Nothing is written: not a log, not the index.
+gives none. A repo with too few build times and an open build still with its builder
+gets the guess (`usual_time.guessed`) from the count of files at its target's head, as
+this gather's reading of that build gives the head: one git read per commit in the
+process's life (`gitreads.Git.file_count`). A build that couldn't be read, or a count
+git fails, gives no guess, and the gather goes on. Nothing is written: not a log, not
+the index.
 
 **The token** (`Token`) is the stat (size, `mtime_ns`) of every round's log, every
 project's log, every round's `design.md` and rounds' config file, the listing of each
@@ -75,7 +80,7 @@ from typing import Any
 
 from moxi import aio, modules, times
 
-from . import board, builds, by_name, checking, corrections, folders, index
+from . import board, builds, by_name, checking, corrections, folders, gitreads, index
 from . import listing, log, needs, notices, queue_file, telling
 from . import open_builds, pageacts, paths, questions, showing, waits, workers
 from . import usual_time
@@ -403,7 +408,7 @@ class Board:
             recent=board.strip([*open_parts, *(kept.part for kept in closed.values())]),
             rounds=board.ordered(rounds), closed=_closed(ended), unreadable=unreadable,
             notices=telling.unresolved_rows(),
-            usual=_usual(given))
+            usual=_usual(given, by_round))
         self.parts = parts
         self.closed = closed
         self.held = Held(
@@ -598,13 +603,41 @@ def _empty(now: str) -> dict:
             "recent": [], "rounds": [], "closed": [], "unreadable": []}
 
 
-def _usual(given: listing.Projects) -> dict:
+def _usual(given: listing.Projects,
+           read: Mapping[str, Mapping[str, open_builds.OpenBuild]]) -> dict:
     """Each repo's usual building time, from the span items of every round of the
-    listing `given`, whatever its status, taken by project, round and line."""
+    listing `given`, whatever its status, taken by project, round and line; with the
+    guess for a repo with too few build times whose files are counted at its target's
+    head, as `read` (this gather's reading of the open builds, by round and stage)
+    gives it for the first such repo's open build with its builder."""
     summaries = sorted((summary for project in given.found for summary in project.rounds),
                        key=lambda summary: (summary.project, summary.slug))
-    return usual_time.usual(usual_time.from_item(one.id, one.body)
-                            for summary in summaries for one in summary.of(index.SPAN))
+    spans = [(summary.name, usual_time.from_item(one.id, one.body))
+             for summary in summaries for one in summary.of(index.SPAN)]
+    made = usual_time.usual(span for _name, span in spans)
+    heads: dict[str, str] = {}
+    for name, span in spans:
+        entry = made.get(span.repo)
+        if (entry is None or entry["builds"] >= entry["needed"] or span.repo in heads
+                or span.started_at is None or span.handed_over_at is not None):
+            continue
+        found = read.get(name, {}).get(span.stage)
+        head = (None if found is None or found.build.n != span.n or found.status is None
+                else found.status.target_head)
+        if head:
+            heads[span.repo] = head
+    for repo, head in heads.items():
+        made[repo] = usual_time.guessed(made[repo], _file_count(repo, head))
+    return made
+
+
+def _file_count(repo: str, head: str) -> int | None:
+    """How many files the repo `repo` tracks at `head`; None when it can't be counted."""
+    try:
+        _key, root = folders.root(repo)
+        return gitreads.Git(root).file_count(head)
+    except RoundsError:
+        return None
 
 
 def _home() -> str | None:

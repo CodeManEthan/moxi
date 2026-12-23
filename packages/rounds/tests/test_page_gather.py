@@ -6,13 +6,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import threading
+from pathlib import Path
 
 import design_kit
 import pytest
+from conftest import GitRepo
 
-from moxi_rounds import (asking, board, checking, freezing, listing, log, next_step, open_builds,
-                         opening, paths, showing, steps, verdicts)
+from moxi_rounds import (asking, board, checking, freezing, gitreads, listing, log, next_step,
+                         open_builds, opening, paths, showing, steps, verdicts)
 from moxi_rounds.errors import RoundsError
 
 ph = pytest.importorskip("moxi_rounds.pagehandlers")
@@ -570,7 +573,7 @@ def test_every_line_serves_its_open_build_s_building(kit, capsys):
     assert busy["lines"][0]["building"] == {"started_at": None, "handed_over_at": None}
     # B2, handed to its checker, and B4, finished, have build times: too few for a range.
     assert value["usual"] == {
-        "kestrel": {"low_s": None, "high_s": None, "builds": 2, "needed": 20}}
+        "kestrel": {"low_s": None, "high_s": None, "builds": 2, "needed": 20, "guess": False}}
 
 
 def test_closed_and_dropped_rounds_count_in_the_usual_time(kit, capsys):
@@ -593,7 +596,7 @@ def test_twenty_builds_give_the_range_and_an_unreadable_round_holds_up_nothing(
     assert [one["name"] for one in value["unreadable"]] == [QUIET]
     # Ten to 29 minutes: the cuts are 11.1 and 27.9 minutes, rounded out to 10 and 30.
     assert value["usual"] == {
-        "kestrel": {"low_s": 600, "high_s": 1800, "builds": 20, "needed": 20}}
+        "kestrel": {"low_s": 600, "high_s": 1800, "builds": 20, "needed": 20, "guess": False}}
 
 
 def test_the_value_in_state_error_has_no_usual_time(kit, monkeypatch):
@@ -638,3 +641,104 @@ def test_a_gather_folds_no_log_for_the_usual_time_when_the_rows_are_fresh(
     value = ph.Board(clock=Clock()).current()
     assert value["usual"]["kestrel"]["builds"] == 1
     assert derived == []
+
+
+# -- the guess while a project has too few builds ----------------------------------------
+
+#: The guess's part of an entry, for a small project with too few build times.
+GUESSED = {"low_s": 300, "high_s": 2700, "guess": True}
+
+
+@pytest.fixture
+def kestrel_git(kit, _git_template):
+    """kestrel's root a git repo of one commit on `main`, its target; returns it."""
+    root = Path.home() / "roots" / "kestrel"
+    shutil.rmtree(root)
+    shutil.copytree(_git_template, root, symlinks=True)
+    return GitRepo(root)
+
+
+@pytest.fixture
+def counts(monkeypatch):
+    """The commits whose files git counted, in order."""
+    found: list[str] = []
+    real = gitreads.Git._file_count
+
+    def counting(self, commit):
+        found.append(commit)
+        return real(self, commit)
+
+    monkeypatch.setattr(gitreads.Git, "_file_count", counting)
+    gitreads._MEMO.clear()
+    yield found
+    gitreads._MEMO.clear()
+
+
+def test_a_new_project_s_first_build_with_its_builder_is_served_the_guess(
+        kit, kestrel_git, counts):
+    _claim(kit / "billing-export", "B1", "builder", 10)
+    value = ph.Board(clock=Clock()).current()
+    assert value["usual"] == {"kestrel": {"builds": 0, "needed": 20, **GUESSED}}
+    assert counts == [kestrel_git.rev()]
+
+
+def test_files_are_counted_once_per_commit_and_again_at_a_new_head(
+        kit, kestrel_git, counts, capsys):
+    _four_builds(kit)
+    capsys.readouterr()
+    first = ph.Board(clock=Clock()).current()
+    assert first["usual"]["kestrel"] == {"builds": 2, "needed": 20, **GUESSED}
+    ph.Board(clock=Clock()).current()
+    assert counts == [kestrel_git.rev()]
+    later = kestrel_git.commit("more.txt")
+    ph.Board(clock=Clock()).current()
+    assert counts == [counts[0], later]
+
+
+def test_nothing_is_counted_with_no_build_still_with_its_builder(
+        kit, kestrel_git, counts):
+    # B1 of billing-export has no claim: it is not being built.
+    value = ph.Board(clock=Clock()).current()
+    assert value["usual"]["kestrel"] == {"low_s": None, "high_s": None, "builds": 0,
+                                         "needed": 20, "guess": False}
+    _claim(kit / "billing-export", "B1", "builder", 10)
+    _claim(kit / "billing-export", "B1", "checker", 30)
+    value = ph.Board(clock=Clock()).current()
+    assert value["usual"]["kestrel"]["guess"] is False
+    assert counts == []
+
+
+def test_nothing_is_counted_for_a_project_with_twenty_builds(
+        kit, kestrel_git, counts, capsys):
+    for k in range(20):
+        _ended(kit, f"old-{k:02d}", "round.closed", 10 + k)
+    _claim(kit / "billing-export", "B1", "builder", 10)
+    capsys.readouterr()
+    value = ph.Board(clock=Clock()).current()
+    assert value["usual"] == {
+        "kestrel": {"low_s": 600, "high_s": 1800, "builds": 20, "needed": 20,
+                    "guess": False}}
+    assert counts == []
+
+
+@pytest.mark.parametrize("broken", ["no-commit", "no-repo", "git-fails"])
+def test_a_repo_that_can_t_be_counted_gets_no_guess_and_the_gather_goes_on(
+        kit, kestrel_git, monkeypatch, broken):
+    def failing(self, commit):
+        raise gitreads.GitError(["git", "ls-tree"], "exited 128")
+
+    if broken == "git-fails":
+        monkeypatch.setattr(gitreads.Git, "_file_count", failing)
+    else:
+        shutil.rmtree(kestrel_git.root)
+    if broken == "no-commit":
+        kestrel_git.root.mkdir()
+        kestrel_git.git("init", "-q", "-b", "main")
+    _claim(kit / "billing-export", "B1", "builder", 10)
+    value = ph.Board(clock=Clock()).current()
+    assert value["state"] == "up"
+    assert {one["name"] for one in value["rounds"]} == {BUSY, QUIET, OTHER}
+    assert value["usual"] == {"kestrel": {"low_s": None, "high_s": None, "builds": 0,
+                                          "needed": 20, "guess": False}}
+    [busy] = [one for one in value["rounds"] if one["name"] == BUSY]
+    assert busy["lines"][0]["building"] == {"started_at": _at(10), "handed_over_at": None}

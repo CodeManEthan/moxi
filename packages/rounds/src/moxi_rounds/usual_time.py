@@ -25,7 +25,13 @@ build with a start and a hand-over, landed or not, of any round, the newest `NEW
 hand-over time. From `NEEDED` builds on it runs from the first to the last cut of
 `statistics.quantiles(times, n=CUTS)`, rounded outward (`round_down`, `round_up`): to a
 minute below 5 minutes, 5 minutes below an hour, 15 minutes below 10 hours, else an
-hour, each end by its own value, and the low end never under a minute.
+hour, each end by its own value, and the low end never under a minute. Every entry
+has `guess` false.
+
+**The guess** (`guessed`) stands in while a project has fewer than `NEEDED` build
+times: a project that tracks fewer than `SMALL_FILES` files gets the fixed range
+`GUESS_LOW_S` to `GUESS_HIGH_S` with `guess` true; a larger one, or one whose files
+weren't counted, keeps both ends None. From `NEEDED` builds on only its own times show.
 
 It reads nothing: no file, no git, no clock. Times are the logs' own, in UTC.
 """
@@ -50,6 +56,15 @@ NEWEST = 40
 NEEDED = 20
 #: The cuts the times are split into; the range runs from the first to the last.
 CUTS = 10
+#: A project that tracks fewer files than this gets the guess while it has too few
+#: build times. The line is chosen between 715 files, the largest of the small projects
+#: the guess was made from, and 2,952, the one large project with a history; the data
+#: didn't pick it.
+SMALL_FILES = 1000
+#: The guess's ends: what 93 build times of 12 projects of 15 to 715 tracked files give
+#: together. They come from one person's projects, so the page calls it a guess.
+GUESS_LOW_S = 5 * 60
+GUESS_HIGH_S = 45 * 60
 
 #: The step whose `by` is the builder's role.
 _BUILD_STEP = "build"
@@ -211,10 +226,11 @@ def _step_s(value_s: float) -> int:
 
 
 def usual(given: Iterable[Span]) -> dict[str, dict]:
-    """Each repo's usual range, by repo key, `{low_s, high_s, builds, needed}`, from the
-    spans `given`, read once, in the order of their projects, rounds and lines. `builds`
-    is how many times the range is made from; with fewer than `needed` both ends are
-    None. Every repo a build names has an entry."""
+    """Each repo's usual range, by repo key, `{low_s, high_s, builds, needed, guess}`,
+    from the spans `given`, read once, in the order of their projects, rounds and lines.
+    `builds` is how many times the range is made from; with fewer than `needed` both
+    ends are None, and `guess` is false (`guessed` gives one). Every repo a build names
+    has an entry."""
     times: dict[str, list[tuple[int, int]]] = {}
     for one in given:
         if not one.repo:
@@ -233,9 +249,21 @@ def usual(given: Iterable[Span]) -> dict[str, dict]:
             cuts = statistics.quantiles(newest, n=CUTS)
             low, high = round_down(cuts[0]), round_up(cuts[-1])
         made[repo] = {"low_s": low, "high_s": high, "builds": len(newest),
-                      "needed": NEEDED}
+                      "needed": NEEDED, "guess": False}
     return made
 
 
-__all__ = ["BUILDER", "NEWEST", "NEEDED", "CUTS", "Span", "seconds", "builder_role",
-           "spans", "building", "items", "from_item", "round_down", "round_up", "usual"]
+def guessed(entry: Mapping, files: int | None) -> dict:
+    """A repo's entry as `usual` gives it, with the guess where it has one: with
+    fewer than `needed` builds and fewer than `SMALL_FILES` tracked files (`files`), the
+    guess's ends and `guess` true. A count of None, a larger project and one with
+    enough builds keep the entry as it is."""
+    made = dict(entry)
+    if made["builds"] < made["needed"] and files is not None and files < SMALL_FILES:
+        made.update(low_s=GUESS_LOW_S, high_s=GUESS_HIGH_S, guess=True)
+    return made
+
+
+__all__ = ["BUILDER", "NEWEST", "NEEDED", "CUTS", "SMALL_FILES", "GUESS_LOW_S",
+           "GUESS_HIGH_S", "Span", "seconds", "builder_role", "spans", "building", "items",
+           "from_item", "round_down", "round_up", "usual", "guessed"]
