@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from conftest import operator_words
 
 from moxi_rounds import answering, asking, log, opening, rendering, ruling, state
 from moxi_rounds.cli import main
@@ -67,6 +68,39 @@ def test_the_ask_of_a_question_on_record_counts_as_said(rounds):
 
     assert "widens" not in made.event
     assert made.warning is None
+
+
+def test_a_decisions_and_a_switchs_sentence_count_as_the_ask(rounds, capsys):
+    path = log.round_log(rounds / "a-round")
+    log.append(path, "stage.declared", {"id": "B1", "repo": "proj-a", "branch": "work",
+                                        "after": []}, by="planner")
+    log.append(path, "verdict.recorded", {
+        "kind": "build", "pass": "full", "verdict": "publishable", "stage": "B1",
+        "head": "a" * 40, "decisions": [
+            {"id": "M1", "text": "The sidebar collapses from now on.", "weight": "major",
+             "forecloses": False}]}, by="critic")
+    assert main(["switch", ROUND, "--stage", "B1", "--what",
+                 "the sidebar collapses from now on", "--how", "press the switch",
+                 "--needs", "operator", "--as", "builder"]) == 0
+    capsys.readouterr()
+
+    for item in ("B1.M1=accept", "N1=on"):
+        made = ruling.rule(ROUND, item=item, text=f"{SENTENCE} It never opens by itself.",
+                           said="Yes.", record=URL, by="planner")
+        assert made.event["widens"] == ["never"], item
+
+
+def test_words_copied_from_the_message_are_what_the_sentence_is_held_against(rounds,
+                                                                             real_heard):
+    real_heard.answers[12] = operator_words(12, ("collapse it from now on",))
+    real_heard.answers[13] = operator_words(13, ("collapse it",))
+
+    held = ruling.rule(ROUND, text=SENTENCE, record="comms:12", by="planner")
+    more = ruling.rule(ROUND, text=SENTENCE, record="comms:13", by="planner")
+
+    assert (held.said_from, more.said_from) == ("message", "message")
+    assert "widens" not in held.event
+    assert more.event["widens"] == ["from now on"]
 
 
 def test_an_empty_list_records_without_the_check(rounds, write_config):
