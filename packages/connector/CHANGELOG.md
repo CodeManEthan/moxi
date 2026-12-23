@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The setting `facilitate.reminder` puts words of your own in place of the facilitate
+  reminder, one text for every sign-in: at most 800 characters after the scrub, read at
+  each reply, so a change needs no restart. Each reply carries it twice, so 800
+  characters cost 1,600. Empty gives the shipped words, which are unchanged; a longer
+  value is refused by `moxi config set`, and one written by hand gives the shipped words
+  and a `warn` on the `facilitate` row of `moxi connector status`. The row shows a
+  reminder of your own as a second part, and the `facilitate` tool's description no
+  longer says what the reminder's words are.
 - The README and `docs/security.md` say that where comms lists several names, the Moxi
   identifier also picks the comms name a chat reads and sends as, and that this is a
   selector, not an authorization boundary.

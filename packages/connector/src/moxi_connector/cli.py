@@ -14,8 +14,9 @@
 `off` revokes every grant, then sets the switch false. `status` shows the address, the
 line for an assistant app's instructions while the process serves `startup`, the ports,
 the process, each provider with its tools and rows, the grants, the sign-ins whose
-facilitate switch is on, the last call and every row of the doctor that isn't ok. `check` is the one networked check: a probe of the
-public address through the edge, run only when typed. `log` prints the call log. `code`
+facilitate switch is on and whether the facilitate reminder is your own, the last call
+and every row of the doctor that isn't ok. `check` is the one networked check: a probe of
+the public address through the edge, run only when typed. `log` prints the call log. `code`
 mints a one-time sign-in code through the running process, behind the mint gate: each
 installed provider's gate checks this shell first, then the process checks the caller
 again before it mints; `--identity` names the identity the sign-in acts as. `key` mints a
@@ -252,14 +253,20 @@ def _serves_startup(answer: dict[str, Any]) -> bool:
 
 
 def _facilitate_row(snap: doctor.Snapshot) -> tuple[str, str]:
-    """The facilitate row, read from the switch file and the grants file here, so it
-    shows whether the process answers or not; off while the answering process
-    withholds `facilitate`."""
+    """The facilitate row, read from the switch file, the grants file and the setting
+    `facilitate.reminder` here, so it shows whether the process answers or not; its switch
+    part is off while the answering process withholds `facilitate`."""
+    from . import settings
+
     withheld = snap.answer is not None and facilitate.TOOL_NAME in (
         snap.answer.get("withheld") or ())
+    try:
+        reminder = settings.load()[facilitate.REMINDER_KEY]
+    except ConfigError:
+        reminder = ""
     return facilitate.status_row(facilitate.Switches().view(),
                                  snap.grants.rows if snap.grants is not None else (),
-                                 withheld=withheld)
+                                 withheld=withheld, reminder=reminder)
 
 
 def _status_json(snap: doctor.Snapshot, rows) -> dict[str, Any]:
