@@ -49,6 +49,10 @@ and the end cells; then a line for each other stage with an open build; then the
 other stages, folded. Each line carries its stage's current build's workers and
 where that build was started (`staffed`), and each round where its newest build was;
 the records of the workers end as every round's logs read together say (`workers`).
+Each line carries its stage's open build's `building`, when its builder started and when
+it was handed over, each null where no record shows it, read once a round
+(`usual_time.building`); `building` is null on a line with no stage, no build or a
+build that ended.
 Each line carries its stage's facts too (`stage_facts`): its repo, child round, `after`,
 `needs` each as that round's log reads it, and its commission's waits, each with its
 `kind` and `subject` as `steps` gives them. Each round carries when it opened and its
@@ -84,6 +88,7 @@ from . import (answering, builds, checking, ci, closing, corrections, decisions,
                findings, finish_actions, flows, holds, leads, needs, next_step, pointers,
                questions, report_block, showing, skips, stages, step_workers, steps, switches,
                timing, versions, waits, workers)
+from . import usual_time
 from . import on_hold as held_marks
 from . import settings as own
 from . import state as states
@@ -574,18 +579,21 @@ def lines(part_: Part, columns_: Sequence[Mapping], items: Items,
           known: workers.Workers | None = None,
           reader: needs.Reader | None = None) -> tuple[list[dict], dict]:
     """The round's lines, each `{kind, stage, branch, fold, phrase, cells, workers,
-    started_in}` and its stage's facts (`stage_facts`, reading needs with `reader`),
-    and its `folds`: the round line, a line for each other stage with an
+    started_in, building}` and its stage's facts (`stage_facts`, reading needs with
+    `reader`), and its `folds`: the round line, a line for each other stage with an
     open build, then the rest of the stages folded (`more` with `FOLD_MORE` or fewer of
     them, else the finished ones `landed` and the others `not-started`). A line's
     `workers` and `started_in` are its stage's current build's (`staffed`), with
-    `known` as `staffed` takes it."""
+    `known` as `staffed` takes it, and its `building` the span of its stage's open
+    build."""
     found = cells(part_, items) if found is None else found
     known = known_workers([part_]) if known is None else known
+    spans = usual_time.building(part_.state)
 
     def staff(stage: str | None) -> dict:
         listed, started = staffed(part_, stage, known)
         return {"workers": listed, "started_in": started,
+                "building": None if stage is None else spans.get(stage),
                 **stage_facts(part_, stage, reader)}
 
     state = part_.state
@@ -917,6 +925,10 @@ ACT_WORDS: dict[str, str] = {
     "stage.declared": "stage declared", "stage.changed": "stage changed",
     "stage.start_set": "self-start set",
     "hold.marked": "hold marked",
+    "fix.added": "small fix added",
+    "fix.back": "small fix sent back",
+    "fix.grouped": "small fixes grouped",
+    "fix.off": "small fix taken off",
     "ruling.recorded": "ruling recorded", "ruling.shown": "rulings shown",
     "ruling.tagged": "ruling tagged",
     "build.commissioned": "commissioned", "build.claimed": "claimed",
@@ -1054,6 +1066,10 @@ EVENT_STEPS: dict[str, str | None] = {
     "stage.declared": steps.COMMISSION, "stage.changed": steps.COMMISSION,
     "stage.start_set": steps.COMMISSION,
     "hold.marked": steps.COMMISSION,
+    "fix.added": None,
+    "fix.back": None,
+    "fix.grouped": None,
+    "fix.off": None,
     "build.commissioned": steps.COMMISSION, "build.dropped": steps.COMMISSION,
     "build.claimed": None, "step.claimed": None, "step.worker": None,
     "build.level": steps.COMMISSION,
@@ -1378,7 +1394,7 @@ def record(part_: Part, column: str, stage: str | None, items: Items, *,
 def answer_line(what: str, name: str, entry: Mapping) -> str:
     """The command that records an answer today, with `PTR` for the pointer."""
     if what == QUESTION:
-        how = "--chose K" if entry.get("options") else "--text TEXT --said SAID"
+        how = "--chose K" if entry.get("options") else corrections.TEXT_AND_SAID.lstrip()
         return f"moxi rounds rule {name} {entry['id']} {how} --record PTR"
     if what == DECISION:
         return decisions.rule_line(name, entry["id"])

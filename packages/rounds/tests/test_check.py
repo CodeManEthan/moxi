@@ -1293,7 +1293,8 @@ def ran_at_tip(path: Path, tip: str, exit_code: int | None, tmp_path: Path) -> d
     """Record a run of B1's check at `tip`, as a check run by another caller would."""
     return log.append(path, "check.ran", {
         "stage": "B1", "step": "check", "commit": tip, "merge_base": tip,
-        "argv": [PY, "-c", "pass"], "exit_code": exit_code, "duration_s": 0.1,
+        "argv": checking.recorded_argv(checking.as_written(settings.load(), "proj-a")),
+        "exit_code": exit_code, "duration_s": 0.1,
         "output": places.contract_home(str(tmp_path / "hand.log"))}, by="hand")
 
 

@@ -3,10 +3,10 @@ build, verification or check ends.
 
 A job whose round step (`round_step`, from `queue add --round/--stage/--step` or the
 pull) is a stage's `build`, `verify-build` or `check` step and that ends `done` owes a
-reading: `settle` marks it (`queue_store.CHECK_OWED`), and a tick reads it here. The two
-jobs the tick adds itself, the early job and the check job, are added already marked, so
-they are read at any end, `done`, `failed` or `removed`. A job without a round step is
-never read.
+reading: `settle` marks it (`queue_store.CHECK_OWED`), as `step_result` does for one it
+ends `done` without a settle, and a tick reads it here. The two jobs the tick adds
+itself, the early job and the check job, are added already marked, so they are read at
+any end, `done`, `failed` or `removed`. A job without a round step is never read.
 
 One reading asks rounds (its read API, interface 12, `check_due(round, stage)`) once
 whether the stage's check is due, and writes, in one transaction
@@ -103,6 +103,12 @@ def read_step(settings: Mapping[str, Any]) -> Mapping[str, Any] | None:
     if not mark.get("round") or not mark.get("stage"):
         return None
     return mark
+
+
+def owing(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """`settings` with the mark of a job that owes its reading, from no tries."""
+    return {**{k: v for k, v in settings.items() if k not in queue_store.CHECK_OWED_KEYS},
+            queue_store.CHECK_OWED: True}
 
 
 def follow(conn, job: queue_store.Job, api: Any, *, at: datetime) -> str | None:
@@ -373,6 +379,7 @@ __all__ = [
     "follow",
     "is_early",
     "is_tick_check",
+    "owing",
     "read_step",
     "rounds_api",
 ]

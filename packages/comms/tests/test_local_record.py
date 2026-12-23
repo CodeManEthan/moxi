@@ -280,7 +280,8 @@ def test_the_schema_has_no_retired_credential_table_or_reply_column(gw):
     columns = [r[1] for r in conn.execute("PRAGMA table_info(messages)")]
     # `Message`'s seven fields, then what the store keeps about delivery
     assert columns == ["id", "room_id", "author_id", "author_kind", "author_display",
-                       "content", "timestamp", "interrupt", "expires_at", "withdrawn_at"]
+                       "content", "timestamp", "interrupt", "expires_at", "withdrawn_at",
+                       "person"]
     assert "reply_to" not in columns
 
 

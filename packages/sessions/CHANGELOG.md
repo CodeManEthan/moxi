@@ -2,6 +2,80 @@
 
 ## Unreleased
 
+- A press on one of a session page's buttons or links, a subagent in the Subagents list
+  or a chip in the dock, still counts when the dock grows over it before the press comes
+  up, as when comms' message box or rounds' answers arrive in it: the page clicks it if
+  the pointer came up inside the box it went down on. It did nothing before, since the
+  browser's click went to whatever held both points. A press dragged off the box still
+  counts for nothing.
+- A question listed under two running sessions' names, who asked it and its round's
+  lead, raises its toast in the other session when it first shows there, also when the
+  read that found it in the session shown read the other one just before it arrived.
+  Before, that question raised no toast at all; the count still went up.
+
+- Interface 19 adds `copy_cut_session(cut_list, session, *, work_dir, env=None)`: a
+  session's entries of a cut list, each up to its byte and checked against its hash,
+  copied under a new id into the live home the harness has in `env`, where Claude Code,
+  Codex or Pi looks for the sessions of `work_dir`, its ids and working folder made the copy's; the new id is
+  returned. It is written whole or not at all, never over a file that is there, on Windows
+  also where its path passes 260 characters, and a session with no entry or an entry
+  changed or gone since the cut is refused with nothing written. `cut_list_holds(cut_list, session, *, harness)` says whether a list
+  holds a session.
+- A chat's cloud session id given to the connector's `startup` joins the list of cloud
+  sessions while `cloud.enabled` is on: the provider's `on_chat_session_as` (where the
+  host offers its interface 11; it answers False, not taken, for every grant) starts one
+  detached child, `moxi-sessions-cloud --took SESSION --at TIME`, and waits on nothing.
+  The child records the id and its hand-over (the entry's `handover_at` and
+  `next_handover_at`) and pulls at once the session `startup` was given before. A child
+  that can't start logs a line and gives the provider a `warn` status row. `cloud_add`
+  records nothing for the sources `startup` and `cloud-cli` while `cloud.enabled` is off,
+  and returns None.
+- Cloud sessions: with `cloud.enabled` on (off by default; `moxi install sessions` asks),
+  sessions keeps a list of cloud Claude Code sessions and pulls each one's transcript on
+  the `cloud` timer (every 5 minutes, backing off to 2 hours while nothing changes, and
+  stopping after `cloud.settle_days`) with `claude -p --teleport --safe-mode
+  --strict-mcp-config --tools "" --model haiku` and `/model`, a command Claude Code
+  answers itself, using the `claude` and config folder the core's terminal record holds.
+  Every pull merges into one stored copy per session under sessions' data folder. No merge
+  drops a stored line or puts a shorter version in its place, turns no pull brought are
+  recorded as gaps, and the copy Claude Code wrote is removed with `claude purge`.
+- No pull starts unless the one before it was proved to have used no model: Claude Code's
+  own turns, cost and model use must all be zero, or it must have refused with no answer
+  and no transcript. Anything else stops every pull, over restarts, until a person runs
+  `moxi sessions cloud enable` in a terminal of their own. `moxi doctor sessions` fails,
+  the commands say why, and with the new `comms` extra comms' queue owner is told once,
+  under the reserved name `sessions`.
+- A pull runs in an empty git repository made anew for each run, with `origin` naming the
+  session's repository and nothing fetched, never in a checkout of yours. It takes the
+  default Claude Code account's folder where the core's `accounts` setting has a row.
+- `moxi sessions cloud add|list|pull|enable|remove` and the timer's script
+  `moxi-sessions-cloud --due`. `remove` says the session's rows stay in memory's search
+  until `moxi memory reindex`.
+- New settings `cloud.enabled`, `cloud.settle_days` (7), `cloud.pull_wait_s` (120) and
+  `cloud.keep_days` (0, keep every copy until removed); a negative `cloud.keep_days` is
+  refused when the config file is written (`CONFIG_CHECK`).
+- The store is read like a Claude Code folder: lists, `find`, `read`, `corpus` and the page
+  show a stored copy by its store id, marked `cloud` (`is_cloud`, `link`), with no resume
+  command. A row's `gaps` are the turns no pull brought, and `moxi sessions read` (`lacks`
+  in its JSON), `read_session` and the page say above a copy what it lacks. A transcript a
+  pull left in its own folder is never a session. After a pull
+  that stored lines, each entry point of the group `moxi.sessions.stored` hears the store
+  ids that changed, as after an upload.
+- Interface 18: interface 17 plus `cloud_add`, `cloud_sessions`, `cloud_pull` and
+  `CloudRefused`.
+- `moxi doctor sessions` has a `cloud` row: `fail` while copying is stopped; `off` while `cloud.enabled` is off; `warn`
+  when there is no terminal record, no `claude` or no `git` on the `PATH` it holds, `claude auth
+  status` doesn't say it is signed in with claude.ai, the `cloud` timer isn't written, the
+  newest pull failed, a session is `failing` or set aside after refusals, or a pull's copy is still on disk; else `ok`
+  with the counts by state, the newest pull's time and the sessions with gaps. It checks
+  the environment a timed pull uses, never the doctor's own shell's.
+- The announcement declares the stores `cloud`, `cloud-list` and `cloud-stop` and the timer `cloud`.
+- The transcript-read guard raises when it can't check a call, where it let it run with
+  nothing said: turns still runs it, with one line telling the model the guard could not
+  check it and why. It raises when sessions' config or the core's list of accounts can't
+  be read and when it can't reach turns for its path reader or its refusal; the log says
+  so once per kind and process. A call that isn't the guard's still passes with no line.
+  The guards file names the settings the guard reads, `SETTING_KEYS`.
 - The live chat and `Waiting on you` name the subagent a chat item or request came from:
   its title from the session's list of agents, or its id where there is none, after the
   item's label, in a request's heading and beside a waiting row's session link. The main
@@ -12,7 +86,7 @@
   the catalogue and the lists read a session's model, its newest words and the model's
   last reply from that whole last turn, where a last step with none of them gave none.
   Records' `turn_id` stays the step number.
-- Interface 19 is interface 17 plus `ended_tasks(text)`, the task ids whose end the
+- Interface 19 is interface 18 plus `ended_tasks(text)`, the task ids whose end the
   Claude Code task notifications a prompt opens with tell, `ended_subagent(tool_response)`,
   the agent id of an `Agent` call's result that is a subagent's end, and
   `Subagent.plugin_steered`, read from a sidecar's `pluginSteered`. Interface 18 is not
@@ -21,6 +95,8 @@
   an empty list's first answer arrives, so a press that went down on it before the answer
   and comes up after it opens the panel. It did nothing before, since the answer drew a
   new button in its place.
+  `Subagent.plugin_steered`, read from a sidecar's `pluginSteered`. The transcript's
+  subagent ends are read by the same decoding.
 - The strict reading of a call reads Copilot's `Read`, `Grep` and `Glob` and Muse's
   `read_file` and `search` by their own fields, and both harnesses' writes through
   `touched_files`. Copilot's `Read` takes `path`. Muse's `search` takes each of its

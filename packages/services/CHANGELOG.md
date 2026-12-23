@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- A typed yes approves. A new turns guard, `services.prompt-approval` (switch
+  `prompt_approval.enabled`, off by default), records the approval of a waiting timer or
+  daemon when a prompt typed to the asking Claude session, at its terminal or through
+  Remote Control, says `approve` and the request's code; the agent's next `moxi services
+  enable` then goes through. The refusal names this way only where it works. The store
+  moves to schema 7 (an approval's way `prompt`); `moxi install services` migrates it.
+  Another program can type that yes into an agent's session, and Moxi can't tell.
+- The operator is told. An approved timer that changes is turned off and its approval
+  ends: at once when a `moxi services` command finds the change, else at the next pass
+  of the approval watch (`services/approvals`, every 15 minutes, a new console script
+  `moxi-services-approvals`), which exists while something is approved or owed. A changed
+  adopted daemon keeps running and its new definition is held back until approved; a
+  module's own daemon is left as it is. Each such end, an off made outside Moxi, a removal
+  by another run, and what runs without approval are recorded as a message in the same
+  transaction, then mailed through comms' teller and rung into the operator's chat until
+  heard; `moxi install services` records one message for everything running without
+  approval. `moxi services note ID --approval PTR` keeps a pointer to a yes, approving
+  nothing. A yes typed at `moxi install` for the exact unit written counts as an approval.
+  The schedule guard refuses raw stops of the watch, and `moxi doctor services` fails
+  while a message is unheard or the watch is off. The store moves to schema 6: older
+  services refuse it.
+- A comms message of the operator's own approves only when it carries comms' person mark,
+  and the refusal names that way (`in a comms message of their own that says "approve
+  CODE"`) only when the running comms daemon keeps the mark (comms interface 11). An
+  older comms gives no mark, so its messages from the operator's lane approve nothing.
+- The schedule guard, `services.schedule` and `services.schedule-scripts`, two guards for
+  turns (the new `turns` extra), on while `schedule_guard.enabled` is true (it ships
+  off): an agent's shell command that turns on a timer, a scheduled job or a login
+  service, itself or in a script file it runs, is refused and sent to the `moxi
+  services` command that registers it, or to the operator where services can't hold it;
+  so is a shell call that would answer an approval request. A call that names such a
+  command and can't be checked is refused; a script that can't be read runs. `moxi doctor
+  services` shows it in a `schedule guard` row.
 - Turning a timer or a daemon on needs the operator's approval of exactly what it runs
   and when, unless the operator runs the command at their own terminal
   (`moxi.terminal.person()`). Daemons need an approval now too. Any other run's

@@ -116,7 +116,7 @@ history: 1 event
     assert list(found) == ["name", "project", "slug", "folder", "notice", "status",
                            "ended", "description", "lead", "parent", "inherits",
                            "flow",
-                           "steps", "checklist", "step", "close", "done_when",
+                           "steps", "checklist", "broken", "step", "close", "done_when",
                            "skips",
                            "stages", "on_hold", "step_workers", "step_claims",
                            "versions",
@@ -125,13 +125,14 @@ history: 1 event
                            "decisions",
                            "questions",
                            "rulings", "verdicts", "repairs", "history"]
-    assert {key: found[key] for key in list(found)[:27]} == {
+    assert {key: found[key] for key in list(found)[:28]} == {
         "name": B, "project": "proj-a", "slug": "b-round",
         "folder": str(rounds / "b-round"), "notice": None, "status": "open",
         "ended": None, "description": "a placeholder round", "lead": None,
         "parent": None,
         "inherits": [], "flow": "fix",
         "steps": steps, "checklist": None,
+        "broken": None,
         "step": {"step": "commission", "stage": None, "state": "ready",
                  "waits": [], "questions": []},
         "close": {"waits": [*OPENED_WAITS]}, "done_when": None,
@@ -147,7 +148,7 @@ def test_the_step_the_round_is_at_is_shown_with_what_it_waits_for(rounds, capsys
     stage(rounds, "B1")
     ask(blocks="B1")
     held = {"reason": f"Q1 holds B1: {SAID}",
-            "fix": f"moxi rounds rule {A} Q1 --text TEXT --said SAID --record PTR"}
+            "fix": f"moxi rounds rule {A} Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR"}
     assert data(capsys)["step"] == {
         "step": "commission", "stage": "B1", "state": "waiting", "waits": [held],
         "questions": []}

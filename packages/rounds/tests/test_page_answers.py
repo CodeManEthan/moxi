@@ -9,12 +9,14 @@ from __future__ import annotations
 import asyncio
 import re
 import secrets
+import shlex
 import threading
 from types import SimpleNamespace
 
 import pytest
 from test_page_acts import (  # noqa: F401 -- the kit is a fixture
     C1_AT, PROJECT, ROUND, SAID, everything_logged, folded, kit)
+from test_references import SESSION
 
 from moxi_rounds import (actors, asking, corrections, folders, listing, log, marking,
                          opening, pageacts, pointers, questions, ruling, settling, state,
@@ -87,9 +89,9 @@ def draft(kind, holder=ROUND, item="Q1", **more) -> Draft:
                  **more)
 
 
-def send(drafts, *, comms, receipts=None, to=EACH):
+def send(drafts, *, comms, receipts=None, to=EACH, person=False):
     return pageacts.send(drafts, to, receipts=Receipts() if receipts is None else receipts,
-                         comms=comms)
+                         comms=comms, person=person)
 
 
 def events_of(holder: str) -> list[dict]:
@@ -156,7 +158,7 @@ def test_a_done_note_is_in_the_message_and_nowhere_in_rounds(rounds, comms):
 
 
 @pytest.mark.parametrize(("kind", "item", "says"), [
-    (CORRECT, "C1", "--text TEXT --said SAID --supersedes C1 --record comms:<this message>"),
+    (WORDS, "B1.M1", f"rule {ROUND} B1.M1 --text TEXT --record comms:<this message>"),
     (EXPLAIN, "Q1", "- atlas/billing-export Q1: When does the export run?"),
 ])
 def test_the_agents_kinds_write_nothing_and_go_in_the_message(rounds, comms, kind, item,
@@ -174,9 +176,42 @@ def test_the_agents_kinds_write_nothing_and_go_in_the_message(rounds, comms, kin
     assert "    > nightly, at two" in message
     if kind != EXPLAIN:
         assert receipt["command"].endswith(f"--record comms:{receipt['message']['id']}")
-        # The message tells the agent that SAID is the quoted words, copied unchanged.
+        assert "--said" not in receipt["command"]
+        # Every command points at this message, whose words rule copies: none takes SAID.
         assert ("TEXT in each command is your wording of the words quoted above it, and "
-                "SAID is those words, copied unchanged:") in message
+                "rule copies the words from this message:") in message
+        assert "--said" not in message and "SAID" not in message
+
+
+@pytest.mark.parametrize(("record", "said"), [
+    ("comms:1004", ""), (pageacts.THIS_MESSAGE, ""),
+    ("page:rounds/k3J9xQ2aZf1T@2026-11-21T04:18:05Z", " --said SAID"),
+    (SESSION, " --said SAID"),
+    ("https://example.com/notes#answer", " --said SAID"),
+    ("PTR", " [--said SAID unless PTR is comms:<digits>]"),
+])
+def test_the_command_takes_said_only_where_no_message_carries_the_words(rounds, record,
+                                                                         said):
+    held = pageacts._read(ROUND, None)
+
+    words = pageacts.command(draft(WORDS, item="B1.M1"), held, record)
+    correct = pageacts.command(draft(CORRECT, item="C1"), held, record)
+
+    assert words == f"moxi rounds rule {ROUND} B1.M1 --text TEXT{said} --record {record}"
+    assert correct == (f"moxi rounds rule {ROUND} --text TEXT{said} --supersedes C1 "
+                       f"--record {record}")
+
+
+def test_own_words_on_a_question_go_with_said_and_the_page_pointer(rounds, comms):
+    one = draft(WORDS, item="Q3", text="yes, yearly")
+
+    [receipt] = send([one], comms=comms)["receipts"]
+
+    assert receipt["state"] == RECORDED
+    [message] = comms.to("atlas-lead")
+    pointer = pageacts.pointer(one.act, receipt["at"])
+    assert f"moxi rounds rule {ROUND} Q3 --text TEXT --said SAID --record {pointer}" in message
+    assert "TEXT being your wording. SAID is the operator's words, copied unchanged:" in message
 
 
 SHELL_WORDS = 'costs $5 and `date` too, "quoted" and \\ a backslash\nline two'
@@ -187,15 +222,164 @@ def test_the_operators_words_are_quoted_as_written_and_never_put_in_a_command(ro
                                                                                kind):
     one = draft(kind, item="C1", text=SHELL_WORDS)
 
-    [receipt] = send([one], comms=comms)["receipts"]
+    [receipt] = send([one], comms=comms, person=True)["receipts"]
 
     [message] = comms.to("atlas-lead")
     assert "    > costs $5 and `date` too, \"quoted\" and \\ a backslash\n    > line two" in message
     commands = [line.strip() for line in message.splitlines() if "moxi rounds rule" in line]
     # The command holds only names and ids rounds checks, so every shell reads it alike.
-    assert commands and all(re.fullmatch(r"[\w:/<>.= -]+", line) for line in commands)
-    assert re.fullmatch(r"[\w:/.= -]+", receipt["command"])
+    assert commands and all(re.fullmatch(r"[\w:/<>.@= -]+", line) for line in commands)
+    assert re.fullmatch(r"[\w:/.@= -]+", receipt["command"])
     assert "$" not in receipt["command"] and "`" not in receipt["command"]
+
+
+# -- a correction ---------------------------------------------------------------------------
+
+#: The rulings a correction is tried on: a plain one, an answer, a decision's and a
+#: standing one, each as `(holder, the recipient, how it is recorded)`.
+CORRECTED = {
+    "plain": (ROUND, "atlas-lead", None),
+    "answer": (ROUND, "atlas-lead", {"item": "Q1", "chose": "a"}),
+    "decision": (ROUND, "atlas-lead", {"item": "B1.M1=accept"}),
+    "standing": (PROJECT, "kestrel", {"text": "Exports are kept a year.", "said": "a year"}),
+}
+
+
+def corrected(which: str) -> tuple[str, str, str]:
+    """The ruling `which` names, on record: `(holder, its id, who is told)`."""
+    holder, to, how = CORRECTED[which]
+    if how is None:
+        return holder, "C1", to
+    ruled = ruling.rule(holder, record=SAID, by="atlas-lead", **how)
+    return holder, ruled.id, to
+
+
+def run_unchanged(command: str, text: str, said: str) -> int:
+    """Run a printed command as a lead does, with only `TEXT` and `SAID` filled in."""
+    from moxi import cli
+    words = shlex.split(command)
+    assert words[:2] == ["moxi", "rounds"]
+    return cli.main([text if one == pageacts.TEXT else said if one == pageacts.SAID else one
+                     for one in words[1:]])
+
+
+@pytest.mark.parametrize("which", list(CORRECTED))
+def test_a_marked_correction_records_with_its_act_and_the_typed_words(rounds, comms, which):
+    holder, item, to = corrected(which)
+    one = draft(CORRECT, holder, item, text="a TSV file, not a CSV")
+
+    [receipt] = send([one], comms=comms, to=to, person=True)["receipts"]
+
+    pointer = pageacts.pointer(one.act, receipt["message"]["at"])
+    assert receipt["state"] == SENT and receipt["record"] == pointer
+    assert receipt["command"].endswith(f"--said SAID --supersedes {item} --record {pointer}")
+    [message] = comms.to(to)
+    # The message and the receipt give the same command, and the words stay out of it.
+    assert f"  {receipt['command']}\n" in message + "\n"
+    assert "    > a TSV file, not a CSV" in message and pageacts.UNMARKED not in message
+    assert not message.endswith(pageacts.NOTHING_TO_RECORD)
+
+    assert run_unchanged(receipt["command"], "The export is a TSV file.",
+                         "a TSV file, not a CSV") == 0
+
+    newest = [event for event in events_of(holder) if event["type"] == "ruling.recorded"][-1]
+    assert newest["supersedes"] == item and newest["record"] == pointer
+    assert newest["said"] == "a TSV file, not a CSV" and newest["said_from"] == "typed"
+
+
+def test_an_unmarked_correction_gets_no_command_and_both_ways_out(rounds, comms):
+    before = everything_logged(rounds)
+    one = draft(CORRECT, item="C1", text="a TSV")
+
+    [receipt] = send([one], comms=comms)["receipts"]
+
+    assert everything_logged(rounds) == before
+    assert receipt["state"] == SENT and receipt["reason"] == pageacts.UNMARKED_RECEIPT
+    assert "command" not in receipt and "record" not in receipt
+    [message] = comms.to("atlas-lead")
+    assert "    > a TSV" in message and pageacts.UNMARKED in message
+    assert "moxi rounds rule" not in message
+    assert not message.endswith(pageacts.NOTHING_TO_RECORD)
+    for way in ("through the Claude app", "from a page opened at their own terminal"):
+        assert way in message
+    for way in ("through the Claude app", "from a page opened at your own terminal"):
+        assert way in receipt["reason"]
+
+
+def test_a_message_with_two_corrections_gives_each_its_own_act(rounds, comms):
+    _holder, answer, _to = corrected("answer")
+    first, second = draft(CORRECT, item="C1", text="a TSV"), draft(CORRECT, item=answer,
+                                                                    text="the second")
+
+    receipts = send([first, second], comms=comms, person=True)["receipts"]
+
+    [message] = comms.to("atlas-lead")
+    for one, receipt in zip((first, second), receipts, strict=True):
+        assert receipt["record"] == pageacts.pointer(one.act, receipt["message"]["at"])
+        assert receipt["command"] in message
+    assert receipts[0]["record"] != receipts[1]["record"]
+
+
+@pytest.mark.parametrize("person", [True, False])
+def test_own_words_on_a_question_and_a_pick_read_the_same_with_and_without_the_mark(
+        rounds, comms, person):
+    words, pick = draft(WORDS, item="Q3", text="yes, yearly"), draft(PICK, chose="a")
+
+    answered, picked = send([words, pick], comms=comms, person=person)["receipts"]
+
+    assert answered["state"] == picked["state"] == RECORDED
+    assert "reason" not in answered and "reason" not in picked
+    batch, own = comms.to("atlas-lead")
+    assert batch.endswith(pageacts.NOTHING_TO_RECORD) and pageacts.UNMARKED not in batch
+    assert (f"--text TEXT --said SAID --record {pageacts.pointer(words.act, answered['at'])}"
+            in own)
+
+
+class _Found(SimpleNamespace):
+    pass
+
+
+@pytest.mark.parametrize("found", [
+    _Found(ok=False, reason="ui 0.2.9 offers interface 3"),
+    _Found(ok=True, api=SimpleNamespace(person=lambda: (_ for _ in ()).throw(OSError("gone")))),
+    _Found(ok=True, api=SimpleNamespace(person=lambda: False)),
+])
+def test_a_ui_without_the_mark_or_a_read_that_fails_is_no_mark(rounds, comms, monkeypatch,
+                                                                found):
+    from moxi_rounds import pagehandlers
+    monkeypatch.setattr(pagehandlers, "RECEIPTS", Receipts())
+    monkeypatch.setattr(pagehandlers, "comms_api", lambda: comms)
+    real = pagehandlers.modules.load
+    monkeypatch.setattr(pagehandlers.modules, "load", lambda name, *args, **kw: (
+        found if name == "ui" and kw.get("interface") == 4 else real(name, *args, **kw)))
+    body = {"act": [act()], "holder": [ROUND], "item": ["C1"], "kind": [CORRECT],
+            "text": ["a TSV"], "to": EACH}
+
+    [receipt] = asyncio.run(pagehandlers.answers(SimpleNamespace(body=body)))["receipts"]
+
+    assert receipt["state"] == SENT and receipt["reason"] == pageacts.UNMARKED_RECEIPT
+
+
+def test_the_answers_route_reads_the_mark_through_ui_interface_4(rounds, comms, monkeypatch):
+    from moxi_rounds import pagehandlers
+    asked = []
+    real = pagehandlers.modules.load
+
+    def load(name, *args, **kw):
+        if name != "ui" or kw.get("interface") != 4:
+            return real(name, *args, **kw)
+        asked.append((name, kw["interface"]))
+        return _Found(ok=True, api=SimpleNamespace(person=lambda: True))
+    monkeypatch.setattr(pagehandlers, "RECEIPTS", Receipts())
+    monkeypatch.setattr(pagehandlers, "comms_api", lambda: comms)
+    monkeypatch.setattr(pagehandlers.modules, "load", load)
+    body = {"act": [act()], "holder": [ROUND], "item": ["C1"], "kind": [CORRECT],
+            "text": ["a TSV"], "to": EACH}
+
+    [receipt] = asyncio.run(pagehandlers.answers(SimpleNamespace(body=body)))["receipts"]
+
+    assert asked == [("ui", 4)]
+    assert receipt["record"].startswith("page:rounds/") and receipt["command"]
 
 
 # -- the order ----------------------------------------------------------------------------
@@ -376,8 +560,10 @@ def test_with_no_comms_a_correction_is_kept_with_the_command_a_lead_runs(rounds)
     [receipt] = send([draft(CORRECT, item="C1", text="a TSV")], comms=None)["receipts"]
 
     assert receipt["state"] == KEPT
-    assert receipt["fix"] == ("moxi rounds rule atlas/billing-export --text TEXT --said SAID "
-                              "--supersedes C1 --record PTR")
+    # The page's tray shows this same command (`leadCommand` in tray.ts).
+    assert receipt["fix"] == ("moxi rounds rule atlas/billing-export --text TEXT "
+                              "[--said SAID unless PTR is comms:<digits>] --supersedes C1 "
+                              "--record PTR")
     assert everything_logged(rounds) == before
 
 

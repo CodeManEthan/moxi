@@ -18,16 +18,19 @@ from pathlib import Path
 import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
-from quiet_kit import update  # noqa: F401 -- fixture
+from quiet_kit import is_free, update  # noqa: F401 -- fixture
 from test_check import PASS, ROUND, _WAITER, build, declare, ran, waiters  # noqa: F401 -- fixtures
 from test_check_by_ci import configure, made, stub  # noqa: F401 -- fixtures
+from test_check_choice import SILENT, places  # noqa: F401 -- a fixture
 from test_check_count import fake  # noqa: F401 -- fixture
+from test_check_driver import build_lock, listed  # noqa: F401 -- a fixture
+from test_check_wait_ended import ended_by, result  # noqa: F401 -- a fixture
 from test_lane_check import WAITING_HERE, lanes  # noqa: F401 -- fixtures
 from test_precheck_owed import kit  # noqa: F401 -- fixture
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 
-from moxi_rounds import (check_line, checking, cloud_check, folders, log, precheck_owed,
-                         prechecking, queue_log, quiet, write)
+from moxi_rounds import (check_driver, check_line, checking, cloud_check, folders, log,
+                         precheck_owed, prechecking, queue_log, quiet, sending, write)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -572,3 +575,94 @@ def test_no_build_level_line_reads_no_level_config(build, declare, monkeypatch):
 
     monkeypatch.setattr(levels, "configured", configured)
     assert checking.check(ROUND, "B1", by="coder").passed
+
+
+# -- in a project that names the machines of its checks ------------------------------------
+
+def test_a_parked_builds_check_is_refused_before_it_waits_for_the_builds_lock(
+        listed, holder):
+    holder(build_lock())
+    park(listed)
+    with pytest.raises(Refused) as caught:
+        checking.check(ROUND, "B1", by="coder")
+    assert caught.value.unmet[0].reason == refusal()[0]
+    assert ran(listed) == [] and nothing_left()
+
+
+def test_a_result_ends_the_wait_of_a_parked_builds_check(
+        listed, holder, result, monkeypatch):
+    """Out of the line too, a result another command records at the tip ends the wait."""
+    monkeypatch.setattr(check_driver, "RESULT_POLL_S", 0.0)
+    holder(lock())
+    added: list[dict] = []
+    said: list[str] = []
+
+    def say(line: str) -> None:
+        said.append(line)
+        if line.startswith("waiting for the machine's check lock"):
+            park(listed)
+        elif LEAVES in line:
+            added.append(result(4))
+
+    assert ended_by(checking.check(ROUND, "B1", by="coder", say=say), added[0])
+    assert len(ran(listed)) == 1 and is_free(build_lock())
+    assert not any(COMES_BACK in line for line in said)
+
+
+def test_a_result_ends_the_wait_of_a_build_parked_before_its_check_took_a_ticket(
+        listed, holder, result, monkeypatch):
+    monkeypatch.setattr(check_driver, "RESULT_POLL_S", 0.0)
+    other = holder(build_lock())
+    added: list[dict] = []
+
+    def say(line: str) -> None:
+        if line.startswith("waiting for another check of"):
+            park(listed)
+            other.stdin.close()
+        elif LEAVES in line:
+            assert nothing_left()
+            added.append(result())
+
+    assert ended_by(checking.check(ROUND, "B1", by="coder", say=say), added[0])
+    assert len(ran(listed)) == 1
+
+
+def test_a_lane_not_yet_heard_as_its_build_is_parked_still_goes_before_this_machine(
+        build, places, monkeypatch):
+    """The lane's time to answer ran while its poll was closed: it is asked afresh, and
+    holds this machine back until it has had its say."""
+    path, _tree, _made = build
+    places.first.ssh = SILENT
+    allowance_s = 5.0
+
+    def answers_within(seconds: float) -> None:
+        monkeypatch.setattr(sending, "ANSWER_WAIT_S",
+                            seconds - places.first.table["connect_timeout_s"])
+
+    answers_within(allowance_s)
+    places.set('["first", "here"]')
+    ask = sending.PollSession.ask
+    asked: list[float] = []
+    said: list[str] = []
+
+    def asking(self, *args):
+        ask(self, *args)
+        asked.append(checking._monotonic())
+        if len(asked) == 1:
+            park(path)
+
+    monkeypatch.setattr(sending.PollSession, "ask", asking)
+
+    def say(line: str) -> None:
+        said.append(line)
+        if LEAVES in line:
+            answers_within(0.5)
+            threading.Timer(allowance_s + 0.1, release, [path]).start()
+
+    done = checking.check(ROUND, "B1", by="coder", say=say)
+
+    assert done.passed and sum(LEAVES in line for line in said) == 1
+    [event] = ran(path)
+    assert event["place"] == "here" and len(asked) == 2
+    [over] = event["passed_over"]
+    assert over["place"] == "first" and "gave no answer" in over["why"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -11,7 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_turns import additions, codex_hooks, codex_tty, doctor
+from moxi import proc as moxi_proc
+from moxi_turns import additions, codex_hooks, doctor
 from moxi_turns.acp import host as acp_host
 from moxi_turns.acp import codex, profiles
 from moxi_turns.acp.hookcmd import form_command
@@ -129,15 +131,19 @@ def never_asked(*_args, **_kwargs):
     raise AssertionError("Codex was asked")
 
 
-def test_no_codex_is_asked_at_a_launch_and_nothing_is_rechecked_before_a_prompt(
-        monkeypatch):
-    monkeypatch.setattr(codex_tty, "terminal_shells", never_asked)
-    monkeypatch.setattr(codex_tty.subprocess, "run", never_asked)
+def never_run(monkeypatch):
+    """Make every program run of this process fail the test."""
+    monkeypatch.setattr(moxi_proc, "run", never_asked)
+    monkeypatch.setattr(subprocess, "run", never_asked)
+
+
+def test_no_codex_is_asked_at_a_launch(monkeypatch):
+    never_run(monkeypatch)
     made = codex.process_config(ProcessLaunch(
         argv=("/bin/codex-acp",), cwd="/work", env={"CODEX_PATH": "/bin/codex"},
         command=("/bin/codex-acp",), guards=(entry("Bash"),)))
     assert made.guard_warning == codex.GUARD_WARNING
-    assert codex.PROFILE.prompt_guard is None and codex.PROFILE.pre_tool_complete
+    assert codex.PROFILE.pre_tool_complete
 
 
 @pytest.fixture
@@ -173,7 +179,6 @@ def pre(host, command):
 
 def test_a_guarded_launch_offers_guards_starts_with_needs_guards_and_says_its_line(
         start, monkeypatch, capfd):
-    monkeypatch.setattr(codex_tty, "terminal_shells", never_asked)
     host, endpoint = start(on=(SHELL_GUARD,), needs_guards=True,
                            env={plain_shell.LAUNCHER_REQUEST_ENV: "req-1"})
     assert "guards" in endpoint.capabilities
@@ -306,8 +311,7 @@ def test_a_launch_inside_a_session_drops_the_outer_hosts_hooks(shell):
 @pytest.mark.parametrize("found", ["/path/codex", None])
 def test_the_doctor_asks_no_codex_and_says_the_rule_of_the_terminal(
         turns_env, monkeypatch, found):
-    monkeypatch.setattr(codex_tty, "terminal_shells", never_asked)
-    monkeypatch.setattr(codex_tty.subprocess, "run", never_asked)
+    never_run(monkeypatch)
     monkeypatch.setattr(codex.shutil, "which", lambda *_a, **_k: found)
     rows = {name: (state, said) for name, state, said in codex.doctor_rows(
         {**os.environ, "CODEX_PATH": "/exported/codex"})}

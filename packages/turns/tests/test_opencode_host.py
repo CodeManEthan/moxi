@@ -179,6 +179,14 @@ def test_no_instructions_lays_the_options_alone(host):
 
 # -- the session ---------------------------------------------------------------------------
 
+def test_the_session_answer_says_neither_window_nor_guards(host):
+    s, h, world = host()
+    answer = h.endpoint.session()
+    assert "window" not in answer and "guards" not in answer
+    s.refresh()
+    assert (s.window, s.guards) == (None, None)
+
+
 def test_the_host_is_an_endpoint_that_can_start_and_compact(host):
     s, h, world = host()
     assert s.harness == "opencode"
@@ -1360,7 +1368,7 @@ def test_a_launch_whose_server_never_listens_fails_with_the_reason(turns_env, tm
     monkeypatch.setenv("PATH", str(bin_dir))
     with pytest.raises(opencode.OpenCodeOffline, match="exit 3"):
         opencode.launch(tmp_path)
-    assert not list((turns_env / "rt").rglob("hello.json"))
+    assert not list(turns_env.rglob("hello.json"))
 
 
 def test_the_doctor_names_the_opencode_binary(monkeypatch, tmp_path):

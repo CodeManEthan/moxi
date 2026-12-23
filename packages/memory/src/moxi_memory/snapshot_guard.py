@@ -33,7 +33,14 @@ count (memory's live data folder holds the snapshots, and the seat's snapshot's 
   `write_file` and `edit_file`) under the snapshot and outside the run clone's folder
   (`Protected.work_dir`: this run's `work/`, or the caller's for a seat launched from a
   seat that works in the caller's clone). The frozen notes are open to reads, not writes;
-  a write in the run's clone is the run's own.
+  a write in the run's clone is the run's own;
+- in a sandboxed seat (the run folder holds its canary, `snapshot_sandbox`), it writes a
+  Claude Code settings file (`settings.json` or `settings.local.json`) in a `.claude`
+  folder under the run clone's folder, the seat's working folder included, or in the
+  harness's own folder (`SETTINGS_WRITE`): Claude Code may read such a file again while
+  the session runs, and it could widen the sandbox, while its Write and Edit tools run
+  outside the sandbox. Only Claude Code's write tools are read for it, since in this
+  version the sandbox runs Claude Code seats alone.
 
 The paths a call names are read by sessions' reader, the one its transcript-read guard
 uses, in its strict reading (`named_under` with `strict`, interface 14), which reads a
@@ -128,6 +135,9 @@ CHANGED = (_SAYS + "this command changes {name}, or names it other than to read 
            + _SEAT)
 LOOPBACK = (_SAYS + "this call names {address}, a loopback address, where Moxi's pages "
             "and connector answer with live memory and sessions." + _SEAT)
+SETTINGS_WRITE = (_SAYS + "this call writes {path}, a Claude Code settings file, and this "
+                  "seat runs its shell commands in a sandbox that such a file could widen."
+                  + _SEAT)
 BROKEN = (_SAYS + "the guard can't judge this call ({reason}), and in a snapshot seat it "
           "refuses what it can't judge.")
 
@@ -204,6 +214,42 @@ def decide(call) -> str | None:
                                                                   "place"), notes=notes)
     if written:
         return WRITTEN.format(snapshot=protected.snapshot_dir, notes=notes)
+    if harness == _SETTINGS_HARNESS and tool in WRITES[harness]:
+        path = _settings_write(call, protected, run_dir, env)
+        if path is not None:
+            return SETTINGS_WRITE.format(path=path, notes=notes)
+    return None
+
+
+#: The harness whose settings files a sandboxed seat keeps from its write tools, and the
+#: input field each of its write tools names its file by.
+_SETTINGS_HARNESS = "claude"
+_FILE_FIELDS = ("file_path", "notebook_path")
+
+
+def _settings_write(call, protected, run_dir: str, env: Mapping[str, str]) -> str | None:
+    """The settings file a write call of a sandboxed seat writes, or None."""
+    from . import snapshot_sandbox
+
+    if not snapshot_sandbox.sandboxed(run_dir):
+        return None
+    tool_input = getattr(call, "input", None)
+    if not isinstance(tool_input, Mapping):
+        return None
+    for name in _FILE_FIELDS:
+        value = tool_input.get(name)
+        if not isinstance(value, str) or not value:
+            continue
+        path = os.path.expanduser(value)
+        if not os.path.isabs(path):
+            cwd = getattr(call, "cwd", None)
+            if not isinstance(cwd, str) or not cwd:
+                raise ValueError(f"the write names {value}, a relative path, with no "
+                                 "working folder")
+            path = os.path.join(cwd, path)
+        if snapshot_sandbox.is_settings_file(os.path.normpath(path),
+                                             work_dir=protected.work_dir, env=env):
+            return value
     return None
 
 
@@ -295,6 +341,7 @@ __all__ = [
     "NO_ADDRESS",
     "SESSIONS_INTERFACE",
     "SETTING",
+    "SETTINGS_WRITE",
     "SNAPSHOT_ENV",
     "WRITES",
     "decide",

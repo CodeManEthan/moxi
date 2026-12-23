@@ -217,6 +217,25 @@ def test_allow_with_a_line_none_and_deny(rig):
     assert got.to_leg() == {"deny": "not here", "lines": ["x"], "broken": []}
 
 
+def test_a_refusal_is_handed_over_as_its_judge_returns_and_changes_no_answer(rig):
+    gate, told = rig.gate(), []
+
+    def heard(reason: str) -> None:
+        told.append(reason)
+        gate.set()
+
+    # `slow` lets the call through only once the refusal was handed over.
+    r = rig(judged("slow", lambda c: Allow("x") if gate.wait(5) else None, deadline_ms=6000),
+            judged("no", lambda c: Deny("not here")), max_wait=6000)
+    got = r.runner.ask(r.call(), ["t.slow", "t.no"], on_refused=heard)
+    assert told == ["not here"] and got.lines == ("x",)
+    assert r.ask() == got
+    # An allow and a broken judge hand over nothing.
+    r = rig(judged("a", lambda c: Allow("x")), judged("b", _raise, on_error="deny"))
+    assert r.runner.ask(r.call(), ["t.a", "t.b"], on_refused=heard) == r.ask()
+    assert told == ["not here"]
+
+
 def test_a_data_only_guard_asked_by_id_refuses_with_its_text(rig):
     r = rig(data_only("no", "no shell here"))
     assert r.ask().deny == "no shell here"
@@ -1262,6 +1281,135 @@ def test_the_full_endpoint_keeps_removals_own_on_error_and_question_mode(turns_e
         w.close()
 
 
+# -- the guards a session runs now -------------------------------------------------------
+
+UNIX_LEG = pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
+REMOVAL_ON = "[guards]\nremoval = true\nno_nested_agents = false\nquestion_mode = false\n"
+BOTH_ON = "[guards]\nremoval = true\nno_nested_agents = true\nquestion_mode = false\n"
+
+
+@pytest.fixture
+def session_ep(turns_env):
+    """The full endpoint of a Claude Code session on turns' config, `watched` or not."""
+    made = []
+
+    def make(*, watched=True):
+        rd, w = pipe_pair()
+        harness = ClaudeHarness(w, pid=os.getpid(), cwd="/work", watched=watched)
+        ep = Endpoint(harness, registry=Registry())
+        ep.prepare()
+        harness.serve(str(ep.dir / protocol.MOD_SOCK))
+        runner = FakeRunner(rd)
+        assert harness.first_line()
+        runner.wait_first()
+        runner.session("s-1")
+        ep.open()
+        made.append((ep, w))
+        return ep, runner
+
+    yield make
+    for ep, w in made:
+        ep.stop("the test ended")
+        w.close()
+
+
+def _ready_table(runner, source="startup"):
+    """A ready, and the ids of the table its `guards` line handed over."""
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": source, "session_id": "s-1"})
+    return [entry["id"] for entry in runner.tables.get(timeout=2)]
+
+
+@UNIX_LEG
+def test_the_first_lines_table_is_the_sessions_before_any_ready(turns_env, session_ep):
+    write_config(turns_env, SHIPPED_ON)
+    ep, runner = session_ep()
+    ids = [entry["id"] for entry in runner.first["guards"]]
+    assert ids == ["turns.removal", "turns.no-nested-agents", "turns.question-mode"]
+    assert ep.session()["guards"] == ids
+    assert moxi_turns.find(session_id="s-1").guards == frozenset(ids)
+
+
+@UNIX_LEG
+def test_a_guard_switched_on_after_the_last_ready_is_in_guards_after_the_next(
+        turns_env, session_ep):
+    write_config(turns_env, REMOVAL_ON)
+    ep, runner = session_ep()
+    s = moxi_turns.find(session_id="s-1")
+    assert _ready_table(runner) == ["turns.removal"]
+    write_config(turns_env, BOTH_ON)
+    s.refresh()
+    assert s.guards == {"turns.removal"}
+    assert ep.session()["guards"] == ["turns.removal"]
+    assert _ready_table(runner, "clear") == ["turns.removal", "turns.no-nested-agents"]
+    s.refresh()
+    assert s.guards == {"turns.removal", "turns.no-nested-agents"}
+
+
+@UNIX_LEG
+def test_a_guard_switched_off_stays_in_guards_until_the_next_ready(turns_env, session_ep):
+    write_config(turns_env, BOTH_ON)
+    ep, runner = session_ep()
+    assert _ready_table(runner) == ["turns.removal", "turns.no-nested-agents"]
+    write_config(turns_env, REMOVAL_ON)
+    assert ep.session()["guards"] == ["turns.removal", "turns.no-nested-agents"]
+    assert _ready_table(runner, "compact") == ["turns.removal"]
+    assert ep.session()["guards"] == ["turns.removal"]
+
+
+@UNIX_LEG
+def test_a_table_whose_write_failed_changes_nothing(turns_env, session_ep, monkeypatch):
+    write_config(turns_env, REMOVAL_ON)
+    ep, runner = session_ep()
+    assert ep.session()["guards"] == ["turns.removal"]
+    write_config(turns_env, BOTH_ON)
+    monkeypatch.setattr(ep.harness._lines, "write", lambda obj: False)
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "clear", "session_id": "s-1"})
+    assert ep.session()["guards"] == ["turns.removal"]
+
+
+@UNIX_LEG
+def test_the_session_answer_loads_no_table(turns_env, session_ep, monkeypatch):
+    write_config(turns_env, REMOVAL_ON)
+    ep, _ = session_ep()
+    write_config(turns_env, BOTH_ON)
+
+    def no_reload():
+        raise AssertionError("the session answer loaded a table")
+
+    monkeypatch.setattr(ep.harness.guards, "reload", no_reload)
+    assert ep.session()["guards"] == ["turns.removal"]
+    assert moxi_turns.find(session_id="s-1").guards == {"turns.removal"}
+
+
+@UNIX_LEG
+def test_a_headless_sessions_guards_leave_question_mode_out(turns_env, session_ep):
+    write_config(turns_env, SHIPPED_ON)
+    ep, runner = session_ep(watched=False)
+    assert ep.session()["guards"] == ["turns.removal", "turns.no-nested-agents"]
+    assert _ready_table(runner) == ["turns.removal", "turns.no-nested-agents"]
+    assert ep.session()["guards"] == ["turns.removal", "turns.no-nested-agents"]
+
+
+@UNIX_LEG
+def test_a_table_made_while_the_config_did_not_read_is_the_answer(turns_env, session_ep):
+    write_config(turns_env, REMOVAL_ON)
+    ep, runner = session_ep()
+    assert ep.session()["guards"] == ["turns.removal"]
+    write_config(turns_env, "[guards\n")
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "clear", "session_id": "s-1"})
+    line = runner.guards_lines.get(timeout=2)
+    assert line["guards_ok"] is False
+    assert ep.session()["guards"] == [entry["id"] for entry in line["table"]]
+
+
+@UNIX_LEG
+def test_an_empty_table_is_an_empty_list(leg_rig):
+    ep, runner, _ = leg_rig()
+    assert runner.first["guards"] == []
+    assert ep.session()["guards"] == []
+    assert moxi_turns.find(session_id="s-1").guards == frozenset()
+
+
 # -- a host's run's endpoint --------------------------------------------------------------
 
 
@@ -1591,3 +1739,46 @@ def test_a_broken_check_lets_the_call_run_with_one_line_and_names_no_fix(
         assert key == "guard:" + plain_shell.GUARD_ID and fix is None
     finally:
         runner.close()
+
+
+# -- one tool with two names -------------------------------------------------------------
+
+def _on(calls) -> On:
+    return On(Found("t.g", Guard("g", calls, deny="no"), "py", path="/g/t.py"), ("list",))
+
+
+@pytest.mark.parametrize(("named", "both"), [
+    ("bash", ("bash", "shell")), ("shell", ("bash", "shell")),
+    ("task", ("task", "subagent")), ("subagent", ("task", "subagent")),
+    ("apply_patch", ("apply_patch", "patch")), ("patch", ("apply_patch", "patch"))])
+def test_a_guard_on_one_name_of_an_opencode_tool_covers_it_under_both(named, both):
+    entry = entry_for(_on({"opencode": (named,)}), "opencode", 3000)
+    assert entry.calls == (named, *(n for n in both if n != named))
+    assert entry.to_leg()["calls"] == list(entry.calls)
+    for tool in both:
+        assert decide([entry], tool, None, {}).deny == "no"
+    assert decide([entry], "read", None, {}).verdict == "next"
+
+
+@pytest.mark.parametrize(("patterns", "calls"), [
+    (("sh*",), ("sh*", "bash")), (("*",), ("*",)), (("ba*", "shell"), ("ba*", "shell")),
+    (("comms_send",), ("comms_send",))])
+def test_a_pattern_adds_only_the_other_names_it_does_not_match(patterns, calls):
+    assert entry_for(_on({"opencode": patterns}), "opencode", 3000).calls == calls
+
+
+@pytest.mark.parametrize(("harness", "named"), [
+    ("claude", "Bash"), ("codex", "Bash"), ("pi", "bash"), ("muse", "bash")])
+def test_another_harness_keeps_the_names_a_guard_gives(harness, named):
+    entry = entry_for(_on({harness: (named,), "opencode": ("read",)}), harness, 3000)
+    assert entry.calls == (named,)
+    assert decide([entry], "shell", None, {}).verdict == "next"
+
+
+def test_the_shipped_guards_rows_on_opencode_are_their_own_patterns():
+    from moxi_turns.guards import GUARDS
+
+    for g in GUARDS:
+        if g.patterns("opencode"):
+            on = On(Found(f"turns.{g.name}", g, "module"), ("switch",))
+            assert entry_for(on, "opencode", 3000).calls == g.patterns("opencode")

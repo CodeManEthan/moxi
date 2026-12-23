@@ -190,8 +190,10 @@ SESSION_OPTIONAL = {
     "after_tool_dropped",
     "agent_model",
     "cache_source",
+    "guards",
     "transport",
     "trouble",
+    "window",
 }
 
 #: One sample of every value, nested values filled in.

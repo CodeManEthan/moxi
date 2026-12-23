@@ -175,6 +175,60 @@ def test_a_subagents_address_opens_its_parents_page_with_the_pane_on_it(full_she
     ui_times.check(page)
 
 
+#: How long a test waits for the script it holds to be asked for.
+HELD_MS = 10_000
+
+
+@pytest.mark.skipif(not has("comms"), reason="comms is not installed")
+def test_a_press_the_growing_dock_covers_still_opens_the_subagent(full_shell, ui_contexts, ui_times):
+    """The dock stands at the window's bottom and grows when comms' message box is drawn in
+    it. A press that goes down on a subagent's button just above the dock before the box
+    comes, and up after it, opens the subagent, though the dock covers the button by then.
+    A press dragged off the button opens nothing."""
+    page = ui_times.context(full_shell).pages[0]
+    stubs = Around(page)
+    bound(stubs)
+    held: list[Any] = []
+    script = re.compile(r".*/m/comms/send\.js(\?.*)?$")
+    page.route(script, lambda route: held.append(route))
+    panel = opened(page, {"width": 1280, "height": 720})
+    dock = panel.locator('[data-part="dock"]')
+    # rounds' blocks above and in the dock are drawn whole before the press.
+    expect(panel.locator("moxi-rounds-answers section.answers")).to_have_count(2)
+    expect(panel.locator("moxi-rounds-round section.round")).to_have_count(1)
+    for _ in range(HELD_MS // 50):
+        if held:
+            break
+        page.wait_for_timeout(50)
+    assert held, "the message box's script was not held"
+    button = panel.locator('section[data-part="subagents"]').get_by_role("button", name="Explore")
+    button.evaluate("""(element) => {
+        const dock = element.getRootNode().querySelector('[data-part="dock"]');
+        scrollBy(0, element.getBoundingClientRect().bottom - dock.getBoundingClientRect().top + 4);
+    }""")
+    before = box(button)
+    assert before["y"] + before["height"] <= box(dock)["y"], (before, box(dock))
+    x, y = before["x"] + before["width"] / 2, before["y"] + before["height"] / 2
+
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x, y - 60)
+    page.mouse.up()
+    expect(frame(page)).not_to_have_attribute("open", "")
+
+    page.mouse.move(x, y)
+    page.mouse.down()
+    for route in held:
+        route.continue_()
+    page.unroute(script)
+    expect(panel.locator("moxi-comms-send textarea")).to_be_visible()
+    assert box(dock)["y"] < y, (box(dock), y)
+    page.mouse.up()
+    view = pane(page).locator("moxi-sessions-pane")
+    expect(view.locator("h2")).to_have_text(HEADING)
+    expect(page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(1)}/{AGENT}$"))
+
+
 @pytest.mark.skipif(not all(has(name) for name in ("launcher", "comms", "rounds")),
                     reason="launcher, comms and rounds are not all installed")
 def test_questions_opens_the_one_answer_place_grouped_by_session(full_shell, ui_contexts, ui_times, ui_width_check):
@@ -265,6 +319,35 @@ def test_a_question_arriving_in_another_session_raises_a_toast_whose_show_opens_
     toasts.first.get_by_role("button", name="Show").click()
     expect(pane(page).locator('[data-part="questions"]')).to_be_visible()
     ui_times.check(page)
+
+
+@pytest.mark.skipif(not all(has(name) for name in ("launcher", "comms", "rounds")),
+                    reason="launcher, comms and rounds are not all installed")
+def test_a_question_read_first_for_the_session_shown_still_raises_its_toast(full_shell, ui_contexts, ui_times):
+    """rounds lists a question under who asked it and under its round's lead. The page reads
+    the two names one by one, so a question that arrives between the two reads is first seen
+    in the session shown, then in the other at the next read, and is said then, once."""
+    page = ui_times.context(full_shell).pages[0]
+    stubs = Switch(page)
+    two_running(stubs)
+    stubs.questions = {NAME: 1, OTHER: 1}
+    panel = opened(page)
+    crumb = panel.locator('[data-line="crumb"]')
+    refresh = crumb.locator('[data-action="refresh"]')
+    expect(crumb.get_by_role("button", name="Questions, 2 open")).to_be_visible()
+    toasts = page.locator("moxi-ui-toasts .toast")
+
+    stubs.questions = {NAME: 2, OTHER: 1}
+    refresh.click()
+    expect(crumb.get_by_role("button", name="Questions, 3 open")).to_be_visible()
+    expect(toasts).to_have_count(0)
+    stubs.questions = {NAME: 2, OTHER: 2}
+    refresh.click()
+    expect(crumb.get_by_role("button", name="Questions, 4 open")).to_be_visible()
+    expect(toasts).to_have_count(1)
+    expect(toasts.first).to_contain_text("kestrel asks a question, Q2")
+    toasts.first.get_by_role("button", name="Show").click()
+    expect(pane(page).locator('[data-part="questions"] section.qgroup')).to_have_count(2)
 
 
 def test_a_small_install_opens_a_subagent_in_the_pane_and_has_no_questions(small_shell, ui_contexts, ui_times, ui_width_check):

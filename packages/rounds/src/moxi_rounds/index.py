@@ -11,7 +11,7 @@ loses no record, and `rebuild` makes the same rows from the logs again. Four tab
     rounds  one row per round: its folder, its status, the name of the flow it
             follows now, its own lead, and how it ended once it has
     items   what each log holds open, one row per item, by kind: its open questions
-            and builds among them
+            and builds among them; and each build's span, open or not
     landings  each merge a finish recorded in a round's log, with its build's repo
             and target, kept whatever became of the build since
 
@@ -37,8 +37,11 @@ appended here.
 **A later kind of record** joins the index in one of two ways. Something a log holds
 open (a question, a waiting item) is a row of `items`: add its kind to `ITEMS` with the
 function that lists it from a `State`, and add one to `DERIVED` so rows made before it
-count as stale. Something that needs a column or a table of its own adds a step to
-`STEPS`, fills it in `_put` and reads it in `_stored`, and adds one to `DERIVED` too.
+count as stale. A kind may hold what a log keeps rather than holds open: each build's
+span (`SPAN`) is there for every build of every round, open, closed or dropped, so a
+closed round's build times are read without folding its log. Something that needs a
+column or a table of its own adds a step to `STEPS`, fills it in `_put` and reads it in
+`_stored`, and adds one to `DERIVED` too.
 """
 
 from __future__ import annotations
@@ -56,6 +59,7 @@ from moxi import store, times
 
 from . import (builds, decisions, folders, log, on_hold, paths, questions, since, state,
                versions)
+from . import usual_time
 from .errors import NoLog, Unreadable
 
 #: The schema, one step per version of it (`moxi.store.migrate`). A step is never
@@ -114,7 +118,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 39
+DERIVED = 41
 
 #: How long a write's update of the index waits for the index's write lock, in seconds.
 WRITE_WAIT_S = 5.0
@@ -159,6 +163,13 @@ SWITCH = "switch"
 #: And each hold mark that stands, held or released, under its stage's id, or in a
 #: project's log under an empty one (`on_hold.items`).
 HOLD = "hold"
+#: And what a round opened past the small fixes' list says is broken now, with its
+#: proof, under the id `opening` (`small_fixes.broken_items`).
+BROKEN = "broken"
+#: And each build of the round, open or not, with its span: its repo, its stage, when
+#: its builder started and when it was handed over, under the line of its commission
+#: (`usual_time.items`). This is no item a log holds open: every build has one.
+SPAN = "span"
 
 
 def _step(folded: state.State):
@@ -198,6 +209,13 @@ def _switches(folded: state.State):
         yield one.id, body
 
 
+def _broken(folded: state.State):
+    # The small fixes' module opens and commissions through the write path, which
+    # updates the index: it too is loaded when a log is first read.
+    from . import small_fixes
+    return small_fixes.broken_items(folded)
+
+
 def _waits(folded: state.State):
     # The waiting items' module marks one done or misfiled through the write path,
     # which updates the index: it too is loaded when a log is first read.
@@ -210,7 +228,8 @@ ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
     PENDING: versions.waiting, VERDICT: versions.verdicts,
     THREAD: versions.threads, STEP: _step, BUILD: builds.opened, WAIT: _waits,
     DECISION: decisions.items, STANDING: since.standing, SWITCH: _switches,
-    HOLD: on_hold.items}
+    HOLD: on_hold.items,
+    BROKEN: _broken, SPAN: usual_time.items}
 
 #: The slug the tables give a project's own log.
 _PROJECT = ""
@@ -679,6 +698,7 @@ def _drop(conn, project: str, slug: str) -> None:
 
 __all__ = ["STEPS", "DERIVED", "QUESTION", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
            "BUILD", "WAIT", "DECISION", "STANDING", "SWITCH", "HOLD",
+           "SPAN",
            "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
            "refresh", "rebuild", "read", "rounds", "landings", "usable",
            "disagreements"]

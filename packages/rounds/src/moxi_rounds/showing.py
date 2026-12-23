@@ -79,7 +79,8 @@ from moxi import store, times
 from . import (answering, builds, checking, checklist, ci, closing, decisions,
                done_when, drift, findings, finish_actions, folders,
                index, leads, log, numbers, on_hold,
-               open_builds, places, queue_log, questions, sizing, skips, step_workers,
+               open_builds, places, queue_log, questions, sizing, skips, small_fixes,
+               step_workers,
                steps, switches, tracing, versions, waits, workers)
 from . import settings as own
 from . import state as states
@@ -758,23 +759,29 @@ def command_steps(state: states.State) -> list[str]:
 def check_run(state: states.State, build: builds.Build,
                step: str = checking.CHECK) -> dict | None:
     """The newest run of `step` (the repo's check unless named) recorded for `build`, as
-    data: the step, its commit, exit code, duration, output file, when it was recorded
-    and the lane it ran on (None for a run on this machine); for a run read elsewhere,
-    `by` (`ci` or `cloud`), and for one in a cloud session its `branch` and
-    `result_commit`; None with no run."""
-    found = None
+    data: the step, its commit, exit code, duration, output file, when it was recorded,
+    its `place` (`checking.place_of`) and the lane it ran on (None for a run on this
+    machine); for a run read elsewhere, `by` (`ci` or `cloud`), and for one in a cloud
+    session its `branch` and `result_commit`; None with no run. Of the repo's check it is
+    the run that decides at the newest run's commit (`checking.decides`), so a cut hides
+    no green or red before it there."""
+    ran = []
     for event in state.history:
         if (event["n"] > build.n and event["type"] == checking.RAN
                 and event.get("stage") == build.stage
                 and event.get("step") == step):
-            found = event
+            ran.append(event)
         if (event["n"] > build.n and event.get("stage") == build.stage
                 and event["type"] == "build.commissioned"):
             break
-    if found is None:
+    if not ran:
         return None
+    found = ran[-1]
+    if step == checking.CHECK:
+        found = checking.decides(ran, tip=found.get("commit")) or found
     run = {key: found.get(key) for key in ("step", "commit", "exit_code", "duration_s",
                                            "output", "at", "lane", "by")}
+    run["place"] = checking.place_of(found)
     if found.get("by") == checking.BY_CLOUD:
         run.update(branch=found.get("branch"), result_commit=found.get("result_commit"))
     if isinstance(run["output"], str):
@@ -1179,6 +1186,7 @@ def _head(found: Shown) -> dict:
             "parent": state.parent, "inherits": list(state.inherits),
             "flow": state.flow, "steps": state.steps,
             "checklist": _marks(state, found.project, settings),
+            "broken": small_fixes.broken_of(state),
             "step": None if at is None else at.data(),
             "close": (None if state.status != states.OPEN
                       else {"waits": list(closing.waits(
@@ -1514,6 +1522,8 @@ def as_text(found: Shown) -> str:
         lines.append(f"inherits: {', '.join(shown_as['inherits'])}")
     if shown_as["checklist"] is not None:
         lines.append(f"checklist: {marks_line(shown_as['checklist'])}")
+    if shown_as["broken"] is not None:
+        lines.append(small_fixes.broken_line(shown_as["broken"]))
     if shown_as["ended"] is not None:
         lines.append(f"ended: {ended_line(shown_as['ended'], format_times=True)}")
         lines += [f"  {decisions.left_open_line(one)}"

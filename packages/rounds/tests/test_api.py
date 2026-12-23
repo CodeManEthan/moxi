@@ -129,10 +129,10 @@ def spoil(rounds, slug="a-round"):
 
 def test_the_api_has_its_calls_and_no_other():
     assert api.__all__ == ["build_levels", "builds", "check_due", "check_requests",
-                           "check_runs", "levels", "make_step_scratch", "operator_items",
-                           "questions", "queue_work", "reading", "round_data",
-                           "rounds", "stage_build", "step_launch", "waiting"]
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12):
+                           "check_runs", "launch_results", "levels", "make_step_scratch",
+                           "operator_items", "questions", "queue_work", "reading",
+                           "round_data", "rounds", "stage_build", "step_launch", "waiting"]
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
         assert modules.load("rounds", interface=interface).api is api
 
 
@@ -155,8 +155,9 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
         "counts": {"open": 1, "parked": 1}, "standing": None,
         "stalls": [],
         "held_jobs": [],
+        "ready_stages": [],
         "on_hold": [],
-        "ended": None}
+        "ended": None, "broken": None}
     [ended] = api.rounds(status="closed")["rounds"]
     assert (ended["name"], ended["status"]) == (D, "dropped")
     assert [one["name"] for one in api.rounds("proj-b")["rounds"]] == [C]

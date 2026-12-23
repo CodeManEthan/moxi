@@ -50,7 +50,14 @@ then `claude --cloud <task>` runs in the project's root:
   `LAST_LINES` lines of output, and the session link when one already printed. `session`
   is the first `SESSION_URL` in the output and `output` the output as plain lines;
   `ok` when `claude` exited 0, with a `warning` when it printed no session link; any
-  other exit is `claude`'s code.
+  other exit is `claude`'s code. A session link found in the output, whatever the end,
+  is handed to sessions' list of cloud sessions (`record_with_sessions`): sessions'
+  `cloud_add(link, source="cloud-cli")`, through `moxi.modules.load("sessions",
+  interface=SESSIONS_INTERFACE)`, which records it only while sessions' `cloud.enabled`
+  is on. Without sessions, or with one that lacks that interface, nothing happens and
+  nothing is said; a refusal or failure is one `warning` line, and never changes the
+  result otherwise. On the person's own terminal `claude`'s output isn't seen, so no link
+  is known and nothing is handed over.
 """
 
 from __future__ import annotations
@@ -82,6 +89,8 @@ TRUST_OPTION = "Yes, I trust this folder"
 SESSION_URL = re.compile(r"https://claude\.ai/code/session_[A-Za-z0-9_-]+")
 #: How many of the output's last lines the bound's refusal shows.
 LAST_LINES = 10
+#: sessions' interface whose `cloud_add` takes a session `start(how="cli")` started.
+SESSIONS_INTERFACE = 18
 #: The terminal type the private terminal's `claude` gets when the caller's `env` names
 #: none.
 TERM = "xterm-256color"
@@ -672,7 +681,9 @@ def _start_cli(found: Found, *, task: str, claude: str, env: Mapping[str, str],
     output = _output_lines(ran.output)
     first = SESSION_URL.search(ran.output)
     session_url = first.group(0) if first else None
-    done = replace(done, output=output, session=session_url)
+    if session_url is not None:
+        lines.extend(record_with_sessions(session_url))
+    done = replace(done, output=output, session=session_url, lines=tuple(lines))
     if ran.ended == proc.ENDED_WATCH:
         return replace(done, refused=(
             f"cli: Claude Code hasn't trusted {found.root} yet, and trusting a folder is "
@@ -695,11 +706,30 @@ def _start_cli(found: Found, *, task: str, claude: str, env: Mapping[str, str],
     return replace(done, ok=True, lines=tuple(lines), code=0)
 
 
+def record_with_sessions(session_url: str) -> list[Line]:
+    """Hand the session `start(how="cli")` started to sessions' list of cloud sessions
+    (see the module's docs): no line, or one `warning` line when it couldn't be done."""
+    from moxi import modules
+
+    if not modules.available("sessions"):
+        return []
+    found = modules.load("sessions", interface=SESSIONS_INTERFACE)
+    if not found.ok or found.api is None:
+        return []
+    try:
+        found.api.cloud_add(session_url, source="cloud-cli")
+    except Exception as exc:  # noqa: BLE001 -- sessions' failure never fails the start
+        return [Line("sessions", WARNING, f"sessions: the session wasn't recorded for "
+                                          f"copying ({str(exc) or type(exc).__name__})")]
+    return []
+
+
 def _exit_code(code: int) -> int:
     """`claude`'s exit code as the CLI's: itself from 0 to 255, else 1."""
     return code if 0 <= code <= 255 else 1
 
 
 __all__ = ["CLAUDE", "CODE_URL", "Found", "LAST_LINES", "NO_TASK", "REMOTE_FORMS",
-           "SESSION_URL", "TERM", "TRUST_OPTION", "check_loadout", "cost_lines",
-           "export_memory", "link", "start", "steps", "trust_shown", "under_agent"]
+           "SESSIONS_INTERFACE", "SESSION_URL", "TERM", "TRUST_OPTION", "check_loadout",
+           "cost_lines", "export_memory", "link", "record_with_sessions", "start", "steps",
+           "trust_shown", "under_agent"]

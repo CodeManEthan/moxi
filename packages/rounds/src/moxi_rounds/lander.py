@@ -68,6 +68,15 @@ it ends every process carrying the tag and says so once in `lander.log`, records
 killed run's end (`carry check ended`), which counts nothing, and the batch is carried
 again as if it had not been. A process it can't end holds that batch's carry, said once
 and named in that record, and no check starts until it has ended.
+
+**A batch's local check** (`ci.local`) runs in a thread of the lander too, beside its
+passes (`batching._Pass.start_local_check`), in its own worktree
+`batching.LOCAL_PLACE`, under a quiet ticket of its own; only its batch waits for it. One
+run of the lander is in the machine's check line at a time. Once an update holds the
+lander back, before anything else, and while it still holds the lander lock, a check
+that has ended is read and one still in the line is ended, its end recorded and its
+ticket gone (`batching.release_local`), so the update waits for that end only and not for
+a place in a full line; the successor starts the check anew.
 """
 
 from __future__ import annotations
@@ -260,8 +269,10 @@ def run(repo: str, *, say: Callable[[str], None] = print,
     Each pass takes a quiet ticket and compares the install's source record with the
     one read when this lander started. On a live update or a changed record, the pass
     does no work: this lander releases its lock, waits for the update to clear, starts
-    its successor through `ensure`, and exits. On a live update it first waits for a
-    carry's check it runs and records how that ended, which the update waits for."""
+    its successor through `ensure`, and exits. On a live update or a changed record it
+    first reads or ends a local check it runs (`batching.release_local`), and on a live
+    update it then waits for a carry's check it runs and records how that ended, which
+    the update waits for."""
     step = step or (lambda _repo: None)
     start_stamp = quiet.record_stamp()
     try:
@@ -322,6 +333,7 @@ def _work(repo, *, step, poll_s, sleep, env, say, start_stamp) -> None:
         try:
             ticket = quiet.enter("land", start_stamp, repo=repo, env=env)
         except quiet.Blocked:
+            batching.release_local(repo, say=say, env=env)
             # With the record unchanged, the update waits on that check's own ticket.
             if (batching.holds_carry(repo) and quiet.record_stamp() == start_stamp
                     and batching.read_carry(repo, wait_s=poll_s, say=say, env=env)):

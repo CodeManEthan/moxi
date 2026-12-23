@@ -283,7 +283,14 @@ is in [adapters.md](adapters.md).
    transaction the daemon deletes the handled rows and advances the name's cursor, the
    newest id seen in a completed turn: to the lower of the highest id handled and one
    below the lowest id still with a row. "Handled" means exactly that, and nothing
-   stronger is claimed. An unhandled digest's rows wait again.
+   stronger is claimed. An unhandled digest's rows wait again. A message belongs to the
+   launch it was handed to: when the daemon hands again a row whose message the
+   adapter's session already has (after a restart or a dropped connection), the adapter
+   does not put it in again. It takes the row into a digest of its new binding and
+   reports that digest as the turn that has the message ends: handled when the turn
+   answered, unhandled when it did not, so the message is put in again only then. When
+   the adapter cannot tell whether the session read a message, the message is handed
+   again and may be seen twice; it is never acked on a guess.
 2. **Delivery waits for a turn boundary.** An adapter queues mail and injects one digest
    when a turn ends or the session is idle. A session sitting at its prompt never ends a
    turn, so an idle session (no turn running, the queue unchanged for `IDLE_SETTLE`)
@@ -310,7 +317,10 @@ is in [adapters.md](adapters.md).
    restart. At its start it closes the binding intervals and digests the last daemon left
    open and puts every row a binding held back to waiting. Every adapter must bind again
    and receives a fresh binding token; a send under the old token is refused, and the
-   name's mail waits for the rebind.
+   name's mail waits for the rebind. The bind says nothing of what the adapter had: the
+   daemon hands the rows again as for any bind, and the adapter settles a row whose
+   message its session already has as rule 1 says. An adapter that keeps nothing across
+   a bind puts the message in again, as before.
 
 ### Delete and expiry
 
@@ -537,7 +547,7 @@ directory; Moxi's short socket path for it when that one is too long). Each adap
 claim socket speaks the same wire. Every connection opens with `rpc.hello`: the client
 offers a range of comms wire versions, and the daemon answers the highest common one and
 its capabilities (`connector`, `expiry`, `grant-findings`, `granted-senders`,
-`interrupt`, `mcp`, `remove`, `reserved-names`, `scoped-senders`, `unread`), or refuses with
+`interrupt`, `mcp`, `person-mark`, `remove`, `reserved-names`, `scoped-senders`, `unread`), or refuses with
 -32001 naming both ranges. The wire is version 1. A version is raised only for a
 breaking change; an addition is a new capability, which a client tests by name. A verb
 or adapter refused at its hello says which side is older and the cure: restart the
@@ -591,7 +601,12 @@ invocation id is handed to the recipient with the message and is not part of the
 message text. A client sends under a granted sender only to a daemon whose hello
 lists `granted-senders`. A client posts a finding only when the hello also lists
 `grant-findings`; a daemon that does not list it refuses the finding and posts
-nothing, so the send is not stored as a final report.
+nothing, so the send is not stored as a final report. A send as `operator` may carry
+`person`, true when its sender says the person test held where it sent (the terminal's
+`send` and `reply`, or a page opened by the person); the daemon keeps it with the
+message, and refuses it beside any other name, or when it is not true or false, as a
+bad param. A client sets it only when true; a daemon whose hello doesn't list
+`person-mark` ignores it and keeps no mark.
 
 An adapter's methods, on the connection that holds its binding: `bind` (answers the
 identity, a fresh binding token and `high`, the catch-up boundary), `unread`, `open_digest`,
@@ -632,7 +647,8 @@ choice or a sighting stands) and `dropped`; it is refused `unknown-message` for 
 message never sent into that recipient's terminal. `remove` answers `handed` too, the
 names with an open hand of the message; with nothing else withdrawn it is refused
 `already-delivered`, with `handed` in its data. `agents` gives each binding `asks` and,
-for one that asks, `unsent_reason`; `explain` gives the delivery's `hand` and
+for one that asks, `unsent_reason`; `session` answers `asks` too (None for an unbound
+name), which `moxi comms send` reads; `explain` gives the delivery's `hand` and
 `unsent_reason`. The
 daemon pushes `deliver` (a payload), `replay_complete` (after a bind's catch-up) and
 `notice`. It keeps at most 64 rows per binding pushed and not yet in a digest; further
@@ -679,7 +695,12 @@ lists are the person's own turn ending. `answered: true`, when the adapter sets 
 the turn itself ended with the model's answer (see "Held mail"); a daemon that predates
 it ignores it. `hand_in_failed: true` says the frame only settles a hand-in that failed
 before any turn. It opens or closes no settle window, records no turn and releases no
-mail. Its unhandled rows wait for the next release point. When a turn takes a digest, at
+mail. Its unhandled rows wait for the next release point. An adapter also sends it to
+ack a digest it opened, on a new binding, for a message handed again whose turn had
+already ended with an answer: that digest is `handled`, and the frame releases nothing
+since no turn ended then. When a real turn end that was not delivered is still owed,
+the frame carries that one instead, unmarked, with `answered: true` when it was
+answered. When a turn takes a digest, at
 its start or by a steer, the
 adapter sends `activity` with that digest's id as `ref`; `explain` reads it for
 `delivered-but-the-turn-never-completed`, and `readable` for an open thread's hour. It is
@@ -705,7 +726,11 @@ absolute path of the folder its session was launched in (a Claude adapter's own 
 folder, a Codex or OpenCode roster row's `cwd`, a module's own process's). The daemon
 keeps it on the binding, taken only from the `bind` that made it, and a relative path is
 dropped; comms' tools hand it to a module that keeps questions as the sender's folder,
-and it is never answered to anyone. A turn's start sends an `activity` at once, so the daemon learns
+and it is never answered to anyone. Every adapter's `bind` names `launch` too: the
+launcher's request id stamped in its session's environment (`MOXI_LAUNCHER_REQUEST`), read
+at its first bind and sent the same on every bind after. It is an empty string when no
+launch stamped the session, and is left out when the adapter can't load the launcher's
+API. A turn's start sends an `activity` at once, so the daemon learns
 `turned` before the turn ends; it releases nothing. The daemon reads a missing transcript
 as `fresh` only on that evidence. A bound name whose adapter reports `endpoint: false`
 reads `waiting` to a sender (`session` answers `endpoint` and `endpoint_for`, `agents`
@@ -842,7 +867,8 @@ text from the answer.
      "room": "#names",
      "author": {"name": "planner@proj-a", "tier": "chosen", "attribution": "verified"},
      "recipients": ["operator"], "resolved": ["operator"],
-     "text": "the body, line zero removed", "timestamp": "2026-01-01T12:00:00Z"}}
+     "text": "the body, line zero removed", "timestamp": "2026-01-01T12:00:00Z",
+     "person": false}}
 ```
 
 `author` is computed by the record and the binding history (see Attribution), the same
@@ -853,7 +879,10 @@ seat when the message was posted, not for whoever holds it now, so it never read
 names, as a delivered payload carries them. `resolved` is each tag as the daemon
 resolves it now by the rule under "Identities", null for a tag that does not resolve. A
 message with no machine line has no recipients, and its `text` is the whole body. Only
-`#names` is routed, so check `room`. An id the record does not hold answers `found:
+`#names` is routed, so check `room`. `person` is the person mark the message was sent
+with: true only for a message on the operator's lane whose sender said the person test
+held. A message from before the mark, or from a daemon without `person-mark`, has none.
+The mark is as strong as the operator's credential and no stronger (`security.md`). An id the record does not hold answers `found:
 false` with every other field null or empty. An id that is not a message id is refused.
 The read changes nothing. Any process that can open the socket may ask it, as for
 `message`, `session` and `owner`: it answers nothing that `message`,
@@ -916,7 +945,8 @@ seconds>}}`, read from the queue, and `pending: {}`, always empty. Each of its
 `bindings` carries `handed`, the number of messages the daemon handed that binding and
 has not had acked: pushed, waiting in its overflow, or in a digest not yet settled.
 `waiting` leaves those out, so a name's unread mail is its `waiting` count plus its
-binding's `handed`.
+binding's `handed`. A binding of a seat's name whose bind showed no launch of that seat
+carries `seat_mark`, `{"seat": <seat>, "reason": <why>}`; every other binding's is null.
 
 ## Data layout
 

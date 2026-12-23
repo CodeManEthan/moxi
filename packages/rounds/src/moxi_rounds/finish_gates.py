@@ -10,10 +10,10 @@ answer.
    or the flow has no such step.
 2. **Findings.** No finding of the stage's build is open, and no decision of it that a
    ruling rejected still owes its fix (an open waiting item `B<n>.M<k>`). Each is named.
-3. **The check.** The `check` step is done at `T` (the full check, or CI's form apart
-   from the target, or in a queue project checked by CI or in a cloud session that
-   check), or skipped,
-   or the repo declares no check. For a stage that names `systems`, the step is done
+3. **The check.** The `check` step is done at `T` (the newest whole check there that ran
+   to its end passed, here, on a lane or in the cloud (`checking.met`), or CI's form
+   holds apart from the target, or in a queue project checked by CI that check), or
+   skipped, or the repo declares no check. For a stage that names `systems`, the step is done
    only once the newest read of its target systems at `T` is met for each
    (`system_check.owed`), and the gate's fix is that read while it is all the step
    owes.
@@ -30,7 +30,7 @@ answer.
    build's verification and each report step of the user's own.
 6. **The target.** `P` is an ancestor of `T`, when the repo's `check_on` is `merged` and
    whenever gate 3 is met only by CI's form. With `check_on = "tip"` and gate 3 met by
-   the full check, a skip or no check at all, this gate is off. In a queue project
+   a whole check, a skip or no check at all, this gate is off. In a queue project
    (`land = "queue"`) it is off too: the build joins the queue rather than landing, and
    the lander's candidate holds the target by construction.
 7. **The worktree and the branch.** The worktree, while it exists, holds no change to a
@@ -198,8 +198,7 @@ def unmet(state: states.State, stage: str, *, seen, tip: str | None = None,
 
     only_ci = (checked is not None and checked.state == steps.DONE
                and seen.check is not None and seen.head is not None
-               and not checking.passes(state, stage, checking.CHECK, tip=seen.head,
-                                       argv=seen.check))
+               and not checking.met(state, stage, seen))
     if (seen.land != LAND_QUEUE and (seen.check_on == MERGED or only_ci)
             and seen.holds_target is not True):
         why = ("the check is met only by CI, which ran on the tip and not on the "

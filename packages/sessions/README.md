@@ -5,8 +5,10 @@ Build and Pi keep of their own sessions, and turns each into one set of record k
 one set of field names. It never changes a harness record: it writes nothing in any
 harness's folder, Claude Desktop's folders or an archive folder, and keeps only stores of
 its own: one bounded state file holding an ended Claude Code shell's output tail, copied
-because Claude Code can clean that temporary output file before its transcript, and the
-upload store, the sessions a user uploaded from export files (see [Uploads](#uploads)). It
+because Claude Code can clean that temporary output file before its transcript; the
+upload store, the sessions a user uploaded from export files (see [Uploads](#uploads));
+and, with cloud pulls on, its cloud list and its store of pulled cloud transcripts (see
+[Cloud sessions](#cloud-sessions)). It
 leaves what a record or a miss means to the caller.
 
 It starts from one root per harness:
@@ -299,7 +301,8 @@ setting that names it was written before the turn the read reached.
 ## Use
 
 Other Moxi modules use it through `moxi_sessions.api` (cache reads its transcripts this
-way), and it adds four commands:
+way), and it adds four commands, besides `moxi sessions cloud` (see
+[Cloud sessions](#cloud-sessions)):
 
 - `moxi sessions find SESSION [--harness claude|codex|opencode|muse|grok|antigravity] [--root PATH] [--json]`
   prints where a session's records are, or every root it looked in and why each held none,
@@ -523,7 +526,8 @@ loses nothing to this cheaper read.
 ## How long transcripts last
 
 sessions reads transcripts where each harness keeps them. Except for an ended Claude Code
-shell's kept output tail, nothing outlives a harness's own cleanup. `retention()`
+shell's kept output tail and a pulled cloud session's stored copy, nothing outlives a
+harness's own cleanup. `retention()`
 (interface 3) reads each harness's setting as it is set:
 
 - Claude Code: `cleanupPeriodDays` in `settings.json` under
@@ -773,6 +777,164 @@ that doesn't, with the fix "make it answer, or take it off
 `claude.archives`/`codex.archives`". `retention()` names each harness's archive folders in
 `archive_dirs` without touching them.
 
+## Cloud sessions
+
+A cloud Claude Code session (one started at claude.ai/code, by `claude --cloud`, or by
+Moxi's cloud module) keeps its transcript in the cloud, not on this machine. With
+`cloud.enabled` on, sessions pulls each such transcript it knows of into a store of its
+own, lists and reads it like a local Claude Code transcript marked `cloud`, and memory
+indexes it with the rest. Off by default; `moxi install sessions` asks, and this turns it
+on:
+
+    moxi config set sessions cloud.enabled true
+
+**Which sessions.** Moxi can't list an account's cloud sessions, so sessions pulls only
+those on its list. An id reaches the list by `moxi sessions cloud add`, by hand, or
+through the API's `cloud_add`, which other modules call when they learn of a session. It
+takes a `session_...` or `cse_...` id, or the session's `https://claude.ai/code/session_...`
+link; a share link or anything else is refused. A session started at claude.ai/code that
+nothing reports is pulled only once someone adds it.
+
+Two ways need no one to type the id, and each records only while `cloud.enabled` is on:
+
+- **A chat's `startup`.** With the `connector` extra, a chat in the Claude apps that passes
+  its session id to the connector's `startup` has it handed to sessions, which starts one
+  detached child, `moxi-sessions-cloud --took SESSION --at TIME`, and waits on nothing.
+  The child records the id (source `startup`) and when `startup` handed it over. When
+  `startup` gave another session's id before, that previous session is pulled at once,
+  as `pull` would, so its last turns are copied when a new chat starts; the same id
+  again pulls nothing, and two children that run out of order leave the list as in
+  order. While copying is stopped the child records the id and pulls nothing. A child
+  that can't start leaves a line in sessions' log, `<sessions state dir>/logs/cloud.log`
+  (where the children write), and a `warn` row in `moxi connector status` until a later
+  hand-off starts one; that id isn't recorded. sessions takes no part in agents' mail,
+  so `startup` never reads its taking an id as the chat's address being saved.
+- **`moxi cloud start --cli`.** With cloud's `sessions` extra, the session link `claude
+  --cloud` printed is recorded with source `cloud-cli`.
+
+The API's `cloud_add` with either of those sources records nothing and returns None while
+`cloud.enabled` is off; with `hand` it records all the same.
+
+**The pull.** A timer, `cloud`, pulls each listed session every 5 minutes. A pull that
+brings no new line doubles that session's wait, up to 2 hours; one that brings a new line
+sets it back to 5 minutes. A session with no new line for `cloud.settle_days` (7) is
+`settled` and the timer stops pulling it; adding it again or pulling it by hand makes it
+live again. Three pulls in a row that find no such session, can't load its history or won't
+copy it without a checkout of its repository turn it `unpullable`, as twelve refused for
+another reason do, and the timer leaves it alone until you add or pull it again. Three that
+fail turn it `failing`, pulled every 2 hours. Each pull runs Claude Code's own teleport,
+bounded by `cloud.pull_wait_s` with everything it started:
+
+    claude -p --teleport <session> --safe-mode --strict-mcp-config --tools "" \
+      --model haiku --output-format json "/model"
+
+`/model` is a command Claude Code answers itself, so a pull runs no model turn and costs
+nothing; the next part says how Moxi makes sure. `--safe-mode` loads none of your hooks,
+plugins, MCP servers or `CLAUDE.md` files, `--strict-mcp-config` loads no MCP server, and
+`--tools ""` gives it no tool. sessions takes the cloud's lines from the copy Claude Code
+writes, merges them into the store, and removes the copy with `claude purge`. The pull's
+own command and its output are never stored, and the cloud session doesn't show them. A copy
+a pull couldn't remove is never listed as a session, and `moxi doctor sessions` warns of
+it.
+
+It uses the `claude`, the `git` and the Claude config folder your terminal uses: the `PATH`
+and `CLAUDE_CONFIG_DIR` the core's terminal record holds (made by `moxi modules` typed in
+your own terminal), with every `MOXI_*` name and a Claude Code session's own `CLAUDE*` names
+removed, so a pull from the timer finds what your terminal finds. Where the core's
+`accounts` setting has a row for Claude Code, the default account's folder is used instead.
+
+**Never in a checkout of yours.** Claude Code copies a session that has a repository only
+into a checkout of it, and would fetch and check out its branch there. A pull runs in a
+folder of sessions' own, `<sessions state dir>/cloud-pull`, made an empty git repository
+for every run, with `origin` naming the session's repository once Claude Code asks for it,
+and with git kept from fetching anything. So a pull brings the conversation and no code.
+
+**When a pull might have used a model, everything stops.** After every run sessions reads
+Claude Code's own count of turns, cost and model use. All three must be zero, or Claude Code
+must have refused before a session began, with no answer and no transcript. Anything else,
+a number that is missing, an answer that can't be read, or a pull that was ended or never
+came back, stops the timer, `pull` and every other caller. The stop is a file,
+`<sessions state dir>/cloud-stop.json`, written before each pull starts and removed only
+when the pull is proved free, so it lasts over a restart, and turning `cloud.enabled` off
+and on doesn't end it. `moxi doctor sessions` fails, `moxi sessions cloud list` says it
+first, and with the `comms` extra comms' queue owner is told once. The words name the
+session and what its copy used. One command turns copying on again, typed by a person in a
+terminal of their own:
+
+    moxi sessions cloud enable
+
+**Privacy.** Every pull downloads the session's transcript to this machine, up to a few MB,
+and sends nothing of it anywhere. The store, the list and the stop file are private to your account (mode
+0700 and 0600 where the system has modes), outside any repository. Logs and the list hold
+ids, times, counts and Claude Code's first error line, never a transcript's text.
+
+**The store.** Every pull of a session merges into one stored copy, matched by each
+line's id. No merge drops a stored line or puts a shorter version in its place, so what the
+cloud has since dropped in a compaction stays. Turns written between the last pull and a
+compaction are lost, and recorded as a gap. The store is laid out as Claude Code lays out
+its projects folder,
+`<sessions data dir>/cloud/claude/sessions/<store id>.jsonl`, where the store id is a
+UUID made from the session's id, the same on every machine. The list is `<sessions state
+dir>/cloud.json`. Nothing removes a stored copy unless you set `cloud.keep_days`: the
+cloud may no longer hold what a copy holds, and Claude Code's `cleanupPeriodDays` does not
+apply to it.
+
+**Reading it.** `moxi sessions list`, `find`, `read`, the page and the API read a stored
+copy like any Claude Code transcript, by its store id. A row has `held_in` `cloud`,
+`is_cloud` true and `link`, the session's claude.ai/code link, and no resume command: the
+page shows `cloud` after the row's name and offers `Open in Claude` instead of `Resume`.
+Its `gaps` are the turns no pull brought. Above a copy, `moxi sessions read`, `read_session`
+and the page say what it lacks: the turns missing before a compaction, with the session's
+link, and that a subagent's own turns are never in a cloud copy (`lacks` in `read --json`).
+`claude --resume` can't open a stored copy. A session you also teleported by hand lists
+twice: once as the local copy Claude Code left, once as `cloud`. When memory is installed
+it indexes each stored copy on its next walk, which a pull that stored lines starts.
+
+**Commands.**
+
+- `moxi sessions cloud add SESSION` records a session by its id or link (exit 2 for a form
+  Moxi can't pull).
+- `moxi sessions cloud list [--json]` shows each session: its id and store id, state,
+  where its id came from, the last pull and its answer, lines stored and gaps.
+- `moxi sessions cloud pull [SESSION] [--json]` pulls one session, or every due one, now;
+  exit 1 when a pull failed, exit 3 with the reason while copying is stopped.
+- `moxi sessions cloud enable` says why Moxi stopped copying, asks for a yes, and turns it
+  on again. Without a person's terminal it changes nothing and exits 3.
+- `moxi sessions cloud remove SESSION` forgets the session and removes its stored copy.
+
+Each refuses, exit 3, while `cloud.enabled` is off, except `list`, `enable` and `remove`.
+`moxi-sessions-cloud --due` is the `cloud` timer's script, and `moxi-sessions-cloud --took
+SESSION --at TIME` the child a chat's `startup` starts; neither is a command to type.
+
+**Removing.** `remove`, or a `cloud.keep_days` you set, doesn't take a copy's rows out
+of memory's search: they stay until `moxi memory reindex`, which reads the store without
+them.
+
+**Settings.**
+
+| Key | Default | What |
+|---|---|---|
+| `cloud.enabled` | `false` | Pull the cloud sessions on the list, on the `cloud` timer, and record ids. |
+| `cloud.settle_days` | `7` | Days with no new line before the timer stops pulling a session. |
+| `cloud.pull_wait_s` | `120` | Seconds one pull may run before it is stopped. |
+| `cloud.keep_days` | `0` | Days after a copy's newest line before the timer removes it, 1 or more; 0 keeps every copy until you remove it. A negative number is refused. |
+
+**The doctor.** `moxi doctor sessions` has a `cloud` row. It checks what a timed pull
+will use, not what the doctor's own shell has: the environment the timer starts with,
+with the terminal record's `PATH` and `CLAUDE_CONFIG_DIR`. It fails, with the reason and
+the command, while copying is stopped. It is `off` while `cloud.enabled` is off. It warns when there is no terminal record or it can't be read,
+when no `claude` or no `git` is on the `PATH` the record holds, when `claude auth status` doesn't say
+it is signed in with claude.ai (a pull needs a claude.ai sign-in), when the `cloud` timer
+isn't written, when the newest pull failed, when the newest pulls of two or more sessions
+all found no such session (the config folder may be signed in to another account), when a
+session is `failing`, when Claude Code
+won't copy a session into the empty repository, when one is set aside after twelve
+refusals, or when a pull's copy is still on disk. Otherwise it is `ok` with the sessions' counts by state, the
+newest pull's time, the sessions with gaps, and those set aside because the cloud has no
+history of them.
+
+Pulls were run on Linux and not yet on macOS or Windows.
+
 ## The cut list
 
 A cut list names the transcript files a reader may read as they stood at a past moment,
@@ -784,7 +946,7 @@ transcripts.
 `make_cut_list(at, dest, *, exclude_sessions=(), session_cuts=None, harnesses=None)`
 writes one for `at` (an aware datetime or epoch seconds) to `dest`. It lists Claude Code,
 Codex and Pi, whose sessions are append-only line files with a time on each record, across
-every live root, account root, Cowork root and archive folder `corpus` lists, and each
+every root and archive folder `corpus` lists, sessions' own stores among them, and each
 Claude Code session's `tool-results` files. OpenCode, Muse Code, Grok Build and
 Antigravity are left out, and the list's head names them.
 
@@ -885,6 +1047,50 @@ before its first marker.
 
 Both read transcript, account and archive files read only, and write nothing but the list.
 
+### A copy to resume
+
+`copy_cut_session(cut_list, session, *, work_dir, env=None)` copies one session's entries of
+the cut list at `cut_list`, each up to its byte, under a new session id into the live home
+the harness has in `env`, where it looks for the sessions of `work_dir`, and returns the
+new id. A harness resumed with that id in `work_dir`, started with `env`, begins from the
+session as the list holds it. `cut_list_holds(cut_list, session, *, harness)` says whether
+the list holds an entry for the session of that harness, and writes nothing.
+
+- Claude Code: `<projects root>/<project>/<new id>.jsonl`, the project folder named from
+  `work_dir` as Claude Code names it (each character but an ASCII letter or digit made
+  `-`, cut at 200 characters with a hash after it), and the session's subagents and saved
+  tool output under `<new id>/`, at the places they have under the session's folder.
+- Codex: `<sessions root>/YYYY/MM/DD/rollout-<time>-<new id>.jsonl`, the date and time the
+  rollout's name gives. A thread Codex spawned is a session of its own in the list, and is
+  not copied with it.
+- Pi: `<time>_<new id>.jsonl` in the folder Pi looks in when it runs in `work_dir`: the
+  session folder `PI_CODING_AGENT_SESSION_DIR` or Pi's `sessionDir` setting names, else
+  `--<work_dir>--` under its agent folder's `sessions`.
+
+The roots are each harness's own rule over `env` (the calling process's environment when it
+is not given), not sessions' `claude.projects`, `codex.sessions` or `pi.root`. The source
+is read at the path its entry names, so it may lie in another home than the copy, an
+account's for one. The new id has the old one's
+shape: time-ordered (UUID version 7) for a version 7 id, random (version 4) otherwise. In
+each record every value that is exactly the old session id, or a copied rollout's thread
+id, becomes the new one, and a working folder (a line's `cwd`, a Codex line's
+`payload.cwd`) at or under the one the session's first record names moves to `work_dir`.
+A line that changes is written again as compact JSON; every other line keeps its bytes,
+and saved tool output is copied as it is. Text inside a record that names the old folder
+or id, such as a path in a tool's output, is left as it is.
+
+Every entry is read from its live file or else its archive copy and checked against its
+hash before anything is written. The files go into a staging folder under the harness's
+root (`.moxi-copy-<new id>`) and are moved into place one by one, the session's main file
+last; a copy that fails takes back what it placed, so the copy is there whole or not at
+all, and no file that is there is ever written over. On Windows a copy whose path passes 260
+characters is placed all the same: Claude Code and Pi open such a path whether or not the
+system has long paths turned on, and so does Codex while the file's folder stays under
+260. Without long paths on, sessions' own `find` doesn't read a file there. A session the
+list holds no entry for, or an entry changed or gone since the cut, is refused
+(`CopyRefused`, a `ValueError`) naming the session or the file, with nothing written. The
+source files are only read.
+
 ## The transcript-read guard
 
 With turns installed (the `turns` extra), sessions offers turns a guard,
@@ -944,9 +1150,15 @@ reads transcripts for its agents can be let through by adding its verb:
 
     moxi config set sessions guard.transcript_read_escapes '["sessions", "<verb>"]'
 
-A call it can't judge runs, so one fault never refuses every read; `moxi doctor sessions`
-shows the fault in its `guard` row. The one exception is a configured cut list that can't
-be read (above). That row is `off` when the guard is off, `ok` when it
+A call it can't judge runs, so one fault never refuses every read: the judge raises, and
+turns runs the call with one line to the model, `[turns] guard sessions.transcript-read
+could not check this call (it raised ...); it ran unchecked.`, the reason in the brackets.
+It raises when sessions' config or the core's list of accounts can't be read, when it
+can't reach turns' path reader or refusal, and on any other fault; the log says so once
+per kind and process, and a fault that lasts gives that line on every call it would judge.
+A call that isn't the guard's (another tool, or no input) passes with no line. `moxi
+doctor sessions` shows the fault in its `guard` row. The one exception is a configured
+cut list that can't be read (above), which refuses every call that names a path. That row is `off` when the guard is off, `ok` when it
 is on, turns is there to enforce it and turns offers the shell interface, and `warn` when
 it is on and turns is not installed, since then nothing enforces it, when turns is
 installed but offers no shell interface, since then shell commands aren't judged until
@@ -1717,7 +1929,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 17 and 19. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 19. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1787,7 +1999,18 @@ Interface 17 is interface 16 plus `check_cut_list` and `CutListCheck` (see [Read
 through the list](#reading-through-the-list)); a module that calls them loads sessions
 with `interface=17`.
 
-This version doesn't offer interface 18. Interface 19 is interface 17 plus two reads of a
+Interface 18 is interface 17 plus the cloud sessions' list: `cloud_add(session, *, source)`
+records a cloud Claude Code session (raising `CloudRefused` for a form Moxi can't pull;
+for the sources `startup` and `cloud-cli` it records nothing and returns None while
+`cloud.enabled` is off),
+`cloud_sessions()` gives every entry of the list, and `cloud_pull(session=None)` pulls one
+session, or every due one, now, and raises `moxi_sessions.cloudstop.Stopped` while copying
+is stopped; a module that calls them loads sessions with
+`interface=18`. After a pull that stored lines, sessions calls each entry point of
+`moxi.sessions.stored` as after an upload, with `claude` and the store ids that changed;
+memory's starts its walk.
+
+Interface 19 is interface 18 plus two reads of a
 Claude Code subagent's end as a hook gets it, and `Subagent.plugin_steered` (see the
 listing of subagents above). `ended_tasks(text)` gives the task ids whose end the task
 notifications a prompt opens with tell, in their order, each id once: a notification
@@ -1797,7 +2020,9 @@ the later of two about one id decides, and an id is a `<task-id>`, never a
 result that isn't a background start's acknowledgement (`async_launched`), else None.
 Both read Claude Code's forms alone, in the one decoding the subagents' ends of a
 transcript are read by, and never raise; whether a task id is a subagent's is found in
-`subagents()`; a module that calls them loads sessions with `interface=19`.
+`subagents()`. Interface 19 also has `cut_list_holds` and `copy_cut_session` (see [A copy to
+resume](#a-copy-to-resume)). A module that calls them loads sessions with
+`interface=19`.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

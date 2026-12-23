@@ -23,7 +23,10 @@ async function attached($: E, w: World): Promise<void> {
 
 const startAs = ($: E, isInteractive: unknown) => $.session.start({ cwd: '/work', surface: 'terminal', isInteractive })
 const sessionStart = ($: E) => $.classic.SessionStart({ source: 'startup', session_id: 'S-1', transcript_path: '/p/S-1.jsonl' })
-const READY = { event: 'ready', source: 'startup', session_id: 'S-1', transcript_path: '/p/S-1.jsonl' }
+/** The ready ask of a session whose session.start said it is interactive. */
+const READY = { event: 'ready', source: 'startup', session_id: 'S-1', transcript_path: '/p/S-1.jsonl', is_interactive: true }
+/** The ready ask of a session whose session.start said it is not interactive. */
+const READY_NOT_INTERACTIVE = { ...READY, is_interactive: false }
 const readies = (w: World) => w.got.filter(g => g.path === '/ask/context' && g.body.event === 'ready').map(g => {
   const body = { ...g.body }
   delete body.wait_ms
@@ -36,6 +39,7 @@ const NOT_INTERACTIVE = 'moxi-turns: session.start says the session is not inter
 const HEADLESS_ARGV = [...ROOT_ARGV, '--headless']
 /** The late ready's ask. */
 const LATE_READY = { ...READY, late: true }
+const LATE_READY_NOT_INTERACTIVE = { ...READY_NOT_INTERACTIVE, late: true }
 /** A data-only ask entry: it denies every Bash permission ask. */
 const ASK_GUARD = { id: 't.asks', calls: ['Bash'], who: 'any', match: null, match_flags: '', judge: false, deny: 'nobody is there to ask', wants: [], on_error: 'allow', deadline_ms: 500, step: 'ask' }
 const permission = ($: E) => $.classic.PermissionRequest({
@@ -87,7 +91,7 @@ describe('the non-interactive rule', () => {
     const r = sessionStart($)
     await w.hello({ guards: [] })
     expect((await r).additionalContext).toEqual(['DUTY'])
-    expect(readies(w)).toEqual([READY])
+    expect(readies(w)).toEqual([READY_NOT_INTERACTIVE])
     await fullAfter($, w)
     expect(w.logs).toContain(NOT_INTERACTIVE)
   })
@@ -121,7 +125,7 @@ describe('the non-interactive rule', () => {
     await w.clock.settle()
     await w.hello({ guards: [] })
     await s
-    expect(readies(w)).toEqual([LATE_READY])
+    expect(readies(w)).toEqual([LATE_READY_NOT_INTERACTIVE])
     await fullAfter($, w)
   })
 
@@ -176,6 +180,45 @@ describe('the non-interactive rule', () => {
     expect(w.logs.filter(l => l.includes('no boolean isInteractive'))).toEqual([])
   })
 
+  // What session.start carried, the endpoint command it spawns, and what each ready adds.
+  const CARRIED: [string, unknown, string[]][] = [
+    ['true', true, ROOT_ARGV], ['false', false, HEADLESS_ARGV], ['"yes"', 'yes', ROOT_ARGV], ['nothing', undefined, ROOT_ARGV],
+  ]
+  for (const [name, carried, argv] of CARRIED) {
+    const asCame = carried === undefined ? {} : { is_interactive: carried }
+    const startWith = ($: E) => carried === undefined ? $.session.start({ cwd: '/work', surface: 'terminal' }) : startAs($, carried)
+    const BARE = { event: 'ready', source: 'startup', session_id: 'S-1', transcript_path: '/p/S-1.jsonl' }
+    const CLEARED = { ...BARE, source: 'clear', session_id: 'S-2', transcript_path: '/p/S-2.jsonl' }
+    const noField = (w: World) => readies(w).every(body => !('is_interactive' in body))
+
+    test(`isInteractive ${name}: the ready and the ready after a /clear carry it as it came, and the endpoint's arguments stay`, async ($: E, on) => {
+      const w = world(on)
+      await startWith($)
+      expect(w.spawned).toEqual([argv])
+      const r = sessionStart($)
+      await w.hello({ guards: [] })
+      await r
+      await $.classic.SessionStart({ source: 'clear', session_id: 'S-2', transcript_path: '/p/S-2.jsonl' })
+      expect(readies(w)).toEqual([{ ...BARE, ...asCame }, { ...CLEARED, ...asCame }])
+      expect(noField(w)).toBe(carried === undefined)
+      expect(w.spawned).toEqual([argv])
+    })
+
+    test(`isInteractive ${name}: the late ready carries it as it came`, async ($: E, on) => {
+      const w = world(on)
+      const r = sessionStart($)
+      await w.clock.advance(1_000)
+      await r
+      const s = startWith($)
+      await w.clock.settle()
+      await w.hello({ guards: [] })
+      await s
+      expect(w.spawned).toEqual([argv])
+      expect(readies(w)).toEqual([{ ...BARE, ...asCame, late: true }])
+      expect(noField(w)).toBe(carried === undefined)
+    })
+  }
+
   test('the ask step is live after the race', async ($: E, on) => {
     const w = world(on)
     const r = sessionStart($)
@@ -208,7 +251,7 @@ describe('the non-interactive rule', () => {
     await w.hello({ guards: [ASK_GUARD] })
     await s
     expect((await permission($)).decision).toEqual({ behavior: 'deny', message: 'nobody is there to ask' })
-    expect(readies(w)).toEqual([LATE_READY])
+    expect(readies(w)).toEqual([LATE_READY_NOT_INTERACTIVE])
   })
 
   test('a subagent\'s SessionStart never holds, even before the decision, and leaves nothing missed', async ($: E, on) => {
@@ -282,7 +325,7 @@ describe('the non-interactive rule', () => {
     await w.hello({ guards: [] })
     expect((await r).additionalContext).toEqual(['DUTY'])
     expect(w.clock.now()).toBe(1_150)
-    expect(readies(w)).toEqual([READY])
+    expect(readies(w)).toEqual([READY_NOT_INTERACTIVE])
     expect(w.logs).not.toContain(DROPPED)
   })
 
@@ -300,7 +343,7 @@ describe('the non-interactive rule', () => {
       await w.clock.settle()
       await w.hello({ guards: [] })
       await s
-      expect(readies(w)).toEqual([LATE_READY])
+      expect(readies(w)).toEqual([LATE_READY_NOT_INTERACTIVE])
       await fullAfter($, w)
     })
 
@@ -443,7 +486,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.17' })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.18' })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
@@ -516,7 +559,7 @@ describe('the context asks', () => {
     await w.hello()
     const out = await r
     expect(out.additionalContext).toEqual(['ROSTER'])
-    expect(w.got.find(g => g.path === '/ask/context')?.body).toEqual({ event: 'ready', source: 'startup', session_id: expect.any(String), transcript_path: '/home/u/.claude/projects/p/S-1.jsonl', abandon_ms: 3000, wait_ms: 3000 })
+    expect(w.got.find(g => g.path === '/ask/context')?.body).toEqual({ event: 'ready', source: 'startup', session_id: expect.any(String), transcript_path: '/home/u/.claude/projects/p/S-1.jsonl', is_interactive: true, abandon_ms: 3000, wait_ms: 3000 })
   })
 
   test('SessionStart gives up on the first line after 2 s', async ($: E, on) => {
@@ -912,7 +955,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     await sessionStart($)
     expect(w.stateWrites).toContainEqual({ key: 'session', value: RECORD })
     // A fresh start has nothing kept yet, so its session report names no path.
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.17' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.18' })
   })
 
   test("a clear's ready keeps the new session's path in place of the old", async ($: E, on) => {
@@ -935,7 +978,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     const w = world(on)
     w.keptSession = RECORD
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.17', transcript_path: '/p/S-1.jsonl' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.18', transcript_path: '/p/S-1.jsonl' })
     expect(readies(w)).toEqual([])
   })
 
@@ -1004,7 +1047,7 @@ describe('the session record: the open turn carried across a reload', () => {
     const w = world(on)
     w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.17', turn_id: 'T1' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.18', turn_id: 'T1' })
     // The carried turn is the runner's open turn: a typed prompt does not open one.
     await $.classic.UserPromptSubmit({ session_id: 'S-1', prompt: 'hi' })
     expect(w.got.find(g => g.body.event === 'prompt')?.body.opens).toBe(false)

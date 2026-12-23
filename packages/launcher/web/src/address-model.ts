@@ -18,7 +18,7 @@
 
 import type { TimeAt, Times } from "/m/ui/client.js";
 
-import { placeTime, tilde } from "./prompt-model.ts";
+import { ACP, SESSIONS_PAGE, placeTime, tilde } from "./prompt-model.ts";
 import type { Pick } from "./prompt-model.ts";
 
 /** The box's addressed states. `resume` is the box on one past session. */
@@ -85,15 +85,15 @@ export interface PastFacts {
 
 /**
  * The words of the line that names the session a resume address is on:
- * `claude · slot 3 · planner · billing-export · ran 07:40`. Each part the entry doesn't
- * give is left out. The place is the session's project when projects is there and it ran
+ * `claude · slot 3 · planner · billing-export · ran 07:40`, an `acp` launch's place named
+ * `Sessions page`. Each part the entry doesn't give is left out. The place is the session's project when projects is there and it ran
  * in one, else its folder, the home folder written `~`. Without an entry, the id.
  */
 export function pastLine(id: string, past: PastFacts | null,
                          { projects, home, times, now }:
                          { projects: boolean; home: string; times: Times; now: TimeAt }): string {
   if (past === null) return id;
-  const where = past.target === "slot" && past.slot ? `slot ${past.slot}` : past.target;
+  const where = past.target === "slot" && past.slot ? `slot ${past.slot}` : past.target === ACP ? SESSIONS_PAGE : past.target;
   const place = projects && past.project_key ? past.project_key : past.cwd === "" ? "" : tilde(past.cwd, home);
   const time = placeTime(past.created_at, times, now);
   return [past.harness, where, past.identity ?? "", place, time === "" ? "" : `ran ${time}`]

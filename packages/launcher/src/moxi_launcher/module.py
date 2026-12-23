@@ -37,7 +37,12 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: takes it, else a `SeatName` with the seats, and `same`, `other`, `unlaunched` or
 #: `unknown` for the launch a request id names, with the name it took); it raises `Busy`,
 #: `moxi.store.StoreTooNew` or `moxi.config.ConfigError` when it can't read.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
+#: Interface 11 adds a module's request for one act of the user's (`approvals`):
+#: `ask_approval`, which sends the module's words by the allow list's door, else answers
+#: `no-door`; `read_approval`, its state and answer; `use_approval`, a yes used once, for
+#: that module and digest and in time; and `free_approval`, a use given back. Each
+#: returns an `Approval`, and none reads `allow.enabled`.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
@@ -61,7 +66,9 @@ OPTIONAL = {
     "projects": "Project keys: a preset, a seat's home or --project may name a project "
                 "instead of a path, a launch records the key of the project its directory "
                 "is in, and presets --project lists a project's agents beside their seats. "
-                "Without it a launch's place is a path or scratch.",
+                "The run queue shares each lane's places between the projects of its "
+                "jobs' folders. Without it a launch's place is a path or scratch, and "
+                "every queued job outside a round counts in one group.",
     "ui": "Home in the browser UI shell: launch from presets over the catalog, follow "
           "the launch log and resume past sessions there, and watch each launched "
           "session's state. Without it the launcher is its command only.",
@@ -83,9 +90,11 @@ OPTIONAL = {
              "warns the session and stop_at holds a self-relaunching session to wrap up; "
              "a queued Claude or build run gets a 1x notice and its harness's queue stop; "
              "a queue rotation entry may select a usage account and bracket its runs in "
-             "usage's passive job log. Without usage those context rows aren't offered, "
-             "queued runs run unmarked with the gap shown, and accountless queue entries "
-             "still launch without observations.",
+             "usage's passive job log; the watch tells a launch's directors, with "
+             "watch.enabled on or off, when its session runs on a model usage can't "
+             "price. Without usage those context rows aren't offered, queued runs run "
+             "unmarked with the gap shown, accountless queue entries still launch without "
+             "observations, and nobody is told of an unknown model.",
     "sessions": "The latest thing said in each running session, on Home's Sessions row. "
                 "Without it a row shows when it was launched.",
     "cloud": "The Cloud choice on Home's launch box: a Claude Code session started on "
@@ -134,6 +143,8 @@ INTERNAL_ENV = {
                                "belongs to, read by the queue-foreground guard",
     "MOXI_LAUNCHER_RELAUNCH": "launcher stamp: the session is a relaunch, whose handoff "
                               "comes in its first turn",
+    "MOXI_LAUNCHER_SCRATCH": "launcher stamp: the absolute path of the launch's own "
+                             "scratch folder, for its probes, logs and test output",
     "MOXI_LAUNCHER_KEEP_WARM": "launcher stamp: the launch keeps its session warm; "
                                "cache's timer asks without it, by the launch log, and "
                                "only a user's own subscription may filter by it",
@@ -282,6 +293,7 @@ SESSION_ENV = {
     "MOXI_LAUNCHER_QUEUE_JOB": "the job id of a headless queue run",
     "MOXI_LAUNCHER_RELAUNCH": "set on a relaunch, so the session's start shows no handoff "
                               "pointer",
+    "MOXI_LAUNCHER_SCRATCH": "the absolute path of the launch's own scratch folder",
     "MOXI_LAUNCHER_KEEP_WARM": "set when the launch keeps its session warm",
     "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "set to clear or compact when the launch recycles its "
                                        "session around its cache's expiry",

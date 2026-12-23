@@ -14,13 +14,22 @@ ruling of `revoke:` the parking that stands), and a question closed by an earlie
 ruling that answers it (`ANSWERED_BY`, recorded with that ruling's own pointer). An
 answer in the operator's own words (`WORDS`) to a question is marked answered by the
 page (`answering`), with the act's pointer and the words, and goes, quoted, to the
-agent told, who words and records it with that pointer. Words on any other item, a
-correction of a ruling (`CORRECT`) and a request to explain
-(`EXPLAIN`) are recorded by nobody here: they go, quoted, in the message to the agent,
-who words and records them with that message as the pointer. The operator's words are
-quoted once, line by line, and never put in a command: the command the agent runs takes
-its own wording in place of `TEXT` and the quoted words, copied unchanged, in place of
-`SAID`, so no shell it is pasted into reads the words.
+agent told, who words and records it with that pointer. A correction of a ruling
+(`CORRECT`) is recorded by nobody here either: it goes, quoted, to the agent, with the
+command that records the agent's wording of it at the act's own pointer, the same in the
+message and the receipt. From rounds' own page that command goes only with a request that
+carries ui's person mark (`send`'s `person`); the message about any other request quotes
+the correction and says, in place of a command, how it can still count (`UNMARKED`), and
+its receipt tells the sender the same (`UNMARKED_RECEIPT`). The connector door has no mark,
+and its message says what its sign-in shows (`THROUGH_CONNECTOR`). Words on any other
+item and a request to explain (`EXPLAIN`) are recorded by nobody here: they go, quoted,
+in the message to the agent, who words and records them with that message as the
+pointer. The operator's words are quoted once, line by line, and never put in a command:
+the command the agent runs takes its own wording in place of `TEXT`. With a message as
+its pointer it holds no `--said`, since `rule` copies the words from that message; with
+an act's pointer, the quoted words, copied unchanged, go in place of `SAID`. So no shell
+it is pasted into reads the words. A door that gives its own wording beside the exact
+quote (`Draft.wording`) has it shown below the quote, offered for `TEXT`.
 
 **Who is told.** One message per recipient, sent under rounds' send-only name with
 comms' `send_as`. A draft's recipient is its round's lead (its own, else its project's),
@@ -82,6 +91,8 @@ from .gitreads import Git
 WAIT_S = 5.0
 #: The page a pointer names when the act came through rounds' own page.
 PAGE_NAME = "rounds"
+#: The page a pointer names when the act came through the connector's `answer` tool.
+CONNECTOR = "connector"
 #: An act id: what the browser mints per draft (43 characters), within what a page
 #: pointer takes.
 ACT_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
@@ -101,7 +112,7 @@ CONNECTOR_KINDS = (PICK, ACCEPT, REJECT, ON, OFF, DONE, PARK, UNPARK)
 AGENT_KINDS = (WORDS, CORRECT, EXPLAIN)
 KINDS = PAGE_KINDS + AGENT_KINDS
 #: The kinds each door records itself, by the page name its pointers carry.
-RECORDED_BY_PAGE = {PAGE_NAME: PAGE_KINDS, "connector": CONNECTOR_KINDS}
+RECORDED_BY_PAGE = {PAGE_NAME: PAGE_KINDS, CONNECTOR: CONNECTOR_KINDS}
 
 # What became of a draft.
 RECORDED, NOT_TOLD, SENT, REFUSED, KEPT, NOT_RUN = (
@@ -110,13 +121,31 @@ RECORDED, NOT_TOLD, SENT, REFUSED, KEPT, NOT_RUN = (
 _KEPT_ANSWERS = (RECORDED, NOT_TOLD, SENT)
 
 #: Where the command an agent runs names its message, before the message has an id.
-THIS_MESSAGE = "comms:<this message>"
+THIS_MESSAGE = answering.THIS_MESSAGE
 #: Where the command an agent runs takes the agent's wording of the operator's words.
 TEXT = "TEXT"
-#: Where the command an agent runs takes the operator's words themselves, as quoted.
+#: Where the command an agent runs takes the operator's words themselves, as quoted, when
+#: its pointer is no comms message.
 SAID = "SAID"
 #: The lines a message ends with when it holds nothing for the agent to record.
 NOTHING_TO_RECORD = "Nothing for you to record."
+#: What the message says, in place of a command, of a correction sent from rounds' own
+#: page by a request without ui's person mark.
+UNMARKED = ("The page it came from wasn't signed in at the operator's own terminal, so "
+            "there is no command to record it. It can still count: the operator says it "
+            "through the Claude app, or sends it again from a page opened at their own "
+            "terminal.")
+#: What the receipt of that correction says to the one who sent it.
+UNMARKED_RECEIPT = ("This page wasn't signed in at your own terminal, so the lead has no "
+                    "command to record this correction. It can still count: say it through "
+                    "the Claude app, or send it again from a page opened at your own "
+                    "terminal.")
+#: What the message says of a correction that came through the connector.
+THROUGH_CONNECTOR = ("These words came through the connector, whose sign-in shows that the "
+                     "operator's app was connected and not who was speaking, and the Claude "
+                     "app wrote them down.")
+#: What the message says above a door's own wording of the operator's words.
+WORDING = "The app's own wording of it, which you may use for TEXT:"
 
 
 @dataclass(frozen=True)
@@ -127,8 +156,9 @@ class Draft:
     `text` (own words, a correction, a done job's note, or what to explain), for a
     draft sent again its
     `tell` id, for `ANSWERED_BY` the earlier `ruling` that answers the question
-    (`C<n>`, `S<n>` or `<project>/<slug>:C<n>`), and a separate `said` quotation when
-    the door supplied both text fields."""
+    (`C<n>`, `S<n>` or `<project>/<slug>:C<n>`), a separate `said` quotation when
+    the door supplied both text fields, and the door's own `wording` of the operator's
+    words when `text` is the exact quote and the door's wording differs from it."""
 
     act: str
     holder: str
@@ -139,6 +169,7 @@ class Draft:
     tell: str | None = None
     ruling: str | None = None
     said: str | None = None
+    wording: str | None = None
 
     @property
     def key(self) -> str:
@@ -212,6 +243,11 @@ class _Done:
     line: str | None = None
     chain: list[str] = field(default_factory=list)
     tries: list[str] = field(default_factory=list)
+    #: For a correction, the act's pointer its command records at; None for one that
+    #: gets no command.
+    pointer: str | None = None
+    #: The page or door the draft came through.
+    page: str = PAGE_NAME
 
 
 # -- reading what a draft names ------------------------------------------------------------
@@ -429,16 +465,19 @@ def quoted(text: str | None, indent: str = "    ") -> str:
 
 def command(draft: Draft, held: _Held | None, record: str) -> str | None:
     """The command that records an own-words answer or a correction, with `record` the
-    pointer, `TEXT` where the agent's wording of the operator's words goes and `SAID`
-    where the words themselves go; None for any other kind. It holds only names and ids rounds checks, so it reads the same in
-    every shell."""
+    pointer and `TEXT` where the agent's wording of the operator's words goes; None for
+    any other kind. The words themselves go as `answering.said_flag` gives them: copied
+    by `rule` from a comms message (`THIS_MESSAGE` included), `SAID` at any other
+    pointer, and either at `answering.PTR`. It holds only names and ids rounds checks, so
+    it reads the same in every shell."""
+    said = answering.said_flag(record)
     if draft.kind == WORDS:
-        return (f"moxi rounds rule {draft.holder} {draft.item} --text {TEXT} "
-                f"--said {SAID} --record {record}")
+        return (f"moxi rounds rule {draft.holder} {draft.item} --text {TEXT}{said} "
+                f"--record {record}")
     if draft.kind == CORRECT:
         ruled = None if held is None else corrections.find(held.state, draft.item)
         rules = f" {ruled.rules}" if ruled is not None and ruled.rules else ""
-        return (f"moxi rounds rule {draft.holder}{rules} --text {TEXT} --said {SAID} "
+        return (f"moxi rounds rule {draft.holder}{rules} --text {TEXT}{said} "
                 f"--supersedes {draft.item} --record {record}")
     if draft.kind == ANSWERED_BY and draft.ruling:
         return f"moxi rounds rule {draft.holder} {draft.item} --answered-by {draft.ruling}"
@@ -471,13 +510,14 @@ def _recorded_line(done: _Done) -> str:
 def message_text(done: Sequence[_Done], helds: Mapping[str, _Held], *,
                  heading: str = "The operator answered on the rounds page.") -> str:
     """The one message to a recipient: what the page recorded, each by id; each answer
-    in the operator's own words and each correction, quoted line by line, with the
-    command that records the agent's wording of it, and the words, with this message as
-    the pointer;
-    then each request to explain, with the operator's words quoted the same way."""
+    in the operator's own words, quoted line by line, with the command that records the
+    agent's wording of it, with this message as the pointer, from which `rule` copies the
+    words; each correction, quoted the same way, with the command that records it at the
+    act's own pointer and `SAID`, or `UNMARKED` where it gets none; then each request to
+    explain, with the operator's words quoted the same way."""
     recorded = [one for one in done if one.recorded]
-    words = [one for one in done
-             if not one.recorded and one.draft.kind in (WORDS, CORRECT)]
+    words = [one for one in done if not one.recorded and one.draft.kind == WORDS]
+    corrected = [one for one in done if not one.recorded and one.draft.kind == CORRECT]
     answered_by = [one for one in done
                    if not one.recorded and one.draft.kind == ANSWERED_BY]
     explain = [one for one in done if one.draft.kind == EXPLAIN]
@@ -487,20 +527,23 @@ def message_text(done: Sequence[_Done], helds: Mapping[str, _Held], *,
     if words:
         lines += ["", "In the operator's own words, for you to word and record, with this "
                       f"message as the pointer; {TEXT} in each command is your wording of "
-                      f"the words quoted above it, and {SAID} is those words, copied "
-                      "unchanged:"]
+                      "the words quoted above it, and rule copies the words from this "
+                      "message:"]
         for one in words:
             draft = one.draft
-            if draft.kind == WORDS:
-                lines.append(f"- {draft.holder} {draft.item}, in the operator's words:")
-            else:
-                lines.append(f"- {draft.holder} {draft.item} is not what the operator said, "
-                             "who said:")
+            lines.append(f"- {draft.holder} {draft.item}, in the operator's words:")
             lines.append(quoted(draft.text))
             if draft.said and draft.said != draft.text:
                 lines += ["  The operator also supplied this quotation:",
                           quoted(draft.said)]
             lines.append(f"  {command(draft, helds.get(draft.holder), THIS_MESSAGE)}")
+    if corrected:
+        lines += ["", "Corrections in the operator's own words, for you to word and record "
+                      f"where a command follows; {TEXT} in it is your wording of the words "
+                      f"quoted above it, {SAID} those words, copied unchanged, and its "
+                      "pointer the act that brought them:"]
+        for one in corrected:
+            lines += _correction_lines(one, helds.get(one.draft.holder))
     if answered_by:
         lines += ["", "In the operator's own words, for you to close as answered by the "
                       "named ruling:"]
@@ -527,9 +570,42 @@ def message_text(done: Sequence[_Done], helds: Mapping[str, _Held], *,
             if draft.said and draft.said != draft.text:
                 lines += ["  The operator also supplied this quotation:",
                           quoted(draft.said)]
-    if not words and not answered_by:
+    if not words and not answered_by and not corrected:
         lines += ["", NOTHING_TO_RECORD]
     return "\n".join(lines)
+
+
+def _correction_lines(one: _Done, held: _Held | None) -> list[str]:
+    """A correction in a message: the words it quotes, the door's own wording, what the
+    door's sign-in shows, and its command, or `UNMARKED` for one that gets none."""
+    draft = one.draft
+    lines = [f"- {draft.holder} {draft.item} is not what the operator said, who said:",
+             quoted(draft.text)]
+    if draft.said and draft.said != draft.text:
+        lines += ["  The operator also supplied this quotation:", quoted(draft.said)]
+    lines += _wording_lines(draft)
+    if one.pointer is None:
+        return [*lines, f"  {UNMARKED}"]
+    if one.page == CONNECTOR:
+        lines.append(f"  {THROUGH_CONNECTOR}")
+    return [*lines, f"  {command(draft, held, one.pointer)}"]
+
+
+def _wording_lines(draft: Draft) -> list[str]:
+    """The door's own wording of the operator's words, under `WORDING`, when it gave
+    one beside the exact quote."""
+    if not draft.wording or draft.wording == draft.text:
+        return []
+    return [f"  {WORDING}", quoted(draft.wording)]
+
+
+def _correction_pointer(draft: Draft, at: str, page: str, *, person: bool) -> str | None:
+    """The pointer a correction's command records at: the act that brought it, at the
+    send's second. None for a correction from rounds' own page whose request carries no
+    person mark, which gets no command; the connector has no mark and needs none."""
+    if page == PAGE_NAME and not person:
+        return None
+    return pointer(draft.act, at, page)
 
 
 def tell(comms: Any, to: str, text: str, at: str) -> dict:
@@ -570,7 +646,8 @@ def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
          page: str = PAGE_NAME, recorded_kinds: Sequence[str] | None = None,
          recipient_chains: Mapping[str, Sequence[str]] | None = None,
          can_start: Callable[[], bool] | None = None,
-         message_heading: str = "The operator answered on the rounds page.") -> dict:
+         message_heading: str = "The operator answered on the rounds page.",
+         person: bool = False) -> dict:
     """Send the tray's `drafts` to `to` (`EACH`, or one agent's name), with `comms`
     comms' API or None for none installed: record the page's drafts, then send one
     message per recipient. `page` is the page or door the acts came through, which
@@ -578,7 +655,9 @@ def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
     (by default the kinds for `page` in `RECORDED_BY_PAGE`), and every other kind
     runs as an agent kind. `recipient_chains`, when given, supplies each draft's ordered
     recipients and groups a fallback with entries already headed to that recipient.
-    `can_start` is checked before each draft and message attempt. Returns
+    `can_start` is checked before each draft and message attempt. `person` says whether
+    the request carries ui's person mark, without which a correction from rounds' own
+    page gets no command (`UNMARKED`). Returns
     `{"receipts": [...], "messages": [...]}`, a receipt per draft in the order given
     and each message sent or refused."""
     recorded = PAGE_KINDS if recorded_kinds is None else tuple(recorded_kinds)
@@ -616,7 +695,7 @@ def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
                     one.receipt = {**_base(draft), "state": KEPT,
                                    "reason": "comms is not installed, so nothing sends the "
                                              "operator's words: a lead records them",
-                                   "fix": command(draft, held, "PTR")}
+                                   "fix": command(draft, held, answering.PTR)}
                     continue
             else:
                 if recipient_chains is not None:
@@ -629,6 +708,9 @@ def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
                     one.receipt = {**_base(draft), **_no_lead(draft.holder)}
                     continue
             if draft.kind not in recorded:
+                one.page = page
+                if draft.kind == CORRECT:
+                    one.pointer = _correction_pointer(draft, at, page, person=person)
                 continue
             if draft.tell:
                 found = on_record(draft.holder, draft.act, settings)
@@ -778,6 +860,8 @@ def _words_answered(listed: Sequence[_Done], to: str, *, comms: Any, at: str, by
             if draft.said and draft.said != draft.text:
                 message += ("\n\nThe operator also supplied this quotation:\n"
                             f"{quoted(draft.said)}")
+            if _wording_lines(draft):
+                message += f"\n\n{WORDING}\n{quoted(draft.wording)}"
             messages.append(message)
         return "\n\n".join(messages)
 
@@ -828,9 +912,16 @@ def _answered(one: _Done, sent: Mapping, held: _Held | None) -> None:
         one.receipt = {**_base(draft), "state": REFUSED, "to": sent["to"],
                        "reason": f"comms did not send it: {refused}", "fix": None}
         return
+    one.receipt = {**_base(draft), "state": SENT, "to": sent["to"], "message": told}
+    if draft.kind == CORRECT:
+        if one.pointer is None:
+            one.receipt["reason"] = UNMARKED_RECEIPT
+        else:
+            one.receipt.update(record=one.pointer,
+                               command=command(draft, held, one.pointer))
+        return
     record = f"comms:{told['id']}" if told["id"] else THIS_MESSAGE
-    one.receipt = {**_base(draft), "state": SENT, "to": sent["to"], "message": told,
-                   "command": command(draft, held, record)}
+    one.receipt["command"] = command(draft, held, record)
 
 
 # -- dropping a build ----------------------------------------------------------------------
@@ -1018,12 +1109,13 @@ def agents(comms: Any) -> dict:
     return {"agents": names, "reason": None, "comms": True}
 
 
-__all__ = ["WAIT_S", "PAGE_NAME", "ACT_ID", "EACH", "PICK", "ACCEPT", "REJECT",
+__all__ = ["WAIT_S", "PAGE_NAME", "CONNECTOR", "ACT_ID", "EACH", "PICK", "ACCEPT", "REJECT",
            "ON", "OFF", "DONE", "PARK", "UNPARK", "ANSWERED_BY", "WORDS", "CORRECT",
            "EXPLAIN", "PAGE_KINDS",
            "CONNECTOR_KINDS", "RECORDED_BY_PAGE",
            "AGENT_KINDS", "KINDS", "RECORDED", "NOT_TOLD", "SENT", "REFUSED", "KEPT",
-           "THIS_MESSAGE", "TEXT", "SAID", "NOTHING_TO_RECORD", "Draft", "Receipts", "on_record",
+           "THIS_MESSAGE", "TEXT", "SAID", "NOTHING_TO_RECORD", "UNMARKED",
+           "UNMARKED_RECEIPT", "THROUGH_CONNECTOR", "WORDING", "Draft", "Receipts", "on_record",
            "pointer", "quoted", "command", "message_text", "tell", "send", "drop_facts",
            "kept_why", "drop",
            "drafts_of", "comms_loaded", "agents"]

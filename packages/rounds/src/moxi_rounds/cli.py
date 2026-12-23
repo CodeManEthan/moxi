@@ -1,7 +1,13 @@
 """`moxi rounds`: the rounds command.
 
     moxi rounds open ROUND --description TEXT [--flow NAME] [--record PTR] [--lead NAME]
-                     [--as NAME]
+                     [--broken use|data|landings --proof PTR] [--as NAME]
+    moxi rounds fix add PROJECT NAME --package P [--package P] --file PATH...
+                        --text TEXT [--see PTR] [--after ROUND:B<n>] [--as NAME]
+    moxi rounds fix list PROJECT [--json]
+    moxi rounds fix group PROJECT [--open] [--as NAME]
+    moxi rounds fix back PROJECT NAME --reason TEXT [--as NAME]
+    moxi rounds fix off PROJECT NAME --reason TEXT [--as NAME]
     moxi rounds fold ROUND [--records-only --record PTR] [--as NAME]
     moxi rounds verdict ROUND REPORT.md [--as NAME]
     moxi rounds commission ROUND STAGE --builder NAME [--record PTR] [--existing]
@@ -11,7 +17,7 @@
     moxi rounds brief ROUND STAGE --role build|fix|merge|check [--slices FILE]
                       [--report FILE] [--base-read PATH]... [--note TEXT] [--out FILE]
                       [--as NAME]
-    moxi rounds claim [ROUND STAGE] [--role ROLE] [--as NAME]
+    moxi rounds claim [ROUND STAGE] [--role ROLE] [--no-session] [--as NAME]
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
                       [--here | --lane NAME] [--first] [--as NAME]
     moxi rounds check [ROUND STAGE] --if-due [--early] [--first] [--timeout-s N]
@@ -131,6 +137,22 @@ matches when both are given; `--untagged` lists the rulings that stand with no t
 A replaced ruling is found as the one that stands in its place, and one taken back is
 left out, unless `--all` lists both. Hits are `S<n>` or `<project>/<slug>:C<n>`, the
 register first and then the rounds by when they opened.
+`fix add` puts a small fix on its project's list: a name, the package it is in (or two),
+each file it is expected to change, relative to the repo's root, and what is wrong.
+`fix list` shows the waiting ones by package, oldest first, with what holds each, then
+those in a group. `fix group` prints the groups the list would make, and with `--open`
+makes them: one round each, `fixes-<package>-<n>`, in the flow `fix`, with the note
+`small-fixes.md` holding each fix's text and its one stage commissioned. A group takes
+the waiting fixes of one package, or of two a fix shares, oldest first, within
+`small_fixes_files` files and `small_fixes_most` fixes, and is made with at least
+`small_fixes_least` of them or once its oldest has waited `small_fixes_days` days. The
+build's landing makes its fixes fixed; `fix back` sends one it left out back to wait
+before the finish, a dropped round sends all back, and `fix off` takes a waiting one off.
+Where the project's `small_fixes` is `grouped`, a round in a flow with no design step is
+opened and commissioned only by a group, or opened with `--broken use|data|landings
+--proof PTR` for something broken now; a commission goes by the project the build is in.
+The notice timer's pass makes the due groups; while `notices.timer` is off, `list` ends
+with a line for each project that has one due.
 `fold` freezes the round's design: it copies `design.md` in the round's folder to
 `versions/design-v<N>.md` and records that version with what the design's data block
 declares. A question, a stage, a stage another waits for and a wider hold are added to
@@ -248,15 +270,18 @@ place frees. In a project that names lanes (`[projects.<key>.lanes.<name>]`), a 
 its check that can't take a place here at once goes to the first of those lanes that is
 free now, over ssh, under that machine's own check lock, and else waits here;
 `--here` (or `--urgent`, its other name) keeps it here and `--lane NAME` sends it to
-that lane. A check by CI and a step of your own run here. Each ticket a run takes carries
-its build's urgency level and rank, and the check of a parked build is refused. The run is recorded with its commit, the place it held, that
+that lane. A project that sets `check_places` names those lanes and this machine in its
+own order instead, and a check goes to the first of them that fits the build and can
+start it. A check by CI and a step of your own run here. Each ticket a run takes carries
+its build's urgency level and rank, and the check of a parked build is refused. The run
+is recorded with its commit, the place it held, that
 commit's merge-base with the target, the argv as it ran, its exit code and its
 duration; when the tip moved or the worktree changed while it ran, nothing is
 recorded. Run with no round in a build's worktree, it checks that build. A check
 counts for a gate only at the tip being finished, with the command the repo declares
 then.
-`check --if-due` runs nothing when the check already ran at the tip; else it runs every
-part the build's pre-check still owes, then the check. Where the project waits for a
+`check --if-due` runs nothing when a run of the check stands at the tip, green or red;
+else it runs every part the build's pre-check still owes, then the check. Where the project waits for a
 verdict it runs only the parts allowed before one until the build's verification counts,
 and `--early` runs those alone, never the check. `--first` puts the run's tickets ahead
 of every check waiting in the line.
@@ -481,6 +506,16 @@ def _declare_open(verbs) -> None:
                              "another, such as the project the round will build in; "
                              "none for no item. Required when the round's project has a "
                              "checklist")
+    parser.add_argument("--broken", metavar="use|data|landings",
+                        help="for a flow with no design step (--flow fix) where the project keeps "
+                             "small fixes on its list (small_fixes = \"grouped\"): what "
+                             "the fix is for is broken now, in use, losing messages or "
+                             "data, or stopping other builds from landing; recorded, "
+                             "shown and told to the project's lead. It never speaks for "
+                             "something that may break later: that goes on the list, "
+                             "moxi rounds fix add. Given with --proof")
+    parser.add_argument("--proof", metavar="PTR",
+                        help="with --broken, a pointer to what shows it broken")
     _writes(parser)
 
 
@@ -490,7 +525,8 @@ def _open(args, out) -> int:
     opened = opening.open_round(args.round, description=args.description,
                                 by=_actor(args), flow=args.flow, record=args.record,
                                 inherits=_listed(args.inherits), lead=args.lead,
-                                checklist=_marked(args.checklist))
+                                checklist=_marked(args.checklist), broken=args.broken,
+                                proof=args.proof)
     steps = ", ".join(step["step"] for step in opened.steps) or "no steps"
     print(f"opened {opened.name}   flow {opened.flow} ({steps})", file=out)
     print(f"folder: {opened.round_dir}", file=out)
@@ -504,10 +540,31 @@ def _open(args, out) -> int:
         steps = ", ".join(step["step"] for step in opened.stepped["steps"]) or "no steps"
         print(f"stepped up to {opened.stepped['flow']} ({steps}): the checklist marks "
               f"{', '.join(opened.stepped['marked'])}", file=out)
+    for line in _broken_lines(opened):
+        print(line, file=out)
     for line in _left(opened):
         print(line, file=out)
     _warn_of(opened.failed, args.prog, args.verb)
     return codes.OK
+
+
+def _broken_lines(opened) -> list[str]:
+    """What an opening with `--broken` prints: what is broken, and whether the
+    project's lead was told."""
+    from . import small_fixes
+
+    found = small_fixes.broken_of(_opened_state(opened))
+    if found is None:
+        return []
+    told = ("the project's lead was told" if opened.untold is None
+            else f"nobody was told: {opened.untold}")
+    return [small_fixes.broken_line(found), told]
+
+
+def _opened_state(opened):
+    from . import state as states
+
+    return states.fold([opened.event])
 
 
 def _marked(text: str | None) -> tuple[str, ...] | None:
@@ -561,8 +618,9 @@ def _left(opened) -> list[str]:
 
 def _declare_rule(verbs) -> None:
     said = ("Record a ruling of the operator's: one plain sentence, with a pointer to "
-            "where the operator said it and, in --said, the operator's own words and "
-            "the ask they answered; a sentence given with --text is refused without "
+            "where the operator said it and the operator's own words with the ask "
+            "they answered: copied from the message for a comms pointer, given in "
+            "--said for any other; a sentence given with --text is refused without "
             "them. On a round it is the round's own; with --standing, or on "
             "a project, it goes in the project's register and outlasts the round. With "
             "an ITEM it rules a question: answers it, parks it, narrows what it holds "
@@ -621,10 +679,12 @@ def _declare_rule(verbs) -> None:
     parser.add_argument("--text", metavar="TEXT",
                         help="the ruling, in a sentence or a few that read on their own")
     parser.add_argument("--said", metavar="SAID", help=(
-        "the operator's words, and the ask they answered where no question on record holds "
-        "it, copied unchanged as whoever heard them wrote them, as "
-        "'Asked: \"...\" Said: \"...\"'; up to 2,000 characters, a quote and not a "
-        "transcript; any ruling takes it, and one given with --text is refused without it"))
+        "for a --record that is not a comms message: the operator's words, and the ask "
+        "they answered where no question on record holds it, copied unchanged as whoever "
+        "heard them wrote them, as 'Asked: \"...\" Said: \"...\"'; up to 2,000 "
+        "characters, a quote and not a transcript. A comms pointer's words come from the "
+        "message, copied by rounds, and --said beside one is refused. A ruling given with "
+        "--text is refused without the operator's words"))
     parser.add_argument("--chose", metavar="K",
                         help="with Q<n>, the key of the option the operator chose, one the "
                              "question offers now; with no --text the option's line "
@@ -686,6 +746,8 @@ def _rule(args, out) -> int:
         print(f"{args.prog} {args.verb}: note: {ruled.name} was {ruled.ended} and "
               f"stays as it ended; {ruled.id} is recorded, and what follows from it "
               "is new work, in a new round", file=sys.stderr)
+    if ruled.note is not None:
+        print(f"{args.prog} {args.verb}: note: {ruled.note}", file=sys.stderr)
     _warn_of(ruled.failed, args.prog, args.verb)
     return codes.OK
 
@@ -1077,6 +1139,157 @@ def _switch(args, out) -> int:
         print(line, file=out)
     _warn_of(written.failed, args.prog, args.verb)
     return codes.OK
+
+
+# -- fix ---------------------------------------------------------------------------------
+
+def _declare_fix(verbs) -> None:
+    said = ("Keep a project's small fixes on a list and make group builds of them: "
+            "faults too small for a round of their own, each with a name, its package, "
+            "the files it is expected to change and what is wrong. A group is one round "
+            "in the flow fix with one build that makes several of them.")
+    parser = verbs.add_parser("fix", help=said, description=said)
+    forms = parser.add_subparsers(dest="form", metavar="FORM")
+
+    said = ("Put a small fix on the project's list. A name used once, in any state, is "
+            "never used again.")
+    add = forms.add_parser("add", help=said, description=said)
+    add.add_argument("project", metavar="PROJECT", help="the project's key")
+    add.add_argument("name", metavar="NAME",
+                     help="the fix's name: lower-case letters, digits and -")
+    add.add_argument("--package", dest="packages", metavar="P", action="append",
+                     default=[], required=True,
+                     help="the package the fix is in, plain text; given a second time "
+                          "for a fix in two packages")
+    add.add_argument("--file", dest="files", metavar="PATH", action="append", default=[],
+                     required=True,
+                     help="a file the fix is expected to change, relative to the repo's "
+                          "root; once for each file")
+    add.add_argument("--text", metavar="TEXT", required=True,
+                     help="what is wrong, in a few lines")
+    add.add_argument("--see", metavar="PTR", help="a pointer to what bears on it")
+    add.add_argument("--after", metavar="ROUND:B<n>",
+                     help="a build, <project>/<slug>:B<n>, that must finish before a "
+                          "group takes the fix")
+    _writes(add)
+
+    said = ("Show the project's small fixes: the waiting ones by package, oldest first, "
+            "each with its age, files and what holds it, then those in a group, then the "
+            "number fixed and taken off.")
+    listed = forms.add_parser("list", help=said, description=said)
+    listed.add_argument("project", metavar="PROJECT", help="the project's key")
+    listed.add_argument("--json", dest="as_json", action="store_true",
+                        help="print one object, with every fix of every state")
+
+    said = ("Print the groups the project's list would make, and each waiting fix left "
+            "out with why; with --open, make them: one round each in the flow fix, its "
+            "note of the fixes and its one stage commissioned. A group cut off part-way "
+            "by an earlier run is finished first.")
+    group = forms.add_parser("group", help=said, description=said)
+    group.add_argument("project", metavar="PROJECT", help="the project's key")
+    group.add_argument("--open", dest="make", action="store_true",
+                       help="make the groups that are due, built by the project's lead, "
+                            "else by whoever runs this")
+    _writes(group)
+
+    said = ("Send a fix of a group back to wait, before the group's build has finished: "
+            "one the builder left out. It may go into a later group.")
+    back = forms.add_parser("back", help=said, description=said)
+    back.add_argument("project", metavar="PROJECT", help="the project's key")
+    back.add_argument("name", metavar="NAME", help="the fix's name")
+    back.add_argument("--reason", metavar="TEXT", required=True,
+                      help="why it goes back")
+    _writes(back)
+
+    said = "Take a waiting fix off the project's list, with the reason."
+    off = forms.add_parser(  # noqa: MX4 -- the list's own word: a fix taken off it
+        "off", help=said, description=said)
+    off.add_argument("project", metavar="PROJECT", help="the project's key")
+    off.add_argument("name", metavar="NAME", help="the fix's name")
+    off.add_argument("--reason", metavar="TEXT", required=True,
+                     help="why it is taken off")
+    _writes(off)
+    parser.set_defaults(fix_parser=parser)
+
+
+def _fix(args, out) -> int:
+    from . import small_fixes
+
+    if args.form is None:
+        args.fix_parser.print_usage(sys.stderr)
+        print(f"{args.prog} fix: name a form: add, list, group, back or off",
+              file=sys.stderr)
+        return codes.USAGE
+    if args.form == "list":
+        import json
+
+        planned = small_fixes.plan(args.project)
+        if args.as_json:
+            out.write(json.dumps(small_fixes.list_data(planned), indent=2,
+                                 ensure_ascii=False) + "\n")
+        else:
+            out.write(small_fixes.list_as_text(planned))
+        return codes.OK
+    if args.form == "group":
+        return _fix_group(args, out)
+    if args.form == "add":
+        done = small_fixes.add(args.project, args.name, packages=args.packages,
+                               files_given=args.files, text=args.text, by=_actor(args),
+                               see=args.see, after=args.after)
+        said = "added"
+    elif args.form == "back":
+        done = small_fixes.send_back(args.project, args.name, reason=args.reason,
+                                     by=_actor(args))
+        said = "sent back"
+    else:
+        done = small_fixes.take_off(args.project, args.name, reason=args.reason,
+                                    by=_actor(args))
+        said = "taken off"
+    print(f"{said}: {done.fix.line(done.event['at'])}", file=out)
+    _warn_of(done.failed, args.prog, f"{args.verb} {args.form}")
+    return codes.OK
+
+
+def _fix_group(args, out) -> int:
+    from . import small_fixes
+
+    if not args.make:
+        planned = small_fixes.plan(args.project)
+        out.write(small_fixes.plan_as_text(
+            planned, slugs=small_fixes.preview_slugs(planned)))
+        return codes.OK
+    making = small_fixes.make(args.project, by=_actor(args))
+    if making.why is not None:
+        print(making.why, file=out)
+        return codes.OK
+    for one in making.made:
+        for line in one.lines:
+            print(line, file=out)
+    if making.plan is not None:
+        left = {name: why for name, why in making.plan.held.items()}
+        for group in making.plan.groups:
+            if not group.due:
+                for one in group.fixes:
+                    left[one.name] = f"its group waits: {group.why}"
+        if left:
+            print("left waiting:", file=out)
+            for name, why in left.items():
+                print(f"  {name}: {why}", file=out)
+        for line in making.plan.notes:
+            print(f"note: {line}", file=out)
+    if not making.made:
+        print(f"no group of {args.project} is due", file=out)
+    return codes.OK if all(one.whole for one in making.made) else codes.REFUSED
+
+
+def _small_fixes_note(name: str) -> list[str]:
+    """The line naming a group's note of its small fixes, when the round's folder holds
+    one."""
+    from . import folders, small_fixes
+
+    project, slug = folders.split(name)
+    found = folders.home(project).round_dir(slug) / small_fixes.NOTE_FILE
+    return [f"small fixes: {found}"] if found.exists() else []
 
 
 # -- installed ---------------------------------------------------------------------------
@@ -1774,7 +1987,9 @@ def _declare_fold(verbs) -> None:
             "searches, [[search]], are run and stored with their hits. Where the "
             "project's trace setting is on, the version's trace rows are checked, "
             "and in a round whose opening holds it to the search each hit is owed a row "
-            "or a place in passed; what the check found is recorded with it.")
+            "or a place in passed; what the check found is recorded with it. Each "
+            "build stage still to finish needs an [[exists]] row where the project's "
+            "exists_check is on, and each path a row names is a file at exists_at.")
     parser = verbs.add_parser("fold", help=said, description=said)
     parser.add_argument("round", metavar="ROUND",
                         help="the round's name, <project>/<slug>")
@@ -2025,6 +2240,8 @@ def _commission(args, out) -> int:
         print("kept: the worktree a stopped run of this commission left", file=out)
     if made.record is not None:
         print(f"go: {made.record}", file=out)
+    for line in _small_fixes_note(made.name):
+        print(line, file=out)
     for line in made.block.lead_lines():
         print(line, file=out)
     for one in made.oversized:
@@ -2106,7 +2323,9 @@ def _declare_claim(verbs) -> None:
             "in a role its flow gives: the session turns serves above this command, the "
             "launcher request id when stamped, and the act's id printed last; with no "
             "session found it still records the claim. A step claim also makes the "
-            "step's scratch folder and prints its line before the act line.")
+            "step's scratch folder and prints its line before the act line. With "
+            "--no-session it records, for a builder working elsewhere, that the "
+            "building began, with no session and nothing that looks for one.")
     parser = verbs.add_parser("claim", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
                         help="the round, <project>/<slug>; left out in a build's "
@@ -2122,6 +2341,13 @@ def _declare_claim(verbs) -> None:
                         help="the role you work in, one the round's flow gives a "
                              "stage's step from build on (default: builder) or the "
                              "round step's role with --step")
+    parser.add_argument("--no-session", dest="no_session", action="store_true",
+                        help="for a builder working where this machine can't see it "
+                             "(a cloud session): record the build's start in the flow's "
+                             "build-step role, with no session, launch id or settler; "
+                             "run once, by whoever starts that builder, when its session "
+                             "starts. Not with --step, and --role may name only the "
+                             "build step's role")
     _writes(parser)
 
 
@@ -2129,6 +2355,9 @@ def _claim(args, out) -> int:
     from . import acts, claiming
 
     name, stage = args.round, args.stage
+    if args.no_session and args.step is not None:
+        raise BadArgument("--no-session claims a build for its builder, not a round's own "
+                          "step", f"{args.prog} claim [ROUND B<n>] --no-session")
     if args.step is not None:
         if name is None:
             raise BadArgument("--step needs a round",
@@ -2156,9 +2385,10 @@ def _claim(args, out) -> int:
         raise BadArgument(f"{name} is named with no stage, and a claim is of one build",
                           f"moxi rounds claim {name} B<n>, or moxi rounds claim in the "
                           "build's worktree")
-    claimed = claiming.claim(name, stage, by=_actor(args), role=args.role)
+    claimed = claiming.claim(name, stage, by=_actor(args), role=args.role,
+                             no_session=args.no_session)
     _warn_of(claimed.failed, args.prog, args.verb)
-    if not claimed.caller.has_session:
+    if not claimed.caller.has_session and not claimed.no_session:
         print(acts.no_session_line("claim"), file=out)
     print(claimed.line, file=out, flush=True)
     return codes.OK
@@ -2212,17 +2442,20 @@ def _declare_check(verbs) -> None:
                         help="refuse at once when no place of this machine's check "
                              "lock can be taken now (every place held, a run waiting in "
                              "line, or too little memory), nor of a lane's, in place of "
-                             "waiting in line")
+                             "waiting in line; in a project that sets check_places, also "
+                             "while another check of the same build runs or waits")
     where = parser.add_mutually_exclusive_group()
     parser.add_argument("--here", "--urgent", action="store_true", dest="urgent",
                         help="run the check on this machine, waiting in its line, and "
-                             "ask no lane; --urgent is its other name, and has nothing "
-                             "to do with a build's urgency level; refused beside --lane")
+                             "ask no lane, whatever the project's check_places says; "
+                             "--urgent is its other name, and has nothing to do with a "
+                             "build's urgency level; refused beside --lane")
     where.add_argument("--lane", metavar="NAME",
                        help="run the check on the lane NAME, one the project's "
                             "[projects.<key>.lanes.NAME] names, waiting in that "
                             "machine's line; refused when it can't be reached or isn't "
-                            "ready")
+                            "ready; the order and the limits of check_places don't hold "
+                            "it back")
     parser.add_argument("--again", action="store_true",
                         help="for a check in a cloud session: ask for a fresh run at the "
                              "same tip, on a branch of its own (-r<n>), after a result "
@@ -2243,16 +2476,22 @@ def _declare_check(verbs) -> None:
     parser.add_argument("--local", action="store_true",
                         help="for a build checked in a cloud session: run its scoped "
                              "check here, as a project checked here would, in place of "
-                             "the cloud's; its pass meets the check")
+                             "the cloud's; its pass meets the check; in a project that "
+                             "sets check_places: run the check on this machine, whatever "
+                             "the order there, waiting in its line")
     parser.add_argument("--systems", action="store_true",
                         help="for a stage that names target systems: run no check; read "
                              "the proof run of the build's tip on those systems and "
                              "record the read, which the check step and finish need")
     parser.add_argument("--if-due", action="store_true", dest="if_due",
-                        help="run nothing and record nothing when a run is already "
-                             "recorded at the tip, of any result, or the build is "
-                             "finished, read before it takes its place in the check "
-                             "line and again once it holds the check lock; it then says "
+                        help="run nothing and record nothing when the build is finished "
+                             "or a run recorded at the tip stands, green or red: the "
+                             "newest that ran to its end, or the newest of all where "
+                             "every one was cut, but no green here that a change of the "
+                             "project's command has ended; with --step and for a check "
+                             "by CI, the newest run there, a cut included. It is read "
+                             "before the check takes its place in the check line and "
+                             "again once it holds the check lock; it then says "
                              "so and exits with that run's exit code (0 for a finished "
                              "build with no run at the tip). Else run every part the "
                              "build's pre-check owes, each in a place of its own in the "
@@ -3772,6 +4011,11 @@ def _list(args, out) -> int:
         found = listing.rounds(args.name, ended=args.closed)
         as_text = listing.rounds_as_text
     out.write(listing.as_json(found) if args.as_json else as_text(found))
+    if as_text is listing.rounds_as_text and not (args.closed or args.as_json):
+        from . import small_fixes
+
+        for one in small_fixes.due_unmade(args.name):
+            print(one.line, file=out)
     return codes.OK
 
 
@@ -3844,6 +4088,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_ask,
     _declare_rule,
     _declare_switch,
+    _declare_fix,
     _declare_installed,
     _declare_mark,
     _declare_drop,
@@ -3869,6 +4114,7 @@ _VERBS: dict[str, Callable] = {
     "commission": _commission,
     "drop": _drop,
     "finish": _finish,
+    "fix": _fix,
     "fold": _fold,
     "installed": _installed,
     "land": _land,

@@ -31,8 +31,9 @@ declared director whose message is not verified degrades to information standing
 the frame line says why (it renders `(unverified)` and the reason; the wire value is
 still `labeled`) -- standing-tier directors are the recommended shape because they stay
 verified through replay. A POLICY director (one only the box's setting gave) needs the
-standing tier too: anyone may bind an unheld name, so the box's setting grants nothing
-until the name is provisioned. Operator-tier messages are ALWAYS directives, declared or
+standing tier too: comms binds a name no session holds for any session that the
+holders' rules (`name_holders`) don't refuse, so the box's setting grants nothing until
+the name is provisioned. Operator-tier messages are ALWAYS directives, declared or
 not. No transitivity: one hop, fixed at launch, dead with the session.
 
 Truth in labeling: this is authority CALIBRATION, not access control. A
@@ -58,8 +59,9 @@ _DIRECTOR_NOTE = "your director"
 _DEGRADED_NOTE = ("your declared director, but this message's attribution is "
                   "unverified — information standing")
 #: A policy director (one this box's `[policy] directors` names, not the launch) whose
-#: message is verified but whose name holds no standing row: anyone may bind an unheld
-#: name, so the box's setting grants nothing until the name is provisioned.
+#: message is verified but whose name holds no standing row: a name no session holds
+#: binds for any session the holders' rules don't refuse, so the box's setting grants
+#: nothing until the name is provisioned.
 _UNPROVISIONED_NOTE = "policy director, not provisioned: information standing"
 _POLICY_DEGRADED_NOTE = ("policy director, but this message's attribution is "
                          "unverified — information standing")

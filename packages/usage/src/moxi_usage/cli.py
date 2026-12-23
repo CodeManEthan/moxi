@@ -25,7 +25,9 @@ JSON object.
 
 `limits` prints one line per harness: each window's percent used, when it resets and,
 when it is filling, when it reaches 100% at the recent rate, then the age of the oldest
-reading on the line. A window it cannot state says why. It exits 0 whatever the states.
+reading on the line. A window it cannot state says why. Under the line, a window that
+reset ahead of schedule in its current period says when, from what percent, and ahead
+of which reset. It exits 0 whatever the states.
 
 `room HARNESS` prints whether that harness has room under the marks given, and `wrap`
 on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there
@@ -403,6 +405,8 @@ def limits_lines(result: Any) -> list[str]:
     it, then any note under it."""
     from moxi_sessions.api import UNKNOWN
 
+    from .limits import unscheduled_reset_words
+
     lines = []
     groups = dict.fromkeys((row.usage_account_id, row.harness) for row in result.rows)
     named = []
@@ -423,6 +427,8 @@ def limits_lines(result: Any) -> list[str]:
         lines.append(line)
         for note in dict.fromkeys(row.note for row in rows if row.note):
             lines.append(f"{'':<{width}}   {note}")
+        lines.extend(f"{'':<{width}}   {words}" for words in (
+            unscheduled_reset_words(row, now=result.now) for row in rows) if words)
     for note in result.notes:
         lines.append(f"note: {note}")
     return lines
@@ -667,8 +673,10 @@ def _main_limits() -> set[str]:
 
 
 def _points_text(value: float | None) -> str:
-    """A usage point in text: one decimal."""
-    return "?" if value is None else f"{value:.1f}"
+    """A usage point in text: one decimal, `under 0.1` for a small share."""
+    from .points import shown_points
+
+    return "?" if value is None else shown_points(value)
 
 
 def _point_marks(value: Any) -> str:
@@ -682,7 +690,7 @@ def _point_marks(value: Any) -> str:
 def _point_cell(value: Any, *, per_hour: bool = False) -> str:
     if value.value is None:
         return "?" + _point_marks(value)
-    return f"{value.value:.1f}{'/h' if per_hour else ''}" + _point_marks(value)
+    return f"{_points_text(value.value)}{'/h' if per_hour else ''}" + _point_marks(value)
 
 
 def _percent_rate_cell(value: Any) -> str:
@@ -732,6 +740,12 @@ def _room_parser(verbs: Any) -> None:
                       help="a wrap mark at a percent; repeat for more than one")
     room.add_argument("--when-unknown", choices=("wait", "go"),
                       help="what to answer when a mark cannot be told; wait by default")
+    room.add_argument("--min-usage-points-left", type=float, metavar="POINTS",
+                      help="the usage points of 100 each window must keep after the job")
+    room.add_argument("--when-usage-points-unknown", choices=("wait", "go"),
+                      help="what to answer when the floor cannot be told on a window; "
+                           "wait by default")
+    room.add_argument("--work", help="the job's work label, whose profile the floor reads")
     room.add_argument("--no-pull", dest="pull", action="store_false",
                       help="never runs a harness's usage command, even when the newest "
                            "reading is stale")
@@ -750,7 +764,7 @@ def _room(args: argparse.Namespace, prog: str) -> int:
         return codes.USAGE
     try:
         answer = room(args.harness, mapping, pull=args.pull,
-                      usage_account=args.usage_account)
+                      usage_account=args.usage_account, work=args.work)
     except StoreTooNew as exc:
         print(f"{prog} room: {exc}", file=sys.stderr)
         return exc.exit_code
@@ -795,6 +809,10 @@ def _command_rule(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         mapping["wrap_marks"] = wrap_marks
     if args.when_unknown is not None:
         mapping["when_unknown"] = args.when_unknown
+    if args.min_usage_points_left is not None:
+        mapping["min_usage_points_left"] = args.min_usage_points_left
+    if args.when_usage_points_unknown is not None:
+        mapping["when_usage_points_unknown"] = args.when_usage_points_unknown
     problems.extend(_shape_problems(mapping))
     return mapping, problems
 

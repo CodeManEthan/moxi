@@ -24,7 +24,8 @@ import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
 from launcher_rooted import rooted
 from moxi_dev.testing import toml_string
-from moxi_launcher import api, catalog, cli, first, handoffs, presets, slots, store, targets
+from moxi_launcher import (api, catalog, cli, first, handoffs, presets, scratch, slots, store,
+                           targets)
 from moxi_launcher.compose import common
 
 BRIEF = "Read the design and start the build."
@@ -478,7 +479,7 @@ def test_preview_json_is_one_object_with_argv_and_env(work, capsys):
     assert (shown["harness"], shown["mode"], shown["target"]) == ("codex", "exec",
                                                                   "headless")
     assert shown["argv"][:2] == ["codex", "exec"]
-    assert set(shown["env"]) == {common.REQUEST_ENV}
+    assert set(shown["env"]) == {common.REQUEST_ENV, scratch.SCRATCH_ENV}
     assert shown["first_turn"] is None and shown["values"]["scratch"] is True
     assert rows() == [] and not common.scratch_dir(shown["values"]["name"]).exists()
 
@@ -1033,7 +1034,7 @@ def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
     left = out[out.index("grok") + 1]
     assert left.startswith(
         "  grok launches leave out the launcher rows inbox, usage_state_home, memory_snapshot, "
-        "identity, scope, ")
+        "memory_snapshot_session, identity, scope, ")
     assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
     assert not any("leave out" in line for line in out[:out.index("antigravity")])
 

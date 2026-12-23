@@ -116,6 +116,7 @@ class SnapshotPlan:
     """What a seat on a snapshot runs with, as `snapshot_plan` read it.
 
     * `name`, `snapshot_id`, `snapshot_dir`, `at`: the snapshot, its folder and its moment.
+    * `cut_list`: sessions' cut list in the snapshot, the transcripts as they stood then.
     * `launch_id`, `run_dir`: the launch and the run folder `make_snapshot_run` makes.
     * `work_dir`: the launch's working folder, as the launch named it.
     * `seat_dir`: the seat's working folder: the matching place in the run's clone of the
@@ -136,6 +137,10 @@ class SnapshotPlan:
     env: Mapping[str, str]
     notes: Mapping[str, Path] = field(default_factory=dict)
     caller_run_dir: Path | None = None
+
+    @property
+    def cut_list(self) -> Path:
+        return self.snapshot_dir / snapshot.CUT_LIST
 
 
 @dataclass(frozen=True)
@@ -412,20 +417,28 @@ def _frozen_notes(snapshot_dir: Path, found: Mapping[str, Any]) -> dict[str, Pat
 
 def make_snapshot_run(name: str | os.PathLike, *, launch_id: str,
                       work_dir: str | os.PathLike, notes_dir: str | os.PathLike | None = None,
-                      env: Mapping[str, str] | None = None) -> SnapshotRun:
+                      env: Mapping[str, str] | None = None,
+                      sandboxed: bool = False) -> SnapshotRun:
     """Make the run folder of a seat on the snapshot `name` (or the caller's run folder,
     as `snapshot_plan` takes it) for the launch `launch_id` working in `work_dir`: the
     state template copied in, the run's `data/` and `runtime/`, the protected paths, the
     run's own clone of a repo the snapshot froze when the working folder lies in one, and
     the run's lock, held by this process (`SnapshotRun.release`). `notes_dir` is the
     launch's notes folder as the launch names it, if it names one. `env` is the
-    launching process's environment (`os.environ` when None).
+    launching process's environment (`os.environ` when None). With `sandboxed`, the run is
+    one whose shell commands run in the OS sandbox: it also gets its canary, the harness
+    settings folders in its clone and its sandbox record (`snapshot_sandbox.prepare`).
 
-    Raises `Refused` as `snapshot_plan` does, and when the run folder is already there or
-    the protected paths can't be worked out; a run that fails leaves no folder."""
+    Raises `Refused` as `snapshot_plan` does, when the run folder is already there or
+    the protected paths can't be worked out, and with `sandboxed` on a system the sandbox
+    doesn't run on (Windows); a run that fails leaves no folder."""
     from moxi import files
 
     env = os.environ if env is None else env
+    if sandboxed:
+        from . import snapshot_sandbox
+
+        snapshot_sandbox.refuse_unsupported()
     plan = snapshot_plan(name, launch_id=launch_id, work_dir=work_dir, env=env)
     run_dir = plan.run_dir
     try:
@@ -451,12 +464,14 @@ def make_snapshot_run(name: str | os.PathLike, *, launch_id: str,
         else:
             entries = protected_paths(plan, notes_dir=notes_dir, env=env)
             work = own_work
-        write_protected(run_dir, Protected(str(plan.snapshot_dir), str(run_dir),
-                                           tuple(entries), str(work)))
+        protected = Protected(str(plan.snapshot_dir), str(run_dir), tuple(entries), str(work))
+        write_protected(run_dir, protected)
         if _within(plan.seat_dir, own_work):
             snapshot_repo.clone_into_run(plan.snapshot_dir, run_dir, plan.work_dir)
             # A working folder made after the commit the clone holds, so the seat starts.
             plan.seat_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if sandboxed:
+            snapshot_sandbox.prepare(run_dir, protected, plan.seat_dir)
     except BaseException:
         hold.close()
         snapshot.remove_tree(run_dir)
@@ -510,7 +525,7 @@ def protected_paths(plan: SnapshotPlan, *, notes_dir: str | os.PathLike | None =
     for kind, path in snapshot_repo.protected_places(plan.snapshot_dir):
         add(kind, path)
     roots, history = _harness_places(env)
-    for root in (*roots, *cut_list_roots(plan.snapshot_dir / snapshot.CUT_LIST)):
+    for root in (*roots, *cut_list_roots(plan.cut_list)):
         add(KIND_TRANSCRIPTS, root)
     for path in history:
         add(KIND_HISTORY, path)

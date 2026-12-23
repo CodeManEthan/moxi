@@ -454,6 +454,40 @@ def test_the_queue_says_no_carrys_check_runs_once_its_end_or_its_landers_is_know
         **check, "tag": "rounds-check-2"}])
 
 
+@pytest.mark.parametrize("end", [
+    {"kind": "local", "argv": ["ci-local"], "exit_code": 0, "duration_s": 1.0,
+     "output": "local.log", "check_lock": 1},
+    {"kind": "local wait", "commit": "c" * 40, "reason": "the line was not free in time"},
+    {"kind": "local check ended", "commit": "c" * 40, "tag": "rounds-check-1",
+     "why": "an install update ended it"}], ids=["local", "local wait", "ended"])
+def test_the_queue_names_a_local_check_that_waits_or_runs_until_its_end(end):
+    batch = {"event": queue_file.BATCH, "state": queue_file.BUILT, "id": "hhh-1", "n": 1,
+             "main": "b" * 40, "branch": "queue-hhh-1", "candidate": "c" * 40,
+             "members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}
+    check = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "local check",
+             "at": "2026-12-10T05:00:00Z", "commit": "c" * 40, "argv": ["ci-local"],
+             "place": "/q/.queue-local", "tag": "rounds-check-1"}
+    now_s = calendar.timegm((2026, 12, 10, 5, 12, 0, 0, 0, 0))
+    log = queue_file.queue_dir(REPO) / "local.log"
+
+    def line(records, *, lander_runs: bool = True) -> str:
+        said = queue_view.lines(queue_file.fold(REPO, [batch, *records]),
+                                lander_runs=lander_runs, now_s=now_s)
+        (found,) = [one for one in said if one.startswith("batch hhh-1 ")]
+        return found
+
+    assert line([check]) == (
+        f"batch hhh-1 on {'b' * 12}: 1 member(s), CI not read yet, local check waiting "
+        f"or running for 12m ({log})")
+    assert line([check], lander_runs=False).endswith(
+        f", local check started 12m ago by a lander that has ended ({log})")
+    for lander_runs in (True, False):
+        assert "local check" not in line([check, {"event": queue_file.RUN,
+                                                  "batch": "hhh-1", **end}],
+                                         lander_runs=lander_runs)
+    assert "waiting or running for 12m" in line(
+        [check, {"event": queue_file.RUN, "batch": "hhh-1", **end}, check])
+
 def test_queue_without_a_repo_shows_every_queue_project(repo, configure, capsys):
     assert main(["queue"]) == 0
     assert "queue of proj-a" in capsys.readouterr().out

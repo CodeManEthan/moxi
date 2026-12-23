@@ -74,18 +74,20 @@ path, the round's lock held only to read and to append:
    read and its record, not between them, so an update of the install waits for no wait.
    A job of the launcher's queue leaves the queue's command count at the first of these
    waits (`queue_count`) and never comes back.
-7. With `if_due`, given with `wait`, step 1 first looks, once, for a run of the check on
-   record at the tip, of any result and wherever it ran, or for a finished build, as an
-   `if_due` check here does (`checking.NotRun`): nothing is then asked or read. A newest
-   request that ended in a `check.unfinished` is said, as by any check, and nothing is
-   asked.
+7. With `if_due`, given with `wait`, step 1 first looks, once, for a run of the check that
+   stands at the tip, green or red and wherever it ran (`checking._stands`), or for a
+   finished build, as an `if_due` check here does (`checking.NotRun`): nothing is then
+   asked or read. Where none stands though the newest request has its result, that
+   request is spent (`is_spent`): a green here came after it and no longer counts, so a
+   new one is asked. A newest request that ended in a `check.unfinished` is said, as by
+   any check, and nothing is asked.
 
-**The gate** (`why_not`): the check step and join's gate 3 of such a build are met by
-the newest `check.ran` of the build recorded `by = "cloud"` at the tip with exit 0, read
-under the project's `check_by` as it is now. A passing scoped or `--full` run here meets
-them too, as for any queue project. A `check.unfinished` meets nothing and takes nothing
-away: where the gate is not met and the newest request at the tip ended so, `why_not`
-says it.
+**The gate** is the one rule of the project's whole check (`checking.why_not`): the
+newest whole check at the tip decides, wherever it ran, so a green recorded `by = "cloud"`
+meets the check step, finish and join under either `check_by`, and a later red here ends
+it. A `check.unfinished` meets nothing and takes nothing away. Where the check is not met,
+`why_not` says what the cloud's part of it owes: the newest request at the tip that ended
+so, a result that is not green, or one not there yet.
 
 **Open requests** (`open_requests`): for each open build, its newest request when no
 `check.ran` by the cloud and no `check.unfinished` has been recorded for that request's
@@ -209,6 +211,17 @@ def result_of(state: states.State, stage: str, request: Mapping) -> dict | None:
     return found[-1] if found else None
 
 
+def is_spent(state: states.State, stage: str, request: Mapping, *, name: str, tip: str,
+             settings) -> bool:
+    """Whether `request` has its result, green or red, and yet no run of the check stands
+    at `tip` (`checking._stands`): a green here came after it and no longer counts. A check
+    with `if_due` then asks afresh, since `check_due` reads the check as due."""
+    ended = result_of(state, stage, request)
+    return (ended is not None and ended["type"] == checking.RAN
+            and checking._checked_already(state, stage, checking.CHECK, name=name, tip=tip,
+                                          settings=settings) is None)
+
+
 def unfinished(state: states.State, stage: str, *, tip: str | None = None) -> dict | None:
     """The `check.unfinished` that ended the newest request of the stage's current build,
     or with `tip` the newest one at that tip; None when it is open or ended otherwise."""
@@ -285,34 +298,39 @@ def every_open_request(project: str | None = None, *, settings=None) -> dict:
 # -- the gate ------------------------------------------------------------------------------
 
 def why_not(state: states.State, stage: str, *, tip: str) -> str | None:
-    """Why the stage's check in the cloud is not met at `tip`, in words; None when the
-    newest `check.ran` by the cloud of its build is at `tip` and exited 0."""
-    found = results(state, stage)
-    if found and found[-1].get("commit") == tip and found[-1].get("exit_code") == 0:
+    """Why the stage's check is not met in the cloud at `tip`, in words; None only when
+    the run that decides there (`checking.deciding`) is a green in the cloud. A run that
+    decides and ran elsewhere is read by `checking.why_not`. A check that didn't run to
+    its end is said while no run that did is newer."""
+    decides = checking.deciding(state, stage, tip=tip)
+    if decides is not None and decides.get("exit_code") == 0 \
+            and decides.get("by") == checking.BY_CLOUD:
         return None
     cut = unfinished(state, stage, tip=tip)
-    if cut is not None:
+    if cut is not None and (decides is None or decides["n"] < cut["n"]):
         return (f"the check asked at {tip[:12]} on {cut.get('branch')} didn't run to its "
                 f"end ({cut.get('why')}); moxi rounds check --again and then --wait asks "
                 "for a fresh session, and moxi rounds check --local runs the scoped check "
                 "here")
-    if not found:
-        asked = [one for one in requests(state, stage) if one.get("commit") == tip]
-        if asked:
-            return (f"the check asked at {tip[:12]} on {asked[-1].get('branch')} has no "
-                    "result on record yet")
-        return f"{stage} has no check in the cloud on record"
-    newest = found[-1]
-    if newest.get("commit") != tip:
-        return (f"the newest check in the cloud of {stage} was at "
-                f"{str(newest.get('commit'))[:12]}, not at the tip {tip[:12]}")
-    if newest.get("exit_code") != 0:
-        not_run = not_run_there(newest.get("environment_failures") or [])
-        return (f"the check in the cloud at {tip[:12]} on {newest.get('branch')} was not "
+    if decides is not None:
+        if decides.get("by") != checking.BY_CLOUD:
+            return (f"the newest whole check at {tip[:12]} didn't run in the cloud but on "
+                    + ("this machine" if (place := checking.place_of(decides))
+                       == checking.HERE else str(place)))
+        not_run = not_run_there(decides.get("environment_failures") or [])
+        return (f"the check in the cloud at {tip[:12]} on {decides.get('branch')} was not "
                 "green" + ("" if not not_run else
                            f"; {len(not_run)} of its tests couldn't run there, and "
                            "moxi rounds check --local runs the scoped check here"))
-    return None
+    asked = [one for one in requests(state, stage) if one.get("commit") == tip]
+    found = results(state, stage)
+    if found and (not asked or found[-1]["n"] > asked[-1]["n"]):
+        return (f"the newest check in the cloud of {stage} was at "
+                f"{str(found[-1].get('commit'))[:12]}, not at the tip {tip[:12]}")
+    if asked:
+        return (f"the check asked at {tip[:12]} on {asked[-1].get('branch')} has no "
+                "result on record yet")
+    return f"{stage} has no check in the cloud on record"
 
 
 # -- the read --------------------------------------------------------------------------------
@@ -700,19 +718,27 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
     command = f"moxi rounds check {name} {stage}"
     found = _Found()
 
+    def newest(state, look):
+        request = asked_at(state, stage, tip=look.tip, base=look.merge_base)
+        if if_due and request is not None and is_spent(
+                state, stage, request, name=name, tip=look.tip, settings=settings):
+            return None
+        return request
+
     def gate(view):
         look = checking.look_build(view, name=name, stage=stage, settings=settings,
                                    again=command)
         found.look = look
         if if_due:
             already = checking._checked_already(view.state, stage, checking.CHECK,
-                                                name=name, tip=look.tip)
+                                                name=name, tip=look.tip,
+                                                settings=settings)
             if already is not None:
                 raise checking._AlreadyChecked(already)
         if look.unmet or look.tip is None or look.merge_base is None:
             return look.unmet
         if not again:
-            found.request = asked_at(view.state, stage, tip=look.tip, base=look.merge_base)
+            found.request = newest(view.state, look)
         if pinned is not None and (found.request is None or
                                    pinned != (look.tip, look.merge_base)):
             return Unmet(f"the build is no longer at {pinned[0][:12]} with a check asked "
@@ -747,7 +773,7 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         fields = {"stage": stage, "commit": look.tip, "merge_base": look.merge_base}
         if found.request is None and not again:
             # Another check may have asked while the pick ran: this one joins its request.
-            found.request = asked_at(view.state, stage, tip=look.tip, base=look.merge_base)
+            found.request = newest(view.state, look)
             if found.request is not None:
                 found.recorded = result_of(view.state, stage, found.request)
                 return None
@@ -773,6 +799,7 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
                 "result_exit": data.get("exit"), "why": why_unfinished(data)})
         return write.Entry(checking.RAN, {
             **fields, "step": checking.CHECK, "by": checking.BY_CLOUD,
+            "place": checking.BY_CLOUD,
             "exit_code": 1 if not_green(data) else 0, "branch": branch,
             "result_commit": read.head, "result_exit": data.get("exit"),
             "packages": data.get("packages") if isinstance(data.get("packages"), dict)
@@ -843,7 +870,7 @@ def refuse_elsewhere(*, urgent: bool, lane: str | None) -> None:
 __all__ = ["REQUESTED", "UNFINISHED_EVENT", "AGAIN", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
            "FETCH_TIMEOUT_S", "POLL_S", "PENDING", "UNUSABLE", "RESULT", "ASKED", "GREEN",
            "RED", "UNFINISHED", "branch_of", "requests", "results", "asked_at",
-           "recorded", "result_of", "unfinished",
+           "recorded", "result_of", "is_spent", "unfinished",
            "open_request", "open_requests", "every_open_request", "why_not", "Read",
            "ReadFailed", "read_result", "not_green", "is_unfinished", "why_unfinished",
            "not_run_there", "KeptHere", "why_here", "CloudChecked",

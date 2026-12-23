@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from moxi_dev.testing import console_script, short_dir
+from moxi_dev.testing import console_script, short_root
 
 from fake_harness import FakeHarness
 from moxi_turns import listeners
@@ -65,6 +65,15 @@ def codex_not_asked(monkeypatch):
     from moxi_turns import codex_user
 
     monkeypatch.setattr(codex_user, "find_program", lambda env=None: None)
+
+
+@pytest.fixture(autouse=True)
+def grok_not_found(monkeypatch):
+    """turns finds no Grok program, so no test starts the `grok` the machine has on PATH
+    or in its Grok folder. A test that wants one sets `grok_user.find_program`."""
+    from moxi_turns import grok_user
+
+    monkeypatch.setattr(grok_user, "find_program", lambda env=None: None)
 
 
 @pytest.fixture(autouse=True)
@@ -123,14 +132,19 @@ def stub_claude(monkeypatch, tmp_path_factory):
 
 @pytest.fixture
 def turns_env(monkeypatch):
-    """The test's runtime root and config home, in a new folder inside the test's short
-    directory, so every socket under it keeps one short length whatever pytest's temp
-    root, the user's name or a run's counter make of its own paths."""
-    with short_dir("mt-") as root:
-        (root / "cfg").mkdir()
-        monkeypatch.setenv("MOXI_TURNS_RUNTIME_DIR", str(root / "rt"))
-        monkeypatch.setenv("MOXI_TURNS_CONFIG_HOME", str(root / "cfg"))
-        yield root
+    """The test's runtime root, a new folder in the test's short directory, and its config
+    home in it, so every socket under it keeps one short length whatever pytest's temp
+    root or a run's counter make of their own paths. On Windows the short directory is in
+    the user's profile, and Codex's socket path may take 107 bytes: with this folder's
+    one-character name, and nothing between it and turns' own folders, a user name of 20
+    characters fits, the longest Windows gives a local account."""
+    root = Path(short_root()) / "t"
+    root.mkdir(mode=0o700)
+    (root / "cfg").mkdir()
+    monkeypatch.setenv("MOXI_TURNS_RUNTIME_DIR", str(root))
+    monkeypatch.setenv("MOXI_TURNS_CONFIG_HOME", str(root / "cfg"))
+    yield root
+    shutil.rmtree(root, ignore_errors=True)
 
 
 @pytest.fixture

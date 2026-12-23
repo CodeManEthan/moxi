@@ -2319,8 +2319,8 @@ def rows() -> list[moxi_doctor.Row]:
     command row reads `off` in the words of the hook's row. Last, the guards hook in the
     user's Codex config (`codex_user.row`), which asks Codex whether it trusts the hook,
     then the run of the hook's command through Codex's hook shell
-    (`codex_user.run_row`), then terminal shells in runs that use that config, when there
-    is something to say (`codex_user.switch_row`)."""
+    (`codex_user.run_row`), then turns' terminal-shell line, while a file on turns' record
+    still holds it (`codex_user.switch_row`)."""
     from .codex_host import EXTRA_IMPORT, codex_extra_installed, codex_host_refusal
 
     installed = codex_extra_installed()
