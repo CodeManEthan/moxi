@@ -9,6 +9,13 @@
   each reply's `person` mark. `api.end_replies` takes the mark off sooner, and
   `api.keeps_marked_replies` says whether the running daemon keeps such replies. Every
   other reply to a send-only name is refused as before. The store moves to schema 12.
+- `moxi comms acp` takes `--model`, `--effort`, `--add-dir` (repeatable) and
+  `--off-posture`, and hands them to turns' ACP host as given; `--dry-run` prints them.
+  Each `--agent-arg` reaches the host as one word, `--agent-arg=WORD`, so a word that
+  starts with a dash reaches the agent. An Antigravity launch in `auto` mode that carries
+  comms' tools is stamped `MOXI_COMMS_SHELL_REACH=off` and taught the tools only. comms
+  offers API interface 12 now: interfaces 10 and 11 and `api.ACP_WRAPPER_FLAGS`, the
+  options the wrapper hands to the host.
 - `moxi comms terminal --harness grok --name NAME [options] -- grok [WORDS...]` (also
   `moxi-comms-terminal`) starts a tool in the person's own terminal under a comms name,
   through turns' terminal host, which needs turns' interface 12. Its adapter binds with

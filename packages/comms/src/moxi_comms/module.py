@@ -16,10 +16,12 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 #: `api.send` and `api.check` that write them; interface 9 adds the read of the replies to
 #: one message (`api.replies_to`); interface 10 is 9 plus the terminal wrapper
 #: (`api.TERMINAL_WRAPPER`, `moxi comms terminal`); interface 11 is 9 plus the person
-#: mark (`api.attributed`'s `person`, `api.keeps_person_mark`); interface 13 is 11 plus
-#: a send-only name's message that takes replies (`api.send_as`'s `replies_until`,
-#: `api.end_replies`, `api.keeps_marked_replies`, `api.replies_to`'s `person`).
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13})
+#: mark (`api.attributed`'s `person`, `api.keeps_person_mark`); interface 12 is 10 and
+#: 11 together plus the ACP wrapper's host options (`api.ACP_WRAPPER_FLAGS`); interface
+#: 13 is 12 plus a send-only name's message that takes replies (`api.send_as`'s
+#: `replies_until`, `api.end_replies`, `api.keeps_marked_replies`, `api.replies_to`'s
+#: `person`).
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.

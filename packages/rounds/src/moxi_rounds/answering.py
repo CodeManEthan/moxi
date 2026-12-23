@@ -6,8 +6,9 @@ its record: the ask is the question's or the decision's sentence, and the answer
 option it chose. Any ruling may also keep `said`, the operator's words: copied from the
 comms message a ruling points at, or as whoever heard them wrote them down for any other
 pointer (`ruling`). `of(ruling, state)` gives the first as data, and `lines` gives both
-as the lines printed under a ruling's sentence. A pick's ask and answer are read from its
-record, never stored as words.
+as the lines printed under a ruling's sentence, marking words typed by whoever recorded
+them (`said (typed): ...`) apart from words copied from a message (`said: ...`). A pick's
+ask and answer are read from its record, never stored as words.
 
 An answer the operator gives outside rounds (a reply in comms, words on the page) is in
 the operator's words, which an agent words and records with `rule`. Until then the
@@ -45,8 +46,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import (decisions, folders, leads, log, pointers, questions, switches, telling,
-               write)
+from . import (decisions, folders, heard, leads, log, pointers, questions, switches,
+               telling, write)
 from . import settings as own
 from . import state as states
 from .errors import NoLog, NoRound, Refused, UnfencedTest, Unmet
@@ -91,11 +92,16 @@ def of_item(rules: str | None, chose: str | None, state: states.State) -> dict |
     return None
 
 
-def lines(said: str | None, answers: Mapping | None) -> list[str]:
-    """The lines printed under a ruling's sentence: `said: ...` when it keeps the
-    operator's words, then, for a ruling that answers a question or decision, its
-    sentence, and the option it chose by key and line."""
-    printed = [] if said is None else [f"said: {said}"]
+def lines(said: str | None, answers: Mapping | None, *,
+          said_from: str | None = None) -> list[str]:
+    """The lines printed under a ruling's sentence: the operator's words when it keeps
+    them, as `said (typed): ...` when `said_from` is `heard.TYPED` (written down by
+    whoever recorded the ruling) and as `said: ...` otherwise (copied from a comms
+    message, or recorded before rulings kept where their words came from); then, for a
+    ruling that answers a question or decision, its sentence, and the option it chose by
+    key and line."""
+    label = "said (typed)" if said_from == heard.TYPED else "said"
+    printed = [] if said is None else [f"{label}: {said}"]
     if answers is None:
         return printed
     printed.append(f"answers {answers['id']}: {answers['text']}")

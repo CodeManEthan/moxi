@@ -785,7 +785,8 @@ def _tell_asker(ruled, by: str, out) -> None:
 def _recorded(ruled) -> list[str]:
     """What is printed for a ruling just recorded: its id and its sentence, exactly as
     the log now holds it, or what it rules when it has no sentence; the operator's
-    words kept with it, a line break in them indented under its label; the sentence
+    words kept with it, marked when whoever recorded it typed them, a line break in
+    them indented under its label; the sentence
     of the question or decision it answers, and the option it chose; its tags, or
     `tags: none` for a ruling of substance that carries none; and what else the
     ruling changed."""
@@ -794,7 +795,8 @@ def _recorded(ruled) -> list[str]:
     lines = [f"Recorded as {ruled.id}: "
              f"{ruled.event['rules'] if ruled.text is None else ruled.text}"]
     lines += [line.replace("\n", "\n  ")
-               for line in answering.lines(ruled.said, ruled.answers)]
+               for line in answering.lines(ruled.said, ruled.answers,
+                                           said_from=ruled.said_from)]
     carried = tagging.of(ruled.event)
     if carried or ruled.event.get("kind") == ruling.SUBSTANCE:
         lines.append(f"tags: {tagging.shown(carried)}")

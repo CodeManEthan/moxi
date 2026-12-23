@@ -6,10 +6,13 @@ transcript-read guard asks for neither, so this module changes nothing it refuse
 
 **Every tool.** Claude Code's `Read`, `Grep`, `Glob` and `Bash`, Copilot's `Read` (its
 `path`), `Grep` and `Glob`, Pi's path tools, `bash` and `powershell`, Muse's `read_file`
-and `search`, and each harness's write tools are read by their own fields.
-Any other tool is read by its input, whatever its name: a `command` or `cmd`
-(`COMMAND_KEYS`) is shell text, in PowerShell's dialect when the tool's name says
-PowerShell, and in both dialects for Copilot's `Bash` on Windows; a string under a
+and `search`, Grok's `read_file` (its `target_file`), `grep` (its `path`) and `list_dir`
+(its `target_directory`), each of the two searching the working folder when it names
+none, Antigravity's `read_file` (its `Path`), the shell tools of `readguard.SHELLS`, and
+each harness's write tools are read by their own fields. Any other tool is read by its
+input, whatever its name: a `command` or `cmd` (`COMMAND_KEYS`) is shell text, in
+PowerShell's dialect when the tool's name says PowerShell, and in both dialects on Windows
+for a tool whose name says neither, Copilot's `Bash` among them; a string under a
 key that names a path (`path`, `filePath`, `cwd`, ...) is one, and so are each line of it
 and each blank-separated piece of it that starts as a path does, so a list of paths is read
 whole; and any other string, at any depth, a mapping's keys included, is one when the whole
@@ -32,10 +35,11 @@ commands of its own.
 
 **What can't be read raises ValueError**, which a caller that fails closed refuses: shell
 text or scripts nested too deep, a command that isn't text, a relative path (or a pathless
-`Grep` or `Glob`) with no working directory, a `~` with no home, a `..` after a wildcard, a
-brace list too long to write out that goes up a folder, and a write call whose file can't be
-read. A bare word with no working directory names nothing, so a command that names no path
-is still read.
+`Grep`, `Glob`, Grok `grep` or `list_dir`) with no working directory, a file tool's call
+with no path it can read (an Antigravity `read_file` with no `Path` among them), a `~` with
+no home, a `..` after a wildcard, a brace list too long to write out that goes up a folder,
+and a write call whose file can't be read. A bare word with no working directory names
+nothing, so a command that names no path is still read.
 
 **The bounds.** Past one a reading raises ValueError as well: `LOOKUPS` folders and files
 looked up on disk, `TEXT_CHARS` characters of paths taken from the call, `COMMAND_CHARS`
@@ -332,9 +336,15 @@ class _Reading:
             self.exact(given.get("path"), self.cwd, below=False)
         elif self.harness == "muse" and tool == "search":
             self.muse_search()
+        elif self.harness == "grok" and tool == "read_file":
+            self.exact(given.get("target_file"), self.cwd, below=False)
+        elif self.harness == "grok" and tool in readguard._GROK_SEARCHES:
+            self.grok_search(given.get(readguard._GROK_SEARCHES[tool][0]))
+        elif self.harness == "antigravity" and tool == "read_file":
+            self.exact(given.get("Path"), self.cwd, below=False)
         elif tool in readguard.SHELLS.get(self.harness, ()):
-            self.shell(given.get("command"), _command_dialects(self.harness, tool),
-                       _base(self, given))
+            self.shell(readguard._shell_command(self.harness, given),
+                       _command_dialects(self.harness, tool), _base(self, given))
         else:
             self.any_input(given, key="")
 
@@ -486,6 +496,13 @@ class _Reading:
         for path in named:
             self.exact(path, self.cwd, below=True)
 
+    def grok_search(self, given: object) -> None:
+        """Grok's `grep` and `list_dir`: the path they name, or the working folder when
+        they name none."""
+        if given is None or given == "":
+            return self.search_below(self.cwd)
+        self.exact(given, self.cwd, below=True)
+
     def search(self) -> None:
         path, pattern = self.input.get("path"), self.input.get("pattern")
         base = self.cwd
@@ -627,9 +644,11 @@ def _dialects(tool: str) -> tuple[str, ...]:
 
 
 def _command_dialects(harness: object, tool: str) -> tuple[str, ...]:
-    """The dialects a command is read in. Copilot names its shell `Bash` on Windows too,
-    and that call may be either shell, so both are read there."""
-    if harness == "copilot" and tool == "Bash" and readguard._WINDOWS:
+    """The dialects a command is read in. On Windows both are read for the shell tools
+    whose names don't say which shell runs them (`readguard._EITHER_SHELL`: Copilot's
+    `Bash`, Grok's `run_terminal_command` and `monitor`, Antigravity's `run_command`), as
+    the transcript-read guard reads them."""
+    if (harness, tool) in readguard._EITHER_SHELL and readguard._WINDOWS:
         return ("sh", "powershell")
     return _dialects(tool)
 

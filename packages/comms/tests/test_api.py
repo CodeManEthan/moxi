@@ -1,4 +1,4 @@
-"""comms' interfaces 2 through 11 (`moxi_comms.api`): the announcement, the pins, and
+"""comms' interfaces 2 through 13 (`moxi_comms.api`): the announcement, the pins, and
 the library's send against a live rig.
 
 The pins hold every public name and the send's signature, so a change to the interface
@@ -41,8 +41,8 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_through_11_and_13():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13})
+def test_the_announcement_offers_interfaces_2_through_13():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
     assert module.API == "moxi_comms.api"
     assert api.INTERFACE == 13
 
@@ -188,7 +188,13 @@ def test_load_finds_comms_and_its_api():
     found = modules.load("comms", interface=11)
     assert found.api is api and callable(found.api.keeps_person_mark)
     modules.reset()
-    assert not modules.load("comms", interface=12).ok
+    found = modules.load("comms", interface=12)
+    assert found.api is api and found.api.TERMINAL_WRAPPER is True
+    assert callable(found.api.keeps_person_mark)
+    assert isinstance(found.api.ACP_WRAPPER_FLAGS, frozenset)
+    assert "--model" in found.api.ACP_WRAPPER_FLAGS
+    modules.reset()
+    assert not modules.load("comms", interface=13).ok
     modules.reset()
     assert not modules.load("comms", interface=1).ok
 
@@ -202,7 +208,7 @@ def test_interface_2_holds_its_names():
         "DaemonError", "DaemonOffline", "delete", "DeleteResult",
         "identity_state", "IdentityState", "Holder", "IDENTITY_STATES", "send_as", "send_under",
         "session_of", "caller_identity", "roster_rows", "RosterRow", "CacheFact",
-        "CODEX_RESUME", "TERMINAL_WRAPPER", "WRAPPERS",
+        "CODEX_RESUME", "ACP_WRAPPER_FLAGS", "TERMINAL_WRAPPER", "WRAPPERS",
         "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT", "HEADLESS", "parse_exit", "BACKEND_ENV", "CLAIM_SOCKET_ENV",
         "COMMAND_ENV", "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV",
         "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "queue_owner",

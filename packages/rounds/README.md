@@ -1926,11 +1926,16 @@ said: "No, just the live ones; nobody reads the archive"
 answers Q1: Should search read archived notes too?
 ```
 
+Words copied from a comms message print as `said: ...`. Words whoever recorded the ruling
+typed with `--said` print as `said (typed): ...`, so a reader can tell the two apart. A
+ruling recorded before `said_from` was kept prints `said: ...`, as it always did.
+
 The same lines go under a ruling wherever rounds prints one: `show` (and `show --json`,
-as `said` and `answers`, the question's or decision's `id`, `text`, the key it `chose`
-and that option's `line`), the round note and the project's `rulings.md`, the commission
-block and `next`'s `changed since your block` lines, the questions export, and the Rounds
-page.
+as `said`, `said_from` and `answers`, the question's or decision's `id`, `text`, the key
+it `chose` and that option's `line`), the round note and the project's `rulings.md`, the
+commission block and `next`'s `changed since your block` lines (`next --json` carries
+`said_from` with each), the questions export, and the Rounds page, which shows `said`
+without the mark. `search --json` carries `said_from` beside each hit's `said`.
 
 ### Tags
 

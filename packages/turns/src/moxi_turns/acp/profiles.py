@@ -218,8 +218,9 @@ class Profile:
     #: The key of a new session's `_meta` that takes the start context and the
     #: instructions as one text, start context first, in place of where `start_context` and
     #: `instructions` put them; an empty text sends no key. A resume or load puts them
-    #: where those two say.
-    rules_meta_key: str | None = None
+    #: where those two say, and one they say is `meta` goes under the key there too. A
+    #: tuple names a key nested in `_meta`, outermost first.
+    rules_meta_key: str | tuple[str, ...] | None = None
     #: Whether `modes` are set as each session opens and not by an option: each value is
     #: the field of the session's `_meta` the host sets true on every session/new, resume
     #: and load of a launch in that mode, or empty for none. The host reads no mode back.
@@ -235,8 +236,10 @@ class Profile:
     prompts_off_gap: str | None = None
     #: Whether this agent takes systemPrompt.content as ACP content blocks rather than text.
     system_prompt_blocks: bool = False
-    #: Where the instructions file goes: `session`, `first-prompt`, `process-config`, or
+    #: Where the instructions file goes: `session`, `first-prompt`, `process-config`,
+    #: `meta`, under `rules_meta_key` on every session the host opens, new or reopened, or
     #: `none`, where the harness has no channel and a launch that brings some is refused.
+    #: `start_context` takes the same words but `process-config`, and `hook`.
     instructions: str = "session"
     start_context: str = "session"
     prompt_context: PromptContext = lambda _sign_in: "inline"

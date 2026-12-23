@@ -38,11 +38,13 @@ def run(target, *argv, text=SAID, record="comms:12"):
 
 
 def printed(ruling_id, said, holder="proj-a/a-round", *, words="the operator's words",
-            question=None, chose=None, tags="none"):
+            question=None, chose=None, tags="none", typed=False):
     """What `rule` prints for one ruling: the sentence as recorded, the operator's
-     `words` kept with it (None for none), the question it answers with the option
-    `chose`, `(key, line)`, it chose, and its `tags` as printed (None for no line)."""
-    kept = "" if words is None else f"said: {words}\n"
+     `words` kept with it (None for none), marked when `typed` by whoever recorded it,
+    the question it answers with the option `chose`, `(key, line)`, it chose, and its
+    `tags` as printed (None for no line)."""
+    label = "said (typed)" if typed else "said"
+    kept = "" if words is None else f"{label}: {words}\n"
     answers = "" if question is None else f"answers {question[0]}: {question[1]}\n"
     if chose is not None:
         answers += f"chose {chose[0]}: {chose[1]}\n"
@@ -78,6 +80,19 @@ def test_a_plain_ruling_is_recorded_in_the_rounds_log(rounds, capsys):
     assert not log.exists(log.project_log(rounds))
     out, err = capsys.readouterr()
     assert out == printed("C1", SAID) and err == ""
+
+
+def test_recorded_as_marks_words_typed_by_the_recorder_and_not_a_messages(rounds,
+                                                                         capsys):
+    words = "Oui, « là » — d’accord"
+    assert main(["rule", "proj-a/a-round", "--text", SAID, "--said", words,
+                 "--record", "https://example.test/said"]) == 0
+    typed = capsys.readouterr().out
+    assert run("proj-a/a-round", text=SAID + " Again.") == 0
+    copied = capsys.readouterr().out
+
+    assert typed == printed("C1", SAID, words=words, typed=True)
+    assert copied == printed("C2", SAID + " Again.")
 
 
 def test_a_readback_item_is_no_longer_a_ruling_form(rounds, capsys):
