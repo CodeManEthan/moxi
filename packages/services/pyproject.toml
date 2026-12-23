@@ -45,6 +45,7 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 
 [project.scripts]
 moxi-services-alerts = "moxi_services.alerts:main"
+moxi-services-approvals = "moxi_services.watch:main"
 
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]

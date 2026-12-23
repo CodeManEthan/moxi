@@ -89,9 +89,10 @@
 //              fork.released  {delivery}  the checked completion hook returned
 //              fork.lost      {delivery, reason}  reason starts `denied` or `gone`
 //   /ask/context {event: ready|prompt, source, session_id}  -> {context: string | null}
-//                a ready adds `transcript_path` (the hook input's), and `late: true` for
-//                the late ready (below); a prompt adds `text` (the
-//                hook input's `prompt`), `origin` (below) and `opens`, true when no
+//                a ready adds `transcript_path` (the hook input's), `is_interactive`
+//                (the non-interactive rule, below), and `late: true` for the late ready
+//                (below); a prompt adds `text` (the hook input's `prompt`), `origin`
+//                (below) and `opens`, true when no
 //                main-loop turn is open as the hook runs (false: it joins the running turn)
 //   /ask/stop    {turn_id, session_id, stop_hook_active, task_types, crons}
 //                                                          -> {reason: string | null}
@@ -211,11 +212,13 @@
 // session.start says nobody is at the prompt (`isInteractive` false). The runner decides
 // at its first session.start and keeps that for the module load; until then the session
 // is not headless. A missing or non-boolean `isInteractive` counts as interactive, with one
-// log line naming what it carried. A headless run spawns the full endpoint with
-// `--headless` after the command and runs every hook as an interactive session does: its
-// listeners, its Stop and a reporting child's check run. Only nobody is there to answer a
-// question: its table never holds question mode, and a call the pre-table rule refuses
-// waits for the endpoint's first line (the guards, below).
+// log line naming what it carried. The runner also keeps `isInteractive` as it came, any
+// value, and each ready ask from then on carries it as `is_interactive`, the late ready
+// included; a session.start that carried none leaves the field out. A headless run spawns
+// the full endpoint with `--headless` after the command and runs every hook as an
+// interactive session does: its listeners, its Stop and a reporting child's check run.
+// Only nobody is there to answer a question: its table never holds question mode, and a
+// call the pre-table rule refuses waits for the endpoint's first line (the guards, below).
 // A main classic.SessionStart that runs before the decision holds for it, at most 1 s. The
 // hold ends in one step: decided (the decision came first) or ran out (the bound came
 // first, and that step records the SessionStart's source, session id and transcript path
@@ -632,6 +635,9 @@ export type LastTable = { removal: boolean; noNestedAgents: boolean; askStep: bo
 
 /** The decision: undefined until the first session.start, then kept. */
 let headless: boolean | undefined
+/** The first session.start's `isInteractive` as it came, kept beside the decision: each
+ *  ready ask carries it as `is_interactive`. Undefined: none came, and the field is left out. */
+let isInteractive: unknown
 /** The record of the last table, or null: none read yet, or none to use. */
 let lastTable: LastTable | null = null
 /** `endpoint.json`'s read, made at most once: its parsed text, or `failed`. */
@@ -1880,16 +1886,17 @@ async function spawn($: Dollar): Promise<void> {
 }
 
 /** The decision, at the first session.start, in one step: headless only when
- *  `isInteractive` is false. It sets `headless`, settles the hold's promise and takes
- *  `missed`, which it returns. */
-function takeDecision($: Dollar, isInteractive: unknown): ReadyFacts | null {
-  headless = isInteractive === false
+ *  `isInteractive` is false. It sets `headless`, keeps the value as it came
+ *  (`isInteractive`), settles the hold's promise and takes `missed`, which it returns. */
+function takeDecision($: Dollar, carried: unknown): ReadyFacts | null {
+  headless = carried === false
+  isInteractive = carried
   decided()
   const took = missed
   missed = null
-  if (typeof isInteractive !== 'boolean') {
-    const carried = isInteractive === undefined ? 'nothing' : JSON.stringify(isInteractive)
-    log($, `session.start carried no boolean isInteractive (${carried}); the session counts as interactive`)
+  if (typeof carried !== 'boolean') {
+    const named = carried === undefined ? 'nothing' : JSON.stringify(carried)
+    log($, `session.start carried no boolean isInteractive (${named}); the session counts as interactive`)
   }
   if (headless) log($, 'session.start says the session is not interactive: a headless endpoint, with no question mode')
   return took
@@ -2006,6 +2013,8 @@ async function ready($: Dollar, facts: ReadyFacts, late = false): Promise<Json |
   // A new session's context is not known until its first reading.
   contextTokens = null
   const body: Json = { event: 'ready', source: facts.source ?? null, session_id: facts.session_id, transcript_path: facts.transcript_path || null }
+  // Claude Code's word on whether a person is at the prompt, as it came; the endpoint judges it.
+  if (isInteractive !== undefined) body.is_interactive = isInteractive
   if (late) body.late = true
   return contextAsk($, body, hello.listenWaitMs + MARGIN_MS)
 }

@@ -1281,6 +1281,135 @@ def test_the_full_endpoint_keeps_removals_own_on_error_and_question_mode(turns_e
         w.close()
 
 
+# -- the guards a session runs now -------------------------------------------------------
+
+UNIX_LEG = pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
+REMOVAL_ON = "[guards]\nremoval = true\nno_nested_agents = false\nquestion_mode = false\n"
+BOTH_ON = "[guards]\nremoval = true\nno_nested_agents = true\nquestion_mode = false\n"
+
+
+@pytest.fixture
+def session_ep(turns_env):
+    """The full endpoint of a Claude Code session on turns' config, `watched` or not."""
+    made = []
+
+    def make(*, watched=True):
+        rd, w = pipe_pair()
+        harness = ClaudeHarness(w, pid=os.getpid(), cwd="/work", watched=watched)
+        ep = Endpoint(harness, registry=Registry())
+        ep.prepare()
+        harness.serve(str(ep.dir / protocol.MOD_SOCK))
+        runner = FakeRunner(rd)
+        assert harness.first_line()
+        runner.wait_first()
+        runner.session("s-1")
+        ep.open()
+        made.append((ep, w))
+        return ep, runner
+
+    yield make
+    for ep, w in made:
+        ep.stop("the test ended")
+        w.close()
+
+
+def _ready_table(runner, source="startup"):
+    """A ready, and the ids of the table its `guards` line handed over."""
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": source, "session_id": "s-1"})
+    return [entry["id"] for entry in runner.tables.get(timeout=2)]
+
+
+@UNIX_LEG
+def test_the_first_lines_table_is_the_sessions_before_any_ready(turns_env, session_ep):
+    write_config(turns_env, SHIPPED_ON)
+    ep, runner = session_ep()
+    ids = [entry["id"] for entry in runner.first["guards"]]
+    assert ids == ["turns.removal", "turns.no-nested-agents", "turns.question-mode"]
+    assert ep.session()["guards"] == ids
+    assert moxi_turns.find(session_id="s-1").guards == frozenset(ids)
+
+
+@UNIX_LEG
+def test_a_guard_switched_on_after_the_last_ready_is_in_guards_after_the_next(
+        turns_env, session_ep):
+    write_config(turns_env, REMOVAL_ON)
+    ep, runner = session_ep()
+    s = moxi_turns.find(session_id="s-1")
+    assert _ready_table(runner) == ["turns.removal"]
+    write_config(turns_env, BOTH_ON)
+    s.refresh()
+    assert s.guards == {"turns.removal"}
+    assert ep.session()["guards"] == ["turns.removal"]
+    assert _ready_table(runner, "clear") == ["turns.removal", "turns.no-nested-agents"]
+    s.refresh()
+    assert s.guards == {"turns.removal", "turns.no-nested-agents"}
+
+
+@UNIX_LEG
+def test_a_guard_switched_off_stays_in_guards_until_the_next_ready(turns_env, session_ep):
+    write_config(turns_env, BOTH_ON)
+    ep, runner = session_ep()
+    assert _ready_table(runner) == ["turns.removal", "turns.no-nested-agents"]
+    write_config(turns_env, REMOVAL_ON)
+    assert ep.session()["guards"] == ["turns.removal", "turns.no-nested-agents"]
+    assert _ready_table(runner, "compact") == ["turns.removal"]
+    assert ep.session()["guards"] == ["turns.removal"]
+
+
+@UNIX_LEG
+def test_a_table_whose_write_failed_changes_nothing(turns_env, session_ep, monkeypatch):
+    write_config(turns_env, REMOVAL_ON)
+    ep, runner = session_ep()
+    assert ep.session()["guards"] == ["turns.removal"]
+    write_config(turns_env, BOTH_ON)
+    monkeypatch.setattr(ep.harness._lines, "write", lambda obj: False)
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "clear", "session_id": "s-1"})
+    assert ep.session()["guards"] == ["turns.removal"]
+
+
+@UNIX_LEG
+def test_the_session_answer_loads_no_table(turns_env, session_ep, monkeypatch):
+    write_config(turns_env, REMOVAL_ON)
+    ep, _ = session_ep()
+    write_config(turns_env, BOTH_ON)
+
+    def no_reload():
+        raise AssertionError("the session answer loaded a table")
+
+    monkeypatch.setattr(ep.harness.guards, "reload", no_reload)
+    assert ep.session()["guards"] == ["turns.removal"]
+    assert moxi_turns.find(session_id="s-1").guards == {"turns.removal"}
+
+
+@UNIX_LEG
+def test_a_headless_sessions_guards_leave_question_mode_out(turns_env, session_ep):
+    write_config(turns_env, SHIPPED_ON)
+    ep, runner = session_ep(watched=False)
+    assert ep.session()["guards"] == ["turns.removal", "turns.no-nested-agents"]
+    assert _ready_table(runner) == ["turns.removal", "turns.no-nested-agents"]
+    assert ep.session()["guards"] == ["turns.removal", "turns.no-nested-agents"]
+
+
+@UNIX_LEG
+def test_a_table_made_while_the_config_did_not_read_is_the_answer(turns_env, session_ep):
+    write_config(turns_env, REMOVAL_ON)
+    ep, runner = session_ep()
+    assert ep.session()["guards"] == ["turns.removal"]
+    write_config(turns_env, "[guards\n")
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "clear", "session_id": "s-1"})
+    line = runner.guards_lines.get(timeout=2)
+    assert line["guards_ok"] is False
+    assert ep.session()["guards"] == [entry["id"] for entry in line["table"]]
+
+
+@UNIX_LEG
+def test_an_empty_table_is_an_empty_list(leg_rig):
+    ep, runner, _ = leg_rig()
+    assert runner.first["guards"] == []
+    assert ep.session()["guards"] == []
+    assert moxi_turns.find(session_id="s-1").guards == frozenset()
+
+
 # -- a host's run's endpoint --------------------------------------------------------------
 
 

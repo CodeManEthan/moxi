@@ -4,6 +4,7 @@ refusals of `presets check`."""
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 from pathlib import Path
@@ -2934,3 +2935,163 @@ def test_a_bare_launch_of_defaults_is_checked_on_the_target_they_set(monkeypatch
     # On a terminal, and on a slot, a toy launch doesn't take it.
     assert relaunch_lines({"recycle_at_limit": "relaunch"}) == []
     assert relaunch_lines({"target": "slot", "recycle_at_limit": "relaunch"}) == []
+
+
+# -- the warn-at mark: a named mark, a percent of the context window, or none ------------
+
+#: Texts that name no warning mark.
+BAD_MARKS = ("0%", "91%", "30", "3x", "95%")
+#: The hint of a `warn_at` that names no mark.
+WARN_MARK_HINT = ("set it to 1x, 1.5x or 2x, to a whole percent of the context window "
+                  "from 1% to 90% such as 30%, or to off")
+#: usage installed: the launch takes `warn_at`.
+WITH_USAGE = only("usage")
+
+
+def warn_mark_left_out(mark):
+    return f"warn_at is left out: warn_at cannot be {mark!r}; {WARN_MARK_HINT}"
+
+
+def refused_code(caught):
+    refused = caught.value
+    return refused.found.code if isinstance(refused, presets.BadPreset) else refused.code
+
+
+@pytest.mark.parametrize("text, asked, source", [
+    ("", {"typed": {"warn_at": "30%"}}, presets.TYPED),
+    ('[seat.s]\nwarn_at = "30%"\n', {"seat": "s"}, presets.PRESET),
+    ('[project.p]\nwarn_at = "30%"\n', {"project_preset": "p"}, presets.PRESET),
+    ('[defaults]\nwarn_at = "30%"\n', {}, presets.DEFAULTS),
+])
+def test_a_percent_warn_at_resolves_from_any_layer(text, asked, source):
+    got = resolve(text, WITH_USAGE, **asked)
+    assert got.values["warn_at"] == "30%" and got.sources["warn_at"] == source
+    assert got.warnings == () and "usage" in got.links
+
+
+def test_a_launch_that_relaunches_itself_at_a_percent_is_stamped_it_twice(recyclable):
+    from moxi_launcher import compose
+    from moxi_launcher.compose import Context
+
+    got = resolve("", SLOTTED, typed={**TYPED_RELAUNCH, "warn_at": "30%"})
+    assert got.warnings == ()
+    ctx = Context(request_id="r1", session_id="5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f",
+                  actor="ann", runs_dir="/runs", windows=False)
+    env = compose.compose({**got.values, "harness": got.harness}, ctx).env
+    assert env["MOXI_USAGE_WARN_AT"] == "30%"
+    assert common.option_stamps({**got.values, "harness": got.harness})[
+        "MOXI_USAGE_CROSSING_AT"] == "30%"
+
+
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_warn_at_that_names_no_mark_typed_or_in_a_preset_is_refused(mark):
+    with pytest.raises(catalog.Refused) as caught:
+        resolve("", WITH_USAGE, typed={"warn_at": mark})
+    assert refused_code(caught) == "warn-mark" and caught.value.row == "warn_at"
+    assert caught.value.hint == WARN_MARK_HINT
+    for text, asked in ((f'[seat.s]\nwarn_at = "{mark}"\n', {"seat": "s"}),
+                        (f'[project.p]\nwarn_at = "{mark}"\n', {"project_preset": "p"})):
+        with pytest.raises(catalog.Refused) as caught:
+            resolve(text, WITH_USAGE, **asked)
+        assert refused_code(caught) == "warn-mark" and caught.value.row == "warn_at"
+        found = errors(text, WITH_USAGE)
+        assert [(p.where, p.key, p.code) for p in found] == [
+            (text[1:text.index("]")], "warn_at", "warn-mark")]
+        assert found[0].problem == f"warn_at cannot be {mark!r}"
+        assert found[0].hint == WARN_MARK_HINT
+
+
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_preset_save_refuses_a_warn_at_that_names_no_mark(mark):
+    before = '[seat.s]\nmodel = "opus"\n'
+    write(before)
+    with pytest.raises(catalog.Refused) as caught:
+        presets.save("seat", "s", {"warn_at": mark}, available=WITH_USAGE)
+    assert caught.value.code == "warn-mark" and caught.value.row == "warn_at"
+    assert presets.path().read_text(encoding="utf-8") == before
+    presets.save("seat", "s", {"warn_at": "30%"}, available=WITH_USAGE)
+    assert 'warn_at = "30%"' in presets.path().read_text(encoding="utf-8")
+
+
+def test_a_bad_preset_mark_under_a_typed_one_launches():
+    text = '[seat.s]\nwarn_at = "95%"\n'
+    got = resolve(text, WITH_USAGE, seat="s", typed={"warn_at": "2x"})
+    assert got.values["warn_at"] == "2x" and got.sources["warn_at"] == presets.TYPED
+    # The check still names the preset's own value.
+    assert [(p.key, p.code) for p in errors(text, WITH_USAGE)] == [("warn_at", "warn-mark")]
+
+
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_defaults_warn_at_that_names_no_mark_is_left_out_with_a_warning(mark):
+    text = f'[defaults]\nwarn_at = "{mark}"\n'
+    got = resolve(text, WITH_USAGE)
+    assert got.values["warn_at"] == "2x" and got.sources["warn_at"] == presets.LEFT_OUT
+    assert got.warnings == (warn_mark_left_out(mark),)
+    seat = text + '[seat.s]\nmodel = "opus"\n'
+    for asked in ({"seat": "s"}, {"typed": {"harness": "codex"}}):
+        got = resolve(seat, WITH_USAGE, **asked)
+        assert got.values["warn_at"] == "" and got.sources["warn_at"] == presets.LEFT_OUT
+        assert got.warnings.count(warn_mark_left_out(mark)) == 1
+        assert "usage" not in got.links
+    # A seat's own mark wins, and the [defaults] line is still named.
+    got = resolve(text + '[seat.s]\nwarn_at = "30%"\n', WITH_USAGE, seat="s")
+    assert got.values["warn_at"] == "30%" and got.sources["warn_at"] == presets.PRESET
+    assert got.warnings == (warn_mark_left_out(mark),)
+    # The check warns at [defaults] and finds no error, for the presets either.
+    for checked in (text, seat, text + '[seat.s]\nwarn_at = "30%"\n'):
+        found = problems(checked, WITH_USAGE)
+        assert [(p.where, p.key, p.code, p.level) for p in found] == [
+            ("defaults", "warn_at", "warn-mark", presets.WARNING)]
+        assert (found[0].problem, found[0].hint) == (f"warn_at cannot be {mark!r}",
+                                                     WARN_MARK_HINT)
+
+
+#: A relaunch seat warned at a percent of the context window.
+PERCENT_SEAT = RELAUNCH_SEAT.replace('"2x"', '"30%"')
+#: The refusal of a stop after a percent warn_at.
+PERCENT_STOP = ("stop_at needs a warn_at multiple before it, and warn_at 30% is a percent "
+                "of the context window: which comes first isn't known before the session "
+                "runs")
+
+
+@pytest.mark.parametrize("text, asked", [
+    ("", {"typed": {**TYPED_RELAUNCH, "warn_at": "30%", "stop_at": "2.5x"}}),
+    (PERCENT_SEAT + 'stop_at = "2.5x"\n', {"seat": "s"}),
+    ('[defaults]\nstop_at = "2.5x"\n' + PERCENT_SEAT, {"seat": "s"}),
+])
+def test_a_stop_after_a_percent_is_refused(recyclable, text, asked):
+    with pytest.raises(catalog.StopMark) as caught:
+        resolve(text, SLOTTED, **asked)
+    assert caught.value.row == "stop_at" and caught.value.problem == PERCENT_STOP
+    assert caught.value.hint == catalog.STOP_WARN_HINT
+    if text:
+        found = errors(text, SLOTTED)
+        assert [(p.where, p.key, p.code) for p in found] == [
+            ("seat.s", "stop_at", "stop-mark")]
+        assert found[0].problem == PERCENT_STOP
+
+
+def test_a_defaults_stop_on_a_terminal_launch_at_a_percent_is_left_out(recyclable):
+    got = resolve('[defaults]\nstop_at = "2.5x"\n', SLOTTED,
+                  typed={"target": "terminal", "warn_at": "30%"})
+    assert got.values["warn_at"] == "30%" and got.target == "terminal"
+    assert got.values["stop_at"] == "" and got.sources["stop_at"] == presets.LEFT_OUT
+    assert got.warnings == ("stop_at is left out: a stop needs a launch that can relaunch "
+                            "itself, and this launch has recycle_at_limit off, so it can't "
+                            "relaunch itself",)
+
+
+@dataclasses.dataclass(frozen=True)
+class Queued(Request):
+    """A queued run's request: its own marks typed, and its hand-off file."""
+
+    queue_stop: str | None = None
+
+
+def test_a_queued_runs_marks_over_a_presets_percent_are_the_queues():
+    found = presets.read(write('[seat.s]\nwarn_at = "30%"\n'))
+    got = presets.resolve(Queued(seat="s", typed={"warn_at": "1x", "stop_at": "1.5x"},
+                                 cwd=WORK, queue_stop="/queue/j/1.md"),
+                          presets=found, available=SLOTTED)
+    assert (got.values["warn_at"], got.values["stop_at"]) == ("1x", "1.5x")
+    assert got.sources["warn_at"] == presets.TYPED

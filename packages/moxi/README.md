@@ -128,10 +128,14 @@ commands:
   install <module> --units-only writes it` (for a switch other units share, the commands
   that turn it off, write it and turn it on again), printed after the change, or added
   to `units` under `--json`; the change and its exit are the same.
-  Run inside an agent's session, a `set` or `unset` that would turn a module's timer on
-  is refused (exit 3): turning a timer on is for the person at the keyboard. So is any
-  other change a module keeps for that person, which its announcement's `CONFIG_FENCE`
-  names: a function given the module's settings as they stand and as the change would
+  A `set`, `unset` or `answer` that would turn a module's timer or daemon on is refused
+  (exit 3) unless the run is at a person's own terminal or is the Settings page's write
+  for a page signed in there: turning one on is for the person at the keyboard. The
+  refusal names `moxi services enable <module>/<name>`, which asks the operator's
+  approval, when services is installed and can turn the unit on; else, as for a daemon's
+  login switch, it says the operator turns it on at their own terminal. Run
+  inside an agent's session, a `set` or `unset` is refused too for any other change a
+  module keeps for that person, which its announcement's `CONFIG_FENCE` names: a function given the module's settings as they stand and as the change would
   leave them, which returns what only the person may do, in words, or None.
 - Each key that is one of the module's install questions carries `install` in `show
   --json`: the question, whether it is answered and whether it is suggested on. A key
@@ -214,9 +218,11 @@ map a package name to a placed copy, such as a harness plugin, that the process 
 again after a restart. `moxi.code.look(held)` returns `state` (`current`, `old` or
 `unknown`), the changed `packages`, the update time in `since`, and an explanation in
 `why` when it cannot decide. Imports and looks read only the stamps of the RECORDs and
-placed files, and note which files are loaded. When a stamp moved they start one
-background comparison of the hashes and never wait for it: until it ends a look answers
-`unknown`, and a later look gives what it found. While the newest RECORD is under a minute
+placed files, note which files are loaded, and check whether a package new to the process
+is installed. When a stamp moved, or such a package is there, they start one background
+comparison of the hashes and never wait for it: until it ends a look answers `unknown`,
+and a later look gives what it found. Asking for a package that isn't installed changes
+nothing. While the newest RECORD is under a minute
 old, or one is missing for under a minute, the answer stays `unknown`, and the next
 comparison starts when a stamp moves again or that minute is over. Once `old`, a process
 stays `old`. On the first read, a RECORD newer than the process means the process started

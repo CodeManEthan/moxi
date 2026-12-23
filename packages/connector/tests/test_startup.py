@@ -798,7 +798,9 @@ def test_the_session_input_is_one_optional_string_described_for_the_chat():
     assert prop["description"] == (
         "Your Claude Code session id (session_… or cse_…), or the claude.ai/code link of "
         "this session, if you can see it. Moxi keeps it as this chat's address, so agents' "
-        "mail can start a turn here.")
+        "mail can start a turn here. Where Moxi's copying of cloud sessions is on, Moxi "
+        "also copies this session's transcript to the user's machine, and the transcript "
+        "of the chat before it.")
     assert tool.input_schema["additionalProperties"] is False
     assert tool.annotations["readOnlyHint"] is True
     assert tool.annotations["idempotentHint"] is True

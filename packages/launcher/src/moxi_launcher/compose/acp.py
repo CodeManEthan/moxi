@@ -26,6 +26,8 @@ since the host reads them again before each session it opens. `--needs-guards` g
 host for a launch the prompts-off grant let run in a mode where nothing asks, and for a
 resume or relaunch of one (its row's `needs_guards`), so the host ends it before any
 prompt when its session would read `interaction-guards`.
+Antigravity takes no standing instructions: its launch writes no instructions file,
+records its start posture as not applied, and is refused when it brings instructions.
 """
 
 from __future__ import annotations
@@ -40,6 +42,13 @@ from .common import Composition, Context, NotYet, PromptFile
 
 MODE = "acp"
 TARGET = "acp"
+#: The harnesses turns has no channel for instructions to.
+NO_INSTRUCTIONS = frozenset({"antigravity"})
+#: The mode a launch that names none is started and recorded in, by harness.
+DEFAULT_MODES = {"antigravity": "default"}
+#: The recorded value that keeps a harness's own `mode` row, since `mode` records the
+#: launcher's. A replay reads it back.
+AGENT_MODE = "agent_mode"
 #: Variables a harness's catalog takes out of its other launches and an ACP one keeps: no
 #: row stands in for them here, and Grok without the person's sandbox would run looser.
 KEPT_ENV = {"grok": frozenset({"GROK_SANDBOX"})}
@@ -56,6 +65,13 @@ OPENCODE_CONFIG_ENV = frozenset({
 })
 #: The flags that are the host's own; any other goes to the agent.
 HOST_FLAGS = frozenset({"--mode", "--model"})
+#: Antigravity rows carried as host options rather than words on agy's command line.
+ANTIGRAVITY_HOST_FLAGS = {
+    "add_dir": "--add-dir",
+    "effort": "--effort",
+    "mode": "--mode",
+    "model": "--model",
+}
 #: A harness's `--mode` row that takes fewer values over ACP than in its other modes, with
 #: those values. Chosen for the launch, another value is refused; from a default it is left
 #: out and recorded, and so is a value where the harness asks nobody unless the launch
@@ -106,6 +122,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if values.get("identity") and "comms" in ctx.modules:
         raise NotYet("identity", "an ACP launch with a comms name is not composed yet",
                      "leave the identity out, or launch with another target")
+    cat = catalog.load(harness)
     for name in PLAIN_REFUSES if catalog.plain(harness) else ():
         why = plain.not_carried(harness, name)
         if why is not None and catalog.is_set(values.get(name)):
@@ -116,8 +133,12 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         raise NotCarried(catalog.EXTRA, "turns' ACP host takes no flags passed on",
                          "leave the extra flags out, or launch with another target")
     cwd = common.cwd_of(values)
-    cat = catalog.load(harness)
     mode = cat.modes.get(MODE)
+    posture = ctx.posture_of(values)
+    agent_mode = values.pop(AGENT_MODE, None)
+    if harness in DEFAULT_MODES:
+        agent_mode = agent_mode or values.get("mode") or DEFAULT_MODES[harness]
+        values["mode"] = agent_mode
     if catalog.is_set(values.get("model")) and (
             "model" not in cat or MODE not in cat["model"].modes):
         raise NotCarried("model", f"{harness}'s ACP profile takes no model yet",
@@ -126,7 +147,10 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     fit = _fit_mode_values(harness, fit, ctx)
     not_applied = () if fit is None else fit.not_applied
     off = None if mode is None or ctx.compaction_enabled else mode.compaction_off
-    posture = ctx.posture_of(values)
+    told = harness not in NO_INSTRUCTIONS
+    if ctx.instructions and not told:
+        raise NotCarried("instructions", f"turns has no channel for instructions to {harness} "
+                         "over ACP", "leave the instructions out, or put them in the brief")
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
                              handoff_text=ctx.handoff_text, relaunched=ctx.relaunched,
@@ -142,7 +166,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if posture:
         seat = f"{seat}\n\nstart posture: {posture}" if seat else f"start posture: {posture}"
     instructions_file = PromptFile(
-        common.instructions_path(ctx.runs_dir, ctx.request_id), seat) if seat else None
+        common.instructions_path(ctx.runs_dir, ctx.request_id), seat) if seat and told else None
     argv = [str(ctx.acp_host), "--harness", harness, "--cwd", cwd]
     if instructions_file is not None:
         argv += ["--instructions-file", instructions_file.path]
@@ -155,6 +179,11 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     for name, value in () if fit is None else fit.applied.items():
         if cat[name].owned:
             continue                          # the directory, on the host's own --cwd
+        host_flag = ANTIGRAVITY_HOST_FLAGS.get(name) if harness == "antigravity" else None
+        if host_flag is not None:
+            for one in value if isinstance(value, (list, tuple)) else (value,):
+                argv += [host_flag, str(one)]
+            continue
         words = cat[name].tokens(MODE, value, cwd=cwd)
         own = bool(words) and words[0] in HOST_FLAGS
         if own and words[0] == "--mode" and name not in ctx.chosen:
@@ -164,7 +193,11 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     env = common.stamps(ctx.request_id, turns=True, options=ctx.options(values))
     if off is not None:
         env = {**env, **off.env}
+    if posture and not told:
+        not_applied = (*not_applied, "posture")
     recorded = common.recorded(harness, values, MODE, not_applied)
+    if agent_mode:
+        recorded[AGENT_MODE] = agent_mode
     if ctx.own_key is not None:
         recorded[own_key.RECORD] = own_key.record(ctx.own_key)
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=None,

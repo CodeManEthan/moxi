@@ -194,6 +194,18 @@ def test_where_this_python_serves_no_leg_the_endpoint_starts_failed_naming_mod_s
     assert not os.path.exists(where)
 
 
+def test_the_session_answer_says_neither_window_nor_guards_though_pi_has_a_table(pi):
+    ep, runner = pi()
+    assert isinstance(runner.first["guards"], list)
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "startup", "session_id": "s-1",
+                                   "is_interactive": True})
+    assert isinstance(runner.tables.get(timeout=2), list)
+    answer = ep.session()
+    assert "window" not in answer and "guards" not in answer
+    s = turns.find(session_id="s-1")
+    assert (s.window, s.guards) == (None, None)
+
+
 def test_a_ready_with_its_session_file_carries_the_record_path(pi):
     ep, runner = pi(registry=recording("ready"))
     runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "startup", "session_id": "s-1",

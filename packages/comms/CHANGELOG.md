@@ -12,6 +12,9 @@
   launch's, takes the copy the new binding is handed into a digest of its own, and acks it
   by that turn's end; a turn that did not answer still gets the mail again. Sessions
   already running when this is installed repeat as before until launched again.
+- A session with a comms name loads comms' wire module in its turns process at its
+  `start`, so a later change to that file makes the session read as running old code. A
+  session with no comms name loads none of it.
 - While the connector module is installed, only a binding of adapter kind `connector`
   binds the names `[connector] identity` and `identities` list: the daemon refuses
   another kind `name-reserved`, reading the names at each bind, and mail for such a name

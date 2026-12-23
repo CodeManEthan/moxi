@@ -78,7 +78,8 @@ REASON_T = (
     "feed it to cat through a heredoc whose delimiter is quoted: the guard skips only the "
     "body of a quoted heredoc (<<'EOF') fed to cat, tee, python3 - or node -."
 )
-#: Rule T's reason on a harness with no approval stop (Codex, OpenCode, Pi).
+#: Rule T's reason on a harness with no approval stop of this kind (Antigravity, Codex,
+#: OpenCode, Pi).
 REASON_T_UNWATCHED = (
     "Refused before it ran (turns removal guard). This command's text mentions a directory "
     "change (cd, pushd, popd or chdir), a removal (rm or rmdir) and a `*`. After a change "
@@ -109,7 +110,8 @@ REASON_LONG = (
 REASONS = {"T": REASON_T}
 #: Each rule's letter and its reason, per harness; a harness not named here gets
 #: `REASONS`.
-HARNESS_REASONS = {"claude": REASONS, "codex": {"T": REASON_T_UNWATCHED},
+HARNESS_REASONS = {"antigravity": {"T": REASON_T_UNWATCHED},
+                   "claude": REASONS, "codex": {"T": REASON_T_UNWATCHED},
                    "copilot": {"T": REASON_T_UNWATCHED},
                    "grok": {"T": REASON_T_UNWATCHED},
                    "muse": {"T": REASON_T_UNWATCHED},

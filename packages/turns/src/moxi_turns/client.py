@@ -342,8 +342,9 @@ class Session:
     `cache_source` (where the harness keeps its sessions: OpenCode's database, Codex's
     `sessions` folder) and `agent_model` (`{"agent": name, "model": "provider/model" or
     None}`, the agent a prompt that names none runs on) when the host reports them (the
-    OpenCode host both, the Codex host the first), and `after_tool_dropped` once an
-    after-tool row has had a call's input and result dropped.
+    OpenCode host both, the Codex host the first), `after_tool_dropped` once an
+    after-tool row has had a call's input and result dropped, and `window` and `guards`
+    when the endpoint knows them (`window` and `guards` below).
     `refresh()` asks again.
     `capabilities` is what the session offers, as its hello answered. Close it with
     `close()`, or use it as a context manager; collecting it closes it too.
@@ -413,6 +414,30 @@ class Session:
         them; None when it did not."""
         value = self._info.get("agent_model")
         return dict(value) if isinstance(value, dict) else None
+
+    @property
+    def window(self) -> bool | None:
+        """Whether the session has a window: True only when Claude Code itself said a
+        person is at the prompt, False when it said nobody is (a `claude -p` run, the
+        SDK) and for turns' headless Claude host, None when turns can't tell (any other
+        harness, an endpoint that doesn't answer it, no ready yet, or a word that was no
+        boolean). None is "can't tell": a caller counts it as no window. From the last
+        `session` answer; `refresh()` asks again."""
+        value = self._info.get("window")
+        return value if isinstance(value, bool) else None
+
+    @property
+    def guards(self) -> frozenset[str] | None:
+        """The ids of the guards the session runs now: the table it read at its last
+        start, clear or compaction, so a guard switched on since is not among them until
+        the next. None when that is not known (any harness but Claude Code's own endpoint,
+        an endpoint that doesn't answer it, or no table handed over yet); an empty set
+        when the table is empty. From the last `session` answer; `refresh()` asks
+        again."""
+        value = self._info.get("guards")
+        if not isinstance(value, list) or not all(isinstance(g, str) for g in value):
+            return None
+        return frozenset(value)
 
     @property
     def capabilities(self) -> frozenset[str]:

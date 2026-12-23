@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A command rounds prints for recording the operator's words at a comms message holds no
+  `--said SAID`, since `rule` copies the words from that message: the command in the
+  message that tells an agent of an answer or a reply, the fix of a question marked
+  answered already, a reply's mark that failed, and the command for a correction or own
+  words that the page sends with its message as the pointer, with the text around each
+  saying so. One at any other pointer keeps `--said SAID` and its line. With comms not
+  installed, the command a correction is kept with, and the one the page's tray shows,
+  read `--text TEXT [--said SAID unless PTR is comms:<digits>]`.
 - A green check lasts as long as what it checked. The newest whole check at a build's tip
   now decides, on this machine, on a lane or in the cloud and by either `check_by`, for the
   check step, finish, join, the read API's `check_due` and what `show` and the board
@@ -39,6 +47,10 @@
   with rows says `exists = "searched"` in its report, and a finding of what the rows
   missed is major with `missed`. A project turns the rows off with `exists_check =
   false` in its `[projects.<key>]` table.
+- rounds' guards file names, beside `GUARDS`, the settings the watched-paths guard's verdict
+  depends on (`SETTING_KEYS`): its switch, `watched_paths_guard.enabled`. turns reads them
+  to carry the guard to a Claude Code cloud session; a turns that knows no `SETTING_KEYS`
+  loads the file as before.
 - The lander holds a critical hold while a member at a level that runs alone is in the
   queue: no other batch is built, each running batch is let finish when its CI left is
   under the new `let_finish_minutes` (10 by default; 0 to 240) or else ended with its

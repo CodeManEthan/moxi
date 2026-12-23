@@ -4,10 +4,11 @@ cloud sets up a Claude Code cloud session with the Moxi modules you pick and the
 project's data: `moxi cloud script` prints the cloud environment's setup script, `moxi
 cloud start` gets the project's data ready and starts a session (a link, or `claude
 --cloud` with `--cli`), and `moxi cloud setup` runs inside the session. It requires
-loadout, read through loadout's interface 1, and takes memory and projects as optional
-links. With turns it offers the trigger gate, the guard `cloud.triggers`, which judges a
-cloud task before it starts against rounds' commissioned builds (rounds optional) under
-two switches of its own, both off by default, and keeps a ledger of the triggers each
+loadout, read through loadout's interface 1, and takes memory, projects and sessions
+(sessions' interface 18, for the session `start --cli` started) as optional links. With
+turns it offers the trigger gate, the guard `cloud.triggers`, which judges a cloud task
+before it starts against rounds' commissioned builds (rounds optional) under two switches
+of its own, both off by default, and keeps a ledger of the triggers each
 RemoteTrigger result shows, which `moxi cloud triggers check` joins with the gate's
 admissions and tells, once each, through comms (optional).
 """
@@ -33,6 +34,9 @@ OPTIONAL = {
               "names (stage_build); without rounds it refuses every build.",
     "secrets": "the notes watcher scans what it commits with secrets' credentials "
                "set in the session.",
+    "sessions": "start --cli hands the session it started to sessions' list of cloud "
+                "sessions, whose transcripts sessions copies to this machine while its "
+                "cloud.enabled is on.",
     "turns": "the trigger gate, the guard cloud.triggers, runs before RemoteTrigger and "
              "shell calls while triggers_guard.round or triggers_guard.setup is on; the "
              "notes watcher's ready listener runs where a session reads turns' plugins, "
