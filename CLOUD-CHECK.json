@@ -1,0 +1,18 @@
+{
+  "tip": "6043e851cadcc71c48fa2ed6f5689e925d179b7e",
+  "base": "62764a45c7ede68e60cc1225edb64fc417095535",
+  "command": "uv run --locked moxi-dev check --base 62764a45c7ede68e60cc1225edb64fc417095535",
+  "exit": 1,
+  "packages": {
+    "moxi-dev": "not run",
+    "launcher": "not run"
+  },
+  "failed_ids": [
+    "static: lint launcher packages/launcher/tests/test_seat_sandbox_live.py:196 imports moxi_memory and moxi_sessions directly (l.196-410, l.198), breaking contract 'an optional module is reached only through moxi.modules.load'"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 512,
+  "notes": "import-linter contract broken in launcher by new file tests/test_seat_sandbox_live.py (not in BASE), so the check ran no suites (moxi-dev, launcher not run). git 2.43.0 (git-core PPA blocked); Chromium linked 1243->1248 and launches."
+}
