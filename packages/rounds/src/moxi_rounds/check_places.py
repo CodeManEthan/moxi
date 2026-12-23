@@ -40,13 +40,14 @@ fits (`CloudStep.act`):
 - `WAITS` with it: a session may be going, or the remote gives no answer and a send of
   this request is on record that wasn't refused, so a paid result may be there. With no
   such send an unread remote hides nothing, and the request reads as unsent.
-- `RECORDS` its result, which its branch holds.
+- `RECORDS` what it ended with: its result, which its branch holds; or a cut, where the
+  branch holds something that can't be used, or no result came in `cloud_check.wait_s`.
+  The check ends with a result, and goes on after a cut.
 - `ENDS`: the request has its result and a whole check on record still counts at the tip
-  (`on_record`), which the command ends with, whichever run that is; or it ended with none
-  that can be used, or this check waited for it in vain.
+  (`on_record`), which the command ends with, whichever run that is.
 - `CLOUD_ONLY`: a person asked for a fresh session (`--again`) and it isn't sent yet, so
   no other place is weighed, whatever is on record and whatever the cloud's limits are.
-- `WEIGHS` the cloud like any place. Only when it is chosen is a request sent, the unsent
+- `WEIGHS` the cloud like any place, also after a request that ended with a cut. Only when it is chosen is a request sent, the unsent
   one where there is one, else a new one. Nothing is asked for or sent where a whole check
   on record still counts at the tip: the command then ends with that. A new one is made
   while the tip has fewer than `cloud_send.REQUESTS_MAX`; at that many the cloud is used
@@ -255,7 +256,8 @@ class Choice:
     or no answer by the time it had (`asked`). That is once in a command: a lane asked
     again later holds this machine back no more. A lane that is not ready is `drop`ped for
     the rest of the command. The places the log says are used up are out too, and one that
-    cut the check once stands behind the others (`go_by`)."""
+    cut the check once stands behind the others (`go_by`); such a cloud is asked once no
+    other place is left, or each lane left was out of reach for its time (`cloud_waits`)."""
 
     def __init__(self, found: Fitting) -> None:
         self.fitting = found
@@ -269,6 +271,7 @@ class Choice:
         #: The places that cut this check once and are asked once more, after the others.
         self.once_cut: frozenset[str] = frozenset()
         self._answer_by: dict[str, float] = {}
+        self._reach_by: dict[str, float] = {}
 
     @property
     def here(self) -> bool:
@@ -314,6 +317,21 @@ class Choice:
         """`lane` was asked, and has until `answer_by_s` on the caller's clock; only the
         first call for a lane counts."""
         self._answer_by.setdefault(lane, answer_by_s)
+
+    def tried(self, lane: str, reach_by_s: float) -> None:
+        """`lane`, which gave no answer since `reached`, is tried, and counts as out of
+        reach from `reach_by_s`; only the first call since then counts."""
+        self._reach_by.setdefault(lane, reach_by_s)
+
+    def reached(self, lane: str) -> None:
+        """`lane` gave an answer."""
+        self._reach_by.pop(lane, None)
+
+    def cloud_waits(self, now_s: float) -> bool:
+        """Whether the cloud cut this check once and another place may still take it."""
+        return own.PLACE_CLOUD in self.once_cut and any(
+            self._reach_by.get(one, float("inf")) > now_s
+            for one in self.left if one != own.PLACE_CLOUD)
 
     def said(self, place: str, why: str) -> None:
         """`place` can't start the check now, and `why`: its say, with its newest reason."""
@@ -436,12 +454,11 @@ def on_record(state: states.State, stage: str, *, name: str, tip: str,
 
 
 def by_request(state: states.State, stage: str, request: Mapping | None, standing, *,
-               tip: str, run: Mapping | None, waited: bool = False) -> CloudStep:
+               tip: str, run: Mapping | None) -> CloudStep:
     """What a check of the stage's build at `tip` does by its newest cloud `request` there,
     as the module's docstring says. `standing` is where the request stands
     (`cloud_send.Standing`), None where the remote gave no answer; `run` the whole check on
-    record (`on_record`); `waited` whether this command waited for this request's session
-    already."""
+    record (`on_record`)."""
     from . import cloud_check, cloud_send, checking
 
     unsent = CloudStep(CLOUD_ONLY, request) if request is not None and (
@@ -453,15 +470,12 @@ def by_request(state: states.State, stage: str, request: Mapping | None, standin
         return CloudStep(WAITS, request) if paid else unsent
     if standing.state == cloud_send.RUNNING:
         return CloudStep(WAITS, request)
-    if standing.state == cloud_send.ANSWERED:
+    if standing.state in (cloud_send.ANSWERED, cloud_check.UNUSABLE, cloud_send.DEAD):
         return CloudStep(RECORDS, request)
     if standing.state == cloud_send.UNSENT:
         return unsent
-    if standing.state == cloud_check.UNUSABLE or (
-            standing.state == cloud_send.DEAD and waited):
-        return CloudStep(ENDS, request)
-    if standing.state == cloud_send.DONE and (
-            run is not None or standing.ended["type"] != checking.RAN):
+    if (standing.state == cloud_send.DONE and run is not None
+            and standing.ended["type"] == checking.RAN):
         return CloudStep(ENDS, request, run=run)
     asked = [one for one in cloud_check.requests(state, stage) if one.get("commit") == tip]
     return CloudStep(WEIGHS, run=run,

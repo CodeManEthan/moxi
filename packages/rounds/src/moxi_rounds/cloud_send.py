@@ -589,6 +589,15 @@ class NoResult(RoundsError):
     exit_code = exits.TEMPFAIL
 
 
+class NeedsPerson(Refused):
+    """The cloud can't be sent this check until a person fixes something: the cloud module,
+    the push, the cloud task or its token."""
+
+
+class RequestsUsed(Refused):
+    """The build has as many requests at its tip as a check makes by itself."""
+
+
 @contextmanager
 def at_work(name: str, stage: str, stamp: quiet.RecordStamp | None,
             env=None) -> Iterator[None]:
@@ -750,14 +759,14 @@ class Checked:
                         passed_s=self.clock.passed_s)
 
     def cloud(self):
-        """The cloud module's API. Raises `Refused` where it is missing or gives no answer
-        a send can be judged by."""
+        """The cloud module's API. Raises `NeedsPerson` where it is missing or gives no
+        answer a send can be judged by."""
         found = modules.load("cloud", interface=CLOUD_INTERFACE)
         if found.ok:
             return found.api
         # An update half done can leave a module that doesn't load.
         self._look_at_gate()
-        raise Refused([Unmet(
+        raise NeedsPerson([Unmet(
             f"cloud_check.start has rounds start the check's session through the cloud "
             f"module, which it can't use here ({found.reason or found.state}), so nothing "
             "was pushed", f"moxi install cloud, or update it, then {self.command} --wait")])
@@ -937,7 +946,7 @@ class Checked:
             table = self.table()
             task, remote = str(table["start"]), str(table["remote"])
             if not task:
-                raise Refused([Unmet("cloud_check.start names no cloud task any more, so "
+                raise NeedsPerson([Unmet("cloud_check.start names no cloud task any more, so "
                                      "nothing was pushed", "name one, or have the project's "
                                      "own lane run the check")])
             api = self.cloud()
@@ -1011,7 +1020,7 @@ class Checked:
         """Record a new request after `found`, the newest one's standing, and return it.
         None, with nothing recorded, where a newer request or a result of that one is there
         by the hold of the round's lock that would record it, or no session is needed
-        (`_needs_none`). With `most`, `Refused` where
+        (`_needs_none`). With `most`, `RequestsUsed` where
         the build has that many requests at the tip. `again` marks the request as one a
         person asked for (`check_places.AGAIN`)."""
         seen = None if found.request is None else found.request["n"]
@@ -1030,7 +1039,7 @@ class Checked:
                 return None
             asked = self._at_tip(view.state)
             if most is not None and len(asked) >= most:
-                raise Refused([self._used_up(view.state, asked)])
+                raise RequestsUsed([self._used_up(view.state, asked)])
             branch = cloud_check.branch_of(
                 str(own.cloud_check(self.settings, self.repo)["branch"]), name=self.name,
                 stage=self.stage, tip=self.look.tip, n=1 + len(asked))
@@ -1146,7 +1155,7 @@ class Checked:
         not there to send any more. A note in force is returned with nothing tried. With
         `wait` false, `TurnTaken` where the turn isn't free now; with the turn, a check
         waits until fewer than `cloud_check.at_once` sessions are going either way. Raises
-        `Refused` for a send a person must fix, `NoResult` where the line stalled or
+        `NeedsPerson` for a send a person must fix, `NoResult` where the line stalled or
         nothing was started and the round's lock stayed held, and `Locked` where a lock was
         held before anything was sent."""
         counted = Sessions(self.repo, self.env, self.say)
@@ -1194,7 +1203,7 @@ class Checked:
     def _try_in_turn(self, request: Mapping) -> Answer | None:
         """Wait, with the turn held, until the project may have one more session, then try
         once: the refusal that is worth trying again, None once there is nothing left to
-        send, and `Refused` for one a person must fix."""
+        send, and `NeedsPerson` for one a person must fix."""
         branch = str(request["branch"])
         while True:
             while self._at_limit(branch):
@@ -1208,8 +1217,8 @@ class Checked:
             if answer.outcome != REFUSED or answer.theirs:
                 return None
             if not answer.later:
-                raise Refused([Unmet(f"the check was not sent to the cloud: {answer.why}",
-                                     f"{answer.fix}, then {self.command} --wait")])
+                raise NeedsPerson([Unmet(f"the check was not sent to the cloud: {answer.why}",
+                                         f"{answer.fix}, then {self.command} --wait")])
             return answer
 
     def _row_began_s(self, request: Mapping, wait_s: float) -> float:
@@ -1262,13 +1271,18 @@ class Checked:
     def _go_on_past(self, exc: Exception, failing_s: float) -> None:
         """Wait after a round's lock that is held, or a remote that can't be read, which
         failed for `failing_s` seconds now. `NoResult` once that, or the wait for the
-        session this check waits on, is `wait_s`."""
+        session this check waits on, is `wait_s`. Where the cloud is one of the project's
+        places, once it is `wait_s` and the session was waited for that long again: a
+        result may be there that no read could give."""
         wait_s = float(self.table()["wait_s"])
         why = _line(f"{' '.join(exc.argv)}: {exc.why}"
                     if isinstance(exc, cloud_check.ReadFailed) else exc)
         since = None if self._joined is None else self._joined.since
-        if failing_s >= wait_s or (since is not None
-                                   and self.clock.passed_s(since) >= wait_s):
+        waited_s = None if since is None else self.clock.passed_s(since)
+        over = (failing_s >= wait_s and (waited_s is None or waited_s >= 2 * wait_s)
+                if self.among_places else
+                failing_s >= wait_s or (waited_s is not None and waited_s >= wait_s))
+        if over:
             raise NoResult(f"no result could be read in {wait_s:g} s: {why}",
                            f"{self.command} --wait tries again")
         if why not in self._said:
@@ -1308,6 +1322,13 @@ class Checked:
                         + (f" (session {found.session})" if found.session else ""),
                         f"{self.command} --wait asks for a fresh session")
 
+    def wait_on(self, state: states.State, request: Mapping) -> None:
+        """Wait for `request`, whose branch gave no answer and which `state` says was sent,
+        by the time of its newest send that was not refused."""
+        since = [sent or sending for sending, sent in sends(state, self.stage, request)
+                 if sent is None or sent.get("outcome") != REFUSED][-1]
+        self._joined = Standing(RUNNING, request=request, since=since)
+
     def _join(self, found: Standing) -> None:
         self._joined = found
         self._mine.add(found.request["n"])
@@ -1335,15 +1356,32 @@ class Checked:
                                         request=request, read=found.read,
                                         why=found.read.why)
 
+    def _cut(self, state: states.State, request: Mapping, read: cloud_check.Read
+             ) -> tuple[str, str] | None:
+        """The cause and why of a request that its branch `read` shows ended with no result
+        that can be used, None for one that may still get one."""
+        wait_s = float(self.table()["wait_s"])
+        found = standing(state, self.stage, request, read, wait_s=wait_s,
+                         passed_s=self.clock.passed_s)
+        who = f" (session {found.session})" if found.session else ""
+        if found.state == cloud_check.UNUSABLE:
+            return found.state, f"{'; '.join(read.why) or 'its branch is not a result'}{who}"
+        if found.state == DEAD:
+            return found.state, f"no result in {wait_s:g} s{who}"
+        return None
+
     def _record(self) -> cloud_check.CloudChecked | None:
-        """Read the result again and record it; None where there was none to record."""
+        """Read the result again and record it, or where the cloud is one of the project's
+        places that the request ended without one (`_cut`); None where there was nothing to
+        record."""
         at = (self.look.tip, self.look.merge_base)
         with self._at_work():
             done = cloud_check._once(
                 self.name, self.stage, by=self.by, settings=self.settings,
                 home=folders.Home(self.where.project, self.where.rounds_dir),
                 slug=self.where.slug, again=False, wait_s=self.lock_wait_s, at=self.at,
-                env=self.env, say=self.say, picked={at}, if_due=False, pinned=at)
+                env=self.env, say=self.say, picked={at}, if_due=False, pinned=at,
+                cut=self._cut if self.among_places else None)
         return done if done.ran is not None else None
 
     # -- asking afresh -----------------------------------------------------------------

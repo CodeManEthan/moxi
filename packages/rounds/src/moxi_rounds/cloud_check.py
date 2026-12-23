@@ -746,12 +746,16 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
 def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug: str,
           again: bool, wait_s: float, at: str | None, env, say,
           picked: set[tuple[str, str]], if_due: bool,
-          pinned: tuple[str, str] | None = None) -> CloudChecked:
+          pinned: tuple[str, str] | None = None,
+          cut: Callable[[states.State, Mapping, Read], tuple[str, str] | None] | None = None
+          ) -> CloudChecked:
     """One pass of `check`: ask, or read once. `picked` holds each tip and merge-base
     whose pick was read and sends the build to the cloud; this pass adds its own. With
     `if_due` it raises `checking._AlreadyChecked` for a run on record at the tip. With
     `pinned`, a tip and its merge-base, it asks for nothing: it reads the newest request
-    there, and refuses a build that is no longer there or has none."""
+    there, and refuses a build that is no longer there or has none. `cut` says of a read
+    with no result, by the round's state and the request, with which cause and why the
+    request ended with none; it is then recorded so, by the read it was judged by."""
     where = write.Where(home.project, home.rounds_dir, slug)
     command = f"moxi rounds check {name} {stage}"
     found = _Found()
@@ -822,9 +826,21 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
             branch = branch_of(str(table["branch"]), name=name, stage=stage, tip=look.tip,
                                n=n)
             return write.Entry(REQUESTED, {**fields, "branch": branch})
-        if read is None or read.state != RESULT:
+        if read is None:
             return None
         branch = found.request.get("branch")
+        if read.state != RESULT:
+            ended = None if cut is None else cut(view.state, found.request, read)
+            if ended is None:
+                return None
+            # Another check may have recorded the end since this one read the round.
+            found.recorded = result_of(view.state, stage, found.request)
+            if found.recorded is not None:
+                return None
+            return write.Entry(UNFINISHED_EVENT, {
+                **fields, "place": checking.BY_CLOUD, "cause": ended[0], "branch": branch,
+                "result_commit": read.head if read.state == UNUSABLE else None,
+                "result_exit": None, "why": ended[1]})
         found.recorded = next((one for one in recorded(view.state, stage)
                                if one.get("result_commit") == read.head
                                and one.get("branch") == branch), None)
@@ -868,11 +884,11 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         return CloudChecked(**base, branch=branch, state=PENDING, request=request,
                             why=(f"{branch} was asked for by another check meanwhile and "
                                  "is not read yet",))
-    if read.state != RESULT:
+    ran = next((one for one in written.events
+                if one["type"] in (checking.RAN, UNFINISHED_EVENT)), None)
+    if ran is None:
         return CloudChecked(**base, branch=branch, state=read.state, request=request,
                             read=read, why=read.why)
-    ran = next(one for one in written.events
-               if one["type"] in (checking.RAN, UNFINISHED_EVENT))
     return _from_ran(base, branch, request, ran, read=read)
 
 

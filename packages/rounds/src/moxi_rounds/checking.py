@@ -978,10 +978,10 @@ class Ran:
 
 @dataclass(frozen=True)
 class Cut:
-    """A run of the whole check that a machine started and that gave no result there, in a
+    """A run of the whole check that a place started and that gave no result there, in a
     project that names its check places, as `check` recorded it: the round's `name`, the
     `stage`, the `commit` (the tip) and its `merge_base`, the `place`, the `cause` and
-    `why`, the `output` file, the `check.unfinished` written (`event`) and the after-append
+    `why`, the `output` file, None for the cloud's, the `check.unfinished` written (`event`) and the after-append
     callbacks that `failed`. It says nothing for or against the build."""
 
     name: str
@@ -991,7 +991,7 @@ class Cut:
     place: str
     cause: str
     why: str
-    output: Path
+    output: Path | None
     event: dict
     failed: tuple = ()
 
@@ -2077,7 +2077,8 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
         cloud = cloud_place.CloudPlace(
             in_the_place(count=count, on_look=driver.poll, first=first),
             lock_path=lock_file(env), sends=wait_for_result or if_due, if_due=if_due,
-            standing=standing)
+            standing=standing, goes_on=lambda done: goes_on(_cut_of(
+                done.ran, name=name, stage=stage, failed=done.failed)))
         driver.watch = cloud.watch
 
     def goes_on(cut: Cut) -> None:
@@ -2087,7 +2088,8 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
         nonlocal held
         if say is not None:
             say(cut.line)
-            say(f"output: {cut.output}")
+            say(f"output: {cut.output}" if cut.output is not None
+                else f"branch: {cut.event.get('branch')}")
             for _callback, error in cut.failed:
                 say(f"what is kept from the record was not brought up to date ({error}); "
                     "the next command that writes does it again")
@@ -2152,12 +2154,20 @@ def _cut_in(written: write.Written, *, name: str, stage: str) -> Cut | None:
     from . import cloud_check
 
     one = written.events[-1]
-    if one["type"] != cloud_check.UNFINISHED_EVENT:
-        return None
-    return Cut(name=name, stage=stage, commit=one["commit"], merge_base=one["merge_base"],
-               place=one["place"], cause=one["cause"], why=one["why"],
-               output=Path(places.expand_home(one["output"])), event=one,
-               failed=written.failed)
+    return (_cut_of(one, name=name, stage=stage, failed=written.failed)
+            if one["type"] == cloud_check.UNFINISHED_EVENT else None)
+
+
+def _cut_of(event: Mapping, *, name: str, stage: str, failed: tuple) -> Cut:
+    """The cut that the `check.unfinished` `event` is of."""
+    from . import cloud_check
+
+    output = event.get("output")
+    return Cut(name=name, stage=stage, commit=event["commit"],
+               merge_base=event["merge_base"], place=cloud_check.cut_place(event),
+               cause=cloud_check.cut_cause(event), why=str(event.get("why")),
+               output=None if output is None else Path(places.expand_home(output)),
+               event=dict(event), failed=failed)
 
 
 def _none_left(found: _Look, choice: check_places.Choice, *, name: str, again: str
@@ -2590,13 +2600,19 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     say = held.say or (lambda _line: None)
     choice = found.choice
     cloud = found.cloud
+
+    def for_cloud() -> bool:
+        """Whether the check waits for the cloud to take checks again, beside machines."""
+        return (cloud.sends and choice.cloud
+                and not choice.cloud_waits(_monotonic()))
+
     # The one item is the check's ticket in the line, replaced where a lane that ran
     # nothing gives it a new one.
     mine = [check_line.take(lock_path, {
         **_coordinated_fields(found, held),
         **({} if choice is None else {
             check_line.TAKES: list((ahead or choice).takes(_monotonic()))}),
-        **({} if cloud is None else {check_line.FOR_CLOUD: cloud.sends and ahead is None}),
+        **({} if cloud is None else {check_line.FOR_CLOUD: for_cloud() and ahead is None}),
     })]
     still = ("still trying this machine" if choice is None or choice.here
              else "it is asked again")
@@ -2614,7 +2630,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
         takes = choice.takes(_monotonic())
         return check_line.rewrite_takes(
             lock_path, mine[0], takes,
-            for_cloud=None if cloud is None else cloud.sends) and HERE in takes
+            for_cloud=None if cloud is None else for_cloud()) and HERE in takes
 
     def on_local_wait(reason: tuple, words: str) -> None:
         if choice is not None:
@@ -2704,7 +2720,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             tried_here = here_counts()
             no_machine = choice is not None and not choice.takes(_monotonic())
             if no_machine:
-                if cloud is None:
+                if cloud is None or not choice.cloud:
                     raise _none_left(found, choice, name=held.name, again=held.again)
                 cloud.end_if_over()
             if tried_here:
@@ -2722,6 +2738,8 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         choice.said(lane, "an earlier check waits for it")
                     continue
                 if lane not in polls and now >= reconnect[lane]:
+                    if choice is not None:
+                        choice.tried(lane, now + _reach_s(settings, lane))
                     try:
                         request, _here, machine = _lane_request(
                             found, lane, settings=settings, wait=False, poll=True,
@@ -2738,6 +2756,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         next_try[lane] = now + LANE_POLL_S
                         if choice is not None and poll.answer_by is not None:
                             choice.asked(lane, poll.answer_by)
+                            choice.tried(lane, poll.answer_by)
                     except sending.LaneError as exc:
                         polls.pop(lane, None)
                         reconnect[lane] = now + LANE_RECONNECT_S
@@ -2758,6 +2777,8 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     continue
                 kind, value = answer
                 unreached.pop(lane, None)
+                if choice is not None:
+                    choice.reached(lane)
                 if kind == "busy":
                     reason = f"lane {lane} ({poll.lane['host']}) is busy: {value}"
                     if choice is not None:
@@ -2967,6 +2988,16 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
         if local is not None:
             return local
     return None
+
+
+def _reach_s(settings, lane: str) -> float:
+    """How long `lane` may give no answer, in seconds, before it counts as out of reach:
+    as long as one ask of it may take."""
+    from . import sending
+
+    machine = own.lane(settings, lane)
+    return sending.ANSWER_WAIT_S + (
+        0.0 if machine is None else float(machine["connect_timeout_s"]))
 
 
 def _not_started(lane: str, exc: RoundsError, choice: check_places.Choice | None) -> str:

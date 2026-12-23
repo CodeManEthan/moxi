@@ -3144,10 +3144,12 @@ def _cloud_checked(ran, args, out) -> int:
                   file=out)
     elif ran.state == cloud_check.UNFINISHED:
         how = "recorded before" if ran.already else "recorded"
+        cause = cloud_check.cut_cause(ran.ran)
         print(f"read: {cloud_check.RESULT_FILE} at "
               f"{str(ran.ran.get('result_commit'))[:12]}, exit "
-              f"{ran.ran.get('result_exit')}; {how} as a check that didn't run to its end",
-              file=out)
+              f"{ran.ran.get('result_exit')}; {how} as a check that didn't run to its end"
+              if cause == cloud_check.UNFINISHED else
+              f"read: no result that can be used; {how} as {cause}", file=out)
         for line in ran.why:
             print(f"  why: {line}", file=out)
         print(f"  next: {again} --again, then {again} --wait, for a fresh session",

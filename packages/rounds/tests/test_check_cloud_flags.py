@@ -88,7 +88,7 @@ def test_a_plain_check_beside_a_session_that_goes_says_so_and_ends_with_no_lock(
     ({}, "green", "check.ran", 0),
     ({"exit": 1, "failed_ids": ["t::broken"]}, "red", "check.ran", 1),
     ({"exit": 124, "packages": {}}, "unfinished", "check.unfinished", 1),
-    ({"tip": "0" * 40}, "unusable", "check.sent", 1)])
+    ({"tip": "0" * 40}, "unusable", "check.unfinished", 1)])
 def test_a_plain_check_reads_what_a_session_left_once_and_records_it(
         place, holder, fields, state, kind, code):
     place.set(CLOUD_FIRST)
@@ -98,18 +98,19 @@ def test_a_plain_check_reads_what_a_session_left_once_and_records_it(
 
     assert main(["check", ROUND, "B1"]) == code
 
-    assert place.kinds()[-1] == kind and len(place.kinds()) == 3 + (state != "unusable")
+    assert place.kinds()[-1] == kind and len(place.kinds()) == 4
     assert len(place.cloud.fires) == 1 and not place.sleeps
-    if state != "unusable":
-        assert cloud_send.Sessions("proj-a").others("", wait_s=WAIT_S) == 0
+    if kind == cloud_check.UNFINISHED_EVENT:
+        assert log.read_round(place.path)[-1]["cause"] == state
+    assert cloud_send.Sessions("proj-a").others("", wait_s=WAIT_S) == 0
 
 
-def test_a_plain_check_says_of_a_session_past_its_time_that_wait_asks_afresh(place):
+def test_a_plain_check_records_a_session_past_its_time_as_dead(place):
     place.set(CLOUD_FIRST)
     a_session_going(place)
     place.passed[0] += WAIT_S
     done = plain(place)
-    assert done.state == cloud_check.PENDING and "--wait asks for a fresh" in done.why[0]
+    assert done.state == cloud_check.UNFINISHED and done.ran["cause"] == cloud_check.DEAD
     assert place.kinds().count("check.requested") == 1 and place.runs() == []
 
 
@@ -214,7 +215,7 @@ def test_again_goes_past_the_three_requests_of_a_tip(place):
     three_dead(place)
     assert again(place).state == cloud_check.ASKED
     place.on_sleep = at_sleep(1, place.answer)
-    assert place.run().state == "green" and len(place.cloud.fires) == 4
+    assert place.run().state == "green" and len(place.cloud.fires) == 1
 
 
 def test_again_for_a_pick_the_cloud_cannot_pass_runs_here(place, holder):

@@ -479,36 +479,41 @@ def test_a_check_stays_with_a_session_that_may_go_while_the_remote_gives_no_answ
     assert len(place.cloud.fires) == 1 and the_run(place)["place"] == "cloud"
 
 
-def test_a_send_a_person_must_fix_ends_the_check(place):
-    place.set(CLOUD_FIRST)
+def test_a_send_a_person_must_fix_ends_the_check_that_has_no_other_place(place):
+    place.set('["cloud"]')
     place.cloud.answers = [answer(status=401, refused="no such token")]
     with pytest.raises(Refused, match="no such token"):
         place.run()
     assert place.runs() == [] and the_note() is None and nothing_held()
 
 
-def test_a_request_that_ended_unfinished_ends_the_check_with_no_place_asked(place):
+def test_a_request_that_ended_unfinished_uses_the_cloud_up_and_a_machine_is_asked(place):
     place.set(CLOUD_FIRST)
     place.on_sleep = at_sleep(1, lambda: place.answer(exit=124, packages={}))
-    assert place.run().state == "unfinished"
-    assert place.run().state == "unfinished"
-    assert len(place.cloud.fires) == 1 and place.runs() == []
+    assert place.run().passed
+    assert len(place.cloud.fires) == 1 and the_run(place)["place"] == "here"
 
 
-def test_a_session_waited_for_in_vain_ends_the_check_and_the_next_asks_afresh(place):
-    place.set(CLOUD_FIRST)
-    with pytest.raises(cloud_send.NoResult, match="no result on"):
-        place.run()
-    assert nothing_held() and place.runs() == []
+def test_a_session_waited_for_in_vain_is_asked_afresh_by_the_same_check(place):
+    place.set('["cloud"]')
     place.on_sleep = lambda n: place.answer() if len(place.cloud.fires) == 2 else None
     assert place.run().state == "green" and len(place.cloud.fires) == 2
+    assert nothing_held()
 
 
 def three_dead(place) -> None:
-    for _n in range(cloud_send.REQUESTS_MAX):
-        with pytest.raises(cloud_send.NoResult):
-            place.run()
-        place.sleeps.clear()
+    """Three requests whose sessions gave nothing, none with an end on record: each but the
+    newest was replaced by a person."""
+    head = place.tree.rev()
+    for n in range(1, 1 + cloud_send.REQUESTS_MAX):
+        fields = {"stage": "B1", "commit": head,
+                  "merge_base": place.tree.git("merge-base", "main", head).strip(),
+                  "branch": f"cloud-check/asked-{n}"}
+        log.append(place.path, cloud_check.REQUESTED, fields, by="coder")
+        for kind, more in ((cloud_send.SENDING, {}),
+                           (cloud_send.SENT, {"outcome": cloud_send.STARTED})):
+            log.append(place.path, kind, {**fields, "push_commit": head, **more}, by="coder")
+    place.passed[0] += WAIT_S
 
 
 def test_after_three_requests_at_a_tip_the_machines_are_asked(place):
@@ -517,15 +522,15 @@ def test_after_three_requests_at_a_tip_the_machines_are_asked(place):
     assert place.run().passed
     event = the_run(place)
     assert event["place"] == "here" and "3 requests" in over(event)["cloud"]
-    assert len(place.cloud.fires) == 3
+    assert not place.cloud.fires
 
 
-def test_after_three_requests_a_check_with_only_the_cloud_is_refused(place):
+def test_after_three_requests_a_check_with_only_the_cloud_has_used_up_every_place(place):
     place.set('["cloud"]')
     three_dead(place)
-    with pytest.raises(Refused, match="3 requests at"):
+    with pytest.raises(check_places.AllUsedUp, match="3 requests at"):
         place.run()
-    assert len(place.cloud.fires) == 3 and nothing_held()
+    assert not place.cloud.fires and nothing_held()
 
 
 @pytest.mark.parametrize("why", ["too many packages", "an outage"])
