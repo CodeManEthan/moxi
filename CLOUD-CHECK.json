@@ -1,0 +1,17 @@
+{
+  "tip": "6fb59a51994476417b918bd1631906e001536641",
+  "base": "e1dc272a1875f39a0efc382b114afce2c35bbde3",
+  "command": "uv run --locked moxi-dev check --base \"e1dc272a1875f39a0efc382b114afce2c35bbde3\"",
+  "exit": 0,
+  "packages": {
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "rounds": 5
+  },
+  "duration_s": 1286,
+  "notes": "All static steps and the rounds suite passed (10605 passed, 5 skipped). git 2.43.0 here (PPA blocked), older than 2.54; Chromium 1243 linked as 1248 and launched fine."
+}
