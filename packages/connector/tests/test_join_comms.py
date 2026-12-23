@@ -789,9 +789,13 @@ CALL = "claude-call"
 @pytest.fixture
 def two_names(rig):
     """The installed providers started with comms' `[connector] identities` listing
-    `CALL` beside `ME`, ringing off; stopped at the end."""
+    `CALL` beside `ME`, ringing off; stopped at the end. comms' provider is built once, at
+    its import, from the config of that moment, as a host builds it at its start; it is
+    imported before this config is written, so a worker that runs this first still builds
+    it as every other test here reads it, with its note and its unkeyed hand-off."""
     from moxi_connector.providers import Registry
 
+    comms("connector")
     RIG.write_config(None, f'[connector]\nidentities = ["{CALL}"]\nring_chat = false\n')
     found = Registry.from_group()
     asyncio.run(found.start(dict(os.environ)))

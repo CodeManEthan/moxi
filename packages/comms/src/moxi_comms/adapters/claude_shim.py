@@ -1179,9 +1179,12 @@ class ClaudeShim:
 
     def _query_owed(self, identity: str, authors: dict, referents: list) -> dict:
         """The daemon's `owed` query on a short connection of its own, with a 0.5 s
-        timeout. Raises on any failure."""
+        timeout. Raises on any failure. It names the highest id this binding
+        reported `injected`, which the daemon may not have read yet."""
+        with self._lock:
+            through = self.in_hand.injected_high
         return binding.query_owed(self.socket_path, identity, authors, referents,
-                                  client_type=DaemonClient)
+                                  client_type=DaemonClient, through=through)
 
     def mark_blocked(self, names) -> None:
         """The holder returned the block: the turn is held open, the named

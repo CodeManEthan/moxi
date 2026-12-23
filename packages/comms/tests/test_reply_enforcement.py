@@ -19,6 +19,7 @@ rig are pure and run once.
 
 from __future__ import annotations
 
+import threading
 import time
 
 import pytest
@@ -1382,6 +1383,36 @@ def test_examples_the_operators_own_lane_owes(rig, pair):
     assert owed_ids(rev) == [typed.id]
 
 
+def test_the_stop_holds_a_debt_whose_injected_the_daemon_has_not_read_yet(
+        rig, pair, monkeypatch):
+    """The Stop's `owed` query goes on a connection of its own, so the daemon may read
+    it before the `injected` the shim sent on its binding. The query names the highest
+    id the shim injected, and the daemon counts nothing at or below it undelivered: the
+    Stop holds the turn whichever frame it reads first."""
+    lead, rev = pair
+    real = rig.daemon._methods["injected"]
+    release, done = threading.Event(), threading.Event()
+
+    def late(conn, params):
+        release.wait(PROC_WAIT_S)
+        try:
+            return real(conn, params)
+        finally:
+            done.set()
+
+    monkeypatch.setitem(rig.daemon._methods, "injected", late)
+    task = rig.post_as_operator([R], "status?")
+    try:
+        arrive(rev, task)
+        assert R not in rig.daemon.injected_through, "the daemon read the injected"
+        decision = shim_drive.stop_and_end(rev, **QUIET)
+    finally:
+        release.set()
+    assert decision.block and decision.names == (task.id,)
+    assert done.wait(PROC_WAIT_S)
+    assert rig.daemon.injected_through.get(R) == task.id
+
+
 @pytest.mark.parametrize("operator_name", ["chief"], indirect=True)
 def test_a_reply_to_a_named_operator_pays_the_debt(rig, pair):
     lead, rev = pair
@@ -1474,9 +1505,6 @@ def test_end_to_end_the_plain_case_is_reminded_once_then_recorded(rig, pair, tmp
     wait_for_queue(rev, 1)
     shim_drive.turn_ended(rev)                                        # injects it
     assert owed_ids(rev) == [task.id]
-    # The Stop comes after the daemon has heard of the injection, as it does when a
-    # model takes the turn: until then the daemon counts the message undelivered.
-    assert wait_until(lambda: rig.daemon.injected_through.get(R) == task.id)
     decision = shim_drive.stop_and_end(rev, **QUIET)
     assert decision.block and f"lead's msg {task.id}" in decision.block
     decision = shim_drive.stop_and_end(rev, **AGAIN)
@@ -1493,7 +1521,6 @@ def test_end_to_end_a_payment_in_the_continuation_clears_the_debt(rig, pair):
     task = send(rig, R, "build the fix", "--posture", "once", who=LEAD)
     wait_for_queue(rev, 1)
     shim_drive.turn_ended(rev)                                        # injects it
-    assert wait_until(lambda: rig.daemon.injected_through.get(R) == task.id)
     assert shim_drive.stop_and_end(rev, **QUIET).block
     answer = reply(rig, task.id, "done, commit abc", who=REVIEWER)
     indexed(rig, answer.id)
@@ -1514,10 +1541,6 @@ def test_end_to_end_a_delegation_with_reply_once_waits_without_a_reminder(rig, p
     indexed(rig, answer.id)
     wait_for_queue(rev, 1)
     rev.on_turn_boundary()                          # the worker's answer wakes R
-    # `injected` is a notify on the binding's connection and the owed query opens its
-    # own, so the query can be served first and read the answer as `undelivered`.
-    assert wait_until(lambda: int(rig.daemon.injected_through.get(rev.identity) or 0)
-                      >= int(answer.id))
     assert rev.on_stop(dict(QUIET)).names == (task.id,)
     assert worker
 

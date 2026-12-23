@@ -9135,6 +9135,8 @@ comms	packages/comms/src/moxi_comms/adapters/binding.py	`copy_injected` the (id,
 comms	packages/comms/src/moxi_comms/adapters/binding.py	"""An `injected` naming `high` goes out on this binding. A copy's text-less one	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/binding.py	"""After an `injected` naming `high` went out: the copy's (id, digest) whose	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/binding.py	text-less `injected` must go once more behind it, because the daemon keeps the	keep	injected	injected
+comms	packages/comms/src/moxi_comms/adapters/binding.py	`through` is the highest id the caller has reported `injected` on its binding	keep	injected	injected
+comms	packages/comms/src/moxi_comms/adapters/binding.py	that `injected`, and would count the message undelivered."""	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	"""`injected` for a digest whose high id is `high`, with its text, on the	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	connection now. When `high` is below a copy whose text-less `injected` went out	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	self.in_hand.injected(high)	keep	injected	injected
@@ -9145,14 +9147,23 @@ comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	client, binds, ident
 comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	tell = self.in_hand.injected(mid, copy_digest=digest)	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	client.notify("injected", {"identity": identity, "digest": digest})	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	client, binds = self._client, self.in_hand.binds	keep	_client	_client
+comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	reported `injected`, which the daemon may not have read yet."""	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/harness.py	text-less `injected` went out on this binding, that one goes once more behind	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/harness.py	self.in_hand.injected(through)	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/harness.py	daemon.notify("injected", {"identity": identity, "digest": behind[1]})	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/harness.py	answered copy is reported `injected` with no text, so `explain` and the reply	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/harness.py	tell = self.in_hand.injected(mid, copy_digest=digest)	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/harness.py	client.notify("injected", {"identity": identity, "digest": digest})	keep	injected	injected
+comms	packages/comms/src/moxi_comms/adapters/harness.py	reported `injected`, which the daemon may not have read yet."""	keep	injected	injected
+comms	packages/comms/src/moxi_comms/daemon.py	the asking adapter has reported `injected` on its binding: the query comes on a	keep	injected	injected
+comms	packages/comms/src/moxi_comms/daemon.py	connection of its own and may be read before that `injected` is.	keep	injected	injected
 comms	packages/comms/tests/test_cold_every_sender.py	monkeypatch.setenv("HOME", str(tmp_path / "home"))	keep	HOME	HOME
+comms	packages/comms/tests/test_harness_base.py	it before the port's `injected`: the query names the highest id put in."""	keep	injected	injected
+comms	packages/comms/tests/test_harness_base.py	assert port._daemon.frames[-1]["op"] == "injected"	keep	injected	injected
 comms	packages/comms/tests/test_harness_homes.py	home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(home)}	keep	HOME	HOME
+comms	packages/comms/tests/test_reply_enforcement.py	it before the `injected` the shim sent on its binding. The query names the highest	keep	injected	injected
+comms	packages/comms/tests/test_reply_enforcement.py	real = rig.daemon._methods["injected"]	keep	injected	injected
+comms	packages/comms/tests/test_reply_enforcement.py	monkeypatch.setitem(rig.daemon._methods, "injected", late)	keep	injected	injected
 launcher	packages/launcher/tests/test_codex_trust.py	home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(tree)}	keep	HOME	HOME
 launcher	packages/launcher/tests/test_harness_homes.py	home_name = "USERPROFILE" if core_paths._WINDOWS else "HOME"	keep	HOME	HOME
 launcher	packages/launcher/tests/test_harness_homes.py	return {"HOME": str(home), "USERPROFILE": str(home), **names}	keep	HOME	HOME
