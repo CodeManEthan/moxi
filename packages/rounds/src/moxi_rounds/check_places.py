@@ -23,6 +23,25 @@ what kept it out.
 the check would start at now, and what it passed over. Its `takes` is of machines alone:
 the cloud has a line of its own. A lane keeps this machine, where the
 project names it later, back until the lane has had its say, once in a command.
+
+**The newest cloud request** (`by_request`) comes before the places, where the cloud is
+one of them. By its state (`cloud_send.standing`) the check does the first of these that
+fits (`CloudStep.act`):
+
+- `WAITS` with it: a session may be going, or the remote gives no answer and a send of
+  this request is on record that wasn't refused, so a paid result may be there. With no
+  such send an unread remote hides nothing, and the request reads as unsent.
+- `RECORDS` its result, which its branch holds.
+- `ENDS`: the request has its result and a whole check on record still counts at the tip
+  (`on_record`), which the command ends with, whichever run that is; or it ended with none
+  that can be used, or this check waited for it in vain.
+- `CLOUD_ONLY`: a person asked for a fresh session (`--again`) and it isn't sent yet, so
+  no other place is weighed, whatever is on record and whatever the cloud's limits are.
+- `WEIGHS` the cloud like any place. Only when it is chosen is a request sent, the unsent
+  one where there is one, else a new one. Nothing is asked for or sent where a whole check
+  on record still counts at the tip: the command then ends with that. A new one is made
+  while the tip has fewer than `cloud_send.REQUESTS_MAX`; at that many the cloud is used
+  up (`CloudStep.used_up`).
 """
 
 from __future__ import annotations
@@ -31,12 +50,21 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from . import settings as own
+from . import state as states
 from .errors import Unmet
 
 #: The name of the setting, and of a lane's and the cloud's two limits.
 CHECK_PLACES = "check_places"
 PACKAGES_MAX = "packages_max"
 NOT_PACKAGES = "not_packages"
+#: What a check does by its newest cloud request.
+CLOUD_ONLY = "cloud-only"
+ENDS = "ends"
+RECORDS = "records"
+WAITS = "waits"
+WEIGHS = "weighs"
+#: The field of a request a person asked for by `--again`.
+AGAIN = "again"
 
 
 @dataclass(frozen=True)
@@ -236,6 +264,69 @@ class Choice:
         return "; ".join(f"{named(one.place)}: {one.why}" for one in self.passed_over())
 
 
+@dataclass(frozen=True)
+class CloudStep:
+    """What a check does by its newest cloud request: the `act`, and the `request` it is
+    about, for `WEIGHS` the one that is sent when the cloud is chosen, None where a new
+    one is made. `run` is the whole check on record the command ends with, for `ENDS` now
+    and for `WEIGHS` in place of asking or sending. `used_up` says that the cloud is no
+    place for a new request at this tip."""
+
+    act: str
+    request: Mapping | None = None
+    run: Mapping | None = None
+    used_up: bool = False
+
+
+def on_record(state: states.State, stage: str, *, name: str, tip: str,
+              settings) -> dict | None:
+    """The run of the whole check of the stage's build in the round `name` that is on
+    record at `tip`, from any place and any time, and still counts (`checking._stands`);
+    None with none, and where every run there was cut."""
+    from . import builds, checking
+
+    build = builds.current(state, stage)
+    if build is None:
+        return None
+    at_tip = [one for one in checking.runs(state, stage, checking.CHECK)
+              if one.get("commit") == tip]
+    run = checking._stands(state, build, at_tip, name=name, tip=tip, settings=settings)
+    return None if run is None or checking.is_cut(run) else run
+
+
+def by_request(state: states.State, stage: str, request: Mapping | None, standing, *,
+               tip: str, run: Mapping | None, waited: bool = False) -> CloudStep:
+    """What a check of the stage's build at `tip` does by its newest cloud `request` there,
+    as the module's docstring says. `standing` is where the request stands
+    (`cloud_send.Standing`), None where the remote gave no answer; `run` the whole check on
+    record (`on_record`); `waited` whether this command waited for this request's session
+    already."""
+    from . import cloud_check, cloud_send, checking
+
+    unsent = CloudStep(CLOUD_ONLY, request) if request is not None and (
+        request.get(AGAIN) is True) else CloudStep(WEIGHS, request, run=run)
+    if standing is None:
+        paid = request is not None and any(
+            sent is None or sent.get("outcome") != cloud_send.REFUSED
+            for _sending, sent in cloud_send.sends(state, stage, request))
+        return CloudStep(WAITS, request) if paid else unsent
+    if standing.state == cloud_send.RUNNING:
+        return CloudStep(WAITS, request)
+    if standing.state == cloud_send.ANSWERED:
+        return CloudStep(RECORDS, request)
+    if standing.state == cloud_send.UNSENT:
+        return unsent
+    if standing.state == cloud_check.UNUSABLE or (
+            standing.state == cloud_send.DEAD and waited):
+        return CloudStep(ENDS, request)
+    if standing.state == cloud_send.DONE and (
+            run is not None or standing.ended["type"] != checking.RAN):
+        return CloudStep(ENDS, request, run=run)
+    asked = [one for one in cloud_check.requests(state, stage) if one.get("commit") == tip]
+    return CloudStep(WEIGHS, run=run,
+                     used_up=run is None and len(asked) >= cloud_send.REQUESTS_MAX)
+
+
 def none_fits(found: Fitting, *, repo: str, again: str) -> Unmet:
     """The refusal of a check that fits no place of its project's list, run again with
     `again`."""
@@ -248,16 +339,25 @@ def none_fits(found: Fitting, *, repo: str, again: str) -> Unmet:
 
 __all__ = [
     # keep-sorted start
+    "AGAIN",
     "CHECK_PLACES",
+    "CLOUD_ONLY",
     "Choice",
+    "CloudStep",
+    "ENDS",
     "Fitting",
     "NOT_PACKAGES",
     "PACKAGES_MAX",
     "PassedOver",
+    "RECORDS",
+    "WAITS",
+    "WEIGHS",
     "any_order",
+    "by_request",
     "fitting",
     "named",
     "none_fits",
+    "on_record",
     "order",
     "why_not_lane",
     # keep-sorted end

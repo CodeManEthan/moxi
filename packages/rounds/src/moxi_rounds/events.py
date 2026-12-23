@@ -336,9 +336,10 @@ TYPES = _types(
     # (`commit`) and its merge-base with the target, and the branch the check's code and
     # result are pushed to. Nothing else rounds records means a check asked of someone
     # else and not yet run; the `check.ran` by the cloud for that branch answers it, or
-    # the `check.unfinished`.
+    # the `check.unfinished`. `again` is true where a person asked for a fresh session in a
+    # project that names its check places: the cloud is then the only place for it.
     EventType("check.requested",
-              ("stage", "commit", "merge_base", "branch"),
+              ("stage", "commit", "merge_base", "branch", "again"),
               required=("stage", "commit", "merge_base", "branch")),
     # A check's code is about to be pushed to its request's branch and a cloud session
     # started on it: the request's fields and the commit pushed (`push_commit`). Written
