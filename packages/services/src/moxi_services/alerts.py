@@ -44,6 +44,9 @@ dies between them recomputes the same key and the teller says it was told. Witho
 or a queue owner (a comms config that doesn't read counts as none) the message is
 printed, with why, and the record kept.
 
+Each pass also records what its read of the rows shows of their approvals: a row turned
+on or off outside `moxi services` since the last act on it (`acts.settle_seen`).
+
 Each pass then applies the awake rule (`awake`) to every alert key of the last day whose
 reader is not final: an alert its owner didn't read gets a copy in the connector
 identity's mail and a ring of the operator's chat, and each key's reader is kept. A key
@@ -82,7 +85,7 @@ import moxi.units
 from moxi import files, proc, times
 from moxi.paths import Layout
 
-from . import awake, rows, silence, store, verdict
+from . import acts, awake, rows, silence, store, verdict
 from .errors import ServicesError
 from .rows import MODULE
 
@@ -827,6 +830,8 @@ def _pass(*, dry_run, now, env, say, comms, doctor, listed, host, identity,
     listed_rows = listed()
     reading = verdict.read(listed_rows)
     views = verdict.views(listed_rows, reading=reading)
+    if not dry_run:
+        acts.settle_seen(views)
     now = time.time() if now is None else float(now)
     try:
         record = read_record(env)

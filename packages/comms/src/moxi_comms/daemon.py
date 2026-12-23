@@ -98,12 +98,15 @@ from . import (archive, attribution, bindings, cache, claimfile, config, constan
 from .store import books as books_mod
 from .mcp import tokens as mcp_tokens_mod
 from .attribution import Author
-from .machine_line import COLD_AT_LIVE, POSTURE_ONCE, parse as parse_machine_line
+from .machine_line import COLD_AT_LIVE, POSTURE_NONE, POSTURE_ONCE, parse as parse_machine_line
 from .record import AUTHOR_IDENTITY, AUTHOR_OPERATOR, Message
 from . import kinds as kinds_mod
 from . import grants as grants_mod
+from . import name_holders as name_holders_mod
+from . import reply_marks as reply_marks_mod
 from . import reserved as reserved_mod
 from . import scoped as scoped_mod
+from . import unseen as unseen_mod
 from .paths import comms_db, daemon_socket
 from .record import Forbidden
 from .replies import SentEntry
@@ -185,6 +188,9 @@ CASE_WITHDRAWN = books_mod.WITHDRAWN
 #: And one more, read the same way: the message waited for a name that a module then
 #: reserved, so it was dropped.
 CASE_RESERVED = books_mod.RESERVED
+#: Read from the books' `hands` before every case but the archive's: the message was
+#: sent into the name's terminal and hasn't shown there, wherever the cursor stands.
+CASE_UNSEEN = books_mod.UNSEEN
 
 #: The `kind` of an `activity` notify for a turn that ran and ended. With `handled` on
 #: it, it is a release point and settles the ids it names.
@@ -258,6 +264,7 @@ CASE_REASONS = {
         "The message was waiting for this name when a module reserved it as a send-only "
         "name. Nobody receives mail under a reserved name, so it was dropped undelivered, "
         "and its sender was not told."),
+    CASE_UNSEEN: books_mod.REASONS[books_mod.UNSEEN],
 }
 
 
@@ -366,6 +373,14 @@ class Binding:
     #: its `bind` named it. A tool token's row maps to it. None when the bind named none;
     #: such a binding registers no tool token.
     claim_key: str | None = None
+    #: Whether its adapter takes each message into its session's terminal itself and
+    #: asks the daemon before each step (`hand_next`, `hand_report`): its bind said
+    #: `asks: true`. The daemon then holds each message it sent there in `hands`.
+    asks: bool = False
+    #: Why this binding of a seat's name has no launch that shows it is the seat's
+    #: (`name_holders.SeatMark`), from the seat question at its bind; None for any
+    #: other binding. Kept in memory only.
+    mark: name_holders_mod.SeatMark | None = None
 
 
 def _pulls(binding: Binding) -> bool:
@@ -652,6 +667,9 @@ class Daemon:
         #: When this daemon started: the earliest a message it never handed over can
         #: have become readable since (`query kind="readable"`).
         self.started_at = self.clock()
+        #: The timer of the notices of messages sent into a terminal and not shown, and
+        #: of mail a session that asks hasn't taken (`unseen.Watch`), started at boot.
+        self.unseen = unseen_mod.Watch(self)
 
         #: The daemon socket's server (`wire.Host`), made at `start()`. `moxi.ipc.serve`
         #: holds the lock beside the socket for the daemon's life, so a second daemon
@@ -668,6 +686,7 @@ class Daemon:
             # The reads take no connection.
             **{name: _read(self, f"_{name}_query") for name in READS},
             "remove": self._delete,
+            "end_replies": self._end_replies,
             "open_digest": self._open_digest,
             "unread": self._unread,
             "turn_ended": self._turn_ended,
@@ -679,6 +698,9 @@ class Daemon:
             "unanswered": self._note_unanswered,
             "mcp_token": self._mcp_token,
             "mcp_endpoint": _read(self, "_mcp_endpoint_query"),
+            "hand_next": self._hand_next,
+            "hand_report": self._hand_report,
+            "unseen": self._unseen_choice,
         }
 
     # ------------------------------------------------------------------ directory
@@ -786,6 +808,7 @@ class Daemon:
         self._spawn(self._window_loop)
         self._spawn(self._backoff_loop)
         self._spawn(self._expiry_loop)
+        self._spawn(self.unseen.run)
         # boot: the endpoint of comms' tools settles before any method is answered, so
         # an adapter's answered `bind` means the endpoint is up when this daemon serves
         # it, and `mcp_endpoint` never answers from a half-started one.
@@ -997,6 +1020,7 @@ class Daemon:
             self._backoff_cond.notify_all()
         with self._expiry_cond:
             self._expiry_cond.notify_all()
+        self.unseen.wake()
         if self.host is not None:
             # The endpoint of comms' tools stops first, through the host's stop hook,
             # while the daemon still holds its socket's lock.
@@ -1421,7 +1445,323 @@ class Daemon:
             self._on_relook(b)
         return None
 
+    # ------------------------------------------------------------------ hands
+    def _asking(self, conn, params: dict, method: str) -> Binding:
+        """The binding a session that asks speaks for: bound with `asks`, from its own
+        connection."""
+        b = self._own_binding(conn, params)
+        self._not_bound(b)
+        if not b.asks:
+            raise Refusal(f"{method}: this binding didn't bind with `asks`",
+                          code=wire.INVALID_PARAMS)
+        return b
+
+    def _hand_next(self, conn, params: dict) -> dict:
+        """`hand_next`: a session that asks, before it sends one text into its terminal.
+
+        `can` says whether its tool can take a text now; `code` and `reason` say why
+        not, in its words; `message_id` names the message it would send. The answer's
+        `do` is `look` (an open hand of this launch: report it first), `nothing`,
+        `drop` (forget the id: it isn't this session's to send) or `go`, with the
+        message's payload and its hand. A `go` is written to the books first, and an
+        error leaves nothing changed: the row stays as it was."""
+        b = self._asking(conn, params, "hand_next")
+        can = params.get("can")
+        if not isinstance(can, bool):
+            raise Refusal("hand_next: `can` must be true or false", code=wire.INVALID_PARAMS)
+        code, reason = params.get("code"), params.get("reason")
+        if code is not None and not isinstance(code, str):
+            raise Refusal("hand_next: `code` must be text", code=wire.INVALID_PARAMS)
+        if reason is not None and not isinstance(reason, str):
+            raise Refusal("hand_next: `reason` must be text", code=wire.INVALID_PARAMS)
+        raw = params.get("message_id")
+        mid = None if raw is None else str(raw).strip()
+        if mid is not None and not mid.isdigit():
+            raise Refusal("hand_next: `message_id` must be a message id",
+                          code=wire.INVALID_PARAMS)
+        q = b.qualified
+        self.unseen.asked(q, can=can, code=code, reason=reason)
+        with self._name_lock(q):
+            hand = self.books.open_hand(q, launch=b.claim_key)
+            if hand is not None:
+                return {"do": "look", **unseen_mod.view(hand)}
+            if not can or mid is None:
+                return {"do": "nothing"}
+            with self._lock:
+                ours = mid in b.delivered
+                payload = b.window_payloads.get(mid) or b.overflow.get(mid)
+            state = self.books.has_row(q, mid)
+            if not ours or state is None or state == books_mod.IN_DIGEST:
+                why = ("not-handed" if not ours else "in-digest" if state is not None
+                       else self.books.dropped_reason(q, mid) or "no-row")
+                if ours and state is None:
+                    self._forget(b, mid)
+                return {"do": "drop", "message_id": mid, "reason": why}
+            expires_at = None if payload is None else payload.get("expires_at")
+            gone = self._gone(mid, expires_at=expires_at)
+            if gone is not None:
+                self._drop_rows(q, [mid], gone)
+                self._forget(b, mid)
+                return {"do": "drop", "message_id": mid, "reason": gone}
+            if payload is None:
+                payload = self._payload_of(mid)
+            last = self.books.last_hand(q, mid)
+            payload = dict(payload)
+            if last is not None and last.ended == books_mod.SENT_AGAIN:
+                payload["sent_again"] = True
+            with self._lock:
+                if self.bindings.get(q) is not b:
+                    raise Refusal("this connection holds no binding", code=wire.NOT_BOUND)
+                # Written first, and not through `_book`: a failed write raises, and
+                # the row and memory stay as they were.
+                hand = self.books.take_hand(q, mid, launch=b.claim_key, adapter=b.adapter,
+                                            binding_id=b.history_id)
+                if hand is None:
+                    return {"do": "drop", "message_id": mid, "reason": "no-row"}
+                b.delivered.discard(mid)
+                rows = self.queue.get(q)
+                if rows is not None:
+                    rows.pop(mid, None)
+                    if not rows:
+                        self.queue.pop(q, None)
+                self.unhandled_hands.pop((q, mid), None)
+                self.handed_at[(q, mid)] = self.clock()
+            self._window_take(b, lambda m: m == mid)
+        log.info("hand %s: msg=%s sent into the terminal of %s", hand.id, mid, q)
+        self.unseen.wake()
+        return {"do": "go", "hand": hand.id, "message_id": mid, "payload": payload}
+
+    def _hand_report(self, conn, params: dict) -> dict:
+        """`hand_report`: what the session saw of its open hand. `shown` ends it seen
+        (its digest and the ack, in one transaction); a refusal and `never-had-it` put
+        its message back in the name's row, sent again at once; `not-yet` changes
+        nothing. Only the hand's own launch reports it; a hand that has ended is
+        answered as it is."""
+        b = self._asking(conn, params, "hand_report")
+        try:
+            hand_id = int(params.get("hand"))
+        except (TypeError, ValueError):
+            raise Refusal("hand_report: `hand` names a hand", code=wire.INVALID_PARAMS) from None
+        state = params.get("state")
+        if state not in unseen_mod.REPORTS:
+            raise Refusal(f"hand_report: `state` is one of {', '.join(unseen_mod.REPORTS)}",
+                          code=wire.INVALID_PARAMS)
+        reason, text = params.get("reason"), params.get("text")
+        if reason is not None and not isinstance(reason, str):
+            raise Refusal("hand_report: `reason` must be text", code=wire.INVALID_PARAMS)
+        if text is not None and not isinstance(text, str):
+            raise Refusal("hand_report: `text` must be text", code=wire.INVALID_PARAMS)
+        q = b.qualified
+        with self._name_lock(q):
+            hand = self.books.hand_of(hand_id)
+            if hand is None or hand.name != q or hand.launch != b.claim_key:
+                raise Refusal(f"hand_report: hand {hand_id} isn't this launch's",
+                              code=wire.INVALID_PARAMS)
+            if not hand.is_open or state == unseen_mod.NOT_YET:
+                if hand.is_open:
+                    self.unseen.looked(hand.id)
+                return {**unseen_mod.view(hand), "moved": False, "dropped": None}
+            mid = hand.message_id
+            if state == unseen_mod.SHOWN:
+                if text is not None and len(text.encode()) > INJECTED_CAP:
+                    text = text.encode()[:INJECTED_CAP].decode(errors="ignore")
+                moved = self.books.end_seen(hand.id, text=text or "", by=q)
+                if moved.moved:
+                    with self._lock:
+                        b.handled.add(mid)
+                        kept = self.injected_through.get(q)
+                        if kept is None or _as_id(mid) > _as_id(kept):
+                            self.injected_through[q] = mid
+                        if text is not None:
+                            self.injected_digest[q] = text
+                    self.unseen.seen(q, mid)
+            else:
+                moved = self._put_back_hand(q, hand, state, by=q, reason=reason)
+        self.unseen.wake()
+        return {**unseen_mod.view(moved.hand), "moved": moved.moved,
+                "dropped": moved.dropped}
+
+    def _unseen_choice(self, conn, params: dict) -> dict:
+        """`unseen`: a person's or the sender's choice for a message sent into a
+        terminal that hasn't shown it: `sent-again` puts it back in its recipient's row
+        and sends it again at once, `let-go` ends it there. The first choice, or a
+        sighting before it, wins: a later one changes nothing and is answered with what
+        stands."""
+        mid = str(params.get("message_id") or "").strip()
+        recipient = params.get("recipient")
+        choice = params.get("choice")
+        by = params.get("by")
+        if not mid.isdigit():
+            raise Refusal("unseen: `message_id` must be a message id",
+                          code=wire.INVALID_PARAMS)
+        if not isinstance(recipient, str) or not recipient:
+            raise Refusal("unseen: `recipient` names the qualified recipient",
+                          code=wire.INVALID_PARAMS)
+        if choice not in unseen_mod.CHOICES:
+            raise Refusal(f"unseen: `choice` is one of {', '.join(unseen_mod.CHOICES)}",
+                          code=wire.INVALID_PARAMS)
+        if not isinstance(by, str) or not by.strip():
+            raise Refusal("unseen: `by` names who chose", code=wire.INVALID_PARAMS)
+        q = recipient
+        with self._name_lock(q):
+            if choice == unseen_mod.SEND_AGAIN:
+                hand = self.books.open_hand(q, message_id=mid)
+                moved = (self._put_back_hand(q, hand, choice, by=by.strip())
+                         if hand is not None else self.books.choose(
+                             q, mid, choice, by=by.strip()))
+            else:
+                moved = self.books.choose(q, mid, choice, by=by.strip())
+        if moved is None:
+            raise Refusal(f"message {mid} was never sent into the terminal of {q}",
+                          code=wire.UNKNOWN_MESSAGE, message_id=mid, recipient=q)
+        if moved.moved:
+            log.info("unseen: msg=%s to %s %s by %s", mid, q, choice, by.strip())
+            self.unseen.wake()
+        hand = moved.hand
+        return {"message_id": mid, "recipient": q, "hand": hand.id, "state": hand.state,
+                "ended_at": hand.ended_at, "ended_by": hand.ended_by,
+                "chosen": moved.moved, "dropped": moved.dropped}
+
+    def _put_back_hand(self, qualified: str, hand, how: str, *, by: str | None,
+                       reason: str | None = None):
+        """An open hand ends `how` and its message waits in the name's row again, sent
+        at once to the name's live session past every hold; withdrawn or expired, it is
+        dropped instead. Under the name's lock."""
+        mid = hand.message_id
+        with self._lock:
+            moved = self.books.put_back(hand.id, how, by=by, reason=reason,
+                                        expires=self._expiry_of(mid))
+            if moved.moved and moved.dropped is None:
+                self.queue.setdefault(qualified, {}).setdefault(mid, None)
+        if moved.dropped == books_mod.EXPIRED:
+            self._request_expiry_notice_dispatch()
+        if moved.moved and moved.dropped is None:
+            log.info("hand %s: msg=%s for %s %s; it waits in its row again", hand.id, mid,
+                     qualified, how)
+            self._push_back(qualified, mid)
+            self._queue_flush()
+        return moved
+
+    def _push_back(self, qualified: str, message_id: str) -> bool:
+        """A message put back goes to the name's live binding at once: no cache read,
+        no `[held]`, no back-off, and the binding's window takes it however full. True
+        when it went."""
+        with self._name_lock(qualified):
+            with self._lock:
+                b = self.bindings.get(qualified)
+                if b is None or message_id in b.delivered:
+                    return False
+            gone = self._gone(message_id, expires_at=self._expiry_of(message_id))
+            if gone is not None:
+                self._drop_rows(qualified, [message_id], gone)
+                return False
+            try:
+                payload = self._payload_of(message_id)
+            except Exception:                                      # noqa: BLE001
+                log.exception("sending %s again to %s failed; its row waits for the next "
+                              "release point", message_id, qualified)
+                return False
+            outcome = self._claim(b, payload, front=True)
+            if outcome == "push":
+                self._push(b, payload)
+            return outcome in ("push", "stored")
+
+    def _release_put_back(self, b: Binding) -> None:
+        """At a bind: every row put back from a terminal goes to the session at once,
+        whatever holds the name's other rows."""
+        if not self.books.is_open:
+            return
+        try:
+            ids = self.books.put_back_ids(b.qualified)
+        except Exception:                                          # noqa: BLE001
+            log.exception("could not read the rows put back for %s; they wait for the "
+                          "next release point", b.qualified)
+            return
+        for mid in sorted(ids, key=_as_id):
+            self._push_back(b.qualified, mid)
+
+    def _payload_of(self, message_id: str) -> dict:
+        """A held payload built again from the record, for an id whose payload memory
+        no longer holds. Raises when the record has no machine line for it."""
+        msg = self.record.get_message(message_id)
+        ml = parse_machine_line(msg.content) if msg is not None else None
+        if ml is None:
+            raise LookupError(f"message {message_id} has no machine line in the record")
+        self._note_message(msg, ml)
+        return self._payload(msg, ml, self.attribute(msg, live=False), backlog=False,
+                             held=True)
+
+    def _expiry_of(self, message_id: str) -> int | None:
+        """The message's expiry, a Unix second: from memory, else its line zero. None
+        when it never expires or can't be read."""
+        with self._expiry_cond:
+            at = self.expires.get(str(message_id))
+        if at is not None:
+            return at
+        try:
+            msg = self.record.get_message(str(message_id))
+        except Exception:                                          # noqa: BLE001
+            return None
+        ml = parse_machine_line(msg.content) if msg is not None else None
+        return None if ml is None else ml.expires_at
+
+    def _forget(self, b: Binding, message_id: str) -> None:
+        """The binding no longer holds `message_id`: out of its window and memory."""
+        with self._lock:
+            b.delivered.discard(message_id)
+        self._window_take(b, lambda m: m == message_id)
+
+    def _ever_handed(self, qualified: str, message_id) -> bool:
+        """Whether `message_id` was ever sent into a terminal of `qualified`. A read that
+        fails is logged and reads False: `_queue_add` and `_claim` look again."""
+        if not self.books.is_open:
+            return False
+        try:
+            return self.books.has_hand(qualified, message_id)
+        except Exception:                                          # noqa: BLE001
+            log.exception("could not read the hands of %s for %s", qualified, message_id)
+            return False
+
+    def _handed_to(self, qualified: str, message_id) -> bool:
+        """Whether `message_id` was sent into a terminal of `qualified` and has no row:
+        nothing may queue or hand it for the name again. A read that fails is logged and
+        reads False; the books' own `add` and `hand` refuse such a row all the same."""
+        if not self.books.is_open:
+            return False
+        try:
+            return self.books.hand_blocks(qualified, message_id)
+        except Exception:                                          # noqa: BLE001
+            log.exception("could not read the hands of %s for %s", qualified, message_id)
+            return False
+
     # ------------------------------------------------------------------ register
+    def _held_names(self) -> frozenset:
+        """The qualified names held for the connector now (`name_holders`), read from
+        comms' config file at this bind. A config that can't be read, or any other
+        failure here, holds nothing for this bind and logs one line."""
+        try:
+            if not name_holders_mod.connector_installed():
+                return frozenset()
+            return name_holders_mod.held_names(config.load(), installed=True)
+        except Exception as exc:  # noqa: BLE001 - a failure here never refuses a bind
+            log.warning("no name is held for the connector at this bind: comms' config or the "
+                        "connector module's state can't be read (%s)", exc)
+            return frozenset()
+
+    def _seat_answer(self, adapter: str, frame: dict,
+                     connector_names: frozenset) -> name_holders_mod.SeatAnswer:
+        """The seat question for this bind (`name_holders.seat_answer`), in the scope
+        `_register` binds it in. Not asked for a bind of kind `connector`, an auto-named
+        one, or a name held for the connector, whose own rule decides it."""
+        name = frame.get("name")
+        if adapter == kinds_mod.CONNECTOR_KIND or not isinstance(name, str) or not name \
+                or name == "auto":
+            return name_holders_mod.PLAIN
+        scope = GLOBAL if frame.get("global") else (frame.get("scope") or GLOBAL)
+        if not isinstance(scope, str) or qualify(name, scope) in connector_names:
+            return name_holders_mod.PLAIN
+        return name_holders_mod.seat_answer(name, scope, frame.get("launch"))
+
     def _register(self, conn, frame: dict) -> dict:
         adapter = frame.get("adapter") or "claude-shim"
         if adapter not in self.kinds:
@@ -1432,6 +1772,12 @@ class Daemon:
         claim_key = frame.get("claim")
         if claim_key is not None and not mcp_tokens_mod.valid_claim_key(claim_key):
             raise Refusal("claim: not a claim key", code=wire.INVALID_PARAMS)
+        # An adapter that takes texts into its terminal itself names its launch: the
+        # daemon keeps what it sent there by that claim key, across a restart of either.
+        asks = frame.get("asks") is True
+        if asks and claim_key is None:
+            raise Refusal("asks: a bind that asks names its `claim`",
+                          code=wire.INVALID_PARAMS)
         # The catch-up boundary is READ BEFORE THE LOCK. It is a record round trip -- a
         # file read, local or mock -- and taking it under the daemon's ONE lock made every register
         # wait out every other register's network call, and every router, resolver and
@@ -1441,6 +1787,15 @@ class Daemon:
         # a name that is already bound is refused with the daemon's own words even
         # when the record is also broken, exactly as when the call sat below those checks.
         hwm, hwm_error = self._high_water_mark()
+        # The names held for the connector, read before the lock as the boundary is:
+        # comms' config and the module's state. A bind of kind `connector`, and an
+        # auto-named one, asks nothing.
+        asked = frame.get("name")
+        connector_names = (frozenset() if adapter == kinds_mod.CONNECTOR_KIND
+                           or not asked or asked == "auto" else self._held_names())
+        # Whose launch the session is, for a seat's name: the launcher's answer, read
+        # before the lock too. Asked for neither of those two binds either.
+        seat = self._seat_answer(adapter, frame, connector_names)
         with self._lock, self._db() as db:
             if self._stopping:
                 # Checked under the lock the freeze took, so a register is either
@@ -1448,6 +1803,9 @@ class Daemon:
                 raise DaemonStopping()
             name = frame.get("name")
             if not name or name == "auto":
+                if asks:
+                    raise Refusal("asks: an agent-N's mail ends with its binding, so a bind "
+                                  "that asks names its name", code=wire.INVALID_PARAMS)
                 self._auto_seq += 1                     # monotonic; NEVER reused
                 name, scope, tier = f"agent-{self._auto_seq}", GLOBAL, TIER_EPHEMERAL
             else:
@@ -1484,6 +1842,14 @@ class Daemon:
                 # An unrevoked grant holds the name for one launch. No session binds it.
                 raise Refusal(grants_mod.bind_refusal(grant), code=wire.NAME_RESERVED,
                               name=q)
+            if name_holders_mod.is_held(q, connector_names):
+                # While the connector module is installed, only the connector binds its
+                # names. A binding that holds one already keeps it until it ends.
+                raise Refusal(name_holders_mod.bind_refusal(q), code=wire.NAME_RESERVED,
+                              name=q)
+            if seat.refusal is not None:
+                # The launch log shows the session was launched under another name.
+                raise Refusal(seat.refusal, code=wire.NAME_RESERVED, name=q)
             if q in self.bindings:
                 held = self.bindings[q]
                 raise Refusal(
@@ -1514,7 +1880,8 @@ class Daemon:
             hwm = max(hwm, self._seen_max, key=int)
             binding = Binding(conn=conn, qualified=q, name=name, scope=scope, tier=tier,
                               adapter=adapter, bound_at=self.clock(),
-                              replay_hwm=hwm, claim_key=claim_key)
+                              replay_hwm=hwm, claim_key=claim_key, asks=asks,
+                              mark=seat.mark)
             # The session behind the name, from the register itself: this frame is the
             # binding's own connection by construction. With it, the shim's evidence for
             # `fresh`; an id another live binding holds is refused.
@@ -1539,10 +1906,16 @@ class Daemon:
             # revoked, so a session that lost its name loses its tools with it.
             self.mcp_tokens.name_bound(q, claim_key)
             log.info("bind %s tier=%s adapter=%s", q, tier, adapter)
+            if seat.mark is not None:
+                log.info("bind %s: %s", q, seat.mark.text)
         # `high`, the catch-up boundary: the shim's registration high-water id. A `re:`
         # below it was sent before that shim could see payments.
-        return {"identity": {"name": name, "scope": scope, "tier": tier, "qualified": q},
-                "high": hwm, "token": token}
+        answer = {"identity": {"name": name, "scope": scope, "tier": tier, "qualified": q},
+                  "high": hwm, "token": token}
+        if asks:
+            answer["asks"] = True
+            self.unseen.wake()
+        return answer
 
     def _send(self, conn, params: dict) -> dict:
         """`send`: one message, written by the daemon, under the credential `as` and
@@ -1560,7 +1933,9 @@ class Daemon:
                 f"content is {len(content)} characters, over the "
                 f"{self.record.max_content_length}-character cap on one message",
                 code=wire.TOO_LONG)
-        self._refuse_unmailable(content)
+        marked = "replies_until" in params
+        until = _mark_until(params.get("replies_until"), content, now=self.clock()) \
+            if marked else None
         with self._lock:
             # Until the operator's name is reserved, an agent may hold a binding under
             # it: a live binding of that name sends as itself, with its binding's token.
@@ -1568,6 +1943,18 @@ class Daemon:
             # checked against the operator's credential whoever holds the name.
             operator = who == OPERATOR_NAME and (params.get("user") is not None
                                                  or who not in self.bindings)
+        self._refuse_unmailable(content, who=who, operator=operator)
+        # The person mark: the sender says the person test held where it sent. It is
+        # kept for the operator's lane alone; beside any other name it is refused.
+        person = params.get("person")
+        if person is not None and not isinstance(person, bool):
+            raise Refusal("send: `person` is true or false", code=wire.INVALID_PARAMS)
+        if person and not operator:
+            raise Refusal("send: only the operator's lane carries the person mark",
+                          code=wire.INVALID_PARAMS)
+        if marked and operator:
+            raise Refusal("send: only a send-only name's holder marks a message as taking "
+                          "replies", code=wire.INVALID_PARAMS)
         if operator:
             return self._send_as_operator(params, token, content)
         with self._lock, self._db() as db:
@@ -1583,8 +1970,11 @@ class Daemon:
             # before the binding check.
             grant = (None if row is not None or found is not None or who in self.bindings
                      else grants_mod.for_send(db, who))
+        if marked and row is None:
+            raise Refusal("send: only a send-only name's holder marks a message as taking "
+                          "replies", code=wire.INVALID_PARAMS)
         if row is not None:
-            return self._send_reserved(conn, row, token, content)
+            return self._send_reserved(conn, row, token, content, until=until)
         if found is not None:
             return self._send_scoped(conn, found, token, content)
         if grant is not None:
@@ -1605,24 +1995,47 @@ class Daemon:
         message = self.record.post_as_identity(qualified, self._names_channel(), content)
         return {"message_id": str(message.id)}
 
-    def _refuse_unmailable(self, content: str) -> None:
+    def _refuse_unmailable(self, content: str, *, who: str, operator: bool) -> None:
         """Refuse a `send` whose line zero names a name nobody mails: a reserved one,
         active or kept from an older comms. The verbs refuse it first, in their own
-        words; this makes it hold for every sender."""
+        words; this makes it hold for every sender. A reply `who` sends to a message of
+        that name that takes it (`reply_marks.takes`) is the one exception, and is
+        delivered to nobody."""
         ml = parse_machine_line(content)
         if ml is None:
             return
         for tag in ml.recipients:
             r = self.resolve(tag)
-            if r.resolvable and r.send_only:
+            if not r.resolvable:
+                continue
+            kept = self._marked_reply(r, ml.reply_to, sender=who, operator=operator)
+            if kept is False or (kept is None and r.send_only):
                 raise Refusal(f"{r.qualified} receives no mail: it is a send-only name",
                               code=wire.NOT_MAILABLE, name=r.qualified)
 
-    def _send_reserved(self, conn, row, token, content: str) -> dict:
+    def _marked_reply(self, r, reply_to, *, sender: str, operator: bool,
+                      at: str | None = None) -> bool | None:
+        """Whether a reply by `sender` to message `reply_to`, sent to `r`, is kept by
+        that message's mark (`reply_marks.takes`), at `at` (now by default): None when
+        `reply_to` has no mark made under `r`'s name, so the plain rule decides."""
+        if reply_to is None or not r.send_only:
+            return None
+        with self._db() as db:
+            mark = reply_marks_mod.lookup(db, reply_to)
+            if mark is None or mark.name != r.qualified:
+                return None
+            when = at if at is not None else bindings.stamp(self.clock())
+            name_held = reply_marks_mod.held(db, mark, when)
+        return reply_marks_mod.takes(mark, to=r.qualified, sender=sender,
+                                     operator=operator, at=when, name_held=name_held)
+
+    def _send_reserved(self, conn, row, token, content: str, *,
+                       until: float | None = None) -> dict:
         """A `send` under a send-only name: only its holder's token sends under it (the
         module's it is reserved for, or the program's that registered it), and never
         from inside a session. A name an older comms kept, or one in conflict, sends
-        nothing."""
+        nothing. With `until`, the message is marked as taking replies until then
+        (`reply_marks`), and the answer says `replies_until`."""
         name = row["name"]
         program = reserved_mod.held_by_program(row)
         if row["state"] != reserved_mod.ACTIVE:
@@ -1644,10 +2057,62 @@ class Daemon:
         if not row["token_hash"] or not hmac.compare_digest(row["token_hash"], given):
             raise Refusal("posting credential refused", code=wire.CREDENTIAL,
                           credential=True)
+        if until is not None:
+            with self._db() as db:
+                interval = reply_marks_mod.interval_of(db, name)
+            if interval is None:
+                raise Refusal(f"{name} is a send-only name nothing holds; nothing sends "
+                              "under it", code=wire.NAME_RESERVED, name=name)
         message = self.record.post_as_reserved(name, self._names_channel(), content)
         log.info("send %s under %s, held by %s", message.id, name,
                  "a program" if program else row["module"])
-        return {"message_id": str(message.id)}
+        answer = {"message_id": str(message.id)}
+        if until is not None:
+            ml = parse_machine_line(content)
+            recipients = [r.qualified for r in map(self.resolve, ml.recipients)
+                          if r.resolvable]
+            try:
+                self.binding_history.write(lambda db: reply_marks_mod.record(
+                    db, message_id=message.id, name=name, interval_id=interval,
+                    recipients=recipients, until=until, at=self.clock()))
+            except (sqlite3.Error, RuntimeError):
+                # Posted with no mark: a reply to it is refused, and the answer says so
+                # by leaving `replies_until` out.
+                log.exception("send %s under %s: its reply mark wasn't written",
+                              message.id, name)
+            else:
+                log.info("send %s under %s takes replies until %s", message.id, name,
+                         bindings.stamp(until))
+                answer["replies_until"] = until
+        return answer
+
+    def _end_replies(self, conn, params: dict) -> dict:
+        """`end_replies`: take the mark off one message a send-only name sent marked as
+        taking replies, under the name's holder's token, before it runs out.
+
+            -> {"as": "launcher", "token": "...", "message_id": "4611686018427387905"}
+            <- {"message_id": "4611686018427387905", "ended": true}
+
+        `ended` is false when the message had no mark of that name still on. A reply to
+        it is refused from then on, as any reply to a send-only name."""
+        who, token = params.get("as"), params.get("token")
+        raw = params.get("message_id")
+        mid = str(raw).strip() if isinstance(raw, (str, int)) else ""
+        if not isinstance(who, str) or not who or not mid.isdigit():
+            raise Refusal("end_replies: `as` names the send-only name and `message_id` "
+                          "its message", code=wire.INVALID_PARAMS)
+        with self._db() as db:
+            row = reserved_mod.lookup(db, who)
+        given = reserved_mod.token_hash(token) if isinstance(token, str) else ""
+        if (row is None or row["state"] != reserved_mod.ACTIVE or not row["token_hash"]
+                or not hmac.compare_digest(row["token_hash"], given)):
+            raise Refusal("posting credential refused", code=wire.CREDENTIAL,
+                          credential=True)
+        ended = self.binding_history.write(
+            lambda db: reply_marks_mod.end(db, mid, name=who, at=self.clock()))
+        if ended:
+            log.info("%s took the reply mark off %s", who, mid)
+        return {"message_id": mid, "ended": bool(ended)}
 
     def _send_scoped(self, conn, found, token, content: str) -> dict:
         """A `send` under a scoped sender (`scoped.py`): only its module's token for the
@@ -1809,7 +2274,8 @@ class Daemon:
         # Under the lock, so routing (which checks `withdrawn` under it before it
         # queues or hands a row) and this delete see one order. A name with no row
         # that routing hasn't reached yet is withdrawn from too; one routing passed
-        # (acked, or at or below its cursor) had it.
+        # (acked, or at or below its cursor) had it, and so did one whose terminal it
+        # was sent into (`books.withdraw` reads its hands).
         with self._lock:
             through = self.books.routed_through()
             routed = (through is not None and int(mid) <= through
@@ -1834,13 +2300,25 @@ class Daemon:
             log.info("delete %s by %s: withdrawn from %s; delivered to %s", mid,
                      author[1], ", ".join(done.withdrawn) or "nobody",
                      ", ".join(done.delivered) or "nobody")
-        delivered = [q for q in names if q not in done.withdrawn and q not in done.expired]
+        # An open hand is sent and not shown: never delivered. Its withdrawal is kept
+        # on the hand, and counts if the message is put back.
+        handed = list(done.handed)
+        delivered = [q for q in names if q not in done.withdrawn and q not in done.expired
+                     and q not in handed]
+        if not done.withdrawn and handed:
+            raise Refusal(f"message {mid} was sent into the terminal of "
+                          f"{', '.join(handed)} and hasn't shown there; it can't be taken "
+                          "back from there, and if it comes back from there it is dropped",
+                          code=wire.ALREADY_DELIVERED, message_id=mid,
+                          delivered=delivered, expired=list(done.expired), handed=handed)
         if not done.withdrawn:
             raise Refusal(f"message {mid} has already reached every recipient; nothing was "
                           "withdrawn", code=wire.ALREADY_DELIVERED, message_id=mid,
                           delivered=delivered, expired=list(done.expired))
-        return {"message_id": mid, "withdrawn": list(done.withdrawn),
-                "delivered": delivered, "expired": list(done.expired)}
+        answer = {"message_id": mid, "withdrawn": list(done.withdrawn),
+                  "delivered": delivered, "expired": list(done.expired)}
+        answer["handed"] = handed
+        return answer
 
     def _operator_user(self, params: dict) -> str:
         """The operator's user id: `user`, or the directory's one operator."""
@@ -1871,7 +2349,8 @@ class Daemon:
         try:
             message = self.record.post_as_user(user, self._names_channel(), content,
                                                token=token if isinstance(token, str)
-                                               else None)
+                                               else None,
+                                               person=params.get("person") is True)
         except Forbidden as exc:
             raise Refusal(f"the operator's credential was refused: {exc}",
                           code=wire.CREDENTIAL, credential=True) from None
@@ -2025,11 +2504,23 @@ class Daemon:
             bindings = [{"qualified": b.qualified, "name": b.name, "scope": b.scope,
                          "tier": b.tier, "adapter": b.adapter,
                          "endpoint": b.endpoint, "endpoint_since": b.endpoint_since,
-                         "handed": len(b.delivered - b.handled)}
+                         "handed": len(b.delivered - b.handled), "asks": b.asks,
+                         "seat_mark": b.mark.as_dict() if b.mark is not None else None}
                         for b in sorted(self.bindings.values(), key=lambda x: x.qualified)]
+            waits = {b.qualified: sorted(set(self.queue.get(b.qualified, {}))
+                                         | (b.delivered - b.handled), key=_as_id)
+                     for b in self.bindings.values() if b.asks}
             now = self.clock()
             waiting = self._waiting_view(now)
             unanswered = self._unanswered_rows(now)
+        # `asks`: whether its adapter takes texts into its terminal itself, and, for such
+        # a session, `unsent_reason`: why its mail waits, in its session's words
+        # (`unseen.Watch.reason_for`), read for its oldest waiting message.
+        for b in bindings:
+            ids = waits.get(b["qualified"])
+            b["unsent_reason"] = (self.unseen.reason_for(b["qualified"], ids[0] if ids
+                                                         else None)
+                                  if b["asks"] else None)
         # `waiting`: what waits in the queue for each name, one count, since one
         # queue holds offline, cold and flagged mail alike and no reason is stored.
         # `pending` stays in the answer, always empty and read by nothing here: an
@@ -2118,11 +2609,14 @@ class Daemon:
                               "posture": "open", "open_mark": false,
                               "reply_to": "4611686018427387905",
                               "text": "the body, line zero removed",
-                              "timestamp": "2026-01-01T12:00:00Z"}]}
+                              "timestamp": "2026-01-01T12:00:00Z", "person": false}]}
 
         A message is returned only when its id is above `reply_to`, its line zero's
         `re:` is `reply_to`, `author` wrote it (as the sent index and the record's
-        attribution both say), and one of its recipient tags names `identity`. Nothing
+        attribution both say), and one of its recipient tags names `identity`. When
+        `identity` is a send-only name, only a reply its message's mark kept, at the
+        reply's own time, is returned (`reply_marks.takes`). `person` is the person mark,
+        True only on the operator's lane. Nothing
         else is read from the record: the candidates come from the sent index, which
         holds every `#names` message of the last `OWED_TTL`, and only their own ids are
         fetched. So mail to any other name, the operator's included, is never read here.
@@ -2145,6 +2639,7 @@ class Daemon:
         with self._lock:
             entries = list(self.sent.get(author, ()))
         floor = _as_id(reply_to)
+        target = self.resolve(identity)
         candidates = [e for e in entries
                       if _as_id(e.id) > floor and str(e.reply_to or "") == reply_to
                       and any(tag_matches(t, identity) for t in e.tags)]
@@ -2159,12 +2654,19 @@ class Daemon:
             who = self.attribute(msg, live=False)
             if who.qualified != author:
                 continue
+            lane = msg.author_kind == AUTHOR_OPERATOR
+            if target.send_only and self._marked_reply(
+                    target, reply_to, sender=who.qualified, operator=lane,
+                    at=msg.timestamp) is not True:
+                # A send-only name keeps only the replies its message's mark took.
+                continue
             out.append({"message_id": str(msg.id),
                         "author": {"name": who.qualified, "tier": who.tier,
                                    "attribution": who.attribution},
                         "posture": ml.posture, "open_mark": bool(ml.open_mark),
                         "reply_to": str(ml.reply_to), "text": ml.text,
-                        "timestamp": msg.timestamp})
+                        "timestamp": msg.timestamp,
+                        "person": lane and self.record.person_of(msg.id) is True})
         return {"messages": out}
 
     def _history_query(self, frame: dict) -> dict:
@@ -2198,8 +2700,9 @@ class Daemon:
         that has not had its first look or turn event yet from one that never will.
         `endpoint` is whether the bound session has a turns endpoint its adapter delivers
         through (None when its adapter reports no such state), and `endpoint_for` how
-        long, on this daemon's clock, it has had it or lacked it. An unbound name answers `bound:
-        false` with every other field None; never a refusal.
+        long, on this daemon's clock, it has had it or lacked it. `asks` is whether the
+        binding asks before each text it puts into its terminal (`hand_next`). An unbound
+        name answers `bound: false` with every other field None; never a refusal.
         """
         identity = str(frame.get("identity") or "")
         now = self.clock()
@@ -2211,13 +2714,13 @@ class Daemon:
                         "bound_for": None, "cache_kind": None, "age_s": None,
                         "cache_reason": None, "cache_ttl": None, "cache_key": None,
                         "cache_code": None, "cache_source": None, "endpoint": None,
-                        "endpoint_for": None}
+                        "endpoint_for": None, "asks": None}
             answer = {"identity": identity, "bound": True, "adapter": b.adapter,
                       "session_id": b.session_id, "session_seen_at": b.session_seen_at,
                       "bound_at": b.bound_at, "bound_for": now - b.bound_at,
                       "cache_source": b.cache_source, "endpoint": b.endpoint,
                       "endpoint_for": (None if b.endpoint_since is None
-                                       else now - b.endpoint_since)}
+                                       else now - b.endpoint_since), "asks": b.asks}
         # The daemon's own read of the bound session's cache, by the function the gate
         # delivers by: the verb's hold and `moxi comms cache` read these.
         clock = self._read(b)
@@ -2272,7 +2775,7 @@ class Daemon:
                            "attribution": "verified"},
                 "recipients": ["operator"], "resolved": ["operator"],
                 "text": "the body, line zero removed",
-                "timestamp": "2026-01-01T12:00:00Z"}
+                "timestamp": "2026-01-01T12:00:00Z", "person": false}
 
         `author` is `attribute(msg, live=False)`: the record and the binding history,
         the function replay delivers by and `moxi comms history` and `moxi comms reply` print. It
@@ -2283,7 +2786,9 @@ class Daemon:
         payload carries them; `resolved` is each tag as the daemon resolves it now,
         by the one rule (null for a tag that does not resolve). A message with
         no machine line has no recipients, and its `text` is the whole body. `room` is the
-        room's name; only `#names` is routed.
+        room's name; only `#names` is routed. `person` is the person mark the message
+        was sent with, true only for a message on the operator's lane whose sender said
+        the person test held there; a message from before the mark was kept has none.
 
         An id the record does not hold is refused `unknown-message`, naming the id. An
         id that is not a message id is refused as a bad param.
@@ -2314,7 +2819,9 @@ class Daemon:
                            "attribution": author.attribution},
                 "recipients": tags, "resolved": resolved,
                 "text": ml.text if ml is not None else msg.content,
-                "timestamp": msg.timestamp}
+                "timestamp": msg.timestamp,
+                "person": msg.author_kind == AUTHOR_OPERATOR
+                and self.record.person_of(msg.id) is True}
 
     def _explain_query(self, frame: dict) -> dict:
         """Every live fact behind one identity's classification.
@@ -2362,12 +2869,20 @@ class Daemon:
             handed = {mid: at for (q, mid), at in self.handed_at.items() if q == identity}
             seen |= set(handed)
             waiting = sorted(self.queue.get(identity, {}), key=_as_id)
+            pushed = set(b.delivered - b.handled) if b is not None else set()
             through = self.injected_through.get(identity)
             digest = self.injected_digest.get(identity)
             activity = self.activity.get(identity)
+        # A message sent into the name's terminal and not shown there has no row.
+        try:
+            open_ids = ({h.message_id for h in self.books.open_hands() if h.name == identity}
+                        if self.books.is_open else set())
+        except Exception:                                          # noqa: BLE001
+            log.exception("explain: could not read the hands of %s", identity)
+            open_ids = set()
         # With no id asked, the newest message this daemon handed the name or holds
         # queued for it.
-        known = seen | set(waiting)
+        known = seen | set(waiting) | open_ids
         message_id = str(asked) if asked is not None else (
             max(known, key=_as_id) if known else None)
         handed_at = handed.get(message_id)
@@ -2403,8 +2918,34 @@ class Daemon:
             except Exception:                                      # noqa: BLE001
                 log.exception("explain: could not read why %s left %s's queue",
                               message_id, identity)
+        hand = None
+        if older is None and message_id is not None and self.books.is_open:
+            try:
+                last = self.books.last_hand(identity, message_id)
+            except (TypeError, ValueError):
+                last = None
+            except Exception:                                      # noqa: BLE001
+                log.exception("explain: could not read the hands of %s", identity)
+                last = None
+            if last is not None:
+                hand = {**unseen_mod.view(last),
+                        "launch_bound": b is not None and b.claim_key == last.launch}
+        unsent_reason = None
+        if (b is not None and b.asks and message_id is not None
+                and (message_id in waiting or message_id in pushed)):
+            unsent_reason = self.unseen.reason_for(identity, message_id)
+        if delivery is not None:
+            # The newest time the message was sent into the name's terminal, and why a
+            # session that asks hasn't taken it, in its words.
+            delivery = {**delivery, "hand": hand, "unsent_reason": unsent_reason}
         if older is not None:
             case = None                 # no case: the facts that would make one are gone
+        elif hand is not None and hand["state"] == books_mod.OPEN:
+            # Sent into its terminal and not shown there: not the cursor's, whatever
+            # it says, and not a row's.
+            case = CASE_UNSEEN
+            cursor = {**cursor, "reason": books_mod.UNSEEN,
+                      "sentence": books_mod.REASONS[books_mod.UNSEEN]}
         elif dropped is not None:
             case = dropped
         elif message_id is not None and message_id in waiting:
@@ -2465,6 +3006,15 @@ class Daemon:
             kind = self.kinds.get(r.binding.adapter)
             answer["kind"] = r.binding.adapter
             answer["person"] = kind is not None and kind.cache == kinds_mod.CACHE_PERSON
+        reply_to, sender = frame.get("reply_to"), frame.get("sender")
+        if (r.send_only and isinstance(reply_to, (str, int)) and str(reply_to).isdigit()
+                and isinstance(sender, str) and sender):
+            # The verb's check of a reply: whether the message it answers takes it
+            # (`reply_marks.takes`). Said only for a message with a mark of this name.
+            kept = self._marked_reply(r, str(reply_to), sender=sender,
+                                      operator=frame.get("operator") is True)
+            if kept is not None:
+                answer["takes_reply"] = kept
         if ever is False:
             # The identities of this name that were bound, for that refusal to name:
             # never the one asked about, never a retired one. A hint; it resolves
@@ -2622,6 +3172,10 @@ class Daemon:
                 # Routed before this pass: its rows are in the books, or it was acked.
                 continue
             q = r.qualified
+            if r.resolvable and self._ever_handed(q, msg.id):
+                # Sent into the name's terminal, open or ended: routing leaves it alone,
+                # before its expiry is looked at.
+                continue
             gone = self._gone(msg.id, ml, msg)
             if gone is not None and not r.send_only and r.resolvable and (
                     r.binding is not None or r.tier in (TIER_CHOSEN, TIER_STANDING)):
@@ -3218,11 +3772,13 @@ class Daemon:
             log.info("unbind %s: %d handed message(s) not yet handled are queued again",
                      b.qualified, len(added))
 
-    def _claim(self, binding: Binding, payload: dict) -> str:
+    def _claim(self, binding: Binding, payload: dict, *, front: bool = False) -> str:
         """Claim, retain and book one payload as a single daemon-lock section.
 
         The answer tells the caller whether the id was already held, the binding ended,
         booking failed, the payload waits in overflow, or the caller should push it.
+        `front`: the window takes it however full (a message put back from a terminal).
+        An id sent into a terminal of the name, with no row, is had.
         """
         message_id = str(payload["message_id"])
         with self._lock:
@@ -3230,8 +3786,10 @@ class Daemon:
                 return "had"
             if self.bindings.get(binding.qualified) is not binding:
                 return "ended"
+            if self._handed_to(binding.qualified, message_id):
+                return "had"
             binding.delivered.add(message_id)
-            if len(binding.window) >= WINDOW or binding.overflow:
+            if not front and (len(binding.window) >= WINDOW or binding.overflow):
                 binding.overflow[message_id] = payload
                 outcome = "stored"
             else:
@@ -3335,6 +3893,11 @@ class Daemon:
             held = {mid for rows in self.queue.values() for mid in rows}
             for b in self.bindings.values():
                 held |= b.delivered
+        try:
+            # An open hand's message is checked when the hand is put back.
+            held |= {h.message_id for h in self.books.open_hands()}
+        except Exception:                                          # noqa: BLE001
+            held |= set(due)
         with self._expiry_cond:
             self._swept_at = max(self._swept_at, now)
             for mid in due:
@@ -3457,6 +4020,8 @@ class Daemon:
             return
         if message_id in self.withdrawn:
             return                          # its author withdrew it
+        if self._handed_to(qualified, message_id):
+            return                          # sent into the name's terminal
         b = self.bindings.get(qualified)
         if b is not None and message_id in b.delivered:
             return
@@ -3822,6 +4387,7 @@ class Daemon:
         A bind is how offline mail reaches a name. Flagged rows wait for a real
         boundary: a reconnect is not a turn. A register opens no settle window."""
         self._queue_flush()
+        self._release_put_back(b)
         with self._lock:
             if not self.queue.get(b.qualified):
                 return
@@ -4546,6 +5112,23 @@ def _presented(conn, token) -> bytes:
     return hashlib.sha256(token.encode()).digest()
 
 
+def _mark_until(value, content: str, *, now: float) -> float:
+    """A `send`'s `replies_until`: a Unix time after `now`, on a message whose posture
+    isn't `[no reply]`. Anything else is refused before anything is posted."""
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value)):
+        raise Refusal("send: a mark that takes replies needs its end time, "
+                      "`replies_until`, a Unix time", code=wire.INVALID_PARAMS)
+    if value <= now:
+        raise Refusal("send: `replies_until` is not after now: a mark that takes replies "
+                      "ends later than it is made", code=wire.INVALID_PARAMS)
+    ml = parse_machine_line(content)
+    if ml is None or ml.posture == POSTURE_NONE:
+        raise Refusal("send: a message that takes replies names its recipients and "
+                      "carries no `[no reply]`", code=wire.INVALID_PARAMS)
+    return float(value)
+
+
 def _unknown_message(mid: str) -> Refusal:
     """The refusal for a message id the record doesn't hold."""
     return Refusal(f"no message {mid} in the record", code=wire.UNKNOWN_MESSAGE,
@@ -4725,5 +5308,5 @@ def main(argv=None) -> int:  # pragma: no cover - exercised by the CLI smoke run
 
 __all__ = ["Daemon", "Refusal", "Author", "Binding", "TRIM_INTERVAL", "TRIM_TICK",
            "CASE_HANDLED", "CASE_IGNORED", "CASE_NOT_ADDRESSABLE", "CASE_TURN_INCOMPLETE",
-           "CASE_EXPIRED", "CASE_WITHDRAWN", "CASE_RESERVED",
+           "CASE_EXPIRED", "CASE_WITHDRAWN", "CASE_RESERVED", "CASE_UNSEEN",
            "CASE_REASONS"]

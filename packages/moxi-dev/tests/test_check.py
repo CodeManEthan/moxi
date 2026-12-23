@@ -955,7 +955,7 @@ def test_the_suites_drop_every_selection_variable_the_kit_reads(repo):
     suites = [env for cmd, _, env in runs.calls if "pytest" in cmd]
     assert suites
     for env in suites:
-        assert testing.SHARD_ENV not in env
+        assert testing.SHARD_ENV not in env and testing.PART_ENV not in env
         assert env[testing.TIERS_ENV] == "all" and env[testing.TIMED_ENV] == "hold"
         assert all(env.get(name) != "stray" for name in testing.SELECTION_ENV)
     assert set(testing.SELECTION_ENV) <= set(check.SUITE_DROPPED_ENV)

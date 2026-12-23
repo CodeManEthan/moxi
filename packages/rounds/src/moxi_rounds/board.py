@@ -49,6 +49,10 @@ and the end cells; then a line for each other stage with an open build; then the
 other stages, folded. Each line carries its stage's current build's workers and
 where that build was started (`staffed`), and each round where its newest build was;
 the records of the workers end as every round's logs read together say (`workers`).
+Each line carries its stage's open build's `building`, when its builder started and when
+it was handed over, each null where no record shows it, read once a round
+(`usual_time.building`); `building` is null on a line with no stage, no build or a
+build that ended.
 Each line carries its stage's facts too (`stage_facts`): its repo, child round, `after`,
 `needs` each as that round's log reads it, and its commission's waits, each with its
 `kind` and `subject` as `steps` gives them. Each round carries when it opened and its
@@ -84,6 +88,8 @@ from . import (answering, builds, checking, ci, closing, corrections, decisions,
                findings, finish_actions, flows, holds, leads, needs, next_step, pointers,
                questions, report_block, showing, skips, stages, step_workers, steps, switches,
                timing, versions, waits, workers)
+from . import usual_time
+from . import on_hold as held_marks
 from . import settings as own
 from . import state as states
 
@@ -573,18 +579,21 @@ def lines(part_: Part, columns_: Sequence[Mapping], items: Items,
           known: workers.Workers | None = None,
           reader: needs.Reader | None = None) -> tuple[list[dict], dict]:
     """The round's lines, each `{kind, stage, branch, fold, phrase, cells, workers,
-    started_in}` and its stage's facts (`stage_facts`, reading needs with `reader`),
-    and its `folds`: the round line, a line for each other stage with an
+    started_in, building}` and its stage's facts (`stage_facts`, reading needs with
+    `reader`), and its `folds`: the round line, a line for each other stage with an
     open build, then the rest of the stages folded (`more` with `FOLD_MORE` or fewer of
     them, else the finished ones `landed` and the others `not-started`). A line's
     `workers` and `started_in` are its stage's current build's (`staffed`), with
-    `known` as `staffed` takes it."""
+    `known` as `staffed` takes it, and its `building` the span of its stage's open
+    build."""
     found = cells(part_, items) if found is None else found
     known = known_workers([part_]) if known is None else known
+    spans = usual_time.building(part_.state)
 
     def staff(stage: str | None) -> dict:
         listed, started = staffed(part_, stage, known)
         return {"workers": listed, "started_in": started,
+                "building": None if stage is None else spans.get(stage),
                 **stage_facts(part_, stage, reader)}
 
     state = part_.state
@@ -830,13 +839,15 @@ def opened_at(state: states.State) -> str | None:
 
 def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
                 step: Mapping | None, counts: Mapping, stalls: Sequence[Mapping] = (),
+                on_hold: Sequence[Mapping] = (),
                 known: workers.Workers | None = None,
                 reader: needs.Reader | None = None) -> dict:
     """The round as the board shows it: what its show says of it, its lead, `step` and
-    `counts` as the rounds listing gives them, its group, phrase, lines and folds,
-    where its newest build was started (`started_in`), when it opened (`opened_at`)
-    and its frozen versions, each `{n, at}`, oldest first. `known` is as `staffed`
-    takes it, and `reader` as `stage_facts` does."""
+    `counts` as the rounds listing gives them, and its stages `on_hold`, each with the
+    words the list says it in (`said`), its group, phrase, lines and folds, where its
+    newest build was started (`started_in`), when it opened (`opened_at`) and its frozen
+    versions, each `{n, at}`, oldest first. `known` is as `staffed` takes it, and
+    `reader` as `stage_facts` does."""
     state = part_.state
     found = cells(part_, items)
     made_lines, folds = lines(part_, columns_, items, found, known, reader)
@@ -847,6 +858,7 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
              "version": None if version is None else version.n,
              "step": None if step is None else dict(step), "counts": dict(counts),
              "stalls": [dict(one) for one in stalls],
+             "on_hold": [{**one, "said": held_marks.said(one)} for one in on_hold],
              "lead": part_.lead, "group": group(part_, found, items),
              "phrase": phrase(part_, found, items), "mine": items.count,
              "last_at": last_at(part_), "lines": made_lines, "folds": folds,
@@ -913,12 +925,19 @@ ACT_WORDS: dict[str, str] = {
     "stage.declared": "stage declared", "stage.changed": "stage changed",
     "stage.start_set": "self-start set",
     "hold.marked": "hold marked",
+    "fix.added": "small fix added",
+    "fix.back": "small fix sent back",
+    "fix.grouped": "small fixes grouped",
+    "fix.off": "small fix taken off",
     "ruling.recorded": "ruling recorded", "ruling.shown": "rulings shown",
     "ruling.tagged": "ruling tagged",
     "build.commissioned": "commissioned", "build.claimed": "claimed",
+    "build.level": "level set",
     "step.claimed": "step claimed", "step.worker": "step worker set",
     "act.agent": "worker's agent settled", "check.ran": "check ran",
     "check.requested": "check asked of a cloud session", "ci.read": "CI read",
+    "check.sending": "check being sent to a cloud session",
+    "check.sent": "send to a cloud session ended",
     "check.unfinished": "check in a cloud session not finished",
     "precheck.ran": "pre-check part recorded",
     "precheck.started": "pre-check part started",
@@ -1047,11 +1066,18 @@ EVENT_STEPS: dict[str, str | None] = {
     "stage.declared": steps.COMMISSION, "stage.changed": steps.COMMISSION,
     "stage.start_set": steps.COMMISSION,
     "hold.marked": steps.COMMISSION,
+    "fix.added": None,
+    "fix.back": None,
+    "fix.grouped": None,
+    "fix.off": None,
     "build.commissioned": steps.COMMISSION, "build.dropped": steps.COMMISSION,
     "build.claimed": None, "step.claimed": None, "step.worker": None,
+    "build.level": steps.COMMISSION,
     "act.agent": None,
     "ci.read": steps.CHECK, "finding.marked": steps.VERIFY_BUILD,
     "check.requested": steps.CHECK,
+    "check.sending": steps.CHECK,
+    "check.sent": steps.CHECK,
     "check.unfinished": steps.CHECK,
     "precheck.ran": steps.CHECK,
     "precheck.started": steps.CHECK,
@@ -1215,7 +1241,9 @@ def _findings(part_: Part, column: str, stage: str | None) -> dict | None:
     build = None if stage is None else builds.current(part_.state, stage)
     if column != steps.VERIFY_BUILD or build is None:
         return None
-    listed = [one.data() for one in findings.of_build(part_.state, build)]
+    # The page is given a finding without where it goes.
+    listed = [{key: value for key, value in one.data().items() if key != "goes"}
+              for one in findings.of_build(part_.state, build)]
     open_ = sorted((one for one in listed if one["state"] == report_block.OPEN),
                    key=lambda one: report_block.SEVERITIES.index(one["severity"])
                    if one["severity"] in report_block.SEVERITIES else 9)
@@ -1366,7 +1394,7 @@ def record(part_: Part, column: str, stage: str | None, items: Items, *,
 def answer_line(what: str, name: str, entry: Mapping) -> str:
     """The command that records an answer today, with `PTR` for the pointer."""
     if what == QUESTION:
-        how = "--chose K" if entry.get("options") else "--text TEXT --said SAID"
+        how = "--chose K" if entry.get("options") else corrections.TEXT_AND_SAID.lstrip()
         return f"moxi rounds rule {name} {entry['id']} {how} --record PTR"
     if what == DECISION:
         return decisions.rule_line(name, entry["id"])

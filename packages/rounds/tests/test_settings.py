@@ -60,6 +60,7 @@ DEFAULTS = {
     "defaults.render.max_pages": 6,
     "defaults.render.timeout_s": 900,
     "defaults.trace": False,
+    "defaults.exists_check": True,
     "defaults.check_on": "merged",
     "defaults.director": "",
     "defaults.landed_to": [],
@@ -67,7 +68,13 @@ DEFAULTS = {
     "defaults.dormant_days": 30,
     "defaults.slice_minutes": 45,
     "defaults.stall_notice_minutes": 60,
+    "defaults.ready_notice_days": 7,
     "defaults.sitting_at": 10,
+    "defaults.small_fixes": "any",
+    "defaults.small_fixes_days": 7,
+    "defaults.small_fixes_files": 15,
+    "defaults.small_fixes_least": 3,
+    "defaults.small_fixes_most": 10,
     "defaults.stage_files": 0,
     "defaults.stage_packages": 0,
     "defaults.start_when_ready": False,
@@ -75,6 +82,7 @@ DEFAULTS = {
                             ".mypy_cache", "node_modules", "*.egg-info"],
     "defaults.batches_at_once": 1,
     "defaults.ci_server_error_minutes": 15,
+    "defaults.let_finish_minutes": 10,
     "defaults.brief": [],
     "defaults.role_brief": {},
     "sweep.armed": False,
@@ -99,6 +107,8 @@ DEFAULTS = {
     "check_lock.start_free_mib": 0,
     "check_lock.hold_spacing_max_s": 0,
     "check_lock.between_checks_s": 0,
+    "check_lock.pass": True,
+    "check_lock.pass_max_s": 0,
     "lanes": {},
     "watched_paths_guard.enabled": False,
     "projects": {},
@@ -111,17 +121,25 @@ TYPES = {
     "defaults.render.widths": "list", "defaults.render.dark_widths": "list",
     "defaults.render.pages": "list", "defaults.render.max_pages": "int",
     "defaults.render.timeout_s": "int",
-    "defaults.trace": "bool", "defaults.check_on": "enum", "defaults.director": "string",
+    "defaults.trace": "bool", "defaults.exists_check": "bool",
+    "defaults.check_on": "enum", "defaults.director": "string",
     "defaults.landed_to": "list",
     "defaults.idle_days": "int",
     "defaults.dormant_days": "int", "defaults.slice_minutes": "int",
     "defaults.stall_notice_minutes": "int",
+    "defaults.ready_notice_days": "int",
     "defaults.sitting_at": "int",
+    "defaults.small_fixes": "enum",
+    "defaults.small_fixes_days": "int",
+    "defaults.small_fixes_files": "int",
+    "defaults.small_fixes_least": "int",
+    "defaults.small_fixes_most": "int",
     "defaults.stage_files": "int",
     "defaults.stage_packages": "int",
     "defaults.start_when_ready": "bool",
     "defaults.disposable": "list",
     "defaults.batches_at_once": "int", "defaults.ci_server_error_minutes": "int",
+    "defaults.let_finish_minutes": "int",
     "defaults.brief": "list",
     "defaults.role_brief": "table",
     "sweep.armed": "bool",
@@ -139,6 +157,8 @@ TYPES = {
     "check_lock.start_free_mib": "int",
     "check_lock.hold_spacing_max_s": "int",
     "check_lock.between_checks_s": "int",
+    "check_lock.pass": "bool",
+    "check_lock.pass_max_s": "int",
     "lanes": "table", "watched_paths_guard.enabled": "bool", "projects": "table",
 }
 
@@ -218,6 +238,7 @@ def test_moxi_config_prints_one_line_per_key(config_file):
                  'defaults.dir = "rounds"    [default]',
                  'defaults.ratify = "majors"    [default]',
                  "defaults.trace = false    [default]",
+                 "defaults.exists_check = true    [default]",
                  'defaults.check_on = "merged"    [default]',
                  'defaults.director = ""    [default]',
                  "defaults.landed_to = []    [default]",
@@ -225,6 +246,7 @@ def test_moxi_config_prints_one_line_per_key(config_file):
                  "defaults.dormant_days = 30    [default]",
                  "defaults.slice_minutes = 45    [default]",
                  "defaults.stall_notice_minutes = 60    [default]",
+                 "defaults.ready_notice_days = 7    [default]",
                  "defaults.sitting_at = 10    [default]",
                  "defaults.stage_files = 0    [default]",
                  "defaults.stage_packages = 0    [default]"):
@@ -254,7 +276,12 @@ def test_moxi_config_shows_each_key_with_a_label_and_the_words_of_each_enum_valu
     assert {name: row["unit"] for name, row in rows.items() if row["unit"]} == {
         "defaults.idle_days": "days", "defaults.dormant_days": "days",
         "defaults.slice_minutes": "minutes", "defaults.stall_notice_minutes": "minutes",
+        "defaults.ready_notice_days": "days",
         "defaults.sitting_at": "open questions",
+        "defaults.small_fixes_days": "days",
+        "defaults.small_fixes_files": "files",
+        "defaults.small_fixes_least": "fixes",
+        "defaults.small_fixes_most": "fixes",
         "defaults.stage_files": "files",
         "defaults.stage_packages": "packages",
         "defaults.render.max_pages": "pages", "defaults.render.timeout_s": "seconds",
@@ -264,7 +291,8 @@ def test_moxi_config_shows_each_key_with_a_label_and_the_words_of_each_enum_valu
         "check_lock.workers_max": "test workers", "check_lock.disk_need_mib": "MiB",
         "check_lock.load_wait_max_s": "seconds", "check_lock.start_free_mib": "MiB",
         "check_lock.hold_spacing_max_s": "seconds",
-        "check_lock.between_checks_s": "seconds"}
+        "check_lock.between_checks_s": "seconds",
+        "check_lock.pass_max_s": "seconds"}
     assert [(choice["value"], choice["words"]) for choice in
             rows["defaults.ratify"]["choices"]] == [
         ("majors", "the major ones"), ("majors+minors", "major and minor"), ("off", "none")]
@@ -384,6 +412,19 @@ def test_the_schema_refuses_a_value_of_the_wrong_shape(write_config, text, key, 
 
 
 # -- the module's own check --------------------------------------------------------------
+
+@pytest.mark.parametrize("days", [0, 7, 90])
+def test_the_ready_notice_days_take_each_whole_number_from_0_through_90(days):
+    assert settings.check_text(f"[defaults]\nready_notice_days = {days}\n") is None
+
+
+@pytest.mark.parametrize("value", ["-1", "91", "true", '"7"'])
+def test_the_ready_notice_days_refuse_any_other_value(value):
+    with pytest.raises(config.ConfigError) as caught:
+        settings.check_text(f"[defaults]\nready_notice_days = {value}\n")
+    assert caught.value.key == "defaults.ready_notice_days"
+    if value.lstrip("-").isdigit():
+        assert "from 0 through 90" in caught.value.problem
 
 def test_the_modules_check_accepts_a_valid_config():
     import textwrap

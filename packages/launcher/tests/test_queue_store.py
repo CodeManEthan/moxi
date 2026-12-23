@@ -321,8 +321,69 @@ def test_no_schema_step_and_jobs_without_the_key_keep_added_order(conn):
     b = add(conn, job_id="b", settings={"one_per": "repo"})
     c = add(conn, job_id="c")
     queue_store.update(conn, c.seq, state="continuing")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 13 == len(store.STEPS)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15 == len(store.STEPS)
     assert [queue_store.get(conn, job.seq).first_rank for job in (a, b, c)] == [
         None, None, None]
     assert [job.job_id for job in queue_store.walk_order(queue_store.jobs(conn))] == [
         "c", "a", "b"]
+
+
+def _row_and_events(conn, seq: int) -> tuple[dict, list[dict]]:
+    return (queue_store.get(conn, seq).as_json(),
+            [event.as_json() for event in queue_store.events(conn, seq)])
+
+
+def test_a_replace_writes_brief_settings_columns_and_event_in_the_jobs_own_row(conn):
+    job = add(conn, job_id="j", settings={"one_per": "repo", "level": "high"})
+    other = add(conn, job_id="other")
+    queue_store.write_first_ranks(conn, ["j"])
+    was = queue_store.get(conn, job.seq)
+
+    def decide(row, open_jobs):
+        assert row.seq == job.seq
+        assert [one.job_id for one in open_jobs] == ["other"]
+
+    new = queue_store.replace(
+        conn, was, brief="Fix the other typo.",
+        settings={"one_per": "lane", "level": "high"},
+        columns={"work": "check", "notify": "lead", "cwd": "/work/other",
+                 "harness": "claude"},
+        event=queue_store.NewEvent("replaced", {"by": "ana"}), decide=decide, at=at(1))
+    assert (new.seq, new.job_id, new.chain, new.state, new.created_at, new.first_rank) == (
+        was.seq, "j", "j", "waiting", was.created_at, was.first_rank)
+    assert (new.brief, new.work, new.notify, new.cwd, new.harness) == (
+        "Fix the other typo.", "check", "lead", "/work/other", "claude")
+    assert new.settings == {"one_per": "lane", "level": "high",
+                            queue_store.FIRST_RANK: was.first_rank}
+    [event] = [e for e in queue_store.events(conn, job.seq) if e.kind == "replaced"]
+    assert (event.detail, event.at) == ({"by": "ana"}, at(1))
+    assert queue_store.get(conn, other.seq).brief == "Fix the typo."
+
+
+def test_a_replace_refused_inside_its_write_leaves_the_row_and_its_events(conn):
+    job = add(conn, job_id="j")
+    add(conn, job_id="other")
+    before = _row_and_events(conn, job.seq)
+
+    def refuse(row, open_jobs):
+        raise RuntimeError("refused")
+
+    with pytest.raises(RuntimeError, match="refused"):
+        queue_store.replace(conn, job, brief="New.", settings={"x": 1}, columns={},
+                            event=queue_store.NewEvent("replaced"), decide=refuse)
+    assert _row_and_events(conn, job.seq) == before
+    with pytest.raises(store.TooLarge):
+        queue_store.replace(conn, job, brief="x" * (store.CAP + 1), settings={},
+                            columns={}, event=queue_store.NewEvent("replaced"))
+    assert _row_and_events(conn, job.seq) == before
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15 == len(store.STEPS)
+
+
+def test_a_replace_writes_nothing_once_the_row_is_not_the_one_checked(conn):
+    job = add(conn, job_id="j")
+    queue_store.update(conn, job.seq, state="held",
+                       settings={"held_from": "waiting"})
+    before = _row_and_events(conn, job.seq)
+    assert queue_store.replace(conn, job, brief="New.", settings={}, columns={},
+                               event=queue_store.NewEvent("replaced")) is None
+    assert _row_and_events(conn, job.seq) == before

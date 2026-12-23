@@ -8,8 +8,8 @@ from moxi import config
 
 from moxi_rounds import flows, settings
 
-ELEVEN = ["design", "verify-design", "docket", "commission", "build", "check", "render",
-          "verify-build", "finish", "ratify", "retro"]
+TWELVE = ["design", "verify-design", "docket", "commission", "build", "check", "render",
+          "verify-build", "fix", "finish", "ratify", "retro"]
 
 REPORT_STEP = ('{ step = "security-review", does = "report", before = "finish", '
                'by = "checker", model = "second", reads = ["the diff"] }')
@@ -39,10 +39,10 @@ def refusal(text: str) -> config.ConfigError:
 
 # -- the steps and the flows rounds ships ------------------------------------------------
 
-def test_rounds_defines_eleven_steps_each_for_a_round_or_a_stage():
-    assert list(flows.STEPS) == ELEVEN
+def test_rounds_defines_twelve_steps_each_for_a_round_or_a_stage():
+    assert list(flows.STEPS) == TWELVE
     assert [name for name, scope in flows.STEPS.items() if scope == flows.STAGE] == [
-        "commission", "build", "check", "render", "verify-build", "finish"]
+        "commission", "build", "check", "render", "verify-build", "fix", "finish"]
     assert set(flows.STEPS.values()) == {flows.ROUND, flows.STAGE}
 
 
@@ -74,7 +74,7 @@ def test_a_built_in_flow_says_who_does_each_step_and_at_which_tier():
 def test_no_built_in_flow_lists_a_step_every_flow_has_unlisted():
     for flow in flows.BUILT_IN.values():
         assert not {entry["step"] for entry in flow} & set(flows.UNLISTED_STEPS)
-    assert set(flows.UNLISTED_STEPS) == {"commission", "check", "render", "ratify",
+    assert set(flows.UNLISTED_STEPS) == {"commission", "check", "render", "fix", "ratify",
                                          "docket"}
 
 

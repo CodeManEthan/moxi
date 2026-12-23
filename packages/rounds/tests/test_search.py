@@ -243,10 +243,25 @@ def test_a_hit_carries_its_data_in_json(rounds, capsys):
     assert answer == {
         "id": f"{A}:C1", "log": A, "status": "open", "tags": ["sky"],
         "text": "blue", "at": answer["at"], "record": "comms:12", "said": SAID,
-        "question": {"id": "Q1", "text": "Which colour is the sky?"},
+        "said_from": "message", "question": {"id": "Q1", "text": "Which colour is the sky?"},
         "replaced_by": None, "revoked_by": None}
     assert answer["at"]
     assert found["count"] == 2
+
+
+def test_a_hit_says_where_its_words_came_from_in_json(rounds, capsys):
+    assert main(["rule", A, "--text", "Typed words.", "--said", SAID,
+                 "--record", "https://example.test/said"]) == 0
+    worded(A, "Copied words.")
+    log.append(log.round_log(rounds / "a-round"), "ruling.recorded",
+               {"id": "C3", "text": "Older words.", "record": "comms:12",
+                "kind": "substance", "stages": "all", "said": SAID}, by="planner")
+
+    found = search(capsys, PROJECT, "words")["hits"]
+
+    assert [(hit["text"], hit["said"], hit["said_from"]) for hit in found] == [
+        ("Typed words.", SAID, "typed"), ("Copied words.", SAID, "message"),
+        ("Older words.", SAID, None)]
 
 
 def test_the_text_output_is_a_block_per_hit_and_a_count(rounds, capsys):

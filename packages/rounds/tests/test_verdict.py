@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+import design_kit
 import pytest
 from moxi import times as moxi_times
 
@@ -47,7 +48,8 @@ def question(id_, **more) -> str:
 
 def stage(id_, *, after="[]") -> str:
     return "\n".join(["[[stage]]", f'id = "{id_}"', 'repo = "proj-a"',
-                      f'branch = "branch-{id_.lower()}"', f"after = {after}"])
+                      f'branch = "branch-{id_.lower()}"', 'done_when = "tests"',
+                      f"after = {after}"])
 
 
 #: A ruling search by words that no ruling of these tests matches, which a round
@@ -59,7 +61,7 @@ def fold(round_dir, *entries, prose="What the round builds."):
     """Write `design.md` with a block of `entries` and freeze it."""
     text = (f"# A design\n\n{prose}\n\n```toml rounds\n"
             + "\n\n".join([*entries, SEARCH]) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
     return freezing.freeze(ROUND, by="scout")
 
 
@@ -69,10 +71,12 @@ def finding(id_, severity="minor", state_="open", text="a line is unclear") -> s
 
 
 def report(round_dir, verdict="publishable", *, design=1, pass_="full", name="report.md",
-           findings=(), prose="What the pass found.", model="a-model"):
-    """Write a design report in the round's folder and return its path."""
+           findings=(), prose="What the pass found.", model="a-model", searched=True):
+    """Write a design report in the round's folder and return its path: one of a full
+    pass says the code was searched, unless `searched` is false."""
     keys = ['kind = "design"', f'verdict = "{verdict}"', f'pass = "{pass_}"',
             'by = "critic"', f'model = "{model}"', f"design = {design}"]
+    keys += ['exists = "searched"'] if pass_ == "full" and searched else []
     text = (f"# A report\n\n{prose}\n\n```toml rounds\n" + "\n".join(keys)
             + "".join(f"\n\n{one}" for one in findings) + "\n```\n")
     path = round_dir / name
@@ -135,7 +139,8 @@ def line_with(path, needle: str) -> int:
 def test_a_verdict_is_one_event_that_holds_what_the_report_says(round_dir):
     fold(round_dir, question("Q1"))
     path = report(round_dir, "fold-first", findings=[
-        finding("L1", "major", "open", "a gate reads prose"), finding("L2", "note")])
+        finding("L1", "major", "open", "a gate reads prose"), finding("L2", "note")],
+        searched=False)
     data, written = path.read_bytes(), path.stat().st_mtime_ns
 
     done = record(path, at=AT)
@@ -586,7 +591,7 @@ def test_a_verdict_for_an_earlier_version_leaves_what_the_design_declares_again(
         round_dir, capsys):
     whole = (question("Q1"), question("Q2"), stage("B1"), stage("B2"))
     fold(round_dir, *whole)
-    fold(round_dir, question("Q1"), stage("B1"))
+    fold(round_dir, design_kit.ROUND_LINE, question("Q1"), stage("B1"))
     fold(round_dir, *whole, prose="What the round builds, with both back.")
 
     assert main(["verdict", ROUND, str(report(round_dir, design=2)), "--as", "critic"]) == 0
@@ -1006,9 +1011,12 @@ def built(git_repo, tmp_path, capsys):
 def of_build(round_dir, head, verdict="fold-first", *, findings=(), by="critic",
              name="build-report.md", pass_="full", model="a-model", more=(),
              prose="What the pass found in the build."):
-    """Write a report of B1 read at `head` in the round's folder and return its path."""
+    """Write a report of B1 read at `head` in the round's folder and return its path.
+    Each open finding that says nowhere it goes goes to a fixer."""
     keys = ['kind = "build"', 'switches = "none"', f'verdict = "{verdict}"', f'pass = "{pass_}"',
             f'by = "{by}"', f'model = "{model}"', 'stage = "B1"', f'head = "{head}"']
+    findings = [one + '\ngoes = "fix"' if 'state = "open"' in one and "goes" not in one
+                else one for one in findings]
     text = (f"# A report\n\n{prose}\n\n```toml rounds\n" + "\n".join(keys)
             + "".join(f"\n\n{one}" for one in (*findings, *more)) + "\n```\n")
     path = round_dir / name
@@ -1035,7 +1043,7 @@ def test_a_build_report_is_recorded_against_the_head_it_read(built):
         "head": tree.rev(), "merge_base": repo.rev("main"), "by": "critic",
         "report": "build-report.md"}
     assert event["findings"] == [{"id": "L1", "severity": "major", "state": "open",
-                                  "text": "a line is unclear"}]
+                                  "text": "a line is unclear", "goes": "fix"}]
     assert [one.key for one in done.findings] == ["B1.L1"]
     assert "gate 2, findings: finding B1.L1: major, open: a line is unclear" in done.waits
 
@@ -1224,7 +1232,7 @@ def test_show_and_the_round_note_give_a_build_s_verdict_and_findings(built, caps
     assert row["findings"] == [{"id": "B1.L1", "severity": "major", "state": "open",
                                 "text": "a line is unclear", "step": "verify-build",
                                 "raised": row["verdict"]["n"],
-                                "set_by": row["verdict"]["n"]}]
+                                "set_by": row["verdict"]["n"], "goes": "fix"}]
     line = f"verdict fold-first at {tree.rev()[:7]}, full pass by critic, model a-model"
     assert line in text and line in note
     assert "finding B1.L1: major, open: a line is unclear" in text
@@ -1468,3 +1476,34 @@ def test_every_report_on_a_version_the_trace_check_did_not_run_on_is_refused(
         "trace: v1 holds no result: the check did not run on it; no report of v1 is "
         "recorded")
     assert unmet.fix.endswith(f"moxi rounds fold {ROUND}")
+
+
+# -- the launch a verdict was recorded in ------------------------------------------------
+
+@pytest.mark.parametrize("kind", ["design", "retro"])
+def test_a_verdict_recorded_inside_a_launch_carries_its_request_id(
+        round_dir, monkeypatch, kind):
+    fold(round_dir, question("Q1"), stage("B1"))
+    path = report(round_dir) if kind == "design" else other(round_dir, "retro")
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "req-verdict-1")
+
+    record(path)
+
+    event = events(round_dir)[-1]
+    assert (event["type"], event["kind"], event["launch"]) == (
+        "verdict.recorded", kind, "req-verdict-1")
+
+
+def test_a_verdict_recorded_outside_a_launch_carries_no_launch(round_dir, monkeypatch):
+    from moxi import modules
+
+    fold(round_dir, question("Q1"), stage("B1"))
+    monkeypatch.delenv("MOXI_LAUNCHER_REQUEST", raising=False)
+    record(report(round_dir))
+    assert "launch" not in events(round_dir)[-1]
+
+    # With the stamp set but no launcher to name it, there is no launch either.
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "req-absent")
+    monkeypatch.setattr(modules, "available", lambda name: False)
+    record(other(round_dir, "retro"))
+    assert "launch" not in events(round_dir)[-1]

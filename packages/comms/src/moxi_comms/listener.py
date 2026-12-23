@@ -27,6 +27,13 @@ named last as the fallback, or, when its shell can't reach comms, not at all. Th
 environment is the launch's, so the form follows only what the launch stamped. A Codex
 thread and an OpenCode session get the same form in the layer one their wrappers write.
 
+**Comms' wire.** A session with a comms name depends on comms' wire version, so at its
+`start` the listener loads `moxi_comms.wire` in the session's turns process
+(`hold_wire`), before it looks at the harness, so also where it answers nothing. turns'
+held-code check then counts that file as held: any change to it, a compatible one
+included, makes the session read as running old code. A session with no comms name loads
+nothing of it here.
+
 A session comms did not launch has no identity stamp, and comms binds no such session, so
 the listener answers None there. It answers only for Claude Code sessions: a Codex thread
 gets layer one as developer instructions at its launch.
@@ -166,16 +173,30 @@ def take_note(env, name: str | None = None) -> str | None:
     return take_file(session_dir, name) or None
 
 
+def hold_wire() -> None:
+    """Load comms' wire module in this process, so turns' held-code check counts it: a
+    session with a comms name depends on its version. Never raises."""
+    try:
+        from . import wire  # noqa: F401  (loaded to be held, not used here)
+    except Exception:  # noqa: BLE001  (a wire that can't load never breaks the answer)
+        pass
+
+
 def answer(event) -> str | None:
     """turns' `SessionEvent` in, the added context out (None for none)."""
-    from .adapters import shim_roster
-    from .paths import daemon_socket
-
-    if event.harness not in HARNESSES or event.event not in ("start", "prompt"):
-        return None
     env = dict(event.env) if event.env else dict(os.environ)
     if not env.get(NAME_ENV):
         return None
+    # Loaded for certain at a named session's start, whatever its harness: other imports
+    # below load it only in passing (`claimhold` imports it, and `session_dir_of` imports
+    # `claimhold`), and turns' held-code check counts only what is loaded.
+    if event.event == "start":
+        hold_wire()
+    if event.harness not in HARNESSES or event.event not in ("start", "prompt"):
+        return None
+    from .adapters import shim_roster
+    from .paths import daemon_socket
+
     deadline = time.monotonic() + QUERY_TIMEOUT
     socket_path = daemon_socket(env)
     state = memory_path(env)

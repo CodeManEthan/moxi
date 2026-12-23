@@ -22,7 +22,7 @@ from moxi_turns import claude_leg as leg
 from moxi_turns import claude_endpoint, claude_stale, client, listeners, protocol
 from moxi_turns.claude_endpoint import ClaudeHarness
 from moxi_turns import endpoint as endpoint_mod
-from moxi_turns.endpoint import WAKE_FLOOR_ROW, Endpoint
+from moxi_turns.endpoint import OLD_CODE_FLOOR_ROW, WAKE_FLOOR_ROW, Endpoint
 from moxi_turns.listeners import Listener, Registry
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
@@ -33,9 +33,9 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32",
 def claude(turns_env):
     made = []
 
-    def make(*, registry=None, session="s-1", pid=None):
+    def make(*, registry=None, session="s-1", pid=None, watched=True):
         r, w = pipe_pair()
-        harness = ClaudeHarness(w, pid=os.getpid() if pid is None else pid)
+        harness = ClaudeHarness(w, pid=os.getpid() if pid is None else pid, watched=watched)
         ep = Endpoint(harness, registry=registry or Registry())
         ep.prepare()
         harness.serve(str(ep.dir / protocol.MOD_SOCK))
@@ -809,6 +809,85 @@ def test_context_asks_reach_the_listeners_and_a_clear_follows_the_id(claude):
     assert turns.find(session_id="s-2").dir == ep.dir
     assert [(type(e).__name__, e.source) for e in drain(events)] == [
         ("Ready", "startup"), ("Ready", "clear")]
+
+
+def _ready(runner, source="startup", session_id="s-1", **fields):
+    return runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": source,
+                                          "session_id": session_id, **fields})
+
+
+@pytest.mark.parametrize("said", [True, False])
+def test_the_window_is_what_the_ready_said_when_it_says_true_or_false(claude, said):
+    ep, runner = claude()
+    _ready(runner, is_interactive=said)
+    assert ep.session()["window"] is said
+    assert turns.find(session_id="s-1").window is said
+
+
+@pytest.mark.parametrize("said", [1, 0, "true", "yes", None, [True], {"is": True}],
+                         ids=repr)
+def test_a_ready_whose_word_is_no_boolean_leaves_the_window_unknown(claude, said):
+    ep, runner = claude()
+    _ready(runner, is_interactive=said)
+    assert "window" not in ep.session()
+    assert turns.find(session_id="s-1").window is None
+    # The guards run as in a session with a window.
+    assert ep.harness.watched is True and ep.harness.guards.watched is True
+
+
+def test_a_ready_that_says_nothing_leaves_the_window_unknown(claude):
+    ep, runner = claude()
+    _ready(runner)
+    assert "window" not in ep.session()
+    assert turns.find(session_id="s-1").window is None
+    assert ep.harness.watched is True and ep.harness.guards.watched is True
+
+
+def test_the_window_is_unknown_before_the_first_ready(claude):
+    ep, _ = claude()
+    assert "window" not in ep.session()
+    assert turns.find(session_id="s-1").window is None
+
+
+def test_each_ready_sets_the_window_again_from_what_it_said(claude):
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    _ready(runner, is_interactive=True)
+    assert s.refresh()["window"] is True and s.window is True
+    _ready(runner, "clear", "s-2", is_interactive=False)
+    assert s.refresh()["window"] is False and s.window is False
+    _ready(runner, "compact", "s-2")
+    assert "window" not in s.refresh() and s.window is None
+    _ready(runner, "resume", "s-2", is_interactive="no")
+    assert s.refresh().get("window") is None and s.window is None
+
+
+def test_a_headless_endpoint_takes_no_window_from_its_flag(claude):
+    ep, runner = claude(watched=False)
+    _ready(runner)
+    assert "window" not in ep.session()
+    assert turns.find(session_id="s-1").window is None
+    assert ep.harness.guards.watched is False
+    _ready(runner, "clear", "s-2", is_interactive=False)
+    assert ep.session()["window"] is False
+
+
+def test_hello_json_leaves_out_the_window_and_the_guards(claude):
+    ep, runner = claude()
+    # A clear names a new id, so the file is written with both known.
+    _ready(runner, "clear", "s-2", is_interactive=True)
+    assert {"window", "guards"} <= set(ep.session())
+    hello = protocol.read_hello(ep.dir)
+    assert hello["session_id"] == "s-2"
+    assert "window" not in hello and "guards" not in hello
+
+
+def test_find_by_session_id_gives_a_session_with_the_window_and_the_guards(claude):
+    ep, runner = claude()
+    _ready(runner, is_interactive=True)
+    s = turns.find(session_id="s-1")
+    assert s.window is True
+    assert s.guards == frozenset(entry["id"] for entry in runner.tables.get(timeout=2))
 
 
 def test_a_late_ready_sends_a_childs_duty_line_with_the_first_prompt(claude, monkeypatch):
@@ -1953,6 +2032,309 @@ def test_a_waiting_finding_publishes_a_floor_and_rides_the_tool_result(claude):
     assert runner.post(leg.PATH_AFTER_TOOL, {
         "call": {"tool": "Read", "tool_use_id": "u2", "agentId": None},
         "rows": []}) == {"ok": True, "context": None}
+
+
+#: The old-code line a test's launch stamps.
+OLD_LINE = "Finish what you are doing, write your handoff, then restart."
+
+
+@pytest.fixture
+def old_code(monkeypatch):
+    """A launch stamped with `OLD_LINE` and no agent harness above it, whose held-code
+    reading the test turns old by setting `state["value"]`."""
+    from moxi_turns import code as turns_code
+    from moxi_turns import old_code as turns_old_code
+
+    state = {"value": "current"}
+
+    class Reading:
+        def __init__(self, harness, env, *, plugin_file=None):
+            pass
+
+        def look(self):
+            old = state["value"] == "old"
+            return {"state": state["value"], "packages": ["turns"] if old else [],
+                    "since": 100.0 if old else None, "why": None}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(turns_code, "Held", Reading)
+    monkeypatch.setattr(turns_old_code, "harness_above", lambda pid, env, view=None: None)
+    monkeypatch.setenv(turns_old_code.OLD_CODE_LINE_ENV, OLD_LINE)
+    return state
+
+
+def _floors(runner, timeout=2):
+    """The next floors line, past any other."""
+    deadline = time.monotonic() + timeout
+    while True:
+        line = runner.next_line(timeout=max(0.01, deadline - time.monotonic()))
+        if line.get("op") == "floors":
+            return line["rows"]
+
+
+def _until(pred, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while not pred() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return pred()
+
+
+def _restored(ep, monkeypatch):
+    """An event set once a prompt answer's loan was put back."""
+    put_back = threading.Event()
+    restore = ep.restore_wake_loan
+
+    def restoring(loan):
+        restore(loan)
+        if loan is not None:
+            put_back.set()
+
+    monkeypatch.setattr(ep, "restore_wake_loan", restoring)
+    return put_back
+
+
+def _turned_old(ep, runner, state):
+    state["value"] = "old"
+    ep.refresh_code()
+    assert _floors(runner) == {OLD_CODE_FLOOR_ROW: 0}
+
+
+def test_the_old_code_line_rides_a_main_agent_tool_result_and_never_an_agents(
+        claude, old_code):
+    """Once the code is old the floor map names `OLD_CODE_FLOOR_ROW` at 0, so a runner
+    whose listener rows are all below the context still asks; an agent's call leaves the
+    line owed, the main agent's call takes it and asks no listener for the row, and the
+    row goes once the line is given."""
+    import listener_targets
+
+    listener_targets.CALLS.clear()
+    listener_targets.FLOOR["value"] = 50_000
+    registry = Registry((
+        Listener("usage", frozenset({"after-tool"}), "listener_targets:after",
+                 "listener_targets:floor"),))
+    ep, runner = claude(registry=registry)
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "startup",
+                                   "session_id": "s-1"})
+    assert _floors(runner) == {"listener_targets:after": 50_000}
+    assert ep.session()["code"]["asks"] is True
+    old_code["value"] = "old"
+    ep.refresh_code()
+    assert _floors(runner) == {"listener_targets:after": 50_000, OLD_CODE_FLOOR_ROW: 0}
+    agents = runner.post(leg.PATH_AFTER_TOOL, {
+        "call": {"tool": "Read", "tool_use_id": "a1", "agentId": "agent-1"},
+        "rows": ["listener_targets:after"]})
+    assert OLD_LINE not in (agents.get("context") or "")
+    assert ep.gate_floors()[OLD_CODE_FLOOR_ROW] == 0 and ep.session()["code"]["asked"] == []
+    answer = runner.post(leg.PATH_AFTER_TOOL, {
+        "call": {"tool": "Read", "tool_use_id": "u1", "agentId": None, "is_error": False},
+        "rows": [OLD_CODE_FLOOR_ROW]})
+    assert answer == {"ok": True, "context": OLD_LINE}
+    assert [c[1:3] for c in listener_targets.CALLS if c[0] == "after"] == [
+        ("Read", "agent-1")]
+    assert _floors(runner) == {"listener_targets:after": 50_000}
+    code = ep.session()["code"]
+    assert code["asks"] is True and len(code["asked"]) == 1
+    assert runner.post(leg.PATH_AFTER_TOOL, {
+        "call": {"tool": "Read", "tool_use_id": "u2", "agentId": None},
+        "rows": []}) == {"ok": True, "context": None}
+
+
+def test_the_old_code_line_is_given_twice_at_most_the_second_two_hours_on(
+        claude, old_code):
+    from moxi_turns import old_code as turns_old_code
+
+    ep, runner = claude()
+    clock = [1_000.0]
+    ep._old_code._clock = lambda: clock[0]
+    _turned_old(ep, runner, old_code)
+    assert ep.after_tool("Read") == OLD_LINE
+    assert _floors(runner) == {}
+    assert OLD_CODE_FLOOR_ROW not in ep.gate_floors()
+    clock[0] += turns_old_code.SECOND_AFTER_S - 1
+    ep.refresh_code()
+    assert OLD_CODE_FLOOR_ROW not in ep.gate_floors()
+    assert ep.after_tool("Read") is None
+    clock[0] += 1
+    ep.refresh_code()
+    assert _floors(runner) == {OLD_CODE_FLOOR_ROW: 0}
+    assert ep.after_tool("Read") == OLD_LINE
+    assert _floors(runner) == {}
+    assert ep.session()["code"]["asked"] == [1_000.0, 1_000.0 + turns_old_code.SECOND_AFTER_S]
+    clock[0] += 10 * turns_old_code.SECOND_AFTER_S
+    ep.refresh_code()
+    assert OLD_CODE_FLOOR_ROW not in ep.gate_floors()
+    assert ep.after_tool("Read") is None
+    assert runner.post(leg.PATH_CONTEXT, {"event": "prompt", "text": "go on",
+                                          "origin": "composer", "wait_ms": 2000}
+                       )["context"] is None
+    assert len(ep.session()["code"]["asked"]) == 2
+
+
+@pytest.mark.parametrize("given", ["typed", "delivered"])
+def test_the_old_code_line_comes_last_with_the_next_prompt(claude, old_code, given):
+    """A person's prompt and one turns delivered each carry the line once the runner
+    fetched the answer; it counts as given then, and the row goes."""
+    registry = Registry((Listener("sample", frozenset({"prompt"}), "sample.module:answer",
+                                  _fn=lambda event: "row text"),))
+    ep, runner = claude(registry=registry)
+    _turned_old(ep, runner, old_code)
+    if given == "typed":
+        body = {"event": "prompt", "text": "hello", "origin": "composer"}
+    else:
+        turns.find(session_id="s-1").deliver("digest")
+        line = runner.next_line()
+        assert line["op"] == "submit"
+        assert runner.enter(line["nonce"], draft=False, agents=0)["verdict"] == "pass"
+        body = {"event": "prompt", "text": "digest"}
+    answer = runner.post(leg.PATH_CONTEXT, {**body, "session_id": "s-1", "wait_ms": 2000})
+    assert answer["context"] == listeners.JOIN.join(["row text", OLD_LINE])
+    assert len(ep.session()["code"]["asked"]) == 1
+    assert _floors(runner) == {}
+    again = runner.post(leg.PATH_CONTEXT, {"event": "prompt", "text": "more",
+                                           "origin": "composer", "wait_ms": 2000})
+    assert again["context"] == "row text"
+
+
+def _lose(how, ep, runner, monkeypatch, gate, started, body):
+    """Send a prompt ask and lose its answer `how`; return once its line is back."""
+    if how == "late":
+        margin = endpoint_mod.RUNNER_ASK_MARGIN_S
+        monkeypatch.setattr(endpoint_mod, "RUNNER_ASK_MARGIN_S", -ep.prompt_wait_s - 1.0)
+        gate.set()
+        answer = runner.post(leg.PATH_CONTEXT, {**body, "wait_ms": 2000})
+        monkeypatch.setattr(endpoint_mod, "RUNNER_ASK_MARGIN_S", margin)
+        assert OLD_LINE not in (answer["context"] or "")
+        return
+    if how == "failed":
+        gate.set()
+        prompt = ep.prompt
+
+        def failing(*args, **kwargs):
+            prompt(*args, **kwargs)
+            raise RuntimeError("the answer broke")
+
+        monkeypatch.setattr(ep, "prompt", failing)
+        status, _ = post(runner.mod_sock, leg.PATH_CONTEXT, {**body, "wait_ms": 2000})
+        assert status == 500
+        monkeypatch.setattr(ep, "prompt", prompt)
+        return
+    put_back = _restored(ep, monkeypatch)
+    extra = {"abandon_ms": 80} if how == "abandoned" else {}
+    first = runner.post(leg.PATH_CONTEXT, {**body, "wait_ms": 10, **extra})
+    assert first["pending"] is True and started.wait(2)
+    if how == "cancelled":
+        assert runner.post(leg.PATH_CONTEXT, {"ask": first["ask"], "cancel": True}) == {
+            "ok": True, "cancelled": True}
+    assert _until(lambda: not ep.harness._context_tasks)
+    gate.set()
+    assert put_back.wait(2)
+
+
+@pytest.mark.parametrize("how", ["late", "abandoned", "cancelled", "failed"])
+def test_a_lost_prompt_answer_puts_the_old_code_line_back(claude, old_code, monkeypatch,
+                                                         how):
+    started, gate = threading.Event(), threading.Event()
+
+    def held(event):
+        started.set()
+        gate.wait(2)
+        return None
+
+    registry = Registry((Listener("slow", frozenset({"prompt"}), "sample.module:held",
+                                  _fn=held),))
+    ep, runner = claude(registry=registry)
+    _turned_old(ep, runner, old_code)
+    _lose(how, ep, runner, monkeypatch, gate, started,
+          {"event": "prompt", "text": "hi", "origin": "composer", "session_id": "s-1"})
+    assert ep._old_code.owed()
+    assert ep.session()["code"]["asked"] == []
+    assert OLD_CODE_FLOOR_ROW in ep.gate_floors()
+    answer = runner.post(leg.PATH_CONTEXT, {"event": "prompt", "text": "again",
+                                            "origin": "composer", "wait_ms": 2000})
+    assert answer["context"] == OLD_LINE
+    assert len(ep.session()["code"]["asked"]) == 1
+    assert ep.after_tool("Read") is None
+
+
+def test_a_tool_result_past_the_runners_wait_leaves_the_line_owed(claude, old_code,
+                                                                  monkeypatch):
+    ep, runner = claude()
+    _turned_old(ep, runner, old_code)
+    margin = endpoint_mod.RUNNER_ASK_MARGIN_S
+    monkeypatch.setattr(endpoint_mod, "RUNNER_ASK_MARGIN_S", -ep.after_tool_wait_s - 1.0)
+    assert ep.after_tool("Read") is None
+    assert ep._old_code.owed() and ep.session()["code"]["asked"] == []
+    monkeypatch.setattr(endpoint_mod, "RUNNER_ASK_MARGIN_S", margin)
+    assert ep.after_tool("Read") == OLD_LINE
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_wake_items_and_the_old_code_line_go_together_each_counted(claude, old_code,
+                                                                   monkeypatch, lost):
+    started, gate = threading.Event(), threading.Event()
+
+    def held(event):
+        started.set()
+        gate.wait(2)
+        return None
+
+    registry = Registry((Listener("slow", frozenset({"prompt"}), "sample.module:held",
+                                  _fn=held),))
+    ep, runner = claude(registry=registry)
+    try:
+        _turned_old(ep, runner, old_code)
+        ep.register_child("w1", "sub", delivery="with-prompt", late_report="wake")
+        ep.place_report("w1", "kept", kind="deliver", report_kind="finding")
+        line = None
+        for _ in range(4):
+            got = runner.next_line(timeout=2)
+            if got.get("op") == "submit":
+                line = got
+                break
+        assert line is not None and line["text"] == "Message from sub"
+        assert runner.enter(line["nonce"], draft=False, agents=0)["verdict"] == "pass"
+        body = {"event": "prompt", "session_id": "s-1", "text": "Message from sub"}
+        both = listeners.JOIN.join(["Finding from sub:\nkept", OLD_LINE])
+        if not lost:
+            gate.set()
+            answer = runner.post(leg.PATH_CONTEXT, {**body, "wait_ms": 2000})
+            assert answer["context"] == both
+            assert not ep._wake_items and len(ep.session()["code"]["asked"]) == 1
+            assert ep.after_tool("Read") is None
+            return
+        put_back = _restored(ep, monkeypatch)
+        first = runner.post(leg.PATH_CONTEXT, {**body, "wait_ms": 10, "abandon_ms": 80})
+        assert first["pending"] is True and started.wait(2)
+        assert _until(lambda: not ep.harness._context_tasks)
+        gate.set()
+        assert put_back.wait(2)
+        assert ep._wake_items and ep._old_code.owed()
+        assert ep.session()["code"]["asked"] == []
+        assert ep.after_tool("Read") == both
+        assert not ep._wake_items and len(ep.session()["code"]["asked"]) == 1
+        assert ep.after_tool("Read") is None
+    finally:
+        gate.set()
+
+
+def test_an_idle_old_session_opens_no_turn_for_the_line_and_doctor_takes_none(
+        claude, old_code, monkeypatch):
+    from moxi_turns import doctor
+
+    monkeypatch.setattr(doctor.times, "moment", lambda at: "2:57 PM")
+    ep, runner = claude()
+    _turned_old(ep, runner, old_code)
+    rows = [row for row in doctor._endpoint_rows() if row.name.startswith("endpoint claude")]
+    assert [row.state for row in rows] == ["warn"]
+    assert rows[0].detail.endswith("; it will be asked when it next runs")
+    time.sleep(0.3)
+    ep.session()
+    while not runner.no_line(timeout=0.2):
+        assert runner.next_line()["op"] == "floors"
+    assert ep.ledger.open is None and not ep._deliveries
+    assert ep._old_code.owed() and ep.session()["code"]["asked"] == []
 
 
 def test_an_after_tool_events_cwd_is_the_launch_dir_not_the_calls(claude):

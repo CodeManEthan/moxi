@@ -46,6 +46,14 @@ Then one row per window, a window being `(harness, limit_id, window_minutes)`:
   period's first reading, and for a window at 0% whose period holds one reading. An
   unused Codex window reports a reset that moves with the clock, and both cases catch it.
 
+* **An unscheduled reset.** A row carries `unscheduled_reset`, the newest reset its
+  account window had ahead of schedule in the row's period (`readings` records them),
+  or None. A reset counts only when it was observed no later than the row's reading.
+  It is of the row's period when the first reading from it on that gives a reset time is
+  one of `period`'s, so a reset time that drifts during the period keeps it. A row with
+  no period, its reading giving no reset time or no length, takes a reset observed no
+  earlier than one window before that reading, or any when the length is unknown.
+
 Readings older than `limits.history_days` are pruned here when the last prune is over an
 hour old. `room()` answers whether a harness has room under a limit rule, from these
 same rows, so its pull and its prune are this one's. A mark is over by one test, which
@@ -149,7 +157,8 @@ class Row:
     are None when there is nothing to say; `note` says why no newer reading came when one
     was wanted.
     `extra` holds what else the reading said (a spend limit's dollars, say);
-    `dollars(extra)` picks the dollar figures out of it.
+    `dollars(extra)` picks the dollar figures out of it. `unscheduled_reset` is the
+    reset of the row's period that came ahead of schedule, or None (module doc).
     """
 
     harness: str
@@ -178,6 +187,7 @@ class Row:
     source_root: str | None = None
     plan_epoch_id: int | None = None
     signin_state: str | None = None
+    unscheduled_reset: store.UnscheduledReset | None = None
 
     @property
     def window(self) -> tuple[str, str, Any]:
@@ -209,6 +219,7 @@ class Row:
             "source_root": self.source_root,
             "plan_epoch_id": self.plan_epoch_id,
             "signin_state": self.signin_state,
+            "unscheduled_reset": _reset_dict(self.unscheduled_reset),
         }
         unknown = [name for name, value in out.items() if value is UNKNOWN]
         for name in unknown:
@@ -216,6 +227,26 @@ class Row:
         if unknown:
             out["unknown"] = unknown
         return out
+
+
+def _reset_dict(reset: store.UnscheduledReset | None) -> dict[str, Any] | None:
+    if reset is None:
+        return None
+    return {"observed_at": iso(reset.observed_at), "used_percent": reset.used_percent,
+            "before_observed_at": iso(reset.before_observed_at),
+            "before_percent": reset.before_percent,
+            "scheduled_reset_at": iso(reset.scheduled_reset_at)}
+
+
+def unscheduled_reset_words(row: Row, *, now: float) -> str | None:
+    """A row's unscheduled reset in words, or None: `Weekly reset early at Fri 22:01,
+    88% used before, ahead of Tue 00:52`."""
+    reset = row.unscheduled_reset
+    if reset is None:
+        return None
+    return (f"{row.label} reset early at {format_reset(reset.observed_at, now)}, "
+            f"{reset.before_percent:.0f}% used before, ahead of "
+            f"{format_reset(reset.scheduled_reset_at, now)}")
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -238,12 +269,16 @@ class Pull:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Limits:
     """`limits()`'s answer: the rows at `now`, in the limit harnesses' order; the
-    Codex pull when one was wanted; and `notes`, the problems met on the way."""
+    Codex pull when one was wanted; and `notes`, the problems met on the way.
+    `projection_minutes` is how many minutes of readings back from `now` each row's
+    projection fitted (`limits.projection_minutes`), for the text line to name; None
+    when not given. `as_dict()` leaves it out."""
 
     now: float
     rows: tuple[Row, ...]
     pull: Pull | None = None
     notes: tuple[str, ...] = ()
+    projection_minutes: float | None = None
 
     def of(self, harness: str) -> list[Row]:
         """The rows of one harness."""
@@ -374,6 +409,7 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
     now = time.time() if now is None else float(now)
     settings = current(env)
     days = float(settings["limits.history_days"])
+    projection_minutes = float(settings["limits.projection_minutes"])
     targets = _account_targets(harness, usage_account, settings, env)
     wanted = tuple(dict.fromkeys(account.harness for account in targets))
     notes: list[str] = []
@@ -406,6 +442,8 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
                 conn, targets, now=now, days=days, settings=settings, env=env,
                 notes=notes)
         found = _stored(conn, targets, store.cutoff(now, days))
+        resets = store.unscheduled_resets(conn, since=store.cutoff(now, days),
+                                          usage_account_ids=[a.id for a in targets])
     finally:
         conn.close()
     turns = _turns_available()
@@ -422,7 +460,7 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
         account_rows = harness_rows(
             name, found.get(account.id, []), now=now, days=days,
             usage_account_id=account.id, source_root=account.source_root,
-            projection_minutes=float(settings["limits.projection_minutes"]))
+            projection_minutes=projection_minutes)
         rows.extend(replace(row, usage_account_id=account.id,
                             usage_account_name=account.name,
                             source_root=row.source_root or account.source_root)
@@ -448,7 +486,7 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
             if result is None:
                 continue
             signin_by_account[account.id] = result.state
-            note = signin.words(result, name=f"{account.name} ({account.id})")
+            note = signin.words(result, name=f"{account.name} ({account.id})", env=env)
             if (result.state == signin.SIGNED_IN
                     and account.plan is not None and account.plan.tier is not None
                     and result.tier is not None and account.plan.tier != result.tier):
@@ -458,7 +496,47 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
         rows = [replace(row, signin_state=signin_by_account.get(row.usage_account_id))
                 if row.usage_account_id in signin_by_account else row
                 for row in rows]
-    return Limits(now=now, rows=tuple(rows), pull=pulled, notes=tuple(notes))
+    if resets:
+        rows = [_with_unscheduled_reset(row, resets, found.get(row.usage_account_id, []),
+                                        now=now) for row in rows]
+    return Limits(now=now, rows=tuple(rows), pull=pulled, notes=tuple(notes),
+                  projection_minutes=projection_minutes)
+
+
+def _with_unscheduled_reset(row: Row, resets: list[store.UnscheduledReset],
+                            found: list[Reading], *, now: float) -> Row:
+    """``row`` with the newest of ``resets`` that is of its period (module doc); ``found``
+    is the stored readings of the row's account."""
+    if row.observed_at is UNKNOWN:
+        return row
+    minutes = None if row.window_minutes is UNKNOWN else row.window_minutes
+    seen = [reset for reset in resets
+            if reset.account_window == (row.usage_account_id, row.harness, row.limit_id,
+                                        minutes)
+            and reset.observed_at <= row.observed_at]
+    if not seen:
+        return row
+    if minutes is not None and row.resets_at is not UNKNOWN:
+        group = [reading for reading in found
+                 if reading.window == (row.harness, row.limit_id, minutes)]
+        winner = pick(row.harness, group, now)
+        seen = [reset for reset in seen
+                if period(_first_timed(group, since=reset.observed_at), winner)]
+    elif minutes is not None:
+        seen = [reset for reset in seen
+                if reset.observed_at >= row.observed_at - minutes * 60]
+    if not seen:
+        return row
+    return replace(row, unscheduled_reset=max(seen, key=lambda reset: reset.observed_at))
+
+
+def _first_timed(found: list[Reading], *, since: float) -> list[Reading]:
+    """The first of ``found`` observed at ``since`` or later that gives a reset time, with
+    any others observed at that same moment."""
+    timed = [reading for reading in found
+             if reading.resets_at is not None and reading.observed_at >= since]
+    first = min((reading.observed_at for reading in timed), default=None)
+    return [reading for reading in timed if reading.observed_at == first]
 
 
 def window(harness: str, limit_id: str, minutes: int, *, now: float | None = None,
@@ -1315,20 +1393,26 @@ class LimitMark:
 
 @dataclass(frozen=True, slots=True)
 class Rule:
-    """Room marks, wrap marks, what to do when a window can't be told, and the reader.
+    """Room marks, wrap marks, a floor of usage points, what to do when a window can't be
+    told, and the reader.
 
-    `when_unknown` is `wait` or `go`. `plan` names the harness whose plan readings the
-    rule reads; None reads the entry harness. A rule with no marks and no wrap marks is
-    no rule.
+    `when_unknown` is `wait` or `go`, for the marks. `min_usage_points_left` is the
+    usage points of 100 a window must keep after the job, None for no floor;
+    `when_usage_points_unknown` (`wait` or `go`) answers a window where the floor can't
+    be told. `plan` names the harness whose plan readings the rule reads; None reads the
+    entry harness. A rule with no marks, no wrap marks and no floor is no rule.
     """
 
     marks: tuple[LimitMark, ...] = ()
     wrap_marks: tuple[LimitMark, ...] = ()
     when_unknown: str = "wait"
     plan: str | None = None
+    min_usage_points_left: float | None = None
+    when_usage_points_unknown: str = "wait"
 
 
-_RULE_FIELDS = frozenset({"marks", "plan", "wrap_marks", "when_unknown"})
+_RULE_FIELDS = frozenset({"marks", "min_usage_points_left", "plan", "wrap_marks",
+                          "when_unknown", "when_usage_points_unknown"})
 _MARK_FIELDS = frozenset({"window", "percent", "pace"})
 _MAIN_WINDOWS = ("5h", "7d")
 _WINDOW_MINUTES = {"5h": FIVE_HOUR, "7d": SEVEN_DAY}
@@ -1349,7 +1433,10 @@ def rule(mapping: Mapping[str, Any]) -> Rule:
     return Rule(marks=_marks_of(mapping.get("marks", ())),
                 wrap_marks=_marks_of(mapping.get("wrap_marks", ())),
                 when_unknown=str(mapping.get("when_unknown", "wait")),
-                plan=mapping.get("plan"))
+                plan=mapping.get("plan"),
+                min_usage_points_left=_number(mapping.get("min_usage_points_left")),
+                when_usage_points_unknown=str(
+                    mapping.get("when_usage_points_unknown", "wait")))
 
 
 def check_rule(harness: str, mapping: Mapping[str, Any]) -> list[str]:
@@ -1375,6 +1462,16 @@ def _shape_problems(mapping: Any) -> list[str]:
             f"plan: {mapping['plan']!r} is not a harness whose plan limits usage reads")
     if "when_unknown" in mapping and mapping["when_unknown"] not in ("wait", "go"):
         problems.append(f"when_unknown: {mapping['when_unknown']!r} is not wait or go")
+    if ("when_usage_points_unknown" in mapping
+            and mapping["when_usage_points_unknown"] not in ("wait", "go")):
+        problems.append("when_usage_points_unknown: "
+                        f"{mapping['when_usage_points_unknown']!r} is not wait or go")
+    if "min_usage_points_left" in mapping:
+        floor = _number(mapping["min_usage_points_left"])
+        if floor is None or not 0 <= floor <= 100:
+            problems.append("min_usage_points_left: "
+                            f"{mapping['min_usage_points_left']!r} is not a number from "
+                            "0 to 100")
     if "marks" in mapping:
         problems.extend(_mark_problems("marks", mapping["marks"], pace_ok=True))
     if "wrap_marks" in mapping:
@@ -1573,10 +1670,12 @@ class WindowRoom:
 class Room:
     """Whether `harness` has room under its limit rule at `now`.
 
-    `has_room` is the answer. `reason` is `no-rule` or `under` when it does,
-    `signed-out`, `at-mark`, `pace` or `no-reader` when it does not, and `stale`,
-    `unread` or `unavailable` when the deciding window cannot be told (room is then the
-    rule's `when_unknown`). `signed-out` holds room only while the account's stored
+    `has_room` is the answer. `reason` is `no-rule`, `under` or `no-rate` (a floor alone,
+    on no window with a rate ever known) when it does, `signed-out`, `at-mark`, `pace`,
+    `usage-points` (a window would keep less than the floor) or `no-reader` when it does
+    not, and `stale`, `unread` or `unavailable` when the deciding mark's window cannot be
+    told (room is then the rule's `when_unknown`), or `usage-points-unknown` when a
+    floor window cannot be told (room is then `when_usage_points_unknown`). `signed-out` holds room only while the account's stored
     signed-out read is at most two hours old (`signin.SIGNED_OUT_MAX_AGE_S`); older reads count
     as unknown and leave the limits decision unchanged.
     `window` is the key of the window that decided, None for `signed-out`, `no-rule` and
@@ -1584,7 +1683,10 @@ class Room:
     `used_percent`, `resets_at` and `age_s` are that window's, `UNKNOWN` where it was
     not read. `room_at` is when room is expected if only the clock moves, None when no
     mark is over. `wrap` is true when a wrap mark is over. `windows` is one
-    `WindowRoom` per mark and wrap mark, marks first. `why` is one line in words.
+    `WindowRoom` per mark and wrap mark, marks first. `floor_windows` is one
+    `points.FloorWindow` per plan window of the account when the rule has a floor, and
+    `floor_window` the one that decided the floor, None when it applies to no window.
+    `why` is one line in words.
     """
 
     harness: str
@@ -1600,6 +1702,8 @@ class Room:
     resets_at: Any = UNKNOWN
     age_s: Any = UNKNOWN
     room_at: float | None = None
+    floor_windows: tuple[Any, ...] = ()
+    floor_window: Any = None
 
     def as_dict(self) -> dict[str, Any]:
         """JSON-ready: times as ISO 8601 UTC, and an `UNKNOWN` value left out and named
@@ -1612,6 +1716,9 @@ class Room:
             "windows": [item.as_dict() for item in self.windows],
             "now": iso(self.now), "why": self.why,
             "usage_account_id": self.usage_account_id,
+            "floor_windows": [item.as_dict() for item in self.floor_windows],
+            "floor_window": (None if self.floor_window is None
+                             else self.floor_window.as_dict()),
         }
         unknown = [name for name, value in out.items() if value is UNKNOWN]
         for name in unknown:
@@ -1624,7 +1731,7 @@ class Room:
 def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
          now: float | None = None, pull: bool = True,
          env: Mapping[str, str] | None = None,
-         usage_account: str | None = None) -> Room:
+         usage_account: str | None = None, work: str | None = None) -> Room:
     """Whether `harness` has room under `rule` at `now`.
 
     `rule` is a limit-rule mapping or a `Rule`. Its `plan` selects the harness whose
@@ -1647,6 +1754,16 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
     that cannot be told. `wrap` is worked out on its own: true when any wrap mark is
     over. A wrap mark that cannot be told sets no wrap.
 
+    A floor (`min_usage_points_left`) is checked on each plan window of the account by
+    `points.floor_windows`, for one job of `work` as `harness` runs it. A known no
+    from either rule refuses: a mark over first, then a window the job would leave
+    under the floor (`usage-points`). Then a mark that cannot be told follows
+    `when_unknown`, and a floor window that cannot be told follows
+    `when_usage_points_unknown` (`usage-points-unknown`). A window with no rate ever
+    known takes no part in the floor; a floor alone on no such window is room
+    (`no-rate`). The floor is not a mark: a harness with no reader is not `no-reader`
+    for it.
+
     `pull` is as in `limits()`. This launches nothing and reads no launcher config.
     Raises `moxi.config.ConfigError` when a rule that is read needs usage's config and
     it cannot be read. `now` None is the clock.
@@ -1661,7 +1778,7 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
     try:
         account = _room_account(plan, usage_account, env)
     except ConfigError:
-        if usage_account is not None or parsed.marks or parsed.wrap_marks:
+        if usage_account is not None or _is_rule(parsed):
             raise
         return _room_answer(harness, has_room=True, reason="no-rule", deciding=None,
                             wrap=False, built=[], now=now, why=_no_rule_why(harness))
@@ -1672,30 +1789,143 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
             wrap=False, built=[], now=now,
             why=f"{account.name} ({account.id}) is signed out, so there is no room.",
             usage_account_id=account.id)
-    if not parsed.marks and not parsed.wrap_marks:
+    if not _is_rule(parsed):
         return _room_answer(harness, has_room=True, reason="no-rule", deciding=None,
                             wrap=False, built=[], now=now, why=_no_rule_why(harness),
                             usage_account_id=account.id)
     max_age, days = _limit_settings(env)
-    built = _build_rooms(parsed, harness=plan, now=now, pull=pull, env=env,
-                         max_age=max_age, usage_account_id=account.id)
+    rows, turns_down = _limit_rows(plan, now=now, pull=pull, env=env,
+                                   usage_account_id=account.id)
+    built = _build_rooms(parsed, harness=plan, rows=rows, turns_down=turns_down, now=now,
+                         max_age=max_age)
     wrap = any(item.over for item in built if item.kind == "wrap")
-    if not parsed.marks:
+    floor = parsed.min_usage_points_left
+    if not parsed.marks and floor is None:
         return _room_answer(harness, has_room=True, reason="no-rule", deciding=None,
                             wrap=wrap, built=built, now=now,
                             why=_no_rule_why(harness, wrap=wrap),
                             usage_account_id=account.id)
-    gap = _reader_gap(plan, parsed)
+    gap = _reader_gap(plan, parsed) if parsed.marks else None
     if gap is not None:
         return _room_answer(harness, has_room=False, reason="no-reader", deciding=None,
                             wrap=wrap, built=built, now=now, why=gap,
                             usage_account_id=account.id)
     marks = [item for item in built if item.kind == "mark"]
-    has_room, reason, deciding = _decide(marks, when_unknown=parsed.when_unknown)
+    decided = (_decide(marks, when_unknown=parsed.when_unknown) if marks else None)
+    floored: list[Any] = []
+    floor_note = None
+    if floor is not None:
+        from . import points
+
+        floored, floor_note = points.floor_windows(
+            account.id, harness=harness, work=work, floor=floor, rows=rows, now=now,
+            max_age_s=max_age, env=env)
+    point = _floor_decision(floored, when_unknown=parsed.when_usage_points_unknown)
+    mark_why = (None if decided is None else
+                _why(plan, decided[2], reason=decided[1], has_room=decided[0], days=days,
+                     now=now))
+    point_why = (None if floor is None else
+                 _floor_why(plan, floored, point, note=floor_note))
+    has_room, reason, deciding, deciding_floor = _combine(decided, point)
+    parts = ((point_why, mark_why) if reason in _FLOOR_REASONS else (mark_why, point_why))
+    why = " ".join(text for text in parts if text)
     return _room_answer(harness, has_room=has_room, reason=reason, deciding=deciding,
-                        wrap=wrap, built=built, now=now,
-                        why=_why(plan, deciding, reason=reason, has_room=has_room,
-                                 days=days, now=now), usage_account_id=account.id)
+                        wrap=wrap, built=built, now=now, why=why,
+                        usage_account_id=account.id, floor_windows=tuple(floored),
+                        floor_window=deciding_floor)
+
+
+_FLOOR_REASONS = ("usage-points", "usage-points-unknown")
+
+
+def _is_rule(parsed: Rule) -> bool:
+    return bool(parsed.marks or parsed.wrap_marks
+                or parsed.min_usage_points_left is not None)
+
+
+def _floor_decision(floored: list[Any], *,
+                    when_unknown: str) -> tuple[bool, str, Any] | None:
+    """`(has_room, reason, deciding window)` under the floor, None with no window it
+    applies to. A short window refuses (the one leaving least); else a window that can't
+    be told is `when_unknown` (the first); else room, the one leaving least deciding."""
+    from . import points
+
+    applies = [item for item in floored if item.state != points.NO_RATE]
+    if not applies:
+        return None
+
+    def least(items: list[Any]) -> Any:
+        return min(items, key=lambda item: item.after.value)
+
+    short = [item for item in applies if item.state == points.SHORT]
+    if short:
+        return False, "usage-points", least(short)
+    unknown = [item for item in applies if item.state == points.POINTS_UNKNOWN]
+    if unknown:
+        return when_unknown == "go", "usage-points-unknown", unknown[0]
+    return True, "under", least(applies)
+
+
+def _combine(decided: tuple[bool, str, WindowRoom] | None,
+             point: tuple[bool, str, Any] | None,
+             ) -> tuple[bool, str, WindowRoom | None, Any]:
+    """The marks' and the floor's answers as one: a known no from either refuses, a
+    mark over first; then a mark that can't be told and says wait; then a floor window
+    that can't be told and says wait; else room."""
+    mark_room = None if decided is None else decided[0]
+    mark_over = decided is not None and decided[1] in ("at-mark", "pace")
+    mark_deciding = None if decided is None else decided[2]
+    point_window = None if point is None else point[2]
+    if mark_over:
+        return False, decided[1], mark_deciding, point_window
+    if point is not None and point[1] == "usage-points":
+        return False, point[1], None, point_window
+    if decided is not None and decided[1] != "under" and not mark_room:
+        return False, decided[1], mark_deciding, point_window
+    if point is not None and point[1] == "usage-points-unknown" and not point[0]:
+        return False, point[1], None, point_window
+    if decided is not None and decided[1] != "under":
+        return True, decided[1], mark_deciding, point_window
+    if point is not None and point[1] == "usage-points-unknown":
+        return True, point[1], None, point_window
+    if decided is None and point is None:
+        return True, "no-rate", None, None
+    return True, "under", mark_deciding, point_window
+
+
+def _floor_why(harness: str, floored: list[Any], point: tuple[bool, str, Any] | None, *,
+               note: str | None) -> str:
+    """The floor's part of the answer in words."""
+    from moxi import times
+
+    from . import points
+
+    if note is not None:
+        return f"The usage-point floor doesn't apply: {note}."
+    if point is None:
+        reasons = "; ".join(f"{item.window}: {item.reason}" for item in floored)
+        if not floored:
+            return "The usage-point floor doesn't apply: the account has no window."
+        return f"The usage-point floor doesn't apply ({reasons})."
+    has_room, reason, item = point
+    window = f"{harness} {item.window}"
+    if reason == "usage-points-unknown":
+        tail = ("The rule says go, so the floor holds nothing." if has_room
+                else "The floor waits.")
+        clears = f" {item.clears[0].upper()}{item.clears[1:]}." if item.clears else ""
+        return f"{window}'s usage points can't be told: {item.reason}.{clears} {tail}"
+    shown = points.shown_points
+    rate = ("" if item.rate_age_s is None else
+            f", at its last known rate, {times.duration(item.rate_age_s)} old")
+    verb = "under" if reason == "usage-points" else "at or above"
+    text = (f"{window} has {shown(item.usage_points_left.value)} usage points left; the "
+            f"job's predicted share is {shown(item.predicted.value)}{rate}, leaving "
+            f"{shown(item.after.value)}, {verb} the floor of {_num(item.floor)}.")
+    skipped = [other.window for other in floored if other.state == points.NO_RATE]
+    if skipped:
+        text += (f" The floor doesn't apply to {', '.join(skipped)}: no rate was ever "
+                 "known there.")
+    return text
 
 
 def _room_account(harness: str, usage_account: str | None,
@@ -1737,6 +1967,9 @@ def _rule_mapping(value: Rule) -> dict[str, Any]:
                "when_unknown": value.when_unknown}
     if value.plan is not None:
         mapping["plan"] = value.plan
+    if value.min_usage_points_left is not None:
+        mapping["min_usage_points_left"] = value.min_usage_points_left
+    mapping["when_usage_points_unknown"] = value.when_usage_points_unknown
     return mapping
 
 
@@ -1783,16 +2016,20 @@ def _reader_gap(harness: str, parsed: Rule) -> str | None:
     return f"{harness}'s reader does not give {missing[0]}"
 
 
-def _build_rooms(parsed: Rule, *, harness: str, now: float, pull: bool,
-                 env: Mapping[str, str] | None, max_age: float,
-                 usage_account_id: str) -> list[WindowRoom]:
+def _limit_rows(harness: str, *, now: float, pull: bool, env: Mapping[str, str] | None,
+                usage_account_id: str) -> tuple[list[Row], bool]:
+    """The account's limits rows, read once, and whether Claude can't be read for want
+    of turns."""
+    if not windows(harness) or harness not in HARNESSES:
+        return [], False
+    rows = list(limits(harness=harness, now=now, pull=pull, env=env,
+                       usage_account=usage_account_id).rows)
+    return rows, harness == CLAUDE and not _turns_available()
+
+
+def _build_rooms(parsed: Rule, *, harness: str, rows: list[Row], turns_down: bool,
+                 now: float, max_age: float) -> list[WindowRoom]:
     given = windows(harness)
-    rows: list[Row] = []
-    turns_down = False
-    if given and harness in HARNESSES:
-        rows = list(limits(harness=harness, now=now, pull=pull, env=env,
-                           usage_account=usage_account_id).rows)
-        turns_down = harness == CLAUDE and not _turns_available()
     built: list[WindowRoom] = []
     for kind, mark in _listed(parsed):
         blocked = not given or (mark.window in _MAIN_WINDOWS and mark.window not in given)
@@ -2018,9 +2255,12 @@ def _points(value: float) -> str:
 
 def _room_answer(harness: str, *, has_room: bool, reason: str,
                  deciding: WindowRoom | None, wrap: bool, built: list[WindowRoom],
-                 now: float, why: str, usage_account_id: str | None = None) -> Room:
+                 now: float, why: str, usage_account_id: str | None = None,
+                 floor_windows: tuple[Any, ...] = (), floor_window: Any = None) -> Room:
     if deciding is None:
         window, used, resets, age, room_at = None, UNKNOWN, UNKNOWN, UNKNOWN, None
+        if floor_window is not None:
+            window = floor_window.window
     else:
         window = deciding.window
         used, resets, age = deciding.used_percent, deciding.resets_at, deciding.age_s
@@ -2028,7 +2268,8 @@ def _room_answer(harness: str, *, has_room: bool, reason: str,
     return Room(harness=harness, has_room=has_room, reason=reason, window=window,
                 used_percent=used, resets_at=resets, age_s=age, room_at=room_at,
                 wrap=wrap, windows=tuple(built), now=now, why=why,
-                usage_account_id=usage_account_id)
+                usage_account_id=usage_account_id, floor_windows=floor_windows,
+                floor_window=floor_window)
 
 
 __all__ = ["limits", "window", "readings", "current", "Limits", "Window", "Readings", "Pace",

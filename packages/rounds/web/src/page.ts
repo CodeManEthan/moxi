@@ -50,14 +50,14 @@ import type { LineHost } from "./lines.ts";
 import type { Board, Cell, Line, Recent, RecordRead, RecordValue, Round } from "./feed.ts";
 import {
   addressRoute, ageWord, ALL_PROJECTS, arrange, AT_DESK, CANT_READ, cardView, cellAt, chips, CLOSED_FOLD,
-  closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, foldKey, footWords, holdOf, isManyProjects, isOpenNow,
+  closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, foldKey, footWords, holdLines, holdOf, isManyProjects, isOpenNow,
   isShown, isUnreadableShown, itemAddress, itemMarker, itemsOf, itemView, KEY_CODES, KEY_CODES_FOOT, KEY_CODES_HEAD, KEY_COLUMNS,
-  KEY_HERE, KEY_STATES, KEY_TITLE,
+  KEY_HERE, KEY_STATES, KEY_TITLE, KEY_USUAL,
   markAttributes, markKey, noLongerOpen, NOTHING_WAITS, OPEN_ROUNDS,
-  parseAddress, parseMarkKey, PASSAGE_LINES, phoneWaiting, PHONE_PX, POP_WIDE, POP_WIDTH,
+  parseAddress, parseMarkKey, PASSAGE_LINES, phoneUsual, phoneWaiting, PHONE_PX, POP_WIDE, POP_WIDTH,
   popoverWidth,
   lineMotion, READ_PASSAGE, READING, READING_AFTER_MS, recentMotion, recordQuery, revealing, roundSession, rulingQuery,
-  sheetMarks, sheetQuestions, SHOW_LINE,
+  sheetMarks, sheetQuestions, SHOW_LINE, usualAll,
   slugOf, stateWords, stepCell, stepHead, stepName, stepSections, STRIP_CAPTION, STRIP_EMPTY, STRIP_HEAD, stripCard, stripKey,
   stripStep, stripTabs, UNREADABLE_LEAD, unreadableWords, WAITING_LEAD, waitingCounts, walkFoot, WALK_BUTTON,
   walkStep, dropLines, dropReceipt, hasOpenBuild, leadFromProject, leadOf, PARKED_HEAD, parkedGroups, parkedWords, parkingWords,
@@ -160,6 +160,8 @@ export class RoundsPage extends LitElement {
     .noticebox h2 { color: var(--moxi-state-failed); }
     .noticerow, .stall { overflow-wrap: anywhere; }
     .stall { margin: 3px 0 7px 132px; color: var(--moxi-state-failed); }
+    .onhold { margin: 3px 0 7px 132px; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+    .sheet .onhold { margin-left: 0; }
 
     h2 { font-size: 15px; font-weight: 600; margin: 0; display: inline; }
     .strip-head { margin-bottom: 8px; }
@@ -240,6 +242,8 @@ export class RoundsPage extends LitElement {
     .phone .round .grow { flex: 1; }
     .phone .round .phrase { display: block; padding: 4px 0 0; white-space: normal; min-width: 0; contain: none; }
     .phone .sheetbtn { margin-top: 8px; }
+    .phone .round .usual, .sheet .usual { display: block; font-size: 12px; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+    .phone .round .usual { padding-top: 2px; }
     .phone .recent { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 6px 2px; }
     .phone .recent .strong { overflow-wrap: anywhere; }
     .phone .recent .on { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
@@ -896,6 +900,7 @@ export class RoundsPage extends LitElement {
 
   #round(round: Round, value: Board, many: boolean): TemplateResult {
     return html`${roundLines(round, value.columns, this.#lineHost(many))}
+      ${holdLines(round.on_hold).map((line) => html`<div class="onhold" data-on-hold=${round.name}>${line}</div>`)}
       ${(round.stalls ?? []).map((stall) => html`<div class="stall" data-stall=${`${stall.scope}:${stall.step}`}>
         Stalled at ${stall.scope} ${stall.step}; ${stall.delivery.map((one, at) => html`${at ? ", " : ""}${one.to ?? "owner"}
           ${one.delivery}${one.why ? ` (${one.why})` : ""}`)}
@@ -907,6 +912,7 @@ export class RoundsPage extends LitElement {
   #lineHost(many: boolean): LineHost {
     return {
       unfolded: this.#unfolded, many, now: this.#feed?.now() ?? null, duration, hasSessions: installed("sessions"),
+      usual: this.#feed?.value?.usual ?? {},
       flip: (key) => this.#flip(key),
       isOpenLine: (round, line) => this.#isOpenLine(round, line),
       openKey: (round, line) => this.#openKey(round, line),
@@ -1007,6 +1013,7 @@ export class RoundsPage extends LitElement {
       body = html`${KEY_STATES.map((one) => html`<div class="key-row"><moxi-ui-rail><moxi-ui-mark
         ${attributes({ state: one.state, quiet: "", label: stateWords({ ...DONE, state: one.state }) })}></moxi-ui-mark></moxi-ui-rail>
         <span>${one.words}</span></div>`)}<p>${KEY_HERE}</p><p class="dim">${KEY_COLUMNS}</p>
+        <p class="dim">${KEY_USUAL}</p>
         <div class="sec keycodes"><h3>${KEY_CODES_HEAD}</h3>${KEY_CODES.map((one) => html`<div class="key-code">
           <span class="code">${one.code}</span><span>${one.words}</span></div>`)}
           <p class="dim">${KEY_CODES_FOOT}</p></div>`;
@@ -1513,7 +1520,8 @@ export class RoundsPage extends LitElement {
           const row = html`<span class="slug">${round.slug}</span>
             <span class="top">${smallRail(line.cells, round.slug, { lengths, motion, position: motionPosition })}<span class="grow"></span>
               <span class="dim">${ageWord(round.last_at, lengths)}</span></span>
-            <span class="phrase">${phraseView(round.phrase)}</span>`;
+            <span class="phrase">${phraseView(round.phrase)}</span>
+            ${phoneUsual(round, value.usual, value.columns, lengths).map((one) => html`<span class="usual">${one}</span>`)}`;
           return html`<div class="roundbox" data-box=${round.name}>
             ${lead ? html`<a class="round" data-name=${round.name} href=${`/m/sessions/${lead.route}`} title=${lead.title}
                 @click=${(event: Event) => { event.preventDefault(); navigate("sessions", lead.route); }}>${row}</a>`
@@ -1539,7 +1547,10 @@ export class RoundsPage extends LitElement {
       ${round.description ? html`<p>${round.description}</p>` : nothing}
       <moxi-ui-rail vertical>${sheetMarks(round, value.columns, this.#lengths(), this.#sessions).map((mark) => html`<moxi-ui-mark
         ${attributes(mark.attributes)}></moxi-ui-mark>`)}</moxi-ui-rail>
+      ${usualAll(round, value.usual, value.columns, this.#lengths()).map((one) => html`<p class="usual"
+        title=${one.title || nothing}>${one.text}</p>`)}
       ${questions.length ? html`${questions.map((one) => html`<p>${one}</p>`)}<p class="dim">${AT_DESK}</p>` : nothing}
+      ${holdLines(round.on_hold).map((line) => html`<p class="onhold" data-on-hold=${round.name}>${line}</p>`)}
       ${(round.stalls ?? []).map((stall) => html`<p class="stall" data-stall=${`${stall.scope}:${stall.step}`}>
         Stalled at ${stall.scope} ${stall.step}</p>`)}
     </div>`;

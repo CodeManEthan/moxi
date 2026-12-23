@@ -54,11 +54,11 @@ def count(conn, table):
 # -- schema ------------------------------------------------------------------------------
 
 
-def test_a_new_store_is_version_thirteen_in_wal_and_private(tmp_path):
+def test_a_new_store_is_at_the_newest_version_in_wal_and_private(tmp_path):
     db = tmp_path / "state" / "launcher.db"
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         tables = {name for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
@@ -88,7 +88,7 @@ def test_opening_again_runs_no_step(tmp_path):
     store.connect(db).close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
     finally:
         conn.close()
 
@@ -706,3 +706,138 @@ def test_a_place_older_than_the_rows_read_is_not_given(conn, monkeypatch):
     placed(conn, "new", 11, cwd="/work/new")
     monkeypatch.setattr(store, "PLACES_SCAN", 2)
     assert [p.cwd for p in store.places(conn, "operator")] == ["/work/new"]
+
+
+def test_a_version_14_log_moves_to_15_keeping_every_declaration_and_its_answer(tmp_path,
+                                                                             monkeypatch):
+    db = tmp_path / "launcher.db"
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "STEPS", store.STEPS[:14])
+        old_conn = store.connect(db)
+        try:
+            assert old_conn.execute("PRAGMA user_version").fetchone()[0] == 14
+            columns = [r[1] for r in old_conn.execute("PRAGMA table_info(declarations)")]
+            assert "allow_module" not in columns and "allow_change" in columns
+            rows = [("d-lead", "lead", None, None), ("d-asked", "one-off", "asked", None),
+                    ("d-change", "change", "allowed", '[["on"]]'),
+                    ("d-used", "one-off", "allowed", None)]
+            for n, (rid, kind, state, steps) in enumerate(rows):
+                values = {"declaration_id": rid, "actor": "someone",
+                          "created_at": store.stamp(datetime(2026, 12, 1, 10, n,
+                                                             tzinfo=timezone.utc)),
+                          "name": f"seat-{n}", "seat": 1, "new": 0, "owner": "none",
+                          "kind": kind, "allow": state, "allow_words": "yes, fine",
+                          "allow_change": steps}
+                old_conn.execute(f"INSERT INTO declarations ({', '.join(values)}) "
+                                 f"VALUES ({', '.join('?' * len(values))})",
+                                 list(values.values()))
+            old_conn.commit()
+            with pytest.raises(sqlite3.IntegrityError):
+                old_conn.execute("UPDATE declarations SET kind = 'request' "
+                                 "WHERE declaration_id = 'd-lead'")
+            assert store.use_declaration(old_conn, "d-used", "r-away")
+            before = old_conn.execute("SELECT rowid, * FROM declarations ORDER BY rowid"
+                                      ).fetchall()
+        finally:
+            old_conn.close()
+    conn = store.connect(db)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 15 == len(store.STEPS)
+        after = conn.execute("SELECT rowid, * FROM declarations ORDER BY rowid").fetchall()
+        width = len(before[0])
+        assert [tuple(row[:width]) for row in after] == [tuple(row) for row in before]
+        assert all(set(row[width:]) == {None} for row in after)
+        columns = [r[1] for r in conn.execute("PRAGMA table_info(declarations)")]
+        assert columns[-4:] == ["allow_module", "allow_digest", "allow_question",
+                                "allow_command"]
+        assert store.get_declaration(conn, "d-change").allow_change == '[["on"]]'
+        assert store.get_declaration(conn, "d-used").request_id == "r-away"
+        assert not store.use_declaration(conn, "d-used", "r-again")
+        assert store.use_declaration(conn, "d-asked", "r-new")
+        made = store.add_declaration(
+            conn, name="<browsers>", by="agent-a", owner="none", kind=store.REQUEST_KIND,
+            seat=False, new=False, allow={"allow": "asked", "allow_module": "browsers",
+                                          "allow_digest": "abc", "allow_question": "Open it?",
+                                          "allow_command": '["moxi", "browsers", "open"]'})
+        assert store.get_declaration(conn, made.declaration_id) == made
+        assert {r[1] for r in conn.execute("PRAGMA index_list(declarations)")} >= \
+            {"declarations_created_at"}
+    finally:
+        conn.close()
+
+
+def test_a_version_13_log_moves_to_14_keeping_its_declarations_in_order(tmp_path,
+                                                                        monkeypatch):
+    db = tmp_path / "launcher.db"
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "STEPS", store.STEPS[:13])
+        old_conn = store.connect(db)
+        try:
+            assert old_conn.execute("PRAGMA user_version").fetchone()[0] == 13
+            columns = [r[1] for r in old_conn.execute("PRAGMA table_info(declarations)")]
+            assert "allow" not in columns
+            made = [SimpleNamespace(declaration_id=f"d{n:011d}") for n in range(4)]
+            for n, row in enumerate(made):
+                values = {"declaration_id": row.declaration_id, "actor": "someone",
+                          "created_at": store.stamp(datetime(2026, 12, 1, 10, n,
+                                                             tzinfo=timezone.utc)),
+                          "name": f"seat-{n}", "seat": 1, "new": 0, "owner": "none",
+                          "kind": "one-off" if n % 2 else "lead"}
+                old_conn.execute(f"INSERT INTO declarations ({', '.join(values)}) "
+                            f"VALUES ({', '.join('?' * len(values))})", list(values.values()))
+            old_conn.commit()
+            claude(old_conn, request_id="r-used", declaration=made[1].declaration_id)
+            assert store.use_declaration(old_conn, made[3].declaration_id, "r-away")
+            before = old_conn.execute("SELECT rowid, * FROM declarations ORDER BY rowid").fetchall()
+        finally:
+            old_conn.close()
+    conn = store.connect(db)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
+        after = conn.execute("SELECT rowid, * FROM declarations ORDER BY rowid").fetchall()
+        width = len(before[0])
+        assert [tuple(row[:width]) for row in after] == [tuple(row) for row in before]
+        assert all(set(row[width:]) == {None} for row in after)
+        columns = [r[1] for r in conn.execute("PRAGMA table_info(declarations)")]
+        assert columns[-len(store.ALLOW_FIELDS):] == list(store.ALLOW_FIELDS)
+        assert [d.declaration_id for d in store.declarations_log(conn)] == \
+            [d.declaration_id for d in reversed(made)]
+        used = store.get_declaration(conn, made[1].declaration_id)
+        assert used.request_id == "r-used" and used.allow is None
+        assert conn.execute("SELECT declaration FROM launches WHERE request_id = 'r-used'"
+                            ).fetchone()[0] == made[1].declaration_id
+        assert not store.use_declaration(conn, made[1].declaration_id, "r-again")
+        assert not store.use_declaration(conn, made[3].declaration_id, "r-again")
+        assert store.use_declaration(conn, made[0].declaration_id, "r-new")
+        assert store.use_declaration(conn, made[2].declaration_id, "r-new-2")
+        assert {r[1] for r in conn.execute("PRAGMA index_list(declarations)")} >= \
+            {"declarations_created_at"}
+    finally:
+        conn.close()
+
+
+def test_a_change_row_and_its_answer_are_kept(conn):
+    row = store.add_declaration(conn, name="<allow list>", by="someone", owner="none",
+                                kind=store.CHANGE_KIND, seat=False, new=False,
+                                allow={"allow": "asked", "allow_change": '[["on"]]'})
+    assert store.set_allow(conn, row.declaration_id, states=("asked",), allow="allowed",
+                           allow_words="yes")
+    assert not store.set_allow(conn, row.declaration_id, states=("asked",), allow="refused")
+    found = store.get_declaration(conn, row.declaration_id)
+    assert (found.kind, found.allow, found.allow_words, found.allow_change) == (
+        "change", "allowed", "yes", '[["on"]]')
+    assert store.DECLARE_KINDS == ("lead", "one-off")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("UPDATE declarations SET allow = 'maybe' WHERE declaration_id = ?",
+                     (row.declaration_id,))
+    with pytest.raises(ValueError):
+        store.add_declaration(conn, name="x", by="someone", owner="none", kind="one-off",
+                              seat=False, new=False, allow={"not_allow": "x"})
+
+
+def test_a_note_is_written_once_and_can_be_dropped(conn):
+    assert store.note_once(conn, "allow-unread", "d1:7")
+    assert not store.note_once(conn, "allow-unread", "d1:7")
+    assert store.note_once(conn, "allow-unread", "d1:8")
+    store.drop_note(conn, "allow-unread", "d1:7")
+    assert store.note_once(conn, "allow-unread", "d1:7")

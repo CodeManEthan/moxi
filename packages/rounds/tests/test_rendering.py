@@ -50,7 +50,7 @@ def rounds(tmp_path, add_project, capsys):
 
 #: What the close of a `fix` round with no stage waits for: each step, and a stage.
 _REST = ("step build, not-due; step check, not-due; step render, not-due; "
-         "step verify-build, not-due; step finish, not-due; "
+         "step verify-build, not-due; step fix, not-due; step finish, not-due; "
          "a finished stage: the plan holds none")
 OPENED_CLOSE = f"step commission, ready; {_REST}"
 HELD_CLOSE = f"step commission, waiting; {_REST}; question Q2, parked; question Q3, open"
@@ -197,7 +197,7 @@ fix: {steps()}
 
 - step: commission, waiting
 - waits for: Q3 holds every stage, so it holds B1 the moment commission declares it: {THIRD}
-- fix: the operator rules it (moxi rounds rule proj-a/a-round Q3 --text TEXT --said SAID --record PTR), withdraws or parks it (moxi rounds rule proj-a/a-round withdraw:Q3 --record PTR, or park:Q3 --until WHAT), or narrows it (moxi rounds rule proj-a/a-round narrow:Q3=LIST|none --record PTR)
+- fix: the operator rules it (moxi rounds rule proj-a/a-round Q3 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR), withdraws or parks it (moxi rounds rule proj-a/a-round withdraw:Q3 --record PTR, or park:Q3 --until WHAT), or narrows it (moxi rounds rule proj-a/a-round narrow:Q3=LIST|none --record PTR)
 - close waits for: {HELD_CLOSE}
 
 ## Builds
@@ -366,6 +366,35 @@ def test_a_sentence_of_several_lines_stays_inside_its_item(rounds):
     text = note(rounds).read_text(encoding="utf-8")
     assert ("- C1: Usage is shown.\n  It is not calculated there.\n"
             "  - said: the operator's words\n  - record:") in text
+
+
+def test_words_typed_by_the_recorder_are_marked_in_the_note_and_the_register(rounds):
+    words = "Oui, « là » — d’accord"
+    rule(text=RULED, said=words, record="https://example.test/said", at=T2)
+    rule(text=RULED + " Again.", said="the operator's words", at=T3)
+    rule("proj-a", text=LASTING, said=words, record="https://example.test/said", at=T4)
+    rule("proj-a", text=NEWER, said="the operator's words", record="comms:15", at=T5)
+
+    text = note(rounds).read_text(encoding="utf-8")
+    assert f"- C1: {RULED}\n  - said (typed): {words}\n  - record:" in text
+    assert f"- C2: {RULED} Again.\n  - said: the operator's words\n  - record:" in text
+    register = (rounds / "rulings.md").read_text(encoding="utf-8")
+    assert f"## S1\n\n{LASTING}\n\n- said (typed): {words}\n- record:" in register
+    assert f"## S2\n\n{NEWER}\n\n- said: the operator's words\n- record:" in register
+
+
+def test_a_ruling_recorded_before_said_from_was_kept_renders_as_it_did(rounds):
+    for path, ruling_id in ((log.round_log(rounds / "a-round"), "C1"),
+                            (log.project_log(rounds), "S1")):
+        log.append(path, "ruling.recorded",
+                   {"id": ruling_id, "text": RULED, "record": "https://example.test/said",
+                    "kind": "substance", "stages": "all", "said": "old words"},
+                   by="planner")
+
+    text, register, _questions = from_the_logs(rounds)
+
+    assert f"- C1: {RULED}\n  - said: old words\n  - record:" in text
+    assert f"## S1\n\n{RULED}\n\n- said: old words\n- record:" in register
 
 
 # -- a project's register and its list ---------------------------------------------------

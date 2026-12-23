@@ -15,9 +15,10 @@ nothing reads it as done.
 **The order.** The steps a flow lists, in its order, with the ones it has without
 listing them put beside the step each comes with: the questions step after the step that
 verifies the design, `commission` before `build`, `check` after it, `render` after
-`check`, and `ratify` after `finish`. A step a flow has without listing it carries its
-default entry where it has one (`flows.entry_of`): `render`'s says who does it and at
-which tiers. A step done once for each build is given once for each stage of the plan, in
+`check`, `fix` after `verify-build`, and `ratify` after `finish`. A step a flow has
+without listing it carries its default entry where it has one (`flows.entry_of`):
+`render`'s and `fix`'s say who does it and at which tiers. A step done once for each
+build is given once for each stage of the plan, in
 the order the stages were declared; with no stage in the plan it is given once, for no
 stage.
 
@@ -64,15 +65,16 @@ other, so its row says when the stage reads as skipped.
   `merged`, and done from then on, and once the build is finished. It is read from
   what `Asked.seen` says of the stage's build.
 - `check` of a stage: done with no open finding once the newest run of the repo's check
-  passed at the build's tip, with the argv the check gives now (`checking.passes`), or,
-  where the repo declares `ci`, once CI's form of the gate is met there apart from the
-  target (`ci.why_not`), in a queue project checked by CI (`Seen.check_by`), once the
+  at the build's tip that ran to its end passed, on this machine with the project's own
+  command as it is now, on a lane or in the cloud, by either `check_by` of those two
+  (`checking.passes`), or, where the repo declares `ci`, once CI's form of the gate is
+  met there apart from the target (`ci.why_not`), in a queue project checked by CI (`Seen.check_by`), once the
   newest check by CI passed at the tip under the build workflows named now
-  (`ci.build_why_not`), in a queue project checked in a cloud session, once the newest
-  check in the cloud read green at the tip (`cloud_check.why_not`; one that didn't run
-  to its end meets nothing, and `Step.owes` says so), and once the build
-  is finished. For a stage that names `systems`, each of these also needs the newest
-  read of its target systems at the tip to cover each one, each met
+  (`ci.build_why_not`), and once the build is finished. In a queue project checked in a
+  cloud session `Step.owes` says what the cloud's check still owes
+  (`cloud_check.why_not`), one that didn't run to its end included, or that a later run
+  elsewhere at the tip was red. For a stage that names `systems`, each of these also
+  needs the newest read of its target systems at the tip to cover each one, each met
   (`system_check.owed`), whatever `Seen.check_by` is; until then `Step.owes` names
   each system's problem and the read that meets it. A report that leaves a finding
   open after a run makes the check wait for its settlement. Where neither check form is
@@ -87,7 +89,20 @@ other, so its row says when the stage reads as skipped.
   commit since the head it read is named by a lead's mark or brought by a merge of
   the target the drift rule accepts; and once the build is finished. Until then it
   waits for the build to have work, and `Step.owes` says why a re-check is owed, with
-  the range to read. It is read from what `Asked.seen` says of the stage's build.
+  the range to read. While a fix of its newest `fold-first` verdict is owed (the `fix`
+  step reads ready or waiting), it waits for that fix, of kind `OWES_FIX`: no re-check
+  is asked for at the tip the verdict judged. A skip of `fix` for the stage lets it
+  past. It is read from what `Asked.seen` says of the stage's build.
+
+- `fix` of a stage, in a flow that has `verify-build` and no step of the user's own of
+  that name (`fix_step`): not due until the stage has a build with a build verdict;
+  done once that verdict is `publishable`, once the tip moved past the head it read,
+  once the build is finished, and where `verify-build` is skipped for the stage. While
+  the verdict is `fold-first` at the tip it is ready when at least one of its open
+  findings goes `fix` and every one goes `fix` or `later`; else it waits on the lead,
+  in one wait: `FIX_UNSETTLED` naming each finding that goes to a design change, a
+  question or the lead, `FIX_LATER_ONLY` where all go `later`, and `FIX_NOTHING_OPEN`
+  where none is open. It is read from what `Asked.seen` says of the stage's build.
 
 - `render` of a stage: done once the build is finished, and while the owed rule
   (`render_step`) reads it not owed at the tip (`Seen.render`; a build commissioned
@@ -112,6 +127,11 @@ index keeps the step the log alone gives, and marks it so (`at`).
   then it waits, as `check` does, for the build to have work and for its worktree to
   be clean. A run of one step is never read for another. It is read from what `Asked.seen` says of the stage's build.
   (`command_row` gives its row; `row_of` finds it for a step the flow lists.)
+- `done-when` of a stage that names `done_run`: a command step as above, its argv the
+  stage's `done_run` from the stage's record (`checking.stage_entry`), given after
+  `check` (or `build`) though the flow does not list it, and only for such a stage.
+  Where the flow has a command step of its own of that name, a stage that names
+  `done_run` runs its `done_run` under it, and any other stage the flow's argv.
 - a report step of the user's own, of a stage: done once its newest report for the
   build is `publishable` and counts at the tip by `verify-build`'s rule, read on this
   step's reports alone (`Seen.reported`), and once the build is finished. Until then
@@ -158,9 +178,9 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from . import (brake, builds, checking, decisions, findings, finish_actions, finish_gates,
-               flows, holds, needs, queue_log, questions, render_step, skips, stages,
-               tracing, versions)
+from . import (brake, builds, checking, corrections, decisions, done_when, findings,
+               finish_actions, finish_gates, fix_step, flows, holds, needs, queue_log,
+               questions, render_step, skips, stages, tracing, versions)
 from . import ci as ci_reads
 from . import settings as own
 from . import state as states
@@ -193,7 +213,7 @@ HELD = ("commission", "finish")
 _BEFORE, _AFTER = "before", "after"
 _UNLISTED = ((QUESTIONS, _AFTER, VERIFIES), ("commission", _BEFORE, "build"),
              ("check", _AFTER, "build"), ("render", _AFTER, "check"),
-             ("ratify", _AFTER, "finish"))
+             ("fix", _AFTER, "verify-build"), ("ratify", _AFTER, "finish"))
 
 
 @dataclass(frozen=True)
@@ -204,6 +224,8 @@ class Seen:
     nothing uncommitted; `check`, the argv the repo's check gives now at `head`, None
     when the repo declares no check; `full_check`, in a queue project, the argv its
     `check.command` gives now at `head`, which meets the check step too, else None;
+    `declared`, the words as written of each command whose pass here meets the check now
+    (`checking.declared_now`), None where the settings were not read;
     `values`, what the placeholders of a command read
     for the build at `head` (`checking.values`); `commands`, for each command step of
     the user's own, the argv that stands for its entry's filled one where `values` was
@@ -246,6 +268,7 @@ class Seen:
     clean: bool = False
     check: tuple[str, ...] | None = None
     full_check: tuple[str, ...] | None = None
+    declared: tuple[tuple[str, ...], ...] | None = None
     values: Mapping[str, str] | None = None
     commands: Mapping[str, tuple[str, ...]] | None = None
     ci: ci_reads.Now | None = None
@@ -522,11 +545,8 @@ def _check(state: states.State, about: Asked) -> Step:
         return Step(CHECK, WAITING, stage=stage, waits=finding_waits)
     # Read at the head: the tip, or the build's head once its branch is gone, which is
     # where a finish reads it.
-    # In a queue project the newest run passing with the full check's argv meets it too.
-    if seen.head is not None and any(
-            argv is not None and checking.passes(state, stage, CHECK, tip=seen.head,
-                                                 argv=argv)
-            for argv in (seen.check, seen.full_check)):
+    # In a queue project a pass of the full check meets it too.
+    if checking.met(state, stage, seen):
         return _checked(state, stage, seen, about.name)
     # A queue member the lander landed is met by its candidate's records at the tip.
     if (seen.land == own.LAND_QUEUE and seen.head is not None
@@ -542,6 +562,11 @@ def _check(state: states.State, about: Asked) -> Step:
         if in_cloud is None:
             return _checked(state, stage, seen, about.name)
         owes = (f"in the cloud: {in_cloud}",)
+        decides = checking.deciding(state, stage, tip=seen.head)
+        if decides is not None and decides.get("by") != checking.BY_CLOUD:
+            here = checking.why_not(state, stage, CHECK, tip=seen.head,
+                                    argv=seen.check or (), declared=seen.declared)
+            owes = (*(() if here is None else (here,)), *owes)
     elif seen.check_by == own.CHECK_BY_CI and seen.ci is not None and seen.head is not None:
         by_ci = ci_reads.build_why_not(state, stage, tip=seen.head, now=seen.ci)
         if by_ci is None:
@@ -551,7 +576,8 @@ def _check(state: states.State, about: Asked) -> Step:
         by_ci = ci_reads.why_not(state, stage, tip=seen.head, now=seen.ci)
         if by_ci is None:
             return _checked(state, stage, seen, about.name)
-        full = checking.why_not(state, stage, CHECK, tip=seen.head, argv=seen.check)
+        full = checking.why_not(state, stage, CHECK, tip=seen.head, argv=seen.check,
+                                declared=seen.declared)
         owes = (f"by the full check: {full}", f"by CI: {by_ci}")
     waits = _before_a_run(stage, seen, "check")
     return Step(CHECK, WAITING if waits else READY, stage=stage, waits=waits, owes=owes)
@@ -597,12 +623,85 @@ def _verify_build(state: states.State, about: Asked) -> Step:
                                    covered=covered)
     if why is None:
         return Step(VERIFY_BUILD, DONE, stage=stage)
+    fixing = _fix_owed(state, build, seen, about)
+    if fixing is not None:
+        return Step(VERIFY_BUILD, WAITING, stage=stage, waits=(fixing,), owes=(why,))
     waits = ()
     if seen.state not in checking.WITH_WORK:
         waits = (Unmet(f"{stage} has no work to verify: it reads {seen.state}",
                        "commit the build's work on its branch"),)
     return Step(VERIFY_BUILD, WAITING if waits else READY, stage=stage, waits=waits,
                 owes=(why,))
+
+
+FIX = fix_step.FIX
+
+#: The kind of `verify-build`'s wait while a fix is owed, and the kinds of the `fix`
+#: step's wait on the lead: findings that go to a design change, a question or the lead
+#: (`FIX_UNSETTLED`), findings that all go later (`FIX_LATER_ONLY`), and none open
+#: (`FIX_NOTHING_OPEN`).
+OWES_FIX = "fix"
+FIX_UNSETTLED = "unsettled"
+FIX_LATER_ONLY = "later-only"
+FIX_NOTHING_OPEN = "nothing-open"
+
+
+def _fix_owed(state: states.State, build, seen: Seen, about: Asked) -> Unmet | None:
+    """What `verify-build` waits for while the `fix` step of its stage reads ready or
+    waiting: a fix of the newest `fold-first` verdict at the tip it read. None where
+    the flow has no such step, it is skipped for the stage, or no fix is owed."""
+    stage = about.stage
+    if (build is None or not fix_step.in_flow(state.steps)
+            or skips.is_skipped(state, FIX, stage)):
+        return None
+    found = fix_step.read(state, build, seen.head)
+    if not found.owed:
+        return None
+    judged = str(found.verdict.head)[:7]
+    return Unmet(f"the report that read {judged} sent {stage} back, and its fix is "
+                 "owed before a re-check: no re-check is asked for at the tip it judged",
+                 f"moxi rounds next {about.name}", kind=OWES_FIX,
+                 subject=stage)
+
+
+def _fix(state: states.State, about: Asked) -> Step:
+    stage = about.stage
+    built = None if stage is None else stages.build_of(state, stage)
+    if built is None:
+        return Step(FIX, NOT_DUE, stage=stage)
+    if built == stages.FINISHED or skips.is_skipped(state, VERIFY_BUILD, stage):
+        return Step(FIX, DONE, stage=stage)
+    seen = (about.seen or {}).get(stage)
+    if seen is None:
+        return _not_read(FIX, stage, f"whether {stage} owes a fix at its tip",
+                         about.name)
+    if seen.problem is not None:
+        return Step(FIX, WAITING, stage=stage, waits=(seen.problem,))
+    build = builds.current(state, stage)
+    found = fix_step.read(state, build, seen.head)
+    if found.verdict is None:
+        return Step(FIX, NOT_DUE, stage=stage)
+    if not found.owed:
+        return Step(FIX, DONE, stage=stage)
+    judged = str(found.verdict.head)[:7]
+    lead = f"moxi rounds next {about.name}"
+    wait = None
+    if found.others:
+        wait = Unmet(f"the report that read {judged} sent {stage} back with findings the "
+                     f"lead settles before the fix: {fix_step.goes_line(found.others)}; "
+                     "the fixer's one brief waits until the whole report is settled", lead,
+                     kind=FIX_UNSETTLED, subject=stage)
+    elif not found.opened:
+        wait = Unmet(f"the report that read {judged} sent {stage} back with no open "
+                     "finding: the lead's to settle", lead, kind=FIX_NOTHING_OPEN,
+                     subject=stage)
+    elif not found.fixes:
+        wait = Unmet(f"the report that read {judged} sent {stage} back with findings "
+                     f"left for later only ({', '.join(one.id for one in found.later)}): "
+                     "the lead's to settle", lead, kind=FIX_LATER_ONLY, subject=stage)
+    if wait is not None:
+        return Step(FIX, WAITING, stage=stage, waits=(wait,))
+    return Step(FIX, READY, stage=stage)
 
 
 def _before_a_run(stage: str, seen: Seen, what: str) -> tuple[Unmet, ...]:
@@ -827,7 +926,7 @@ def command_row(step: str) -> Row:
                              "tip", about.name)
         if seen.problem is not None:
             return Step(step, WAITING, stage=stage, waits=(seen.problem,))
-        argv = _command_argv(step, checking.step_entry(state, step), seen)
+        argv = _command_argv(step, checking.stage_entry(state, step, stage), seen)
         if (argv is not None and seen.head is not None
                 and checking.passes(state, stage, step, tip=seen.head, argv=argv)):
             return Step(step, DONE, stage=stage)
@@ -842,20 +941,22 @@ def command_row(step: str) -> Row:
 #: no row here: `row_of` gives it its own.
 ROWS: dict[str, Row] = {DESIGN: _design, VERIFIES: _verify_design, QUESTIONS: _docket,
                         COMMISSION: _commission, BUILD: _build, CHECK: _check,
-                        RENDER: _render, VERIFY_BUILD: _verify_build, FINISH: _finish,
-                        RATIFY: _ratify, RETRO: _retro}
+                        RENDER: _render, VERIFY_BUILD: _verify_build, FIX: _fix,
+                        FINISH: _finish, RATIFY: _ratify, RETRO: _retro}
 
 
 def row_of(step: str, entry: Mapping | None) -> Row | None:
     """The row of the step `step`, whose entry in the flow is `entry`: its row in
-    `ROWS`, the command or the report row for a step of the user's own, else None."""
-    row = ROWS.get(step)
-    if row is None and entry is not None and flows.is_user_step(entry):
+    `ROWS`, the command or the report row for a step of the user's own, else None. A
+    step of the user's own is told apart before `ROWS` is asked, as one may be called
+    `fix`."""
+    if entry is not None and flows.is_user_step(entry):
         if entry.get("does") == flows.COMMAND:
             return command_row(step)
         if entry.get("does") == flows.REPORT:
             return report_row(step)
-    return row
+        return None
+    return ROWS.get(step)
 
 
 # -- a hold on a stage -------------------------------------------------------------------
@@ -865,7 +966,7 @@ def answer(name: str, question: states.Question) -> str:
     `name`: the operator chooses a key where the question offers options, and says a
     sentence where it offers none. Everything that prints the command for a question asks
     here, so the line is one that runs once its placeholders are filled."""
-    how = "--chose K" if question.options else "--text TEXT --said SAID"
+    how = "--chose K" if question.options else corrections.TEXT_AND_SAID.lstrip()
     return f"moxi rounds rule {name} {question.id} {how} --record PTR"
 
 
@@ -919,12 +1020,28 @@ def order(steps) -> tuple[tuple[str, Mapping | None], ...]:
     return tuple(found)
 
 
+def _ordered(state: states.State) -> tuple[tuple[str, Mapping | None], ...]:
+    """The steps of the round's flow in order (`order`), with the `done-when` step
+    after `check` (or `build`) where a stage names `done_run` and the flow has no step
+    of that name: it is no step of the flow, and no worker is given it."""
+    found = list(order(state.steps))
+    names = [name for name, _entry in found]
+    if done_when.STEP in names or not done_when.runs_anywhere(state):
+        return tuple(found)
+    beside = CHECK if CHECK in names else "build"
+    if beside in names:
+        found.insert(names.index(beside) + 1, (done_when.STEP, None))
+    return tuple(found)
+
+
 def _is_of_a_stage(step: str) -> bool:
     # A step of the user's own is done for each build, like the stage steps.
     return flows.STEPS.get(step, flows.STAGE) == flows.STAGE
 
 
 def _read(state: states.State, step: str, entry: Mapping | None, about: Asked) -> Step:
+    if step == done_when.STEP and about.stage is not None:
+        entry = checking.stage_entry(state, step, about.stage) or entry
     # The questions step's own row reads its skip: such a skip lets a stage past the
     # questions it lists, and the stage is held again by one asked afterwards.
     if step != QUESTIONS and skips.is_skipped(state, step, about.stage):
@@ -938,9 +1055,13 @@ def _read(state: states.State, step: str, entry: Mapping | None, about: Asked) -
     return Step(step, NOT_BUILT, stage=about.stage, waits=waits, entry=entry)
 
 
-def _has(step: str, stage: str | None, seen: Mapping[str, Seen] | None) -> bool:
+def _has(step: str, stage: str | None, seen: Mapping[str, Seen] | None,
+         state: states.State) -> bool:
     """Whether the stage has the step: a stage whose repo, as read, declares no check
-    has no `check` step."""
+    has no `check` step, and only a stage that names `done_run`, or a round whose flow
+    has a step of its own of that name, has a `done-when` step."""
+    if step == done_when.STEP:
+        return done_when.has_step(state, stage)
     if step != CHECK or stage is None or seen is None or stage not in seen:
         return True
     found = seen[stage]
@@ -951,12 +1072,12 @@ def _each(state: states.State, name: str, on_closed: Callable[[str], bool] | Non
           register: states.State | None,
           seen: Mapping[str, Seen] | None, but: Collection[str] = ()) -> Iterator[Step]:
     planned = [stage.id for stage in stages.in_plan(state)]
-    for step, entry in order(state.steps):
+    for step, entry in _ordered(state):
         if step in but:
             continue
         of_stages = planned if _is_of_a_stage(step) and planned else [None]
         for stage in of_stages:
-            if _has(step, stage, seen):
+            if _has(step, stage, seen, state):
                 yield _read(state, step, entry, Asked(name, stage, on_closed, register, seen))
 
 
@@ -980,9 +1101,9 @@ def one(state: states.State, step: str, stage: str | None = None, *,
     """The step `step` of the round, for the stage `stage` when it is a step of one
     stage; None when the round's flow has no such step, or the stage has none. The
     questions step asked of a stage reads the questions that hold that stage."""
-    if not _has(step, stage, seen):
+    if not _has(step, stage, seen, state):
         return None
-    for found, entry in order(state.steps):
+    for found, entry in _ordered(state):
         if found == step:
             return _read(state, step, entry, Asked(name, stage, on_closed, register, seen))
     return None
@@ -1052,6 +1173,7 @@ def said(step: Mapping | None) -> str:
 __all__ = ["NOT_DUE", "WAITING", "READY", "DONE", "SKIPPED", "STATES", "NOT_BUILT",
            "SETTLED", "HELD", "COMMISSION", "REPO", "FROZEN", "MOVED", "VERIFIED",
            "QUESTION", "AFTER", "TRACE", "WAIT_KINDS", "BUILD", "CHECK", "RENDER", "FINISH",
+           "FIX", "OWES_FIX", "FIX_UNSETTLED", "FIX_LATER_ONLY", "FIX_NOTHING_OPEN",
            "RATIFY",
            "RATIFY_OFF", "RETRO", "Seen", "Asked",
            "Step", "Row",

@@ -505,7 +505,9 @@ STATUS = {
 #: belongs to, null when the reading names none; two accounts of one harness give
 #: rows of the same harness and limit, told apart by the account id. `signin_state`
 #: is the account's latest stored sign-in state (`signed-in`, `signed-out`, `unknown`),
-#: null when none is stored.
+#: null when none is stored. `unscheduled_reset` is the reset ahead of schedule of the
+#: row's period, null when there was none: when it was seen and at what percent, the
+#: reading before it and the reset it came ahead of.
 WINDOW = lb.Out("table", items={
     "harness": _TEXT,
     "usage_account_id": _MAYBE,
@@ -531,6 +533,9 @@ WINDOW = lb.Out("table", items={
     "note": _MAYBE_SAYS,
     "dollars": _named(_FLOAT),
     "unknown": _WORDS,
+    "unscheduled_reset": lb.Out("table", nullable=True, items={
+        "observed_at": _TEXT, "used_percent": _FLOAT, "before_observed_at": _TEXT,
+        "before_percent": _FLOAT, "scheduled_reset_at": _TEXT}),
 })
 #: The windows, the page server's date in the shown zone, and what the last Codex pull did when one
 #: was wanted: always null on `/api/limits`, which makes none.

@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 15, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 15 and 17 to 22, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -35,12 +35,35 @@ A caller that selects a usage account or brackets a queued run loads usage with
 `interface=12`. Interface 13 is interface 12 plus `STOP_AT_COMMIT_ENV`, the name of the
 commit switch's stamp, marked below. A caller that stamps the switch loads usage with
 `interface=13`.
-Interface 14 adds comparable usage points: the fixed bundle converter, account
-calibration and planner tables, and recent job profiles. A caller that plans work in
-the common unit loads usage with `interface=14`.
+Interface 14 adds usage points: `usage_points`, `job_usage_points`, `usage_point_jobs`
+and their result types, which now have interface 19's shape.
 Interface 15 is interface 14 plus the read-only stored sign-in reads,
 marked below: `signin_state`, `signin_states` and `SigninResult`. A caller that reads
 account sign-in state loads usage with `interface=15`.
+This version doesn't offer interface 16.
+Interface 17 is interface 15 plus `observed_account`, marked below: the account a
+launch's own sessions root belongs to. A caller that observes a run under the account
+its launch uses loads usage with `interface=17`.
+Interface 18 is interface 15 plus `session_estimates` and its `SessionEstimate`, marked
+below. A caller that reads which models a session was told have estimated marks loads
+usage with `interface=18`.
+Interface 19 is interface 15 with the usage points in their present shape: a point is one
+percent of one account's window, and a job's cost is the cost tracker's price of its
+requests times the window's percent per price. `job_usage_points` takes a job's request
+rows, and the results carry used and left points, burn, fill and costs per window. The
+fixed token bundle, its constants, the class rates and `NormalizedTokenVector` are gone,
+under 14 and 15 as well. A caller that reads usage points loads usage with `interface=19`.
+Interface 20 is interface 19 plus `is_mark`, marked below: whether a value is a warning
+mark, one of the named marks or a percent mark `<n>%` of the context window, which the
+notice's and the crossing's stamps may hold. A caller that reads or stamps a percent mark
+loads usage with `interface=20`.
+Interface 21 is interface 20 plus the safety limit on context, marked below:
+`SAFETY_AT_ENV`, `safety_limit_percent`, `session_safety` and `SessionSafety`. A caller
+that stamps the safety limit or reads a session against it loads usage with
+`interface=21`.
+Interface 22 is interface 15 plus `fetch_unknown_prices` and its `PriceFetch`, marked
+below. A caller that has usage fetch the price table for models it lacks loads usage with
+`interface=22`.
 
 Model facts (`moxi_usage.models`):
 
@@ -115,7 +138,13 @@ Room (under interface 6; `moxi_usage.limits`, and `windows` from `moxi_usage.win
   left to the rule's `when_unknown` (`wait` or `go`). `wrap` is true when a wrap mark
   is over, by that same test. `pull` is as in `limits()`. A harness with no reader, or
   a main window its reader does not give, answers `no-reader` and is not an error. A
-  mapping whose shape `rule()` refuses raises `RuleError`.
+  mapping whose shape `rule()` refuses raises `RuleError`. A rule may set
+  `min_usage_points_left` (0 to 100) and `when_usage_points_unknown` (`wait` or `go`);
+  with `work=LABEL` the floor is checked on each plan window of the account, as the
+  README's "A floor of usage points" says: reason `usage-points` when the job's
+  predicted share would leave a window under it, `usage-points-unknown` when a window
+  can't be told, `no-rate` for a floor alone on no window with a rate ever known. The
+  `Room` carries `floor_windows` and the deciding `floor_window`.
 * `rule(mapping)`: the `Rule` a mapping describes. Raises `RuleError`, naming the key.
 * `check_rule(harness, mapping)`: every problem with the rule's shape, and a harness
   with no reader or a main window its reader does not give. It reads no reading.
@@ -134,19 +163,24 @@ Passive job observations (under interface 12; `moxi_usage.jobs`):
   normalized token vectors and usable window boundaries into the compact job tables.
   The returned `JobResult` names the session and telemetry states and row counts. A
   failed read remains a recorded end and an unavailable or error state; repeating the
-  same call retries safely.
+  same call retries safely. With no `session_id` there is nothing to join, and no index
+  pass runs.
 
-Comparable usage points (under interface 14; `moxi_usage.points`):
+Usage points (under interface 19; `moxi_usage.points`):
 
-* `job_usage_points(*, tokens)`: convert one `NormalizedTokenVector` under bundle v1,
-  preserving every absent class and the bundle fingerprint in `JobUsagePoints`.
 * `usage_points(*, usage_account=None, harness=None, window=None, fresh=True,
-  pull=True, now=None, env=None)`: account windows with provider percentage evidence,
-  calibrated common-point capacity and headroom, burn and fill time as `UsagePoints`.
-* `usage_point_jobs(*, work=None, since=None, env=None)`: recent queued jobs grouped by
-  work label as `UsagePointJobs`, with their source rows and exact model audit fields.
-* `BUNDLE_VERSION`, `BUNDLE_QUANTITIES`, and `BUNDLE_FINGERPRINT` are bundle v1's
-  immutable public provenance.
+  pull=True, now=None, env=None)`: every account's windows as `UsagePoints`: the
+  provider's percent, reset, age and pace, used and left points, burn per hour, fill
+  time and its reason, and the rate's `Calibration`, and the account's least left.
+* `job_usage_points(*, rows, usage_account=None, now=None, env=None)`: what one job
+  costs on every window of every account, or of one, as `JobUsagePoints`; `rows` are its
+  requests with their token classes, exact model, provider, tier and speed.
+* `usage_point_jobs(*, work=None, since=None, env=None)`: one `UsagePointProfile` per
+  work label and harness, its typical, low and high jobs' costs on every window, what
+  keeps them unknown, and the runs read as an audit log, as `UsagePointJobs`.
+* Every derived number is a `ProvenancedNumber` (value, provenance labels, uncertainty,
+  absent classes); a cost is a `PointBounds` (typical, conservative, optimistic). No
+  result carries a weighted size, a rate or a dollar figure.
 
 Launcher account selection (under interface 12; `moxi_usage.client`):
 
@@ -158,6 +192,16 @@ Launcher account selection (under interface 12; `moxi_usage.client`):
 * `ACCOUNT_ENV`: the launch stamp that records the selected account id.
 * `STATE_HOME_ENV`: the locator for the installation's canonical store, never an account
   selector.
+
+Launch account observation (under interface 17; `moxi_usage.client`):
+
+* `observed_account(harness, *, env=None, launch_env=None)`: the account whose
+  configured source root is the one sessions gives `harness` under `launch_env`, the
+  environment the harness is started with (None: `env`), as an `AccountHome` with no
+  variable and no value; the accounts are read under `env`. None when the root belongs
+  to no account or to several, when `launch_env` stamps another account
+  (`ACCOUNT_ENV`), and for a harness usage reads no sessions of. It never selects or
+  changes a home, and opens no store.
 
 Stored sign-in state (under interface 15; `moxi_usage.signin`):
 
@@ -205,7 +249,9 @@ The warn-at mark (`moxi_usage.marks`; the listener is `moxi_usage.mark`):
 
 * `mark(session_id, *, harness=None)`: the marks in force for the session's notice (a
   line to the model) and its crossing (a call of each `moxi.usage.crossings` handler
-  with a `Crossing`), each mark's live threshold for the session, its current
+  with a `Crossing`, asked again with `is_reminder` true and the crossing's own fields
+  when one of the main session's subagents ends while it stands), each mark's live
+  threshold for the session, its current
   context and each purpose's state, `armed`, `fired` with when, or `off`, as a
   `MarkState`; its agents' fired notices in `agents`.
 * Under interface 9, `fired_purposes(session_id, *, harness=None, env=None)`: the notice
@@ -221,6 +267,52 @@ The warn-at mark (`moxi_usage.marks`; the listener is `moxi_usage.mark`):
   write its `.md` notes in. Under interface 13, `STOP_AT_COMMIT_ENV`: the commit switch;
   stamped `1` on a marked launch, the stop latches at the run's first commit after its
   stop mark (`MOXI_USAGE_WARN_AT`).
+* Under interface 20, `is_mark(value)`: true for one of `MARKS` and for a percent mark
+  `<n>%`, n a whole number from 1 to 90 written in ASCII digits with no leading zero,
+  false for anything else (`off`, None, a multiple such as `3x`, a number). A percent mark
+  in `WARN_AT_ENV` or `CROSSING_AT_ENV` fires at n% of the main session's context window,
+  as `context` measures it; an agent's notice then fires at `2x`. `MARKS` stays the three
+  named marks.
+
+The safety limit (`moxi_usage.safety`), under interface 21:
+
+* `SAFETY_AT_ENV`: the name of the launcher's stamp of the safety limit, a percent mark
+  `<n>%`. A stamped main session is told once per rise past n% of its window, as a
+  percent mark measures it, in one line that says how it hands off; a subagent never.
+* `safety_limit_percent(*, env=None)`: this machine's `marks.safety_limit_percent`, a
+  whole percent from 1 to 80, or 0 for no limit. Raises `moxi.config.ConfigError` when
+  usage's config can't be read or holds a value outside 0 to 80.
+* `session_safety(session_id, *, harness=None, env=None)`: a session's context against
+  the safety limit `env` stamps, read from outside it under `env` and `harness`, as
+  `SessionSafety`: `limit_percent` (n), `tokens`, `window` and `percent` on the window the
+  listener uses with its `words` when borrowed or assumed, `is_past_lead` at or past n +
+  10, `rise` (the UTC time the safety was last armed, from the session's marks file;
+  `cycle-<n>`, the fold's cycle, only past n + 10 where the file holds none), `told` (in
+  this rise; None with no file), `told_percent` and `reason`. None when `env` holds no
+  safety stamp. It creates and changes nothing.
+
+Estimated marks (`moxi_usage.estimates`), under interface 18:
+
+* `session_estimates(session_id, *, harness=None, env=None)`: the models the warn-at
+  listener told the session have estimated marks, oldest first, from the session's marks
+  file, found as `mark` finds it, each a `SessionEstimate`: `model` (its base id), `row`,
+  the table row its marks went by (None for the standing ratios), `provider` (None when
+  not known), `at`, when it was told, and `words`, `estimated from <row>; <how the real
+  numbers get in>` as they stand now. A model the table in effect prices now is left
+  out. No file, or none told, is an empty list. It creates and changes nothing.
+
+The price fetch for unknown models (`moxi_usage.prices`), under interface 22:
+
+* `fetch_unknown_prices(model_ids, *, fetcher=None, now=None, env=None)`: with config
+  `prices.fetch_unknown` on (it ships off), fetch the price table as `moxi usage prices
+  update` does for those of `model_ids` the table in effect can't price, each at most
+  once a day: the try is kept in `STATE/usage/price-fetches.json`, under a lock, before
+  the fetch, and one fetch counts for every model asked about. The fetch and its
+  conversion end after 60 s in all, and write nothing past it. The answer is a
+  `PriceFetch`: `state` (`off`, `nothing`, `not-due`, `busy`, `fetched`, `failed` or
+  `refused`), `asked`, `tried`, `priced`, `lacking`, `reason`, `update`, and `text()`,
+  the fetch in one line. A failed or refused fetch changes nothing; it raises neither
+  for a failed fetch nor for an unreadable config.
 
 The stop's hand-in (`moxi_usage.stop`), under interface 11:
 
@@ -333,35 +425,38 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys((
         "CROSSING_AT_ENV",
         "QUEUE_STOP_WAY_OUT",
+        "SAFETY_AT_ENV",
         "STOP_AT_ENV",
         "STOP_HANDOFF_ENV",
         "STOP_HANDOFFS_ENV",
         "STOP_WAY_OUT_ENV",
         "WARN_AT_ENV",
     ), "mark"),
-    **dict.fromkeys(("cost_multiple",), "thresholds"),
+    **dict.fromkeys(("cost_multiple", "is_mark"), "thresholds"),
     **dict.fromkeys(("begin_job", "finish_job", "JobStart", "JobResult"), "jobs"),
     **dict.fromkeys((
-        "BUNDLE_FINGERPRINT",
-        "BUNDLE_QUANTITIES",
-        "BUNDLE_VERSION",
         "Calibration",
         "JobUsagePoints",
-        "NormalizedTokenVector",
+        "PointBounds",
+        "ProfileCost",
         "ProvenancedNumber",
-        "TOKEN_CLASSES",
         "UsageAccountPoints",
         "UsagePointJobs",
         "UsagePointProfile",
         "UsagePoints",
         "UsageWindowPoints",
+        "WindowCost",
         "job_usage_points",
         "usage_point_jobs",
         "usage_points",
     ), "points"),
     **dict.fromkeys(("account_home", "state_home", "AccountHome", "ACCOUNT_ENV",
                      "STATE_HOME_ENV"), "client"),
+    "observed_account": "client",
     **dict.fromkeys(("signin_state", "signin_states", "SigninResult"), "signin"),
+    **dict.fromkeys(("session_estimates", "SessionEstimate"), "estimates"),
+    **dict.fromkeys(("fetch_unknown_prices", "PriceFetch"), "prices"),
+    **dict.fromkeys(("SessionSafety", "safety_limit_percent", "session_safety"), "safety"),
     **dict.fromkeys((
         "HandIn",
         "HandInStep",

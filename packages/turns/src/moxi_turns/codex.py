@@ -1,6 +1,6 @@
 """Launch a Codex session behind a turns endpoint.
 
-``launch`` owns one app-server, one thread, its hook socket, and an optional Codex
+``launch`` owns one app-server, one thread, its hook server, and an optional Codex
 window. The app-server link reconnects and resumes the same thread after a connection
 or child failure. Calls into the endpoint settle every submitted delivery and every
 steer.
@@ -96,7 +96,8 @@ only when that table covers Codex, with a matcher built from its Codex patterns
 ping it matches the call against its table (``guards.run.decide``): a data-only guard or a
 stand-in refuses at once, judge guards are judged in this process, and the answer goes
 back in Codex's hook output form. The host sets ``codex_hooks.HOST_ENV`` on its
-app-server, naming its hook socket, so the guards hook turns places in the user's Codex
+app-server, naming its hook address (its socket, or its pipe on Windows), so the guards
+hook turns places in the user's Codex
 config asks it (``answers_for``) whether it holds the call's thread and its matcher names
 the call's tool, and leaves those calls to it. The command also carries the cover rule of each entry
 that refuses when the host doesn't answer (``codex_hooks``): with no window, the removal,
@@ -112,14 +113,10 @@ skipped. A subagent's call always reaches every row. ``record_path`` is the thre
 rollout (``thread.path`` in the load answer, else the hook's ``transcript_path``) on the
 main loop, and the subagent's own ``transcript_path`` in a subagent.
 
-Terminal shells. While the removal guard is on, by the guard runner's own facts, the host
-puts ``codex_tty.OFF_FLAGS`` on the app-server's command line, which holds for every thread on
-it, one the window starts included, and refuses a launch whose options turn the feature
-on. It asks Codex with that command line's flags, environment and folder whether it took
-(``codex_tty``). Where it didn't, or can't be told, the launch goes on and the host says
-so in one line: in its log, and with a window also on stderr, before the window opens and
-again once the last one has closed. No other guard sets the feature. A guard turned on
-later reaches it at the next launch.
+Terminal shells. The host starts Codex with its live terminal as Codex's own config and
+the launch's options leave it. In a session the launcher stamped, with a shell-command
+guard on, the guard runner's plain-shell check (``guards.plain_shell``) refuses a call that
+opens a plain shell, through the host's hook as through any other.
 
 Limits and MCP servers. After each accepted load the host reads the account's rate limits
 (``account/rateLimits/read``) once, and Codex pushes ``account/rateLimits/updated`` with
@@ -142,7 +139,6 @@ import contextlib
 import logging
 import os
 import random
-import sys
 import threading
 import time
 from collections.abc import Mapping
@@ -155,10 +151,8 @@ from moxi.paths import script
 
 from . import client as turns_client
 from . import codex_hooks
-from . import codex_tty
 from .codex_appserver import LIMITS_READ, LIMITS_READ_S, LIMITS_UPDATED
 from .codex_mcp import STARTUP_STATUS, McpSettle, rendered
-from .codex_tty import terminal_shells
 from . import codex_protocol as proto
 from . import protocol
 from .doctor import MODULE
@@ -206,13 +200,6 @@ INJECT_MISSING = ("this Codex has no thread/inject_items; Codex 0.153.0 has it. 
 OWNED_OPTIONS = frozenset({
     "cwd", "developerInstructions", "threadId", "excludeTurns", "approvalPolicy",
 })
-#: Why a launch that turns terminal shells on is refused while the removal guard is on.
-TTY_REFUSED = (f"the options set {codex_tty.KEY} to true, which turns doesn't allow while "
-               "the removal guard is on: no guard sees text typed into a running shell. "
-               f"Leave {codex_tty.KEY} out, or turn the guard off")
-#: The line a host says when Codex's answer about terminal shells isn't `codex_tty.OFF`.
-TTY_UNJUDGED = ("text an agent types into a running shell isn't judged by the removal guard "
-                "in this session: {why}. To have it judged, {fix}, then launch again")
 #: The sandbox modes a thread may ask for, and the policy type a load answer reports
 #: for each.
 SANDBOX_POLICY_TYPES = {"read-only": "readOnly", "workspace-write": "workspaceWrite",
@@ -410,14 +397,14 @@ class CodexHarness(Harness):
         self.thread_active = False
         self.ws = None
         self.app_server = None
-        self.hook_server: codex_hooks.HookServer | None = None
+        self.hook_server: codex_hooks.HookServer | codex_hooks.IpcHookServer | None = None
+        #: The hook address the commands, `HOST_ENV` and the hook server share: the
+        #: socket's path, or the pipe's address on Windows. None before `attach`.
+        self.hook_address: str | None = None
         self.window_session = None
         self.generation: Generation | None = None
         self.app_socket: Path | None = None
         self.trouble: str | None = None
-        #: The line this host says about terminal shells (`TTY_UNJUDGED`); None when Codex
-        #: answered that they are off, or the removal guard is off.
-        self.unjudged: str | None = None
 
         self._lock = threading.RLock()
         self._connect_lock = threading.Lock()
@@ -490,7 +477,11 @@ class CodexHarness(Harness):
         super().attach(endpoint)
         self.app_socket = Path(protocol.endpoint_socket(endpoint.dir,
                                                         protocol.CODEX_APP_SOCK))
-        hook_socket = codex_hooks.hooks_socket(endpoint.dir)
+        over_ipc = codex_hooks.answers_over_ipc()
+        # One address for the commands, `HOST_ENV` and the server: a pipe's on Windows.
+        self.hook_address = (
+            protocol.address(codex_hooks.hooks_name(endpoint.name)) if over_ipc
+            else str(codex_hooks.hooks_socket(endpoint.dir)))
         ping = self.ping
         if ping is None:
             ping = [str(script("moxi-turns-ping"))]
@@ -501,9 +492,6 @@ class CodexHarness(Harness):
                                       watched=self.window_requested)
         self.guards.reload()
         self.guards.record_facts()
-        removal_on = self.guards.facts["removal"]
-        if removal_on and codex_tty.turned_on(self.options.get("config")):
-            raise ValueError(TTY_REFUSED)
         if self._guard_wait_ms is None:
             # turns' config did not read (or a runner was handed in): the default bound.
             self._guard_wait_ms = MAX_WAIT_MS
@@ -515,7 +503,7 @@ class CodexHarness(Harness):
                   if not self.guards.watched or not e.id.startswith(STAND_IN_PREFIX)]
         self.pre_matcher = pre_matcher
         flags, self.hook_keys = codex_hooks.session_flags(
-            list(ping), hook_socket, hold_wait_s=endpoint.stop_bound_s,
+            list(ping), self.hook_address, hold_wait_s=endpoint.stop_bound_s,
             listen_wait_s=endpoint.listen_wait_s, prompt_wait_s=endpoint.prompt_wait_s,
             pre_matcher=pre_matcher, guard_wait_s=self._guard_wait_ms / 1000,
             refuse=codex_hooks.refuse_table(refuse),
@@ -529,31 +517,18 @@ class CodexHarness(Harness):
             self.binary = program(self.env) or BINARY
         else:
             self.binary = native_program(self.binary)
-        if removal_on:
-            flags = [*flags, *codex_tty.OFF_FLAGS]
         argv = listen_argv(self.app_socket, self.binary, flags)
         factory = self._app_server_factory or AppServer
         # Every hook Codex runs for this session reads the app-server's environment, so
-        # the user-level guards hook finds this host's socket there.
-        app_env = {**self.env, codex_hooks.HOST_ENV: str(hook_socket)}
+        # the user-level guards hook finds this host's hook address there.
+        app_env = {**self.env, codex_hooks.HOST_ENV: self.hook_address}
         app_env.pop(codex_hooks.IPC_HOST_ENV, None)
-        if removal_on:
-            why = codex_tty.why_unjudged(
-                terminal_shells(self.binary, env=app_env, cwd=self.cwd, flags=flags))
-            if why is not None:
-                self.unjudged = TTY_UNJUDGED.format(why=why[0], fix=why[1])
-                # Without a window the log is the terminal or the run's log file.
-                log.warning("%s", self.unjudged)
-                if self.window_requested:
-                    self._say_unjudged()
         self.app_server = factory(
             self.app_socket, env=app_env, cwd=self.cwd, argv=argv,
         )
-        self.hook_server = codex_hooks.HookServer(self, hook_socket)
-
-    def _say_unjudged(self) -> None:
-        with contextlib.suppress(OSError, ValueError):
-            print(f"turns: {self.unjudged}", file=sys.stderr, flush=True)
+        self.hook_server = (
+            codex_hooks.IpcHookServer(self, codex_hooks.hooks_name(endpoint.name))
+            if over_ipc else codex_hooks.HookServer(self, self.hook_address))
 
     def answers_for(self, session_id: str, tool: str) -> bool:
         """Whether this host's own `PreToolUse` hook judges a call: it holds `session_id`
@@ -2198,12 +2173,6 @@ class CodexHarness(Harness):
                 generation.ended.set()
             if self.window_session is not None:
                 self.window_session.stop()
-                if self.unjudged is not None and self.window_session.windows:
-                    # A window hid the line said before it opened. A stopped host's
-                    # window may leave its own screen up, so the terminal is taken back
-                    # before the line is said again.
-                    self.window_session.terminal.take_back()
-                    self._say_unjudged()
             if self.ws is not None:
                 self.ws.close()
                 self.ws = None
@@ -2350,8 +2319,8 @@ def rows() -> list[moxi_doctor.Row]:
     command row reads `off` in the words of the hook's row. Last, the guards hook in the
     user's Codex config (`codex_user.row`), which asks Codex whether it trusts the hook,
     then the run of the hook's command through Codex's hook shell
-    (`codex_user.run_row`), then terminal shells in runs that use that config, when there
-    is something to say (`codex_user.switch_row`)."""
+    (`codex_user.run_row`), then turns' terminal-shell line, while a file on turns' record
+    still holds it (`codex_user.switch_row`)."""
     from .codex_host import EXTRA_IMPORT, codex_extra_installed, codex_host_refusal
 
     installed = codex_extra_installed()

@@ -455,6 +455,74 @@ def test_an_enum_value_this_install_does_not_offer_is_left_out_with_a_note(monke
                              "and a slot launch")
 
 
+#: Every module a row of a shipped catalog may need, as an install with all of them has.
+EVERY_LINK = ("cache", "comms", "projects", "slots", "turns", "usage")
+
+
+@pytest.mark.parametrize("links", [(), EVERY_LINK])
+def test_every_shipped_harness_answers_alike_on_each_target(monkeypatch, links):
+    installed(monkeypatch, *links)
+    answer = catalog_answer()
+    for harness, fields in answer.items():
+        assert {name: f["targets"] for name, f in fields.items() if f["targets"]} == {}, harness
+    assert all(not f["targets"] for child in catalog_children().values() if child
+               for f in child["definition_fields"])
+
+
+#: A launcher row that needs comms and that a plain launch carries: the toy's `acp` mode
+#: takes it, and its other modes don't.
+POLICY = "takes_policy_directors"
+
+
+def toy_acp(monkeypatch):
+    """The toy plain harness with an `acp` mode whose `links` add comms, with comms,
+    projects, slots and turns installed."""
+    import launcher_plain_kit as kit
+    from test_catalog_fields import ACP_MODE
+
+    kit.install(monkeypatch, meta=ACP_MODE)
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
+    monkeypatch.setattr(presets, "acp_host", lambda: "acp-host")
+    installed(monkeypatch, "comms", "projects", "slots", "turns")
+
+
+def test_a_field_keeps_its_own_answer_and_names_each_target_whose_answer_differs(monkeypatch):
+    toy_acp(monkeypatch)
+    fields = {f["name"]: f for f in pagehandlers.fields("toy", slots.links)}
+    takes = fields[POLICY]
+    assert (takes["needs_absent"], takes["shown"], takes["note"]) == (
+        True, False, f"{POLICY} is not taken by toy launches")
+    assert takes["targets"] == {"acp": {"needs_absent": False, "shown": True, "note": None}}
+    assert fields["model"]["targets"] == {} and fields["model"]["needs_absent"] is False
+    # A row the plain composer carries on no target is refused on each, the reason its own.
+    assert fields["director"]["needs_absent"] is True
+    assert {target: there["needs_absent"] for target, there in fields["director"]["targets"].items()} == {
+        "acp": True}
+
+
+def test_a_harness_whose_modes_name_no_links_sends_no_target_answer(monkeypatch):
+    import launcher_plain_kit as kit
+
+    kit.install(monkeypatch)
+    installed(monkeypatch, "comms", "projects", "slots", "turns")
+    assert all(f["targets"] == {} for f in pagehandlers.fields("toy", slots.links))
+
+
+def test_the_catalog_route_declares_each_targets_answer(monkeypatch):
+    real = catalog.not_offered
+
+    def not_on_acp(row, available=None, harness=None, target=None):
+        if row.name == "model" and target == "acp":
+            return "model is not taken on acp", "leave model out"
+        return real(row, available, harness, target)
+
+    monkeypatch.setattr(catalog, "not_offered", not_on_acp)
+    claude = catalog_answer()["claude"]
+    assert claude["model"]["needs_absent"] is False
+    assert claude["model"]["targets"] == {"acp": {"needs_absent": True, "shown": False,
+                                                  "note": "model is not taken on acp"}}
+
+
 def test_a_failed_catalog_read_says_only_the_class(monkeypatch):
     def broken(harness):
         raise RuntimeError("/home/someone/private/catalog.toml is unreadable")
@@ -598,6 +666,33 @@ def test_the_form_spells_each_value_as_a_presets_value_with_its_source():
     assert (rows["agent"]["value"], rows["agent"]["items"]) == (None, None)
     assert rows["harness"] == {"name": "harness", "value": "claude", "items": None,
                                "source": "preset", "withheld": False}
+
+
+@pytest.mark.parametrize("harness", catalog.HARNESSES)
+def test_the_form_lays_each_shipped_harness_as_a_launch_on_its_layers_target(monkeypatch,
+                                                                              harness):
+    installed(monkeypatch, *EVERY_LINK)
+    write_presets(FORM_FILE)
+    laid = presets.layered(presets.Request(), harness=harness, available=slots.links)
+    want = [row.name for row in (*catalog.launcher(), *catalog.load(harness))
+            if row.settable and row.name in laid.values]
+    assert [r["name"] for r in form(f"harness={harness}")["rows"]] == want
+
+
+def test_the_form_lays_a_row_only_another_target_takes(monkeypatch):
+    toy_acp(monkeypatch)
+    write_presets(f'[seat.s]\nharness = "toy"\n{POLICY} = false\n')
+    rows = form_rows(form("seat=s"))
+    assert rows[POLICY] == {"name": POLICY, "value": "false", "items": None,
+                            "source": "preset", "withheld": False}
+    assert (rows["target"]["value"], rows["target"]["source"]) == ("terminal", "shipped")
+    # With no preset the row holds its shipped default.
+    assert form_rows(pagehandlers.form(harness="toy"))[POLICY]["source"] == "shipped"
+    # A preset whose own target doesn't take the row is refused, as its launch is.
+    write_presets(f'[seat.s]\nharness = "toy"\ntarget = "slot"\n{POLICY} = false\n')
+    said = form("seat=s")
+    assert said["rows"] == [] and said["refused"]["problem"] == (
+        f"seat.s: {POLICY} is not taken by toy launches"), said
 
 
 def test_the_form_shows_one_place_whole_from_the_latest_layer():
@@ -1594,7 +1689,7 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
     assert (queued["title"], queued["home"]) == ("Queue", True)
     assert "home_as" not in queued and "order" not in queued
     assert queued["attributes"]["open"]["type"] == "bool"
-    # The queue keeps its block on the modules view; Home's Queue row is a component of its
+    # The queue keeps its block on the Modules page; Home's Queue row is a component of its
     # own, after usage's row and before Health's.
     row = module.COMPONENTS["queue-row"]
     assert (row["title"], row["home"], row["home_as"], row["order"]) == ("Queue", True, "row", 400)

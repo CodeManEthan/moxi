@@ -22,6 +22,12 @@
   is missing or not signed in; `warn` that `start --cli` runs only from your own
   terminal when only the private terminal is missing.
 - install_from: empty, or a git URL uv installs from (`fail`).
+- session guards: `off` with `session_guards.enabled` off; else `ok` with how many guards
+  the script would carry, and that a change of a guard, or turning this off, needs a new
+  print and paste of the script; `warn` when `install_from` ends in a commit id, since
+  sessions then stay on that Moxi whatever is fixed later; `fail` with the reasons where
+  the script would be refused, for your guards or for anything else
+  (`moxi_cloud.script.make`, which writes nothing and starts no session).
 - trigger gate: `off` with both `triggers_guard` switches off; `fail` when either is on
   and turns is not installed (no guard runs), and when `triggers_guard.round` is on and
   rounds is not installed or doesn't load at the interface the gate reads (every cloud
@@ -44,6 +50,7 @@ Nothing here writes a file or reaches a remote.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 
@@ -225,7 +232,8 @@ def memory_export_row() -> Row:
         return Row(MODULE, name, "off", "memory is not installed, so a session gets no "
                    "past sessions", "moxi install memory", needs="memory")
     if os.name == "nt":
-        return Row(MODULE, name, "off", "memory runs on Linux and macOS only")
+        return Row(MODULE, name, "off", "moxi cloud start leaves the memory export out on "
+                   "Windows, so this row is off")
     try:
         wanted = [row.memory_repo for row in repos.rows() if row.memory_repo]
     except ConfigError as exc:
@@ -310,6 +318,46 @@ def install_from_row() -> Row:
                    "moxi config set cloud install_from "
                    "git+https://github.com/<owner>/<repo>@<ref>")
     return Row(MODULE, name, "ok", f"a session installs Moxi from {value}")
+
+
+#: A ref of `install_from` that is a commit id.
+_COMMIT = re.compile(r"[0-9a-f]{7,40}")
+
+
+def session_guards_row() -> Row:
+    """Whether the script carries your guards into cloud sessions, and what it would
+    carry. Never raises."""
+    from . import script
+
+    name = "session guards"
+    fix_off = "moxi config set cloud session_guards.enabled false"
+    cloud, why = _gate_settings()
+    if cloud is None:
+        return Row(MODULE, name, "warn", why, _CONFIG)
+    if not cloud.session_guards:
+        return Row(MODULE, name, "off", "session_guards.enabled is off, so cloud sessions "
+                   "ask as usual and your guards don't decide there",
+                   "moxi config set cloud session_guards.enabled true")
+    try:
+        made = script.make()
+    except Exception as exc:  # noqa: BLE001 - the doctor never raises
+        return Row(MODULE, name, "warn", f"not checked: making the script failed "
+                   f"({type(exc).__name__}: {exc})")
+    if made.text is None:
+        return Row(MODULE, name, "fail", "the script would be refused: "
+                   + " ".join((made.refused or "refused").split()),
+                   fix_off if made.refused_for_guards else
+                   "fix that, then print and paste moxi cloud script again")
+    count = script.guard_count(made.carried)
+    detail = (f"the script carries {count} {'guard' if count == 1 else 'guards'} into cloud "
+              "sessions; a change of a guard, its settings or its file, or turning this "
+              "off, needs a new print and paste of moxi cloud script")
+    ref = cloud.install_from.partition("#")[0].rpartition("@")[2]
+    if cloud.install_from and _COMMIT.fullmatch(ref):
+        return Row(MODULE, name, "warn", f"{detail}; install_from ends in the commit "
+                   f"{ref}, so sessions stay on that Moxi whatever is fixed later",
+                   "leave install_from empty for released versions, or name a branch")
+    return Row(MODULE, name, "ok", detail)
 
 
 def _gate_settings():
@@ -448,7 +496,7 @@ def rows() -> list[Row]:
     """Every row, in the order the module's docs give them."""
     out = [settings_row(), loadout_dir_row(), loadout_push_row(), notes_row(),
            memory_export_row(), terminal_start_row(), install_from_row(),
-           trigger_gate_row(), trigger_setup_row(), trigger_ledger_row(),
+           session_guards_row(), trigger_gate_row(), trigger_setup_row(), trigger_ledger_row(),
            trigger_drops_row()]
     if os.environ.get("CLAUDE_CODE_REMOTE") == "true":
         out.append(notes_watcher_row())
@@ -458,5 +506,5 @@ def rows() -> list[Row]:
 __all__ = ["AUTH_TIMEOUT_S", "LISTENER_GROUP", "MODULE", "PUSH_STATE_TIMEOUT_S",
            "install_from_row", "loadout_dir_row", "loadout_push_row",
            "memory_export_row", "notes_row", "notes_watcher_row", "rows",
-           "settings_row", "terminal_start_row", "trigger_drops_row",
+           "session_guards_row", "settings_row", "terminal_start_row", "trigger_drops_row",
            "trigger_gate_row", "trigger_ledger_row", "trigger_setup_row"]

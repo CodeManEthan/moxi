@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `CLAUDE_ADD_DIR` recognizes the question Claude Code 2.1.357 asks before it starts about
+  each directory passed with `--add-dir` that it doesn't trust. `answer_screen` answers it
+  only bound to one directory (`Screen.for_dir`), while the screen names exactly that one,
+  checked on every read a key is decided on. `Screen` takes `named_dir` and `own_dirs`,
+  and `Seen` says `names_own`; each `to_json` gives them.
+- `CLAUDE_TRUST_DIR` recognizes Claude Code 2.1.353's folder trust screen, headed "Trust
+  this folder?" with an "enter to confirm" foot, beside the older wording. A `Screen`
+  takes `other_phrases`, other wordings that each stand for `phrases` whole; `to_json`
+  gives them under `other_phrases` and keeps `phrases` as before.
+- On Windows a read of the registry (`slots.json`) refused while another process replaces
+  it is tried again for up to a second, as the core's own reads are; a refusal that
+  outlasts that still fails as "cannot be read".
 - `moxi slots create` returns only once each new slot's own shell runs, so a slot just made
   is never refused as "not idle" while it is still starting.
 ## 0.1.2 (2026-12-18)

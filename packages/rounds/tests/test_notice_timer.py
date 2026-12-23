@@ -23,8 +23,10 @@ class FakeComms:
         for key, told in self.told.items():
             if key[:len(prefix)] != tuple(prefix) or told.state != "trying":
                 continue
-            scope = told.fields.get("scope")
-            if self.outcome.get(scope) == "live":
+            fields = told.fields or {}
+            marker = self.outcome.get(fields.get("recipient"),
+                                      self.outcome.get(fields.get("scope")))
+            if marker == "live":
                 told.sends = tuple(SimpleNamespace(
                     to=send.to, state="sent", tries=send.tries,
                     deliveries={send.to[0]: "live"}, why="", message_id="m-retry")
@@ -42,29 +44,36 @@ class FakeComms:
         return "owner-a"
 
     def tell(self, module, sender, key, to, text, **options):
-        scope = options["fields"]["scope"]
-        if self.outcome.get(scope) == "raises":
-            raise OSError(f"{scope} sender broke")
-        names = list(dict.fromkeys([*to, "owner-a"]))
+        fields = options.get("fields") or {}
+        scope = fields.get("scope")
+        recipient = fields.get("recipient")
+        marker = self.outcome.get(recipient, self.outcome.get(scope, "live"))
+        if marker in ("raises", "die-before"):
+            raise OSError(f"{recipient or scope} sender broke")
+        names = (list(dict.fromkeys([*to, "owner-a"]))
+                 if options.get("to_queue_owner", True) else list(to))
         self.calls.append((module, sender, tuple(key), tuple(names), text, options))
-        outcome = self.outcome.get(scope, "live")
+        failed = marker == "error"
         sends = tuple(SimpleNamespace(
-            to=(name,), state="trying" if outcome == "error" else "sent",
+            to=(name,), state="trying" if failed else "sent",
             tries=((SimpleNamespace(outcome="error", why="socket broke",
-                                    message_id=None),) if outcome == "error" else ()),
-            deliveries={} if outcome == "error" else {name: "live"},
-            why="socket broke" if outcome == "error" else "",
-            message_id=None if outcome == "error" else f"m-{len(self.calls)}")
+                                    message_id=None),) if failed else ()),
+            deliveries={} if failed else {name: "live"},
+            why="socket broke" if failed else "",
+            message_id=None if failed else f"m-{len(self.calls)}")
             for name in names)
         told = SimpleNamespace(key=tuple(key), sends=sends, why="", text=text,
-                               fields=options["fields"],
-                               state="trying" if outcome == "error" else "told")
+                               fields=fields,
+                               state="trying" if failed else "told")
         self.told[tuple(key)] = told
+        if marker == "die-after":
+            raise OSError("died after the send")
         return told
 
 
 def settings(minutes=60, *, tell_stalls=True):
     return {"defaults.stall_notice_minutes": minutes, "notices.tell_stalls": tell_stalls,
+            "defaults.ready_notice_days": 7,
             "defaults.director": "", "projects": {}, "models": {}}
 
 
@@ -82,199 +91,9 @@ def install_round(monkeypatch, groups):
                         SimpleNamespace(state=folded, project_lead="lead-a"))
     monkeypatch.setattr(notice_timer.next_step, "read", lambda *_args, **_kwargs:
                         {"groups": groups()})
-    monkeypatch.setattr(notice_timer.checking, "seen_of", lambda *_args, **_kwargs: {})
-    monkeypatch.setattr(notice_timer, "_lead", lambda *_args: "lead-a")
+    monkeypatch.setattr(notice_timer, "_read_launcher", lambda _since: ((), ()))
     monkeypatch.setattr(notice_timer, "_lander_retries", lambda **_kwargs: None)
     return folded
-
-
-def install_group(switch_id, stage, *, prefix="/opt/app", host="build-host",
-                  recorded_at="2026-12-20T00:00:00Z", recorded_n=1):
-    return {"step": f"switch {switch_id}", "stage": stage, "state": "ready",
-            "by": "director-a", "questions": [], "waits": [], "causes": [],
-            "switch": {"id": switch_id, "line": "the install carries it",
-                       "how": "update the install with the runbook", "turns": "on",
-                       "kind": "install", "prefix": prefix, "host": host,
-                       "stage": stage,
-                       "recorded_at": recorded_at, "recorded_n": recorded_n}}
-
-
-def install_rounds(monkeypatch, current):
-    states = {name: SimpleNamespace(history=[], lead=None) for name in current}
-
-    def homes(_settings):
-        projects = dict.fromkeys(name.split("/", 1)[0] for name in current)
-        return [SimpleNamespace(project=project,
-                                rounds_dir=SimpleNamespace(project=project))
-                for project in projects or ("proj-a",)], []
-
-    monkeypatch.setattr(notice_timer.folders, "homes", homes)
-    monkeypatch.setattr(notice_timer.folders, "slugs", lambda rounds_dir: [
-        name.split("/", 1)[1] for name in current
-        if name.split("/", 1)[0] == rounds_dir.project])
-
-    def shown(name, **_kwargs):
-        return SimpleNamespace(state=states.setdefault(
-                                   name, SimpleNamespace(history=[], lead=None)),
-                               project_lead=f"{name.rsplit('/', 1)[1]}-lead")
-
-    monkeypatch.setattr(notice_timer.showing, "show", shown)
-    monkeypatch.setattr(notice_timer.next_step, "read",
-                        lambda name, **_kwargs: {"groups": current[name]})
-    monkeypatch.setattr(notice_timer.checking, "seen_of", lambda *_args, **_kwargs: {})
-    monkeypatch.setattr(notice_timer, "_lander_retries", lambda **_kwargs: None)
-    monkeypatch.setattr(notice_timer, "_close_installed", lambda **_kwargs: None)
-    monkeypatch.setattr(notice_timer, "_start_ready", lambda **_kwargs: None)
-
-
-def test_unchanged_obligation_is_told_once_after_its_threshold(monkeypatch):
-    current = [group()]
-    install_round(monkeypatch, lambda: current)
-    comms = FakeComms()
-
-    assert [one["event"] for one in notice_timer.scan(
-        settings=settings(), comms=comms, clock=lambda: 0)] == [notices.SEEN]
-    assert notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 3599) == []
-    written = notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 3600)
-    assert [one["event"] for one in written] == [notices.DUE, notices.SENT]
-    assert comms.calls[0][3] == ("lead-a", "owner-a")
-    assert notices.stalled_rows("proj-a/work") == [{
-        "name": "proj-a/work", "scope": "B1", "step": "check",
-        "since": "1970-01-01T00:00:00Z",
-        "delivery": [
-            {"to": "lead-a", "delivery": "live", "owner": False, "why": "",
-             "message_id": "m-1"},
-            {"to": "owner-a", "delivery": "live", "owner": True, "why": "",
-             "message_id": "m-1"}] }]
-    assert notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 7200) == []
-
-
-def test_each_behind_install_gets_one_notice_until_it_is_current(monkeypatch):
-    first_id, second_id, third_id, fourth_id = ("N" + str(one) for one in range(1, 5))
-    current = {
-        "proj-a/one": [install_group(first_id, "B1", recorded_n=1)],
-        "proj-a/two": [install_group(second_id, "B2", recorded_n=2)],
-        "proj-a/three": [install_group(third_id, "B3", recorded_n=3)],
-        "proj-a/other": [install_group(first_id, "B4", prefix="/srv/moxi",
-                                         recorded_n=1)],
-    }
-    install_rounds(monkeypatch, current)
-    comms = FakeComms()
-    configured = settings()
-    configured["projects"] = {"proj-a": {"director": "director-a"}}
-
-    seen = notice_timer.scan(settings=configured, comms=comms, clock=lambda: 0)
-    assert [one["event"] for one in seen] == [notices.SEEN, notices.SEEN]
-    notice_timer.scan(settings=configured, comms=comms, clock=lambda: 3600)
-
-    assert len(comms.calls) == 2
-    main_call = next(one for one in comms.calls if "/opt/app" in one[4])
-    assert main_call[3] == ("director-a", "owner-a")
-    assert all(words in main_call[4] for words in (
-        f"proj-a/one B1 ({first_id})", f"proj-a/two B2 ({second_id})",
-        f"proj-a/three B3 ({third_id})", "moxi rounds installed")), main_call[4]
-
-    current["proj-a/four"] = [install_group(
-        fourth_id, "B4", recorded_at="2026-12-20T01:00:00Z", recorded_n=4)]
-    assert notice_timer.scan(settings=configured, comms=comms, clock=lambda: 3660) == []
-    assert len(comms.calls) == 2
-
-    current.clear()
-    cleared = notice_timer.scan(settings=configured, comms=comms, clock=lambda: 3720)
-    assert [one["event"] for one in cleared] == [notices.CLEARED, notices.CLEARED]
-
-    current["proj-a/new"] = [install_group(
-        first_id, "B5", recorded_at="2026-12-21T00:00:00Z", recorded_n=5)]
-    assert [one["event"] for one in notice_timer.scan(
-        settings=configured, comms=comms, clock=lambda: 4000)] == [notices.SEEN]
-    notice_timer.scan(settings=configured, comms=comms, clock=lambda: 7600)
-    assert len(comms.calls) == 3
-
-
-def test_a_behind_install_tells_each_owner_of_its_steps_once(monkeypatch):
-    first_id, second_id = ("N" + str(one) for one in range(1, 3))
-    current = {
-        "proj-a/one": [install_group(first_id, "B1", recorded_n=1)],
-        "proj-b/two": [install_group(first_id, "B1", recorded_n=2)],
-    }
-    install_rounds(monkeypatch, current)
-    comms = FakeComms()
-    configured = settings()
-    configured["projects"] = {"proj-a": {"director": "director-a"},
-                              "proj-b": {"director": "director-b"},
-                              "proj-c": {"director": "director-c"}}
-
-    seen = notice_timer.scan(settings=configured, comms=comms, clock=lambda: 0)
-    assert [one["event"] for one in seen] == [notices.SEEN, notices.SEEN]
-    notice_timer.scan(settings=configured, comms=comms, clock=lambda: 3600)
-
-    assert sorted(one[3] for one in comms.calls) == [
-        ("director-a", "owner-a"), ("director-b", "owner-a")]
-    assert len({one[2] for one in comms.calls}) == 2
-    (text,) = {one[4] for one in comms.calls}
-    assert all(words in text for words in (
-        f"proj-a/one B1 ({first_id}, owed by director-a)",
-        f"proj-b/two B1 ({first_id}, owed by director-b)",
-        "moxi rounds installed")), text
-
-    current["proj-a/three"] = [install_group(
-        second_id, "B2", recorded_at="2026-12-20T01:00:00Z", recorded_n=3)]
-    assert notice_timer.scan(settings=configured, comms=comms, clock=lambda: 3660) == []
-    notice_timer.scan(settings=configured, comms=comms, clock=lambda: 7300)
-    assert len(comms.calls) == 2
-
-    current["proj-c/four"] = [install_group(
-        first_id, "B1", recorded_at="2026-12-20T02:00:00Z", recorded_n=4)]
-    assert [one["event"] for one in notice_timer.scan(
-        settings=configured, comms=comms, clock=lambda: 7400)] == [notices.SEEN]
-    notice_timer.scan(settings=configured, comms=comms, clock=lambda: 11000)
-    notice_timer.scan(settings=configured, comms=comms, clock=lambda: 14700)
-
-    assert len(comms.calls) == 3
-    told = comms.calls[2]
-    assert told[3] == ("director-c", "owner-a")
-    assert f"proj-c/four B1 ({first_id}, owed by director-c)" in told[4]
-    assert f"proj-a/three B2 ({second_id}, owed by director-a)" in told[4]
-
-
-def test_an_install_step_with_no_director_tells_its_own_round_lead(monkeypatch):
-    switch_id = "N" + "1"
-    current = {"proj-a/one": [install_group(switch_id, "B1", recorded_n=1)],
-               "proj-a/two": [install_group(switch_id, "B2", recorded_n=2)]}
-    install_rounds(monkeypatch, current)
-    comms = FakeComms()
-
-    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 0)
-    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 3600)
-
-    assert sorted(one[3] for one in comms.calls) == [
-        ("one-lead", "owner-a"), ("two-lead", "owner-a")]
-
-
-def test_two_stages_keep_independent_revisions(monkeypatch):
-    current = [group("B1"), group("B2")]
-    folded = install_round(monkeypatch, lambda: current)
-    comms = FakeComms()
-    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 0)
-
-    folded.history.append({"n": 1, "type": "check.ran", "stage": "B2",
-                           "step": "check.local"})
-    changed = notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 1800)
-    assert [one["obligation"][1] for one in changed] == ["B2"]
-    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 3600)
-    assert len(comms.calls) == 1 and comms.calls[0][2][2] == "B1"
-    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 5400)
-    assert len(comms.calls) == 2 and comms.calls[1][2][2] == "B2"
-
-
-def test_disappearing_obligation_is_cleared(monkeypatch):
-    current = [group()]
-    install_round(monkeypatch, lambda: current)
-    notice_timer.scan(settings=settings(), comms=None, clock=lambda: 0)
-    current.clear()
-    written = notice_timer.scan(settings=settings(), comms=None, clock=lambda: 60)
-    assert [one["event"] for one in written] == [notices.CLEARED]
-    assert notices.open_rows() == []
 
 
 def test_only_durable_operator_work_is_exempt():
@@ -602,77 +421,11 @@ def test_report_step_revision_tracks_only_since_and_covered():
             audit, folded, name="proj-a/work", seen=at_head)
 
 
-def test_sender_exception_keeps_each_due_obligation_visible_and_scans_the_rest(
-        monkeypatch):
-    current = [group("B1"), group("B2")]
-    install_round(monkeypatch, lambda: current)
-    comms = FakeComms()
-    comms.outcome["B1"] = "raises"
-    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 0)
-
-    written = notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 3600)
-
-    assert [one["event"] for one in written] == [notices.DUE, notices.SENT,
-                                                  notices.DUE, notices.SENT]
-    assert [one["scope"] for one in notices.stalled_rows("proj-a/work")] == ["B1", "B2"]
-    assert [one["delivery"][0]["delivery"]
-            for one in notices.stalled_rows("proj-a/work")] == ["error", "live"]
-
-
-def test_a_retry_result_reconciles_the_visible_stall(monkeypatch):
-    current = [group("B1")]
-    install_round(monkeypatch, lambda: current)
-    comms = FakeComms()
-    comms.outcome["B1"] = "error"
-    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 0)
-    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 3600)
-    assert notices.stalled_rows("proj-a/work")[0]["delivery"][0]["delivery"] == "error"
-
-    comms.outcome["B1"] = "live"
-    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 3660)
-
-    assert {one["delivery"] for one in notices.stalled_rows(
-        "proj-a/work")[0]["delivery"]} == {"live"}
-
-
-def test_the_stall_tell_passes_the_heads_up_subject_for_its_lead(monkeypatch):
-    install_round(monkeypatch, lambda: [group("B2")])
-    comms = FakeComms()
-    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 0)
-    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 3600)
-
-    (call,) = comms.calls
-    assert call[3] == ("lead-a", "owner-a")
-    assert call[5]["heads_up"] == "proj-a/work B2 check ready, not started"
-    assert call[5]["to_queue_owner"] is True
-
-
-def test_a_comms_without_the_heads_up_is_told_with_none(monkeypatch):
-    install_round(monkeypatch, lambda: [group()])
-    comms = FakeComms()
-    notice_timer.scan(settings=settings(), comms=comms, interface=5, clock=lambda: 0)
-    notice_timer.scan(settings=settings(), comms=comms, interface=5, clock=lambda: 3600)
-
-    (call,) = comms.calls
-    assert "heads_up" not in call[5]
-
-
-def test_a_stall_with_no_lead_passes_no_heads_up(monkeypatch):
-    install_round(monkeypatch, lambda: [group()])
-    monkeypatch.setattr(notice_timer, "_lead", lambda *_args: None)
-    comms = FakeComms()
-    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 0)
-    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 3600)
-
-    (call,) = comms.calls
-    assert call[3] == ("owner-a",) and "heads_up" not in call[5]
-
-
 def test_a_whole_round_step_s_subject_names_no_stage():
     assert notice_timer.subject(("proj-a/work", "whole", "ratify")) == (
-        "proj-a/work ratify ready, not started")
+        "proj-a/work stuck at ratify")
     assert notice_timer.subject(("proj-a/work", "B1", "commission")) == (
-        "proj-a/work B1 commission ready, not started")
+        "proj-a/work B1 stuck at commission")
 
 
 def test_each_pass_retries_the_landed_lines(monkeypatch):
@@ -707,11 +460,16 @@ def test_a_pass_closes_install_steps_the_record_carries(monkeypatch):
 # -- a pass that looks for no stall ------------------------------------------------------
 
 def stall_row(name="proj-a/work", *, revision="one"):
-    """Record a stall of `name` that was due and told."""
-    key = [name, "B1", "check"]
-    notices.append({"event": notices.SEEN, "obligation": key, "revision": revision}, now=0)
-    notices.append({"event": notices.DUE, "obligation": key, "revision": revision}, now=60)
-    notices.append({"event": notices.SENT, "obligation": key, "revision": revision,
+    """Record a stall of `name` that was told and has not ended."""
+    del revision
+    notices.append({"event": notices.FREE, "id": "free-1", "name": name, "scope": "B1",
+                    "step": "check"}, now=0)
+    notices.append({"event": notices.TOLD, "id": "told-1", "recipient": "owner-a",
+                    "owner": True, "text": "1 stage is stuck",
+                    "stalls": [{"name": name, "scope": "B1", "step": "check",
+                                "free": "free-1", "since": "1970-01-01T00:00:00Z"}],
+                    "key": ["stalls", "owner-a", "told-1"]}, now=60)
+    notices.append({"event": notices.SENT, "told": "told-1",
                     "delivery": [{"to": "owner-a", "delivery": "error", "owner": True,
                                   "why": "socket broke", "message_id": None}]}, now=60)
 
@@ -723,8 +481,8 @@ def test_without_stalls_a_pass_does_its_other_jobs_and_reads_no_round(monkeypatc
     def read_no_round(*_args, **_kwargs):
         pytest.fail("a pass that looks for no stall read a round")
 
-    for module, name in ((notice_timer.next_step, "read"), (notice_timer.showing, "show"),
-                         (notice_timer.checking, "seen_of"),
+    for module, name in ((notice_timer.next_step, "groups_of"),
+                         (notice_timer.next_step, "read"), (notice_timer.showing, "show"),
                          (notice_timer.folders, "slugs")):
         monkeypatch.setattr(module, name, read_no_round)
     monkeypatch.setattr(install_steps, "installed", lambda **_kwargs: done.append("installed"))
@@ -740,25 +498,33 @@ def test_without_stalls_a_pass_does_its_other_jobs_and_reads_no_round(monkeypatc
                                 clock=lambda: 7200)
 
     assert written == [] and comms.calls == []
-    assert done == ["installed", "lander", ("stall",), ("lander-handover",), ("landed",),
-                    "started"]
+    assert done == ["installed", "lander", ("stall",), ("stalls",),
+                    ("lander-handover",), ("landed",), "started"]
     assert not notices.record_file().exists()
 
 
 def test_without_stalls_one_comms_accepted_is_still_retried(monkeypatch):
     install_round(monkeypatch, lambda: [group()])
+    notices.append({"event": notices.TOLD, "id": "told-1", "recipient": "owner-a",
+                    "owner": True, "text": "1 stage is stuck",
+                    "stalls": [{"name": "proj-a/work", "scope": "B1", "step": "check",
+                                "free": "free-1", "since": "1970-01-01T00:00:00Z"}],
+                    "key": ["stalls", "owner-a", "told-1"]}, now=0)
     comms = FakeComms()
-    comms.outcome["B1"] = "error"
-    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 0)
-    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 3600)
     comms.outcome["B1"] = "live"
+    comms.told[("stalls", "owner-a", "told-1")] = SimpleNamespace(
+        key=("stalls", "owner-a", "told-1"), state="trying",
+        fields={"scope": "B1", "recipient": "owner-a"},
+        sends=(SimpleNamespace(to=("owner-a",), state="trying", tries=(),
+                               deliveries={}, why="", message_id=None),),
+        why="", text="1 stage is stuck")
 
     written = notice_timer.scan(settings=settings(tell_stalls=False), comms=comms,
                                 clock=lambda: 7200)
 
     assert [one["event"] for one in written] == [notices.SENT]
     assert {one["delivery"] for one in written[0]["delivery"]} == {"live"}
-    assert len(comms.calls) == 1
+    assert comms.calls == []
 
 
 def test_no_stall_is_given_from_the_record_while_none_are_looked_for(
@@ -782,12 +548,16 @@ def test_next_the_list_and_the_page_show_no_old_stall_while_none_are_looked_for(
     add_project("proj-a", notes_root=tmp_path / "notes")
     opening.open_round(name, description="a placeholder round", by="planner", flow="fix")
     stall_row(name)
+    notices.record_file().with_name(notices.RECORD).write_text(
+        '{"event": "seen", "obligation": ["' + name + '", "B9", "build"]}\n')
 
     def shown():
         [listed] = listing.rounds().rounds
         [on_page] = pagehandlers.Board().current()["rounds"]
-        return [len(next_step.read(name)["stalls"]), len(listed.stalls),
-                len(on_page["stalls"])]
+        stalls = next_step.read(name)["stalls"]
+        if stalls:
+            assert (stalls[0]["scope"], stalls[0]["step"]) == ("B1", "check")
+        return [len(stalls), len(listed.stalls), len(on_page["stalls"])]
 
     write_config("[notices]\ntell_stalls = true\n")
     assert shown() == [1, 1, 1]

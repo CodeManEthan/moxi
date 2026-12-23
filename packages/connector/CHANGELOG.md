@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- `startup`'s `session` description, the README and `docs/security.md` say that where
+  sessions' copying of cloud sessions is on, Moxi also copies the chat's session
+  transcript to the user's machine, and the transcript of the chat before it, and that a
+  steered chat that passes another session's id gets that session copied too.
+- The setting `facilitate.reminder` puts words of your own in place of the facilitate
+  reminder, one text for every sign-in: at most 800 characters after the scrub, read at
+  each reply, so a change needs no restart. Each reply carries it twice, so 800
+  characters cost 1,600. Empty gives the shipped words, which are unchanged; a longer
+  value is refused by `moxi config set`, and one written by hand gives the shipped words
+  and a `warn` on the `facilitate` row of `moxi connector status`. The row shows a
+  reminder of your own as a second part, and the `facilitate` tool's description no
+  longer says what the reminder's words are.
+- Facilitate mode belongs to a sign-in's label: a new sign-in with the label, app,
+  identity and kind of one that was on starts on, also after a revoke. The switch file
+  keeps the labels that are on, and a file from before is brought over at the first
+  start. `moxi connector code` refuses a code with no label while a switch could be lost
+  that way, and a label that differs only in case from one that is on (exit 3), and says
+  after the code what its label brings; `key` does the same for keys.
+- The README and `docs/security.md` say that where comms lists several names, the Moxi
+  identifier also picks the comms name a chat reads and sends as, and that this is a
+  selector, not an authorization boundary.
 - Provider interface 11 hands a chat's session id to a provider that declares `identity`
   by the calling grant. A grant that names an identity goes to
   `on_chat_session_as(session, identity)` when the provider declares one, and otherwise to

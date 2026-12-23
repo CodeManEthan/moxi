@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 17, the module other Moxi modules import
+"""sessions' interfaces 2 to 19, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -45,6 +45,20 @@ Interface 16 is interface 15 plus uploads (`upload_files`, `uploads`, `remove_up
 `moxi.sessions.stored`), and the upload store as a root of `held_in` `UPLOADED`.
 Interface 17 is interface 16 plus how a cut list's entries check out now
 (`check_cut_list`, `CutListCheck`).
+Interface 18 is interface 17 plus the cloud sessions' list: `cloud_add(session, *, source)`
+records a cloud Claude Code session (raising `CloudRefused` for a form Moxi can't pull;
+for a source no person types, `startup` or `cloud-cli`, it records nothing and returns
+None while `cloud.enabled` is off), `cloud_sessions()` gives every entry of the list, `cloud_pull(session=None)` pulls one
+session, or every due one, now (raising `moxi_sessions.cloudstop.Stopped` while pulls are
+stopped because one couldn't be shown to have used no model), and `cloud` is the module that places the store
+(`cloud.store_root()`, `cloud.store_path(sid)`) and makes a session's store id
+(`cloud.store_id(key)`).
+
+Interface 19 is interface 18 plus the end of a
+Claude Code subagent as a hook reads it (`ended_tasks`, `ended_subagent`), whether a
+plugin started a subagent (`Subagent.plugin_steered`), whether a cut list holds a session
+(`cut_list_holds`), and a copy of a cut session the harness can resume
+(`copy_cut_session`).
 A caller loads sessions with the newest interface whose names it uses, or whose readers
 it relies on.
 
@@ -66,15 +80,23 @@ Finding sessions:
 * `find(harness, session_id, *, root=None, include_archives=False)`: where a harness keeps
   a session's records, with every root asked and its outcome (`Found`, `Probe`, `Hit`).
   With no root it asks every non-archive root: the reading process's root, then every
-  configured account in the core `accounts` list. `include_archives=True` asks the archive folders
+  configured account in the core `accounts` list, then for Claude each Cowork root and the
+  store of pulled cloud sessions, then the upload store. `include_archives=True` asks the
+  archive folders
   afterwards (interface 6), and `Found.unknown` says a folder didn't answer.
 * `sources(harness, *, root=None, modified_since=None, heads=True)`: every source under a
   root, with its reuse keys (`Listing`, `Listed`).
 * `corpus(harness, *, since=None, heads=True)` (interface 6): every folder of a harness,
-  its live roots and then its archive folders, one `Listing` each, a later folder leaving
-  out the sessions an earlier one holds.
+  its live roots, for Claude its Cowork roots and the cloud store, and then its archive
+  folders, one `Listing` each, a later folder leaving out the sessions an earlier one
+  holds.
 * `subagents(source)`: a session's subagents, `listed`, `none`, `unreadable` or
   `unsupported` (`SubagentListing`, `Subagent`).
+* `ended_tasks(text)` (interface 19): the task ids whose end the Claude Code task
+  notifications a prompt opens with tell, as the prompt hook gets the prompt.
+* `ended_subagent(tool_response)` (interface 19): the agent id a Claude Code `Agent`
+  call's result tells the end of, as the `PostToolUse` hook gets the result; None for a
+  background start.
 * `Source`, `Header`, `Unreadable`; `root(harness, environ)` and `root_origin(harness)`,
   each harness's first live root and where it came from; `roots(harness, env)` and `HarnessRoot`
   (`path`, `held_in`), every root in shadowing order (`LIVE`, `COWORK`, `CLOUD`, `UPLOADED`,
@@ -119,6 +141,13 @@ The cut list (interface 12; `moxi_sessions.cutlist` says what it holds):
   check out now, as a read through it checks them (`CutListCheck`: the entries, those
   changed, gone or in an archive folder that doesn't answer, and the sessions with an
   entry changed or gone).
+* `cut_list_holds(cut_list, session, *, harness)` (interface 19): whether the cut list at
+  `cut_list` holds an entry for a session of `harness`.
+* `copy_cut_session(cut_list, session, *, work_dir, env=None)` (interface 19): copy a
+  session's entries of the cut list at `cut_list`, each up to its byte, under a new id into
+  the live home the harness has in `env` (this process's environment with None), where it
+  looks for the sessions of `work_dir`, and return the new id. Refused (ValueError) for a session the list holds no entry for or an entry
+  changed or gone since the cut, with nothing written.
 
 The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how a call
 is read), with `exceptions`, `strict` and the two other calls in interface 14:
@@ -256,8 +285,9 @@ import importlib
 from typing import Any
 
 #: Each name's home module, under this package. A name whose home is itself a module
-#: (`claude`, `codex`, `opencode`, `testing`) is that module.
+#: (`claude`, `codex`, `opencode`, `testing`, `cloud`) is that module.
 _HOMES: dict[str, str] = {
+    **dict.fromkeys(("cloud",), ""),
     **dict.fromkeys(("claude", "codex", "opencode", "muse", "grok", "antigravity",
                     "pi", "testing"), ""),
     **dict.fromkeys(("projects_root",), "claude"),
@@ -268,11 +298,15 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("read_back",), "reader"),
     **dict.fromkeys(("writer", "WRITERS", "OPENING", "opening", "OUTPUT_WRAPPERS",
                      "opens_with_output", "opens_with_tag"), "writer"),
+    **dict.fromkeys(("CloudRefused", "cloud_add", "cloud_sessions"), "cloud"),
+    **dict.fromkeys(("cloud_pull",), "cloudpull"),
     **dict.fromkeys(("cut_local", "find_loopback"), "pathcut"),
     **dict.fromkeys(("named_under",), "readguard"),
     **dict.fromkeys(("changed_env",), "strictread"),
     **dict.fromkeys(("make_cut_list", "CutListMade", "find_markers", "MarkerHits",
-                     "MarkerHit", "check_cut_list", "CutListCheck"), "cutlist"),
+                     "MarkerHit", "check_cut_list", "CutListCheck", "copy_cut_session",
+                     "cut_list_holds"),
+                    "cutlist"),
     **dict.fromkeys(("Unreadable",), "errors"),
     **dict.fromkeys(("Source", "Header", "root", "root_origin", "roots", "HarnessRoot",
                      "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN"),
@@ -285,6 +319,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("archive_dirs", "archive_answers", "ArchiveAnswer"), "archives"),
     **dict.fromkeys(("find", "sources", "corpus", "subagents", "session_of", "Found", "Probe",
                      "Hit", "Listing", "Listed", "SubagentListing", "Subagent"), "find"),
+    **dict.fromkeys(("ended_tasks", "ended_subagent"), "catalog"),
     **dict.fromkeys(("records", "records_back", "last_request", "records_since",
                      "window", "Read", "Back", "LastRequest", "Batch", "Window",
                      "CURSOR_VERSION", "BLOCK", "BACK_LIMIT", "WINDOW_LIMIT"), "read"),

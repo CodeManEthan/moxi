@@ -39,7 +39,13 @@ moxi services add NAME --unit REF (--enable | --disable)
 moxi services add NAME --unit REF.service --triggered [--project KEY] [--doc TEXT]
 moxi services remove ID
 moxi services start|stop|restart ID...
-moxi services enable|disable ID...
+moxi services enable ID...
+moxi services enable ID --approved comms:<id>
+moxi services disable ID...
+moxi services approve ID
+moxi services decline ID
+moxi services revoke ID
+moxi services note ID --approval PTR
 moxi services watch [ID...] [--every-s SECONDS] [--json]
 moxi services alerts [--dry-run] [--json]
 ```
@@ -73,22 +79,135 @@ schedule's times, and the page's) follows the core's `time.zone` and `time.clock
 settings; a schedule's times say `machine time` when `time.zone` names another zone than
 the machine's. `--json` keeps UTC ISO 8601 times.
 
-Turning a timer on is for the person at the keyboard. Run inside an agent's session
-(Claude Code, Codex or OpenCode, as the core's agent test finds it), `moxi services
-enable` of a timer and a `moxi services add --enable` that makes a timer (`--timer`, or
-an adopted systemd `.timer` with or without it) are refused with exit 3 and change
-nothing; ask the person to run them, or to turn the timer on from the services
-page. A timer of a module turned on with `moxi services enable` whose unit is not
-written yet gets one more line, naming `moxi install <module> --units-only`, which
-writes it. Turning a timer off, and anything about a daemon, is never refused. It is a fence,
+Turning a timer or a daemon on (`enable`, or `add --enable`) needs the operator's
+approval of exactly what it runs and when, unless the operator runs the command at their
+own terminal. That is one test, the core's `moxi.terminal.person()`: terminals on standard
+input and output, no agent harness (Claude Code, Codex or OpenCode) above the run, and a
+process walk that finds nothing of Moxi's above it and nothing it can't place. Their
+turn-on acts at once and records an approval of the row as it then stands. Any other run
+of `moxi services` (an agent's session, a pipe, a unit, a scheduled run, a run with no
+terminal) goes through only on an approval of the row as it is now; the page is the
+exception, below. Without one, `add` adds the row off, and
+services records a request, prints a block that says what the row runs, where and when,
+with a two-word code, names the ways to approve that work here, and exits 3. Once the
+operator has approved it, the same command goes through. A row has one request at a time;
+asking again shows the same code until the row changes. A timer of a module turned on
+with `moxi services enable` whose unit is not written yet gets one more line, naming
+`moxi install <module> --units-only`, which writes it. It is a fence,
 not a lock: a program that clears its environment and runs outside the agent's process
 tree is not caught.
+
+- `moxi services approve ID` shows the block and asks `Approve? [y/N]`; the end of the
+  input is a no. It approves the waiting request, or the row as it is now when none
+  waits, and turns nothing on: it prints the `enable` command that does. When the row
+  changed while the question stood, it approves nothing and records a new request.
+- `moxi services decline ID` asks the same way, ends the waiting request and any
+  approval, and keeps the decline by the row's name. The same turn-on of the unchanged
+  row is then refused with the decline's words; a changed row, or one removed and added
+  again, asks anew, and its block says when the operator declined.
+- `moxi services revoke ID` ends an approval or a waiting request, for anyone, and
+  leaves the row on or off as it is; `disable` turns it off.
+- `moxi services enable ID --approved comms:<id>` takes one ID and reads that comms
+  message (comms' interface 8) as the approval. It counts when comms attributes its
+  author as verified and the author is comms' connector identity, or is the operator
+  with comms' person mark; it was sent after the request; and its text says `approve`
+  and the request's two words, with no `no`, `not`, `don't`, `never`, `deny`, `decline`
+  or `disapprove`. Then the approval is recorded and the row turned on in one command.
+  The refusal names this way only when comms reads the connector's chat as linked. From
+  the operator's own terminal `--approved` isn't needed, and the message isn't read.
+- A typed yes: in a Claude session, the operator may type `approve` and the request's two
+  words to the agent that asked, at its terminal or from the Claude apps through Remote
+  Control. services' prompt-approval guard (`services.prompt-approval`, a turns guard)
+  reads that turn's prompts before the agent's next `moxi services enable ID` or `add NAME
+  ... --enable`, records the approval when the words are there with no word of refusal and
+  the row is unchanged, and the command goes through. A prompt sent from the Sessions page,
+  another agent's message, the prompt the session was launched with and a subagent's call
+  approve nothing. The guard runs only while `prompt_approval.enabled` is on, and it ships
+  off. The refusal names this way only in a Claude session that has a window and runs the
+  guard now (turns' interface 13). Another program can type that yes into an agent's
+  session, and Moxi can't tell: to Claude Code, words a program types or pastes into the
+  terminal look the same as the operator's own.
+
+`approve` and `decline` work only at the operator's own terminal; from any other run they
+exit 3 with nothing asked or written. An approval holds while the row's digest is the one
+approved: a written row's kind, command, directory, schedule and `--launches-session`; an
+adopted row's unit definition as the supervisor holds it (the gate services adds left out,
+a pending daemon-reload read as a change) and `--launches-session`; a module row's
+declaration of every unit its switch turns on here. It ends when the row changes, when the
+operator turns it off with `moxi services disable`, when it was turned off some other way
+than through `moxi services` after it was used (the operator's own turn-on, and an
+approval given while the row is on, are uses), and on `revoke`, `decline` or `remove`. A
+`disable` from any other run of a row that is on is a pause: the unchanged row may be
+turned on again on the same approval. Its `disable` of a row already turned off some other
+way pauses nothing: the approval has ended. A pause lasts only while the row stays off: a
+paused row turned on some other way keeps its approval, and the next off made some other way
+ends it. An on and an off both made some other way during a pause go unseen, and leave the
+approval standing, when no `enable`, `disable` or alert pass of services came while the row
+was on, except on a module row and an adopted Linux timer, whose switch's last change the
+settings history names. `show`, `list --json` and the doctor read a changed row as
+changed since approved, and change nothing.
+
+**The operator is told.** A timer they approved that changes is turned off, its approval
+ends, and they are told: at once when a `moxi services` command finds the change (it
+prints so), else at the next pass of the approval watch, up to 15 minutes later; until
+then the changed timer runs. What counts as a change is the row's digest, and for a
+timer services or a module writes also a unit whose program is no longer the one Moxi
+wrote; a module timer is compared with what the core last wrote for it, so an install
+that kept the old unit ends nothing. A changed daemon they adopted keeps its running
+process, and its new definition is held back (`moxi.units.hold`) until they approve it
+and it is turned on, or the row is removed. A daemon that a Moxi module ships is left as
+it is and reads changed since approved, and nobody is told of it yet. They are told too
+when an approved row is turned off outside Moxi (not by them, and not by an agent's
+pause), when an approved row is removed by any run but theirs, when a row or a timer no
+row holds is found running without approval, and when the approval watch was off or
+missing while something was approved; never of their own off, removal or decline, or of
+an agent's pause or resume. What they must hear is recorded with the approval's end,
+before anything is turned off, and is owed until it is delivered: as comms mail to the
+connector identity through comms' teller, then a ring of their chat ("a message about
+your timers is in your comms mail (check_messages)"), tried again with no end date until
+a ring is accepted. The agent that asked under a comms name gets a copy. Each message
+gives the row's code ("Its code is amber fox") and never the words of an approval, so a
+message quoted back approves nothing. A setting that changes what an approved timer does
+is in neither its declaration nor its unit, so it isn't seen.
+
+**The approval watch**, `services/approvals` (or the first free `approvals-2` and on,
+when a row of yours already has that name), runs every 15 minutes while any approval, a
+turn-off still to finish or a message not yet delivered is on record, and has no unit
+otherwise. Each pass reads every approved row against its supervisor, finishes what a
+stopped run left, delivers what is owed, and looks for what runs without approval. Only
+the operator can stop, disable or remove it; the schedule guard refuses the raw
+`systemctl`, `launchctl`, `schtasks` and `ScheduledTask` forms that would. A `moxi
+services` command that changes something delivers what is owed before and after its own
+work, and puts the watch back when it finds it missing or off, telling the operator; a
+delivery that fails never fails the command. `moxi install services` tells, in one
+message, of everything already running without approval, records each as told so it is
+told once (a row approved since is told of again), and approves nothing. With the watch
+stopped from outside Moxi and no `moxi services` command run, nothing is checked or
+delivered until one runs; `moxi doctor` shows it.
+
+`moxi services note ID --approval PTR` keeps a pointer to a record of the operator's yes
+beside a row, with who wrote it; `show` and `list --json` give it. It approves nothing.
+
+An adopted unit that another run adds with `--enable` while the supervisor reads it fully
+on (a timer's schedule armed, a daemon starting at login and running) is registered on
+with nothing changed, and reads as running without approval until the operator approves
+it or it is turned off; any other is stored off and left as the supervisor has it. `show`
+and `list --json` give each timer's and daemon's approval state: `none`, `waiting`,
+`declined`, `approved`, `running without approval`, `changed since approved` or `ended`.
+The page asks for no approval yet. Until it has its own mark of the operator, any session
+signed in to the page, an agent's included, can turn a timer or a daemon on from it (its
+Enable, its act enable, or Add with enable on) with no request. The page's own enable,
+disable and add record no approval; its disable ends one.
 
 Exit codes: 0 done; 1 an act failed, or the state read after it doesn't match; 2 asked
 wrongly; 3 refused; 75 busy, try again. Given several ids, a verb acts on each and exits
 with the worst.
 
-`moxi doctor services` also warns for each timer this account has armed that no services
+`moxi doctor services` also warns of the rows running without approval, in one
+`approvals` row that counts them and names the first few, and of each row changed since
+it was approved. It fails for each message the operator hasn't heard ("the operator
+hasn't been told that services/NAME was turned off"), and while something is approved
+and the approval watch is off or missing. It warns for each timer this account has armed that no services
 row or Moxi unit holds. Its fix is a
 `moxi services add NAME --unit REF --timer --enable` command: `--timer` preserves its
 kind on every system, and `--enable` keeps the already-running schedule on while services
@@ -123,6 +242,51 @@ refused. A row you added under that name before it was taken is hidden: `list`, 
 the page and the pass read the timer in its place, `moxi doctor services` warns of it,
 and `moxi services remove alerts` removes it, leaving the timer and its switch as they
 are.
+
+## The schedule guard
+
+With turns installed (the `turns` extra) and its switch on (`moxi config set services
+schedule_guard.enabled true`; it ships off), services gives turns two guards that work as
+one, `services.schedule` and `services.schedule-scripts`. Before an agent's shell call runs (Claude Code's `Bash`, `Monitor`
+and `PowerShell`, Codex's `Bash`, OpenCode's `bash` and `shell`, Pi's `bash` and
+`powershell`), it refuses a command that would make something run later, again, or at
+login without the agent there, and names the `moxi services` command that does the same
+as a registered service, which asks the operator's approval:
+
+- a timer or a scheduled job: `systemctl enable`, `start` and the other turn-on verbs on a
+  `.timer` or a `.target`, `systemctl edit` of a timer, `systemd-run --on-calendar` and
+  the other `--on-*` options, a D-Bus call to `systemd1` that starts or enables,
+  `crontab -e`, `crontab -` and `crontab FILE`, `at` and `batch`, `launchctl load`,
+  `bootstrap`, `enable` and `submit` of a scheduled job, `schtasks /create` and
+  `/change`, and `Register-ScheduledTask` and its kin;
+- something that starts at login: `systemctl enable` of any other unit, `loginctl
+  enable-linger`, a launchd job with `RunAtLoad` or `KeepAlive`, `brew services start`,
+  a `Run` or `RunOnce` registry key, and a Windows service set to start on its own.
+
+Where services can't hold the thing (the system instance, another machine or account, a
+registry key, `at`), the refusal says to ask the operator to run it. It also refuses a
+shell call that would answer an approval request: `moxi services approve` or `decline`
+handed on by `script`, `setsid`, `ssh`, `tmux` and the like, or a waiting request's code
+typed into a terminal (`tmux send-keys`, `screen -X stuff`, `xdotool type`, `SendKeys`).
+Stopping, disabling, listing and reading pass, and so does every plain `moxi` command.
+
+A call that names such a command itself is read by `services.schedule`; one it can't check
+is refused. A call that only runs a script file (`bash setup.sh`, `./setup.sh`, `source
+x.sh`, `pwsh x.ps1`) is read by `services.schedule-scripts`, which opens the script, and the
+scripts that one runs, three levels deep; one it can't check runs.
+
+Not read: a unit file's enable link made with `ln -s` or a file write; a plist or a
+Startup-folder shortcut copied into place; `crontab` fed through `eval`, an alias or a
+function; a scheduler called from another language (`python -c`); and a script the guard
+doesn't open: past its depth, written in the same call, on `PATH`, named relative to a
+folder the call changes to first (`cd x && ./setup.sh`), over 256 KB, or run by a path that
+ends in neither `.sh` nor `.ps1` with no shell named.
+
+With turns but without services, there is no schedule guard: such a command runs with no
+refusal and no line about it. With services but without turns, `moxi services` still asks
+for approval and nothing refuses a shell command; `moxi doctor services` shows it in its
+`schedule guard` row, `off` with `moxi install turns` as the fix, and `off` naming the
+switch while it is off.
 
 ## One verdict per row
 
@@ -200,10 +364,11 @@ KEY` files a row under a project, and a project isn't removed while a service na
 ## The page
 
 With the `ui` extra (`moxi-ui`, the browser UI shell), services has a page in the shell,
-at `/m/services/`, and a block on the shell's modules view that counts the rows that are
-`ok`, `warn`, `fail` and `off`, each verdict as `moxi services list` gives it, and links
-to the page. Each act on the page runs the same code as the `moxi services` command you
-would run in a terminal, and refuses where that command refuses.
+at `/m/services/`, and a block under its Components on the shell's Modules page that
+counts the rows that are `ok`, `warn`, `fail` and `off`, each verdict as `moxi services
+list` gives it, and links to the page. Each act on the page runs the same code as the
+`moxi services` command you would run in a terminal, and refuses where that command
+refuses.
 
 With projects' page in the shell too, each project's row there shows the services filed
 under it that is down or failed (`docs down`, `web failed`), one you stopped by hand
@@ -220,7 +385,8 @@ first while one fails, and its `Services` link opens this page filtered to the p
   doing: since when it runs, when a timer last ran, that its runs spend usage. Open a row
   to see its state, command, unit, folder, schedule, health check, last runs and the
   supervisor's own words. With no row of your own the page says what a service is and
-  offers `Add a service`. The page, the modules view's block and the Projects page's project facts
+  offers `Add a service`. The page, the Modules page's block and the Projects page's
+  project facts
   follow the rows as they change: while any of them is open, services' page server
   reads the supervisor every 5 seconds and runs the health checks every 30, at most
   eight at a time, and it keeps doing so for a while after the last one closes, until
@@ -315,7 +481,8 @@ lists the other modules.
 CPU time, and when the machine booted. The `comms` extra (`moxi-comms`) carries the alert
 pass's messages, copies and rings. The `projects` extra (`moxi-projects`) files rows
 under projects, the `slots` extra (`moxi-slots`) says what stopping slots' server ends,
-and the `ui` extra (`moxi-ui`, the browser UI shell) adds the page.
+the `turns` extra (`moxi-turns`) runs the schedule guard, and the `ui` extra (`moxi-ui`,
+the browser UI shell) adds the page.
 
 ## License
 

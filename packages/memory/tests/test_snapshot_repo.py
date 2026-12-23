@@ -20,7 +20,7 @@ MARKER = "the hand test marker line stays out of this frozen tree always"
 
 
 @pytest.fixture(autouse=True)
-def live_index():
+def live_index(short_home):
     """A live index whose first full read is done, with no folder to wait on."""
     with index.writer() as w:
         conn = w.connect()

@@ -17,6 +17,9 @@ from pathlib import Path
 import pytest
 
 WINDOWS = sys.platform == "win32"
+#: Windows has no short place for a command's own temp folder (`check_temp.SHORT_PLACE`),
+#: so the system temp folder is its only one.
+NO_SHORT_PLACE = WINDOWS
 
 #: The variables the child never inherits: this run's own, and what places Moxi's
 #: folders and the harness homes.
@@ -266,8 +269,18 @@ def test_a_deleted_inherited_temp_path_does_not_stop_a_retest(found):
 def test_a_temp_path_inside_moxi_home_is_refused_and_the_reason_names_the_log(
         found):
     guarded = found["guarded"]
+    log = Path(found["log"]).read_text(encoding="utf-8")
+    assert guarded["runs"][0]["report"] == "missing"
+    assert guarded["left"] == []
+    if NO_SHORT_PLACE:
+        # The system temp folder, inside Moxi's home, is the only place the command's own
+        # temp folder could go, so the command is refused before it starts.
+        assert (guarded["state"], guarded["why"]) == ("fell back", "a run could not start")
+        assert guarded["runs"][0]["ended"] == "could not start"
+        assert "the command has no place for a temp folder of its own" in log
+        return
+    # The command's temp folder goes to the short place, and its test fence refuses the
+    # system temp folder inside Moxi's home.
     assert (guarded["state"], guarded["why"]) == (
         "fell back", f"the run wrote no report; read {found['log']}")
-    assert guarded["runs"][0]["report"] == "missing"
-    assert "UnfencedTest" in Path(found["log"]).read_text(encoding="utf-8")
-    assert guarded["left"] == []
+    assert "UnfencedTest" in log

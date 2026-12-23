@@ -60,3 +60,64 @@ def test_interface_15_exports_read_only_signin_state():
     assert found.api.signin_states is signin.stored_all
     assert found.api.SigninResult is signin.Result
     assert {"SigninResult", "signin_state", "signin_states"} <= set(found.api.__all__)
+
+
+def test_interface_17_exports_the_observed_account():
+    from moxi import modules
+    from moxi_usage import client, module
+
+    assert 17 in module.INTERFACES and 16 not in module.INTERFACES
+    found = modules.load("usage", interface=17)
+    assert found.ok, found.state
+    assert found.api.observed_account is client.observed_account
+    assert "observed_account" in found.api.__all__
+    assert not modules.load("usage", interface=16).ok
+
+
+def test_interface_18_exports_the_models_a_session_was_told_of():
+    from moxi import modules
+    from moxi_usage import estimates, module
+
+    assert 18 in module.INTERFACES
+    found = modules.load("usage", interface=18)
+    assert found.ok, found.state
+    assert found.api.session_estimates is estimates.session_estimates
+    assert found.api.SessionEstimate is estimates.SessionEstimate
+    assert {"SessionEstimate", "session_estimates"} <= set(found.api.__all__)
+    assert not modules.load("usage", interface=16).ok
+
+
+def test_interface_20_exports_the_test_of_a_warning_mark():
+    from moxi import modules
+    from moxi_usage import module, thresholds
+
+    assert 20 in module.INTERFACES
+    found = modules.load("usage", interface=20)
+    assert found.ok, found.state
+    assert found.api.is_mark is thresholds.is_mark
+    assert "is_mark" in set(found.api.__all__)
+    assert found.api.is_mark("30%") and not found.api.is_mark("95%")
+    assert found.api.MARKS == ("1x", "1.5x", "2x")
+    assert not modules.load("usage", interface=16).ok
+
+
+def test_interface_22_exports_the_price_fetch_for_unknown_models():
+    from moxi import modules
+    from moxi_usage import module, prices
+
+    assert 22 in module.INTERFACES
+    found = modules.load("usage", interface=22)
+    assert found.ok, found.state
+    assert found.api.fetch_unknown_prices is prices.fetch_unknown_prices
+    assert found.api.PriceFetch is prices.PriceFetch
+    assert {"PriceFetch", "fetch_unknown_prices"} <= set(found.api.__all__)
+    assert not modules.load("usage", interface=16).ok
+    assert found.api.fetch_unknown_prices(["claude-nobody-9"]).state == prices.OFF
+
+
+def test_the_price_fetches_and_their_lock_are_declared_stores():
+    from moxi_usage import module, prices
+
+    assert module.STORES["price_fetches"]["path"] == prices.FETCHES_FILE
+    assert module.STORES["price_fetches_lock"]["path"] == prices.FETCHES_LOCK
+    assert prices.fetches_path().name == prices.FETCHES_FILE

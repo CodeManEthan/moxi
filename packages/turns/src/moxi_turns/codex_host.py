@@ -25,11 +25,8 @@ as one JSON object; flags beside it replace its keys, and `--sandbox` or
 `--sandbox` (or the file's `sandbox`), so `sandbox_mode` in `config` is refused; a
 thread that names a sandbox has its load answers checked by
 `turns.codex.verify_options`. A key turns owns is refused before anything starts. These
-refusals rest on the flags alone, so the host exits 2 for them. While the removal guard is
-on, `features.unified_exec_tty` set to true is refused before Codex starts too, with exit
-1, since that rests on a setting: the host then starts Codex with it off. Where Codex
-doesn't answer that it is off, the host says so in one line on stderr, with a window again
-once it has closed.
+refusals rest on the flags alone, so the host exits 2 for them. What the options set of
+Codex's own features, `features.unified_exec_tty` among them, goes through as given.
 
 The host ends on a lifeline only when it was given one, which it learns from
 `moxi.proc.lifeline_kind()`: a Moxi parent that spawned it with `lifeline="fd"` ends it
@@ -40,8 +37,10 @@ passes through unchanged to the app-server, and so to the agent's shell.
 
 Exit status: 0 once the session has ended (the endpoint stopped), 1 when the launch
 failed, a setting refuses it, or this system can't run the host (`codex_host_refusal`,
-asked once the flags are read and before any endpoint opens; the reason on stderr), 2 for
-a bad flag. A stop that comes
+asked once the flags are read and before any endpoint opens; the reason on stderr), or,
+on Windows, when a window is wanted and the host's standard input or output is not a
+console (`window_refusal`, asked right after, before the log is set up; the reason on
+stderr), 2 for a bad flag. A stop that comes
 once the first load is accepted ends the session with 0, even while the launch is still
 finishing; one before that point exits 1. With a window, the host's log goes to
 `codex-host.log` in turns' state folder, since the terminal belongs to the window; without
@@ -276,6 +275,8 @@ def _put(config: dict, key: list[str], value) -> None:
 def _why(exc: BaseException) -> str:
     if isinstance(exc, OSError) and exc.strerror:
         return exc.strerror
+    if isinstance(exc, TimeoutError) and not str(exc):
+        return "the request did not answer in time"
     return str(exc) or type(exc).__name__
 
 
@@ -317,6 +318,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{PROG}: turns' Codex host can't start here: {refusal}", file=sys.stderr,
               flush=True)
         return moxi_exit.ERROR
+    if kwargs["window"]:
+        from .codex_window import window_refusal
+
+        reason = window_refusal()
+        if reason is not None:
+            print(f"{PROG}: {reason}", file=sys.stderr, flush=True)
+            return moxi_exit.ERROR
 
     _log_to(window=kwargs["window"])
     life = _Life()

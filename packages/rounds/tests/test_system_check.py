@@ -43,9 +43,10 @@ print(path.read_text() if path.exists() else "[]")
 
 
 class Fake:
-    """gh's own commands the read runs (`gh run list`, `gh run view --log-failed`), a
-    stand-in first on PATH that records each argv it is given, and the setting's `ids`
-    and `jobs` commands, each printing what the test sets."""
+    """gh's own commands the read runs (`gh run list`, `gh run view --log-failed`, a job's
+    log by `gh api`, HTTP 404 for a job it has no log of), a stand-in first on PATH
+    that records each argv it is given, and the setting's `ids` and `jobs` commands, each
+    printing what the test sets."""
 
     def __init__(self, base: Path, monkeypatch):
         self.data = base / "gh-data"
@@ -69,6 +70,12 @@ class Fake:
             "elif args[:2] == ['run', 'view']:\n"
             "    path = here / f'log-{args[2]}.txt'\n"
             "    sys.stdout.write(path.read_text() if path.exists() else '')\n"
+            "elif args[0] == 'api' and args[-1].endswith('/logs'):\n"
+            "    path = here / f'job-log-{args[-1].split(\"/\")[-2]}.txt'\n"
+            "    if not path.exists():\n"
+            "        sys.stderr.write('gh: Not Found (HTTP 404)\\n')\n"
+            "        raise SystemExit(1)\n"
+            "    sys.stdout.write(path.read_text())\n"
             "else:\n"
             "    raise SystemExit(2)\n")
         console_script(bin_dir, "gh", source)
@@ -96,6 +103,11 @@ class Fake:
     def log(self, run_id: int, lines: list[tuple[str, str]]) -> None:
         (self.data / f"log-{run_id}.txt").write_text(
             "".join(f"{job}\tthe tests\t{line}\n" for job, line in lines), encoding="utf-8")
+
+    def job_log(self, job_id: int, lines: list[str]) -> None:
+        (self.data / f"job-log-{job_id}.txt").write_text(
+            "".join(f"2026-12-11T10:00:00.1234567Z {line}\n" for line in lines),
+            encoding="utf-8")
 
     def fail(self) -> None:
         (self.data / "fail").write_text("1")
@@ -350,6 +362,39 @@ def test_a_failing_job_of_a_system_the_stage_does_not_target_is_not_read(fake):
     assert found.readings == {"macos": {"reading": "green", "own": [], "excused": []}}
     assert not any(call[:2] == ["run", "view"] for call in fake.calls())
     assert not any("--branch" in call for call in fake.calls())
+
+
+def a_job_with_id(name: str, job_id: int, conclusion: str = "success") -> dict:
+    return {**a_job(name, conclusion), "databaseId": job_id}
+
+
+def test_only_the_red_system_s_failed_jobs_logs_are_read_by_their_ids(fake):
+    fake.runs([a_run(5, TIP, "ci-full/0123456789ab-work", conclusion="failure")])
+    fake.run_jobs(5, [a_job_with_id(MAC, 51, "failure"), a_job_with_id(MAC_TWO, 52),
+                      a_job_with_id(WIN, 61, "failure")])
+    fake.job_log(51, ["##[group]Run the tests", f"\x1b[31mFAILED\x1b[0m {TEST_X} - assert 0"])
+    fake.job_log(61, [f"FAILED {TEST_X}"])
+    fake.runs([a_run(30, "c" * 40, "main")], branch=True)
+    fake.run_jobs(30, [a_job_with_id(MAC, 301), a_job_with_id(MAC_TWO, 302, "failure"),
+                       a_job_with_id(WIN, 311, "failure")])
+    fake.job_log(302, ["FAILED packages/a/tests/test_a.py::test_y"])
+
+    one = read(fake, ("macos",)).readings["macos"]
+
+    assert (one["reading"], one["own"]) == ("red", [{"job": MAC, "test": TEST_X}])
+    logs = [call for call in fake.calls() if call[0] == "api" or "--log-failed" in call]
+    assert logs == [["api", "--allow-escape-sequences",
+                     f"repos/owner/name/actions/jobs/{job}/logs"] for job in (51, 302)]
+
+
+def test_a_red_system_s_job_whose_log_the_host_lacks_is_a_failed_read(fake):
+    fake.runs([a_run(5, TIP, "ci-full/0123456789ab-work", conclusion="failure")])
+    fake.run_jobs(5, [a_job_with_id(MAC, 51, "failure")])
+
+    with pytest.raises(ci.ReadFailed) as caught:
+        read(fake, ("macos",))
+
+    assert caught.value.command[-1] == "repos/owner/name/actions/jobs/51/logs"
 
 
 @pytest.mark.parametrize("theirs, own", [
@@ -787,12 +832,13 @@ def test_the_fold_refuses_a_stage_whose_systems_cant_be_read(
                        flow="small")
     round_dir = tmp_path / "notes" / "rounds" / "a-round"
     text = ("# A design\n\n```toml rounds\n[[stage]]\nid = \"B1\"\nrepo = \"proj-a\"\n"
-            "branch = \"work\"\nafter = []\nsystems = [\"macos\"]\n```\n")
+            "branch = \"work\"\ndone_when = \"the fix runs on a mac\"\nafter = []\n"
+            "systems = [\"macos\"]\n```\n")
     (round_dir / "design.md").write_text(text, encoding="utf-8")
 
     with pytest.raises(BadBlock) as caught:
         freezing.freeze(ROUND, by="scout")
 
     [problem] = [one for one in caught.value.problems if said in one.what]
-    assert fix in problem.fix and problem.line == 9
+    assert fix in problem.fix and problem.line == 10
     assert not states.fold(log.read_round(log.round_log(round_dir))).versions

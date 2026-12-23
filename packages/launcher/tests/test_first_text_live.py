@@ -28,7 +28,8 @@ from moxi_launcher import api, compose
 
 pytestmark = [
     pytest.mark.live,
-    pytest.mark.touches("packages/launcher/src/moxi_launcher/brief_text.py"),
+    pytest.mark.touches("packages/launcher/src/moxi_launcher/brief_text.py",
+                        "packages/moxi/src/moxi/mentions.py"),
 ]
 
 CLAUDE = shutil.which("claude")

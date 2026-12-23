@@ -1,9 +1,9 @@
 """The quiet gate: keep gated rounds work and install updates from running together.
 
-A gated rounds process (`check` from the moment it holds its check slot, `finish`,
-`verdict`, each lander pass, and a carry's background check) works only on the install
-it started on, and an update run through `moxi rounds quiet` runs only while no gated
-process is at work.
+A gated rounds process (`check` and `precheck` from the moment they hold a place, here or
+on a lane, `finish`, `verdict`, each lander pass, and a carry's background check) works only
+on the install it started on, and an update run through `moxi rounds quiet` runs only while
+no gated process is at work.
 
 Both sides coordinate through ticket files under `STATE/rounds/quiet/` (`quiet_dir`):
 
@@ -31,6 +31,10 @@ other:
   more than that far ahead of now. Neither `announce` nor `wait_clear` waits for such a
   record; a process that works on with one says so once, in one line on stderr naming
   the record's file, its `since` and its age.
+- A gated process that only waits, as a check does in a line or for a cloud session, holds
+  no ticket meanwhile, so no update waits for it. It looks at the gate before it asks for
+  a place and at each poll of the wait (`look`), and once an update is pending or was made
+  it lets go of all it holds and starts again fresh as above (`Gate`, `restarts`).
 - `moxi rounds quiet` takes `quiet.lock`, waits up to `--patience-minutes` (default 30)
   while any live ticket stands without writing `pending.json` (holding nobody back),
   checking every `POLL_S` (5 seconds). Once patience passes or no live ticket stands, it
@@ -47,14 +51,15 @@ process or a pid reused by another process is never treated as live.
 from __future__ import annotations
 
 import calendar
+import functools
 import json
 import math
 import os
 import subprocess
 import sys
 import time
-from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -103,7 +108,17 @@ class Blocked(Exception):
     """A gated process found a live pending or a changed record and must start again.
 
     Its ticket is already removed; the caller gives back what it holds (a check gives
-    back its slot), calls `wait_clear`, then `restart`."""
+    back its slot), calls `wait_clear`, then `restart`. A verb under `restarts` lets this
+    pass through everything it holds, and the two follow there. `done` names the options
+    of the command that are carried out already and must not be again: the fresh start
+    leaves them out. `env` holds the variables the fresh start is given on top of this
+    process's own; whoever the exception passes through may add to it."""
+
+    def __init__(self, *, done: Iterable[str] = (),
+                 env: Mapping[str, str] | None = None) -> None:
+        super().__init__()
+        self.done = tuple(done)
+        self.env = dict(env or {})
 
 
 class Restarted(Exception):
@@ -206,6 +221,35 @@ def restart(argv: Sequence[str] | None = None, *,
         return _run_child(words, whole)
     _exec(words, whole)
     raise Restarted(0)
+
+
+def _without(options: Sequence[str]) -> list[str]:
+    """This process's own command with none of `options` in it, however short the command
+    line gave them: an option may be cut as far as it stays the only one."""
+    return [sys.executable, *(word for word in sys.orig_argv[1:] if not (
+        len(word) > 2 and any(one.startswith(word) for one in options)))]
+
+
+def restarts(verb: Callable) -> Callable:
+    """Decorate `verb`: where `Blocked` comes out of it, wait until the update is through
+    (`wait_clear`, with the `env` the verb was given by name) and start this process again
+    fresh (`restart`), without the options `Blocked.done` names and with the variables of
+    `Blocked.env`, raising `Restarted` where a child ran in its place.
+
+    Every block of the verb has ended by then, so each lock, ticket and session it held is
+    let go before the wait. That must hold: on Windows the fresh start is a child of this
+    process, which would wait for a lock this one still held, and this one for it."""
+    @functools.wraps(verb)
+    def gated(*args, **options):
+        try:
+            return verb(*args, **options)
+        except Blocked as exc:
+            done, more = exc.done, exc.env
+        wait_clear(env=options.get("env"))
+        raise Restarted(restart(_without(done) if done else None,
+                                env={**os.environ, **more} if more else None))
+
+    return gated
 
 #: Sentinel `RecordStamp.state` when `moxi.source.read` raised `SourceError`.
 _UNREADABLE_STATE = "unreadable"
@@ -620,19 +664,36 @@ def announce(verb: str, start_stamp: RecordStamp | None, *,
     ticket = write_ticket(verb, round_name=round_name, stage=stage, repo=repo, env=env)
     kept = False
     try:
-        if live_pending(env=env) is not None:
-            return None
-        current = record_stamp(prefix=prefix)
-        stalled = stalled_update(current, prefix=prefix)
-        if (_updating(current) and stalled is None) or current != start_stamp:
-            return None
-        if stalled is not None:
-            _tell_stalled(stalled)
-        kept = True
-        return ticket
+        kept = _clear(start_stamp, env=env, prefix=prefix)
+        return ticket if kept else None
     finally:
         if not kept:
             remove(ticket.path)
+
+
+def _clear(start_stamp: RecordStamp | None, *, env: Mapping[str, str] | None,
+           prefix: str | os.PathLike | None) -> bool:
+    """Whether a process that started on the install `start_stamp` records may work on
+    now, as `announce` says; a stalled update it works on past is said once."""
+    if live_pending(env=env) is not None:
+        return False
+    current = record_stamp(prefix=prefix)
+    stalled = stalled_update(current, prefix=prefix)
+    if (_updating(current) and stalled is None) or current != start_stamp:
+        return False
+    if stalled is not None:
+        _tell_stalled(stalled)
+    return True
+
+
+def look(start_stamp: RecordStamp | None, *, env: Mapping[str, str] | None = None,
+         prefix: str | os.PathLike | None = None) -> None:
+    """Raise `Blocked` where `announce` would give no ticket now, with no ticket written:
+    what a process that only waits, and so holds no update up, asks between its reads.
+    Inside a live ticket (`nested_ticket`), its own included, it looks at nothing, since
+    the update waits for that ticket."""
+    if nested_ticket() is None and not _clear(start_stamp, env=env, prefix=prefix):
+        raise Blocked
 
 
 def wait_clear(*, env: Mapping[str, str] | None = None,
@@ -642,6 +703,56 @@ def wait_clear(*, env: Mapping[str, str] | None = None,
     or is a stalled update (`stalled_update`) with no live pending."""
     while live_pending(env=env) is not None or _record_updating(prefix=prefix):
         _sleep(poll_s)
+
+
+class Gate:
+    """The gate as one process that takes and gives back its place meets it, more than once
+    where it has more than one run or is sent back to waiting: `verb`, `round_name` and
+    `stage` name its ticket, and the install's record it compares is read as this is made,
+    so make it at the process's start.
+
+    While it waits it holds no ticket and calls `look` before it asks for a place and at
+    each poll of the wait. It calls `enter` once it is given a place and `leave` once the
+    place is let go, after what ran there is on record. `look` and `enter` raise
+    `Blocked` where an update is pending or was made."""
+
+    def __init__(self, verb: str, *, round_name: str | None = None,
+                 stage: str | None = None, env: Mapping[str, str] | None = None) -> None:
+        self.verb, self.round_name, self.stage, self.env = verb, round_name, stage, env
+        self.stamp = record_stamp()
+        self.ticket: Ticket | None = None
+        self._passed = ExitStack()
+
+    def look(self) -> None:
+        """Raise `Blocked` where `enter` would now, with no ticket written."""
+        look(self.stamp, env=self.env)
+
+    def enter(self) -> None:
+        """Take the ticket and pass it to the commands this process runs. Does nothing
+        while this gate's ticket stands, or inside another's live one."""
+        if self.ticket is not None:
+            return
+        self.ticket = enter(self.verb, self.stamp, round_name=self.round_name,
+                            stage=self.stage, env=self.env)
+        if self.ticket is not None:
+            self._passed.enter_context(passing(self.ticket))
+
+    def leave(self) -> None:
+        """Give the ticket back, where one stands."""
+        if self.ticket is None:
+            return
+        self._passed.close()
+        ticket, self.ticket = self.ticket, None
+        remove(ticket.path)
+
+    @contextmanager
+    def at_work(self) -> Iterator[None]:
+        """Hold the ticket for the block."""
+        self.enter()
+        try:
+            yield
+        finally:
+            self.leave()
 
 
 # -- `moxi rounds quiet` -----------------------------------------------------------------

@@ -11,9 +11,10 @@ from types import SimpleNamespace
 
 import pytest
 from moxi import modules
+from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from moxi_launcher import compose, queue, queue_foreground, rotation, tick
+from moxi_launcher import compose, queue, queue_foreground, rotation, settings, tick
 from moxi_launcher.compose import common
 from test_queue_marks import (brief, commit, git, quiet, run_tick, started,  # noqa: F401
                               usage, write_handoff)
@@ -78,6 +79,17 @@ def test_on_for_needs_the_stamp_and_the_setting():
     assert queue_foreground.on_for(STAMPED) is False
 
 
+def test_a_wrong_relaunch_key_does_not_turn_it_back_on():
+    [wrong] = settings.FORBIDDEN_RELAUNCH_ENV
+    path = Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[foreground_guard]\nenabled = false\n'
+                    f'[relaunch]\npass_env = ["{wrong}"]\n', encoding="utf-8")
+    with pytest.raises(ConfigError):
+        settings.current()
+    assert queue_foreground.on_for(STAMPED) is False
+
+
 def test_the_guard_is_declared_as_turns_reads_it():
     from moxi_launcher.guards import GUARDS
 
@@ -115,7 +127,8 @@ def test_turns_runs_it_and_denies_with_its_text():
 
 def _job(tmp_path, target):
     return SimpleNamespace(job_id="j7", settings={"target": target}, runs=[], brief="b",
-                           actor="t", cwd=str(tmp_path), seq=1)
+                           actor="t", cwd=str(tmp_path), seq=1,
+                           created_at="2035-06-15T12:00:00.000001Z")
 
 
 @pytest.mark.parametrize("marked", [True, False])

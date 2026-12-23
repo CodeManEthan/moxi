@@ -13,7 +13,8 @@ question reaches the operator (through the lead); the switch verb, for a setting
 build adds that is off by default (`_switch_line`); who finishes and what must be true
 first; for a stage that names `systems`, each target system with the test machine the
 fix is proved on and the lead's push of the tip's proof ref before finish
-(`_systems_line`); what the build step reads; the rulings
+(`_systems_line`); the stage's done-when line, with its `done_run` where it names one
+(`_done_when_line`); what the build step reads; the rulings
 the build follows, each with the operator's words kept with it and the question or
 decision it answers; the stage's slices; the operator's skips that reach it; the round's
 checklist marks and the skills they name, with the items of a repo the round could not
@@ -54,6 +55,7 @@ ruling no row cites is told once a version's row cites it.
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -184,6 +186,18 @@ def _finish_line(state: states.State, settings, *, repo: str, stage: str,
     return lines
 
 
+def _done_when_line(stage: states.Stage | None) -> list[str]:
+    """The stage's done-when line, with the command that answers it where it names
+    `done_run`; nothing for a stage with no line."""
+    if stage is None or stage.done_when is None:
+        return []
+    line = f"done when: {stage.done_when}"
+    if stage.done_run:
+        line += (f"   (moxi rounds check runs {shlex.join(stage.done_run)} once the "
+                 "check passes at the tip)")
+    return [line]
+
+
 def _systems_line(stage: states.Stage | None, settings, repo: str,
                   branch: str) -> list[str]:
     """The line for a stage that names `systems`: each system, with the test machine the
@@ -226,7 +240,8 @@ def _ruling_lines(one: tracing.Given, held: states.State) -> list[str]:
         f"{one.ruling.id} replaces {one.replaces}")
     pointer = "" if one.ruling.record is None else f" ({one.ruling.record})"
     return [f"  {named}  {_text(one.ruling)}{pointer}",
-            *_under(answering.lines(one.ruling.said, answering.of(one.ruling, held)))]
+            *_under(answering.lines(one.ruling.said, answering.of(one.ruling, held),
+                                    said_from=one.ruling.said_from))]
 
 
 def _under(said: Sequence[str]) -> list[str]:
@@ -298,6 +313,7 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
         _switch_line(name, stage),
         *_finish_line(state, settings, repo=repo, stage=stage, target=target),
         *_systems_line(planned, settings, repo, branch),
+        *_done_when_line(planned),
         f"reads: {'; '.join(_reads(_entry(state, BUILD))) or 'nothing named'}",
         "rulings this build follows:" + ("" if gives else " none"),
         *(line for one in gives
@@ -355,7 +371,7 @@ class Change:
         return {"id": self.ruling.id, "text": self.ruling.text,
                 "record": self.ruling.record, "replaces": self.replaces,
                 "revokes": self.revokes, "was": self.was, "said": self.ruling.said,
-                "answers": self.answers}
+                "said_from": self.ruling.said_from, "answers": self.answers}
 
 
 def lines(change: Mapping) -> list[str]:
@@ -369,7 +385,8 @@ def lines(change: Mapping) -> list[str]:
         named = change["id"] if change["replaces"] is None else (
             f"{change['id']} replaces {change['replaces']}")
         head = f"changed since your block: {named}: {change['text']}"
-    return [head, *_under(answering.lines(change.get("said"), change.get("answers")))]
+    return [head, *_under(answering.lines(change.get("said"), change.get("answers"),
+                                          said_from=change.get("said_from")))]
 
 
 def _commissioned(state: states.State, stage: str) -> dict | None:

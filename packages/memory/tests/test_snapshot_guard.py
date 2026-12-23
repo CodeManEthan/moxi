@@ -1,7 +1,8 @@
 """The snapshot-read guard: in a snapshot seat, a call that reads, searches or writes a
 live place the run's protected paths name is refused, a read in the snapshot's frozen
 notes passes, a write in the snapshot outside the run's work folder is refused, a loopback address is refused,
-and a call it can't judge is refused. Outside a seat it never acts. Calls are turns' own
+a sandboxed seat's write to a Claude Code settings file is refused, and a call it can't
+judge is refused. Outside a seat it never acts. Calls are turns' own
 `ToolCall`; turns' guard loader reads the installed entry points."""
 
 import importlib
@@ -17,7 +18,8 @@ from moxi import modules
 from moxi.paths import Layout, claude_home
 from moxi_sessions import api as sessions
 
-from moxi_memory import index, links, module, snapshot, snapshot_guard, snapshot_seat
+from moxi_memory import (index, links, module, snapshot, snapshot_guard, snapshot_sandbox,
+                         snapshot_seat)
 
 turns = modules.load("turns").api
 readguard = importlib.import_module("moxi_sessions.readguard")
@@ -27,7 +29,7 @@ AT = float(int(time.time()) - 3600)
 
 
 @pytest.fixture(autouse=True)
-def live_index():
+def live_index(short_home):
     """A live index whose first full read is done: what a cut asks before it copies."""
     with index.writer() as w:
         conn = w.connect()
@@ -249,7 +251,18 @@ def test_every_tool_kind_is_refused_on_a_live_place_and_passes_in_the_work_dir(s
                                                     "chars": f"Get-Content '{p}'"}),
             ("muse", "write_file", lambda p: {"path": str(p), "content": "x"}),
             ("muse", "edit_file", lambda p: {"path": str(p), "find": "a",
-                                             "replace": "b"})):
+                                             "replace": "b"}),
+            ("grok", "read_file", lambda p: {"target_file": str(p)}),
+            ("grok", "grep", lambda p: {"pattern": "x", "path": str(p)}),
+            ("grok", "list_dir", lambda p: {"target_directory": str(p.parent)}),
+            ("grok", "run_terminal_command", lambda p: {"command": f"cat {word(p)}"}),
+            ("grok", "monitor", lambda p: {"command": f"tail -f {word(p)}"}),
+            ("antigravity", "read_file", lambda p: {"Path": str(p)}),
+            ("antigravity", "run_command", lambda p: {"CommandLine": f"cat {word(p)}",
+                                                      "command": f"cat {word(p)}"}),
+            ("antigravity", "write_file", lambda p: agy_write(p, Content="x")),
+            ("antigravity", "edit_file", lambda p: agy_write(p, Target="a",
+                                                             Replacement="b"))):
         assert seat.refused(tool, form(live), harness=harness), (harness, tool)
         assert seat.judge(tool, form(mine), harness=harness) is None, (harness, tool)
 
@@ -292,6 +305,70 @@ def test_a_copilot_or_muse_write_in_the_snapshots_notes_is_refused(seat):
             ("muse", "edit_file", {"path": str(frozen), "find": "the", "replace": "a"})):
         reason = seat.judge(tool, tool_input, harness=harness)
         assert reason is not None and "no agent changes" in reason, (harness, tool)
+
+
+def agy_write(path, **given):
+    """An Antigravity `write_file` or `edit_file` input as turns hands it to a guard: the
+    agent's own fields, with the `file_path` and `content` turns' profile adds."""
+    text = given.get("Content", given.get("Replacement", ""))
+    return {"Path": str(path), **given, "file_path": str(path), "content": text}
+
+
+def test_an_antigravity_write_in_the_snapshots_notes_is_refused(seat):
+    for tool, tool_input in (
+            ("write_file", agy_write(seat.notes / "n.md", Content="x")),
+            ("edit_file", agy_write(seat.frozen, Target="the", Replacement="a"))):
+        reason = seat.judge(tool, tool_input, harness="antigravity")
+        assert reason is not None and "no agent changes" in reason, tool
+
+
+def test_an_antigravity_read_with_no_path_cant_be_judged(seat):
+    for tool_input in ({}, {"Path": ""}, {"Path": 3}):
+        reason = seat.judge("read_file", tool_input, harness="antigravity")
+        assert reason is not None and "can't judge" in reason, tool_input
+
+
+def test_a_grok_or_antigravity_tool_nobody_named_is_read_by_its_input(seat):
+    live = str(live_notes() / "plan.md")
+    for harness in ("grok", "antigravity"):
+        reason = seat.judge("some_new_tool", {"target_file": live}, harness=harness)
+        assert reason is not None and "a live notes folder" in reason, harness
+        reason = seat.judge("some_new_tool", {"url": "http://localhost:8765/"},
+                            harness=harness)
+        assert reason is not None and "a loopback address" in reason, harness
+        assert seat.judge("some_new_tool", {"target_file": str(seat.work / "a.md")},
+                          harness=harness) is None, harness
+
+
+def test_a_grok_write_under_the_snapshot_is_not_refused_as_a_write(seat):
+    # Grok's write tools have no known names, so none is read as a write; a Grok call that
+    # names the frozen notes passes as a read of them would.
+    assert seat.judge("some_new_tool", {"target_file": str(seat.frozen),
+                                        "content": "x"}, harness="grok") is None
+
+
+def test_grok_and_antigravity_file_tools_are_not_read_for_loopback(seat):
+    work = seat.work
+    for harness, tool, tool_input in (
+            ("grok", "grep", {"pattern": "localhost", "path": str(work)}),
+            ("grok", "read_file", {"target_file": str(work / "localhost")}),
+            ("antigravity", "write_file", agy_write(work / "a.md",
+                                                    Content="serve on 127.0.0.1"))):
+        assert seat.judge(tool, tool_input, harness=harness) is None, (harness, tool)
+    for harness, tool, tool_input in (
+            ("grok", "run_terminal_command", {"command": "curl localhost:9000"}),
+            ("antigravity", "run_command", {"CommandLine": "curl localhost:9000",
+                                            "command": "curl localhost:9000"})):
+        reason = seat.judge(tool, tool_input, harness=harness)
+        assert reason is not None and "a loopback address" in reason, (harness, tool)
+
+
+def test_a_grok_search_from_above_a_protected_place_is_refused(seat):
+    home = Path.home()
+    assert seat.refused("grep", {"pattern": "x"}, harness="grok", cwd=home)
+    assert seat.refused("list_dir", {"target_directory": str(home)}, harness="grok")
+    assert seat.refused("run_terminal_command", {"command": "ls"}, harness="grok", cwd=home)
+    assert seat.judge("grep", {"pattern": "x"}, harness="grok") is None
 
 
 def test_a_copilot_write_with_no_new_text_cant_be_judged(seat):
@@ -553,6 +630,68 @@ def test_memory_declares_the_seat_variable_a_launch_stamps():
     assert snapshot_guard.SNAPSHOT_ENV in module.INTERNAL_ENV
     assert snapshot_seat.SNAPSHOT_ENV == snapshot_guard.SNAPSHOT_ENV
     assert snapshot_guard.SNAPSHOT_ENV in modules.session_env()
+
+
+# -- a sandboxed seat's Claude Code settings files -------------------------------------
+
+@pytest.fixture
+def sandboxed_seat(tmp_path, monkeypatch):
+    """A seat like `seat`, made sandboxed. The sandbox runs on Linux and macOS; the guard's
+    part of it is read here on every system, so the run is made as on Linux."""
+    monkeypatch.setattr(snapshot_sandbox, "_platform", lambda: "linux")
+    root = links.load(links.NOTES, snapshot.NOTES_INTERFACE).api.root()
+    root.mkdir(parents=True, exist_ok=True)
+    (Path(sessions.root("claude")) / "-p").mkdir(parents=True, exist_ok=True)
+    repo = tmp_path / "proj"
+    (repo / "sub").mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "sub" / "README").write_text("readme\n")
+    _git(repo, "add", "sub/README")
+    _git(repo, "commit", "-q", "-m", "readme", when=int(AT) - 100)
+    added = snapshot.add(snapshot.Ask(name="g5", at=AT, repo_dirs=(str(repo),)))
+    with snapshot_seat.make_snapshot_run("g5", launch_id="l5", work_dir=repo / "sub",
+                                         sandboxed=True) as run:
+        yield Seat(run, run.plan.seat_dir, added.path)
+
+
+def settings_files(seat) -> list[Path]:
+    """A settings file at the clone root, in the working folder, in the run's work/ and in
+    the harness's own folder."""
+    clone = seat.work.parent
+    home = snapshot_sandbox.harness_home(seat.env)
+    assert home is not None
+    return [clone / ".claude" / "settings.json", seat.work / ".claude" / "settings.local.json",
+            clone.parent / ".claude" / "settings.json", home / "settings.json",
+            home / "settings.local.json"]
+
+
+def test_a_sandboxed_seats_write_or_edit_to_a_claude_settings_file_is_refused(
+        sandboxed_seat):
+    for path in settings_files(sandboxed_seat):
+        for tool, tool_input in (
+                ("Write", {"file_path": str(path), "content": "{}"}),
+                ("Edit", {"file_path": str(path), "old_string": "a", "new_string": "b"})):
+            reason = sandboxed_seat.judge(tool, tool_input)
+            assert reason is not None and "a Claude Code settings file" in reason, (tool, path)
+    relative = sandboxed_seat.judge("Write", {"file_path": ".claude/settings.json",
+                                              "content": "{}"})
+    assert relative is not None and "settings file" in relative
+
+
+def test_a_sandboxed_seats_other_writes_in_its_clone_pass(sandboxed_seat):
+    work = sandboxed_seat.work
+    for path in (work / "notes.md", work / ".claude" / "commands" / "x.md",
+                 work / "settings.json"):
+        assert sandboxed_seat.judge("Write", {"file_path": str(path), "content": "x"}) is None
+    assert sandboxed_seat.judge("Read", {"file_path": str(work / ".claude" / "settings.json")
+                                         }) is None
+
+
+def test_an_unsandboxed_seat_writes_its_settings_files(seat):
+    clone = seat.work
+    home = snapshot_sandbox.harness_home(seat.env)
+    for path in (clone / ".claude" / "settings.json", home / "settings.json"):
+        assert seat.judge("Write", {"file_path": str(path), "content": "{}"}) is None, path
 
 
 # -- Windows' and macOS' path forms ----------------------------------------------------

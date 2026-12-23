@@ -4,12 +4,13 @@ and with `--waiting` what waits on the operator; each as lines and as data."""
 from __future__ import annotations
 
 import json
+from datetime import datetime
 
 import pytest
 from moxi import cli, times as moxi_times
 
-from moxi_rounds import (answering, asking, dropping, export, index, listing, log, opening,
-                         options, paths, preparing, ruling)
+from moxi_rounds import (answering, asking, dropping, export, index, listing, log, notices,
+                         opening, options, paths, preparing, ruling)
 from moxi_rounds.cli import main
 
 A = "proj-a/a-round"
@@ -121,20 +122,32 @@ def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
          "status": "open", "flow": "fix", "lead": None,
              "step": {"step": "commission", "stage": "B1", "state": "waiting"},
              "counts": {"open": 1, "parked": 0}, "standing": None,
-             "stalls": [], "on_hold": [],
+             "stalls": [],
+             "held_jobs": [],
+             "ready_stages": [],
+             "on_hold": [],
+             "broken": None,
              "ended": None},
         {"name": B, "project": "proj-a", "folder": str(rounds / "b-round"),
          "status": "open", "flow": "fix", "lead": None,
              "step": {"step": "commission", "stage": None, "state": "ready"},
              "counts": {"open": 0, "parked": 0}, "standing": None,
-             "stalls": [], "on_hold": [],
+             "stalls": [],
+             "held_jobs": [],
+             "ready_stages": [],
+             "on_hold": [],
+             "broken": None,
              "ended": None},
         {"name": C, "project": "proj-b",
          "folder": str(rounds.parent.parent / "notes-b" / "rounds" / "c-round"),
          "status": "open", "flow": "fix", "lead": None,
              "step": {"step": "commission", "stage": None, "state": "ready"},
              "counts": {"open": 0, "parked": 0}, "standing": None,
-             "stalls": [], "on_hold": [],
+             "stalls": [],
+             "held_jobs": [],
+             "ready_stages": [],
+             "on_hold": [],
+             "broken": None,
              "ended": None}]
 
 
@@ -185,6 +198,83 @@ def test_a_dropped_round_is_listed_only_among_the_ended_with_how_and_when(
         f"{B}   dropped by operator at {shown(T6)}, record comms:30   flow fix   "
         "open questions: 0   parked: 0\n")
     assert printed(capsys, "proj-b", "--closed") == "no round of proj-b has ended\n"
+
+
+DAY_S = 86400
+
+
+def at_days_before_now(days):
+    """The instant `days` days before `NOW`, in seconds since the epoch."""
+    return datetime.fromisoformat(NOW.replace("Z", "+00:00")).timestamp() - days * DAY_S
+
+
+def ready_row(name, scope, days, identity):
+    """A `ready` row of the stage, begun `days` days before `NOW`."""
+    return notices.append({"event": notices.READY, "id": identity, "name": name,
+                           "scope": scope}, now=at_days_before_now(days))["at"]
+
+
+def declare(rounds, stage, slug="a-round", **more):
+    log.append(log.round_log(rounds / slug), "stage.declared",
+               {"id": stage, "repo": "proj-a", "branch": f"branch-{stage.lower()}", **more},
+               by="planner")
+
+
+def test_a_stage_ready_past_its_days_is_listed_beside_a_held_job_and_a_hold(rounds, capsys):
+    declare(rounds, "B3")
+    declare(rounds, "B1", slug="b-round")
+    log.append(log.round_log(rounds / "a-round"), "hold.marked",
+               {"stage": "B3", "state": "held", "record": "comms:40"}, by="planner")
+    b1 = ready_row(A, "B1", 8, "ready-1")
+    b2 = ready_row(A, "B2", 9, "ready-2")
+    ready_row(B, "B1", 2, "ready-3")
+    held = notices.append({"event": notices.JOB_HELD, "id": "held-1", "name": A,
+                           "scope": "B3"}, now=at_days_before_now(4))["at"]
+
+    found = {one["name"]: one for one in data(capsys)["rounds"]}
+    assert found[A]["ready_stages"] == [{"name": A, "scope": "B2", "since": b2},
+                                        {"name": A, "scope": "B1", "since": b1}]
+    assert found[A]["held_jobs"] == [{"name": A, "scope": "B3", "since": held}]
+    assert [one["stage"] for one in found[A]["on_hold"]] == ["B3"]
+    assert found[B]["ready_stages"] == [] and found[C]["ready_stages"] == []
+    lines = printed(capsys).splitlines()
+    assert lines[0] == (
+        f"{A}   open   flow fix   step commission of B1, ready   "
+        f"B3 job held since {shown(held)}   "
+        f"B2 ready since {shown(b2)} (9 days), not started, "
+        f"B1 ready since {shown(b1)} (8 days), not started   "
+        "on hold: B3 (stage's mark, record comms:40)   open questions: 0   parked: 0")
+    assert "ready since" not in lines[1]
+
+
+def test_a_round_listed_as_ended_has_no_ready_stage(rounds, capsys):
+    declare(rounds, "B1", slug="b-round")
+    ready_row(B, "B1", 8, "ready-1")
+    dropping.drop(B, by="operator", record="comms:30", run_by="planner", at=T6)
+    [found] = data(capsys, "--closed")["rounds"]
+    assert found["ready_stages"] == []
+    assert "ready since" not in printed(capsys, "--closed")
+
+
+def test_the_list_leaves_out_a_stage_its_index_knows_was_taken_up_since_the_last_pass(
+        rounds, capsys):
+    declare(rounds, "B3")
+    for n, stage in enumerate(("B1", "B2", "B3"), start=1):
+        ready_row(A, stage, 8, f"ready-{n}")
+    path = log.round_log(rounds / "a-round")
+    for stage in ("B1", "B2"):
+        log.append(path, "build.commissioned",
+                   {"stage": stage, "repo": "proj-a", "branch": f"branch-{stage.lower()}",
+                    "base": "b" * 40, "target": "main", "builder": "coder"}, by="planner")
+    log.append(path, "finish.done", {"stage": "B1"}, by="planner")
+    log.append(path, "hold.marked", {"stage": "B3", "state": "held", "record": "comms:40"},
+               by="planner")
+    summary = index.read("proj-a", rounds, "a-round")
+    assert [item.id for item in summary.of(index.BUILD)] == ["B2"]
+
+    [found] = [one for one in data(capsys)["rounds"] if one["name"] == A]
+    assert found["ready_stages"] == []
+    assert "ready since" not in printed(capsys)
 
 
 def test_a_dropped_round_is_listed_the_same_with_no_index(rounds, capsys):

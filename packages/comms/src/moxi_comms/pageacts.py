@@ -3,8 +3,13 @@ operator.
 
 `check` and `send` run the send verb's own path (`api.check`, `api.send`) as the
 operator's lane, `api.Sender.operator(<the operator's user id>)`, with the posture always given and
-`new_name` set (the page offers only names the roster or the record holds); `take_back`
-runs `api.delete` (`moxi comms remove`) the same way. Each gives every daemon call
+`new_name` set (the page offers only names the roster or the record holds), and the
+box's text passed as the operator's words too (`words.quotes`): the box is the operator's
+own input, so each line with something in it goes as one quote, exactly as typed, with no
+`asked` (a question typed in the box is itself a quote). Text with more lines than one
+words line carries, or more characters, goes as an ordinary message with no words,
+never refused for it; `api.operator_words` says why such a message carries none.
+`take_back` runs `api.delete` (`moxi comms remove`) the same way. Each gives every daemon call
 `ACT_TIMEOUT_S`. The verb reads the operator's credential from its chain in this process for the one
 call and keeps nothing; no answer carries it. The verb closes the record it opened before
 it returns, so the page server holds no writing connection past an act's answer.
@@ -24,6 +29,12 @@ once per class with its traceback but not its text, and answers the code `page-e
 `failed` for a check, `unknown` for a send or a take-back, since one that broke may have
 acted.
 
+**The person mark**: a send reads ui's mark on the request it answers (`person()` of ui's
+interface 4) and the message carries it when it is there. A page signed in without the
+mark, from an agent's session among them, posts as before with no mark; a ui that can't
+be loaded at interface 4, or a read that fails, gives no mark. `check` posts nothing and
+reads none.
+
 Inside an agent's session the verb refuses the operator's lane, so `check` and `send`
 answer `operator-in-session`, or `operator-and-claim` when this process also carries an
 agent's claim, and `take_back` answers `no-identity`.
@@ -39,9 +50,12 @@ import sqlite3
 import threading
 import traceback
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
-from . import api
+from moxi import modules
+
+from . import api, words
 from .constants import OPERATOR_ENV
 from .pagereads import is_message_id
 from .paths import comms_db
@@ -132,10 +146,12 @@ def _act(call: Any, verb: Callable[..., api.SendResult], broke: str) -> dict[str
         return refused(RECORD_UNREADABLE, OUTCOME_FAILED)
     if user is None:
         return refused(OPERATOR_UNKNOWN)
+    said = words.quotes(body["text"])
     try:
         result = verb(api.Sender.operator(user), [body["to"]], body["text"],
                       posture=body["posture"], reply_to=body.get("reply_to"),
-                      held=body["held"], new_name=True, timeout_s=ACT_TIMEOUT_S)
+                      held=body["held"], new_name=True, timeout_s=ACT_TIMEOUT_S,
+                      words=None if said is None else list(said.said))
     except Exception as exc:
         _log_once(exc, "the page's send box failed")
         return refused(PAGE_ERROR, broke)
@@ -148,10 +164,22 @@ def check(call: Any) -> dict[str, Any]:
     return _act(call, api.check, OUTCOME_FAILED)
 
 
+def page_person() -> bool:
+    """Whether the request this thread answers carries ui's person mark. Any failure,
+    a ui without the mark among them, is no mark."""
+    try:
+        found = modules.load("ui", interface=4)
+        return bool(found.ok) and found.api.person() is True
+    except Exception as exc:  # noqa: BLE001 - a mark that can't be read is no mark
+        _log_once(exc, "reading the page's person mark failed")
+        return False
+
+
 def send(call: Any) -> dict[str, Any]:
-    """`POST /api/send`: the message posted as the operator: `sent` with its id and each
-    recipient's delivery, or why nothing was posted."""
-    return _act(call, api.send, OUTCOME_UNKNOWN)
+    """`POST /api/send`: the message posted as the operator, with the page's person mark
+    when the request carries it: `sent` with its id and each recipient's delivery, or
+    why nothing was posted."""
+    return _act(call, partial(api._page_send, person=page_person()), OUTCOME_UNKNOWN)
 
 
 def taken(code: str, outcome: str = OUTCOME_REFUSED) -> dict[str, Any]:
@@ -187,4 +215,5 @@ def take_back(call: Any) -> dict[str, Any]:
 
 __all__ = ["ACT_TIMEOUT_S", "MESSAGE_ID_SHAPE", "OPERATOR_UNKNOWN", "PAGE_ERROR",
            "RECORD_UNREADABLE", "REQUEST_SHAPE", "answered", "check", "operator_id",
+           "page_person",
            "refused", "send", "take_back", "taken"]

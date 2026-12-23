@@ -10,19 +10,22 @@ import dataclasses
 import json
 import os
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from moxi import config
+from moxi import modules
 from moxi.paths import Layout
 
 import launcher_starts as starts
 import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
-from moxi_launcher import accounts, api, catalog, first, names, slots, store, targets
+from moxi_launcher import (accounts, api, catalog, first, names, selfrecycle, slots, store,
+                           targets)
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.compose import Context, claude, codex, common
 
@@ -241,7 +244,9 @@ def test_the_first_turn_text_of_a_relaunch(tmp_path):
 def test_every_keep_list_name_is_classed_recorded_or_credential():
     # A name part 1's scrub keeps must be classed before it ships: unclassed, a replay
     # would neither record it nor know it as a credential.
-    keep = common.CLAUDE_KEEP | common.CODEX_KEEP
+    # The Claude list is the core's (`moxi.modules.CLAUDE_KEEP`), which the launcher
+    # imports: every name of it is classed here.
+    keep = modules.CLAUDE_KEEP | common.CODEX_KEEP
     unclassed = sorted(name for name in keep if common.env_class(name) is None)
     assert unclassed == []
     assert set(common.ENV_CLASS.values()) == {common.RECORDED, common.CREDENTIAL}
@@ -753,6 +758,109 @@ def test_an_option_the_install_no_longer_offers_is_not_replayed(work, harness, n
     assert common.KEEP_WARM_ENV not in env and common.RECYCLE_ON_EXPIRY_ENV not in env
 
 
+#: The ACP host's path: a file that exists on every system, never started here.
+ACP_HOST = sys.executable
+BOTH_CACHE_ROWS = {"keep_warm": "on", "recycle_on_expiry": "clear"}
+
+
+@pytest.fixture
+def acp_rig(tmp_path, monkeypatch):
+    """turns given back through its seam, cache timing Codex too, a stand-in ACP profile,
+    command and host, and the host's start stood in for: records the launch it was
+    handed, and the session is ready at once."""
+    from moxi_launcher import presets
+
+    turns_dir = tmp_path / "fake-turns"
+    turns_dir.mkdir()
+    monkeypatch.setenv(fake_turns.SEAM, "launcher_fake_turns")
+    monkeypatch.setenv(fake_turns.DIR, str(turns_dir))
+    monkeypatch.syspath_prepend(str(TESTS))
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode", "codex"))
+    monkeypatch.setattr(presets, "acp_profile", lambda harness: SimpleNamespace(name=harness))
+    monkeypatch.setattr(presets, "acp_command", lambda *_a: ("agent",))
+    monkeypatch.setattr(presets, "acp_host", lambda: ACP_HOST)
+    handed = []
+
+    def under_waiter(launch, _argv, _output):
+        handed.append(launch)
+        store.set_state(launch.conn, launch.request_id, "started", pid=4242)
+        return 4242
+
+    def ready(conn, row_, *, turns, pid, timeout):
+        return SimpleNamespace(session_id=SID)
+
+    monkeypatch.setattr(targets, "_under_waiter", under_waiter)
+    monkeypatch.setattr(targets, "_end_process", lambda _pid: None)
+    monkeypatch.setattr(targets, "_settings", lambda: None)
+    monkeypatch.setattr(first, "turns_api", lambda **_kw: object())
+    monkeypatch.setattr(first, "wait_ready", ready)
+    return handed
+
+
+def stored_row(work: Path, harness: str, target: str, values: dict) -> store.LaunchRow:
+    conn = store.connect()
+    try:
+        return store.insert(conn, request_id="r1", by="ann", harness=harness, target=target,
+                            cwd=str(work), values={"harness": harness, "target": target,
+                                                   "cwd": str(work), **values},
+                            argv=[ACP_HOST, "--harness", harness], env={},
+                            posture="", session_id=SID).row
+    finally:
+        conn.close()
+
+
+def acp_reason(harness: str, row_: str) -> str:
+    return (f"{harness}'s ACP launch can't take {row_}: turns' ACP host doesn't tell cache "
+            "where the session is kept, so nothing would keep it warm or recycle it")
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+@pytest.mark.parametrize("kind", ["resume_of", "relaunch_of"])
+def test_an_acp_rows_cache_settings_are_left_out_of_its_replay(work, acp_rig, harness,
+                                                                kind):
+    old = stored_row(work, harness, "acp", {"mode": "acp", **BOTH_CACHE_ROWS})
+    got = api.launch(ReplayRequest(old, request_id="r2", session_id=SID, actor="ann",
+                                   **{kind: "r1"}))
+    assert got.state == "started"
+    new = row("r2").values
+    assert (new["keep_warm"], new["recycle_on_expiry"]) == ("off", "off")
+    assert [w for w in got.warnings if " is not applied: " in w] == [
+        f"keep_warm on is not applied: {acp_reason(harness, 'keep_warm')}",
+        f"recycle_on_expiry clear is not applied: "
+        f"{acp_reason(harness, 'recycle_on_expiry')}"]
+    env = acp_rig[-1].env
+    assert common.KEEP_WARM_ENV not in env and common.RECYCLE_ON_EXPIRY_ENV not in env
+
+
+def test_an_acp_codex_row_replayed_where_cache_does_not_time_codex_says_so(
+        work, acp_rig, monkeypatch):
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode"))
+    old = stored_row(work, "codex", "acp", {"mode": "acp", "keep_warm": "on"})
+    got = api.launch(ReplayRequest(old, request_id="r2", session_id=SID, actor="ann",
+                                   resume_of="r1"))
+    assert got.state == "started" and row("r2").values["keep_warm"] == "off"
+    [said] = [w for w in got.warnings if w.startswith("keep_warm on is not applied: ")]
+    assert "needs cache to time codex sessions" in said
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+@pytest.mark.parametrize("kind", ["resume_of", "relaunch_of"])
+def test_a_headless_host_rows_cache_settings_are_kept_on_its_replay(
+        work, acp_rig, monkeypatch, harness, kind):
+    from moxi_launcher import presets
+
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "_opencode_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
+    old = stored_row(work, harness, "headless", {"mode": "host", **BOTH_CACHE_ROWS})
+    replayed = api._replayed(ReplayRequest(old, request_id="r2", session_id=SID,
+                                           actor="ann", **{kind: "r1"}))
+    assert replayed.mode == "host"
+    assert (replayed.values["keep_warm"], replayed.values["recycle_on_expiry"]) == (
+        "on", "clear")
+    assert not any(" is not applied: " in w for w in replayed.warnings)
+
+
 def test_a_fresh_launch_reports_no_base(work, harness, no_exec):
     assert api.launch(request(work)).base is None
 
@@ -1096,7 +1204,8 @@ def test_a_launch_at_the_shipped_off_is_not_told_after_its_relaunch(
 def test_a_relaunch_launch_is_told_after_its_relaunch(work, harness, no_exec, recyclable):
     old = slot_row(work, recycle_at_limit="relaunch", sources={"recycle_at_limit": "preset"})
     replayed, _ = replayed_row(old)
-    assert common.option_stamps(replayed.values) == {"MOXI_USAGE_CROSSING_AT": "2x"}
+    assert common.option_stamps(replayed.values) == {
+        "MOXI_USAGE_CROSSING_AT": "2x", "MOXI_TURNS_OLD_CODE_LINE": selfrecycle.OLD_CODE_LINE}
 
 
 def test_a_relaunch_the_install_can_no_longer_run_is_replayed_off(work, harness, no_exec,
@@ -1115,13 +1224,82 @@ def test_a_relaunch_the_install_can_no_longer_run_is_replayed_off(work, harness,
 def test_a_seat_row_with_no_mark_of_its_own_replays_with_none(work, harness, no_exec,
                                                               recyclable):
     # A seat holds no warn_at unless set, and its replay keeps the row as recorded: no
-    # mark, so no warning and no relaunch line, but its self relaunch stays armed.
+    # mark, so no warning and no relaunch line, but its self relaunch stays armed, so it
+    # is asked to restart after an update.
     old = slot_row(work, warn_at="", recycle_at_limit="relaunch",
                    sources={"warn_at": "shipped", "recycle_at_limit": "preset"})
     replayed, new = replayed_row(old)
     assert new.values["warn_at"] == "" and "usage" not in replayed.links
-    assert common.option_stamps(replayed.values) == {}
+    assert common.option_stamps(replayed.values) == {
+        "MOXI_TURNS_OLD_CODE_LINE": selfrecycle.OLD_CODE_LINE}
     assert can(new)
+
+
+
+#: Texts that name no warning mark.
+BAD_MARKS = ("0%", "91%", "30", "3x", "95%")
+#: The hint of a `warn_at` that names no mark.
+WARN_MARK_HINT = ("set it to 1x, 1.5x or 2x, to a whole percent of the context window "
+                  "from 1% to 90% such as 30%, or to off")
+
+
+def resumed_row(old):
+    """The resume of `old` as its row records it, as `replayed_row` gives a relaunch's."""
+    replay = ReplayRequest(old, resume_of="r1", request_id="r2", actor="ann")
+    replayed = api._replayed(replay)
+    values = api._recorded(replay, replayed, dict(replayed.values))
+    return replayed, dataclasses.replace(old, values_json=json.dumps(values))
+
+
+def mark_said(replayed):
+    return [said for said in replayed.warnings if "warn_at" in said]
+
+
+@pytest.mark.parametrize("replay", [replayed_row, resumed_row])
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_row_recorded_at_no_mark_comes_back_unset_with_one_warning(
+        work, harness, no_exec, recyclable, replay, mark):
+    old = slot_row(work, warn_at=mark, recycle_at_limit="relaunch",
+                   sources={"recycle_at_limit": "preset"})
+    replayed, new = replay(old)
+    assert replayed.values["warn_at"] == "" and new.values["warn_at"] == ""
+    assert mark_said(replayed) == [
+        f"warn_at {mark} is not applied: it names no mark the usage here warns at; "
+        f"{WARN_MARK_HINT}"]
+    assert "usage" not in replayed.links
+    assert "MOXI_USAGE_CROSSING_AT" not in common.option_stamps(replayed.values)
+    # Still set to relaunch, and armed.
+    assert replayed.values["recycle_at_limit"] == "relaunch" and can(new)
+    again, _ = replay(new)
+    assert mark_said(again) == []
+
+
+@pytest.mark.parametrize("replay", [replayed_row, resumed_row])
+def test_a_row_recorded_at_a_percent_replays_at_it(work, harness, no_exec, recyclable,
+                                                   replay):
+    old = slot_row(work, warn_at="30%", recycle_at_limit="relaunch",
+                   sources={"recycle_at_limit": "preset"})
+    replayed, new = replay(old)
+    assert new.values["warn_at"] == "30%" and "usage" in replayed.links
+    assert mark_said(replayed) == []
+    assert common.option_stamps(replayed.values) == {
+        "MOXI_USAGE_CROSSING_AT": "30%", "MOXI_TURNS_OLD_CODE_LINE": selfrecycle.OLD_CODE_LINE}
+
+
+def test_a_percent_the_usage_here_is_too_old_for_is_left_out(work, harness, no_exec,
+                                                             recyclable, monkeypatch):
+    old = slot_row(work, warn_at="30%", recycle_at_limit="relaunch",
+                   sources={"recycle_at_limit": "preset"})
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=False, api=None) if name == "usage" and kw.get("interface") == 20
+        else real(name, **kw)))
+    replayed, new = replayed_row(old)
+    assert new.values["warn_at"] == ""
+    assert mark_said(replayed) == [
+        "warn_at 30% is not applied: it names no mark the usage here warns at; set it to "
+        "1x, 1.5x, 2x or off; a percent of the context window needs a newer usage: "
+        "upgrade moxi-usage"]
 
 
 # -- the model pin ------------------------------------------------------------------------

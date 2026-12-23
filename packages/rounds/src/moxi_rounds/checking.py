@@ -1,17 +1,28 @@
 """`check`: run a build's check, or a command step of the user's own, at its tip and
 record the run; and what a gate compares.
 
-**What a gate compares.** A step's gate reads the newest `check.ran` of the build whose
-`step` is that step's name, and no other record (`newest`). It passes at tip `T` when that
-record's commit is `T`, its exit code is 0, and its argv is the argv the step's command
-gives now, its placeholders filled for the build at `T` (`passes`, `why_not`), both read
-word by word through `places.expand_home`: a run recorded with a path under the home
-folder as `~` counts against the command that names the whole path. For the
-repo's check that command is the repo's `check.command` as the settings have it when the
-gate is read (`argv_now`); for a command step of the user's own (`check --step NAME`),
-the `argv` of the step's entry in the round's recorded flow (`step_entry`). A pass at an
-older commit, a run of another step, and a pass of a command the repo no longer declares
-do not count. A run of one step is never read for another.
+**What a gate compares.** The project's whole check has one rule, which every reader goes
+by (`why_not`, `passes`): the newest whole check at tip `T` that ran to its end decides
+(`deciding`), wherever it ran and whatever `check_by` reads. A cut, a run ended at its
+time limit, for memory, by a signal or with `TRY_AGAIN_EXIT` (`is_cut`), decides nothing,
+and neither does a `check.unfinished`. The deciding run meets the check when it exited 0
+and, for a run on this machine, when the words it was declared with (`declared` on its
+record: `check.scoped`, or `check.command` for a full run, before any placeholder or
+figure is filled in) are ones the settings give now (`declared_now`). A record with no
+`declared` is compared by its argv, as below, with the argv the check gives now
+(`argv_now`). A run on a lane or in the cloud is compared with nothing: its green stands
+when the lane's words or figures change, when the lane is removed and when `check_by`
+changes. A run by CI meets only CI's own gate (`ci.build_why_not`), and a later one of
+its reds hides an older green as any other's does.
+
+Any other step's gate reads the newest `check.ran` of the build whose `step` is that
+step's name (`newest`). It passes at `T` when that record's commit is `T`, its exit code
+is 0, and its argv is the argv the step's command gives now, its placeholders filled for
+the build at `T`: for a command step of the user's own (`check --step NAME`), the `argv`
+of the step's entry in the round's recorded flow (`step_entry`). A run of one step is
+never read for another. Words are compared one by one through `places.expand_home`: a run
+recorded with a path under the home folder as `~` counts against the command that names
+the whole path.
 
 **A queue project's check** (`land = "queue"`) is the repo's `check.scoped` command,
 `{base}` filled in with the merge-base of `T` and the target's head: the check of the
@@ -22,11 +33,11 @@ ticket, through `ci.run_packages`, with the merge-base filling `{base}`. A succe
 pick travels in the ticket, holder and `check.ran`; a failed one is said once and the
 check continues without it. A full check, command step and `ci.local` run no pick.
 `--full` runs the repo's `check.command` there instead, as in any other project, and
-records it; `land` is neither read for it nor changed. The step is met at `T` by the
-newest run passing with either argv as the settings give it now (`steps.Seen.check`,
-`steps.Seen.full_check`). The scoped gate's argv fills `{base}` with the newest run's
-own `merge_base` when that run is at `T`, and with the merge-base read from git
-otherwise; the merge-base of `T` and the target does not change as the target moves
+records it; `land` is neither read for it nor changed. The step is met at `T` by a pass of
+either command as the settings give it now (`steps.Seen.declared`; `steps.Seen.check` and
+`steps.Seen.full_check` for a record compared by its argv). The scoped argv fills `{base}`
+with the deciding run's own `merge_base`, and with the merge-base read from git where none
+is at `T`; the merge-base of `T` and the target does not change as the target moves
 forward, so the record stays good while the build waits in the queue.
 
 **A queue project's check by CI** (`check_by = "ci"`, read only where `land` is
@@ -43,8 +54,8 @@ gate and no `skip_passed` hand-on. It refuses a branch that is the target, one n
 (`queue_file.BRANCH_PREFIX`), since another workflow runs on CI's own ref of each.
 `--full` still runs the repo's `check.command` here, and a build checked by CI runs no
 pre-check gate before it either. The step is met by the newest such `check.ran` as
-`ci.build_why_not` reads it, or by a run here that `steps.Seen.check` or
-`steps.Seen.full_check` meets.
+`ci.build_why_not` reads it, or by a run here, on a lane or in the cloud that decides at
+the tip and meets the rule above.
 
 **The command line** is split as a shell would split it and run with no shell; a step of
 the user's own gives its words as a list. Each word may hold the placeholders `{round}`, `{stage}`, `{repo}`, `{root}`, `{branch}`, `{tip}`
@@ -90,13 +101,15 @@ and to append:
 A run the caller interrupts records nothing: the interrupt ends the run's tree and the
 verb before its append.
 
-**The quiet gate.** From the moment a run holds a place of the check lock it announces
-itself to the quiet gate (`quiet.enter`, with the install's record read at this
-process's start), and passes its ticket to the commands it runs (`quiet.passing`).
-On a live pending or a changed record it gives the place back, waits until the
-update clears (`quiet.wait_clear`) and starts again fresh (`quiet.restart`: `exec`
-on POSIX, a child on Windows). Started nested under a live ticket
-(`quiet.TICKET_ENV`) it writes no ticket and does not wait.
+**The quiet gate** (`quiet.Gate`). A run looks at the gate before it asks for a place, with
+no ticket written, and at each poll of a wait (`_look_at_gate`). Once it is given one it
+takes a ticket (`_now_held`), which its command is passed, and gives it back after its
+record. Where an update of the install is pending or was made, either stops it: it lets go
+of everything it holds, waits until the update is through and starts again fresh with the
+same words (`quiet.restarts`: `exec` on POSIX, a child on Windows). Started inside
+another's live ticket (`quiet.TICKET_ENV`) it writes none and does not look. A check in a
+cloud session holds its ticket only while it works, never while it waits (`cloud_send`,
+`cloud_check`).
 
 **The pre-check's gate.** Where the repo's check table names `precheck` (with
 `precheck_run` and `settings`, the pre-check's commands `prechecking` runs), a run of
@@ -200,7 +213,8 @@ figures read last and says so once. A run's own
 
 **The queue's command count.** A check that waits and runs in a queued command job of
 the launcher (`queue_count.found`) tells the queue when it waits for the check lock and
-when it runs, so the launcher may count it outside `queue.commands_max` meanwhile. It
+when it runs, so the launcher may count it outside `queue.commands_max` meanwhile. Each
+part of its pre-check that runs first (`precheck_owed.run_owed`) does as the check does. It
 first tries for a place at once and asks nothing when it gets one. Otherwise it asks to
 leave the count (`queue_count.Count.leave`) before it waits: in `_check_lock`, and in
 `_choose` before the coordinated wait. Once it holds a local place it asks to rejoin
@@ -210,7 +224,9 @@ rejoin then (`queue_count.Count.rejoin_for_lane`); otherwise that lane's poll is
 and asked again after `LANE_RECONNECT_S`, the ticket kept. A run sent back to waiting
 after a granted rejoin (a lane's away record refused, or `sending.NotReady`) asks to
 leave again. However the check ends, it tells the queue its wait ended
-(`queue_count.Count.end`). A `--no-wait` run and a run sent with `--lane` ask nothing.
+(`queue_count.Count.end`), before it waits for an update of the install too. A `--no-wait`
+run and one sent with `--lane`, with the parts that run before it, ask nothing and stay in
+the count. A check in a cloud session leaves it at its first wait and stays out.
 
 **Lanes.** A project may send its check to lanes, machines of the machines record its
 `[projects.<key>.lanes.<name>]` tables name by the machine's name (`sending`). A lane
@@ -226,9 +242,7 @@ lane; `lane` sends it by the ordinary protocol to that lane, waiting in that mac
 line. A run on a lane runs
 the lane's words (`lane_words`), holds no place here, and is recorded with `lane`,
 `lane_host` and `lane_check_lock` in place of `check_lock`, its argv filled with this
-machine's root. The gate compares it with the words that lane's table gives now, picked
-by the newest run's `lane` (`run_lane`, `argv_now`): a run on a lane the project no
-longer names counts for nothing.
+machine's root, for people: no gate compares it.
 """
 
 from __future__ import annotations
@@ -248,16 +262,16 @@ from typing import TYPE_CHECKING
 
 from moxi import proc
 
-from . import (builds, check_line, check_temp, check_wait, findings, flows, folders,
-               gitreads, log, open_builds, paths, places, proof_gate, queue_count, quiet,
-               render_step, report_block, skips, write)
+from . import (builds, check_line, check_places, check_temp, check_wait, done_when,
+               findings, flows, folders, gitreads, log, open_builds, paths, places, proof_gate,
+               queue_count, quiet, render_step, report_block, skips, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
 from .gitreads import Git, GitError, Snapshots
 
 if TYPE_CHECKING:
-    from . import cloud_check, precheck_owed
+    from . import check_driver, cloud_check, precheck_owed
 
 #: The step name a run of the repo's declared check is recorded under.
 CHECK = "check"
@@ -267,6 +281,12 @@ RAN = "check.ran"
 BY_CI = "ci"
 #: What a queue project's check in a cloud session writes there (`cloud_check`).
 BY_CLOUD = "cloud"
+#: The `place` of a run on this machine. A lane's run names the lane, one by CI `BY_CI`,
+#: one in a cloud session `BY_CLOUD`.
+HERE = "here"
+#: The exit code by which a command says that the machine ended it and another try may do
+#: better.
+TRY_AGAIN_EXIT = 75
 #: The branch name a check by CI refuses beside the target's and a queue candidate's:
 #: CI's own ref of it is the one the target's CI runs on.
 MAIN = "main"
@@ -340,6 +360,19 @@ def declared(settings, repo: str, lane: str | None = None) -> list[str] | None:
     if lane is not None:
         return lane_words(settings, repo, lane, "command")
     return own.fill_figures(shlex.split(found["command"]), found)
+
+
+def as_written(settings, repo: str, *, full: bool = False) -> list[str] | None:
+    """The words of the project's whole check as the settings have them now, split as a
+    shell would, with every placeholder and figure as written: `check.scoped` in a queue
+    project that names one, `check.command` with `full` and in any other; None when the
+    repo declares no check."""
+    found = own.build_setting(settings, repo, "check")
+    if not isinstance(found, Mapping) or not isinstance(found.get("command"), str):
+        return None
+    if not full and queued(settings, repo) and isinstance(found.get("scoped"), str):
+        return shlex.split(found["scoped"])
+    return shlex.split(found["command"])
 
 
 def lane_words(settings, repo: str, lane: str, key: str) -> list[str] | None:
@@ -434,23 +467,20 @@ def fill_base(words: Sequence[str], base: str | None) -> list[str]:
 def argv_now(settings, name: str, build: builds.Build, *, root: str | os.PathLike,
              tip: str, state: states.State | None = None,
              git: Git | None = None) -> list[str] | None:
-    """The argv the repo's check gives now for the build at `tip`, placeholders filled;
-    None when the repo declares no check. In a queue project it is the scoped command,
-    `{base}` filled in with the newest run's own merge-base when that run is at `tip`
-    and `state` is given, else with the merge-base git reads now. With `state`, the
-    words are picked by the newest run's `lane` (`run_lane`): that lane's words when the
-    project still names it, and an empty argv, which no run passes, when it names a lane
-    the project no longer names. `git` reads the target's head and the merge-base, the
-    repo at `root` read now when left out."""
-    lane = run_lane(state, build.stage)
-    words = scoped(settings, build.repo, lane) or declared(settings, build.repo, lane)
+    """The argv the repo's check gives now on this machine for the build at `tip`,
+    placeholders filled; None when the repo declares no check. In a queue project it is
+    the scoped command, `{base}` filled in with the merge-base of the run that decides at
+    `tip` (`deciding`) when `state` is given and holds one, else with the merge-base git
+    reads now. `git` reads the target's head and the merge-base, the repo at `root` read
+    now when left out."""
+    words = scoped(settings, build.repo) or declared(settings, build.repo)
     if words is None:
-        return None if lane is None or declared(settings, build.repo) is None else []
+        return None
     filled = fill(words, values(name, build, root=root, tip=tip))
     if not queued(settings, build.repo):
         return filled
-    run = None if state is None else newest(state, build.stage, CHECK)
-    if run is not None and run.get("commit") == tip and run.get("merge_base"):
+    run = None if state is None else deciding(state, build.stage, tip=tip)
+    if run is not None and run.get("merge_base"):
         return fill_base(filled, run["merge_base"])
     git = Git(root) if git is None else git
     target_head = git.branch(build.target)
@@ -458,12 +488,12 @@ def argv_now(settings, name: str, build: builds.Build, *, root: str | os.PathLik
     return fill_base(filled, bases[0] if len(bases) == 1 else None)
 
 
-def run_lane(state: states.State | None, stage: str) -> str | None:
-    """The lane the newest run of the stage's check ran on; None when it ran on this
-    machine, or with no run or no `state`."""
-    run = None if state is None else newest(state, stage, CHECK)
-    lane = None if run is None else run.get("lane")
-    return lane if isinstance(lane, str) else None
+def declared_now(settings, repo: str) -> tuple[tuple[str, ...], ...]:
+    """The words of each command of the project whose pass here meets its check now, as
+    written (`as_written`): the scoped one where a queue project names one, and the full
+    one; empty when the repo declares no check."""
+    found = (as_written(settings, repo, full=full) for full in (False, True))
+    return tuple(dict.fromkeys(tuple(words) for words in found if words is not None))
 
 
 def runs(state: states.State, stage: str, step: str) -> list[dict]:
@@ -483,17 +513,69 @@ def newest(state: states.State, stage: str, step: str) -> dict | None:
     return found[-1] if found else None
 
 
+def place_of(run: Mapping) -> str:
+    """Where a `check.ran` ran: the `place` it names, and for a record without one the
+    lane it names, `BY_CLOUD` or `BY_CI` for a run by either, else `HERE`."""
+    for said in (run.get("place"), run.get("lane"), run.get("by")):
+        if isinstance(said, str):
+            return said
+    return HERE
+
+
 def newest_by_ci(state: states.State, stage: str) -> dict | None:
     """The newest `check.ran` of the stage's last build recorded `by = "ci"`, or None."""
     found = [one for one in runs(state, stage, CHECK) if one.get("by") == BY_CI]
     return found[-1] if found else None
 
 
+def is_cut(run: Mapping) -> bool:
+    """Whether a `check.ran` says the run was ended rather than that it failed: at its
+    time limit (no exit code), by its memory cap or its watch (`cap_end`), by a signal (a
+    negative exit code) or by a command that asks for another try (`TRY_AGAIN_EXIT`). A
+    run that exited 0 passed, whatever else it says."""
+    code = run.get("exit_code")
+    return code is None or (code != 0 and (
+        code < 0 or code == TRY_AGAIN_EXIT or run.get("cap_end") is not None))
+
+
+def deciding(state: states.State, stage: str, *, tip: str | None) -> dict | None:
+    """The `check.ran` that says how the project's whole check of the stage's last build
+    stands at `tip`: the newest one there that ran to its end, on this machine, on a lane,
+    in the cloud or by CI. A cut (`is_cut`) decides nothing. None with none."""
+    return decides(runs(state, stage, CHECK), tip=tip)
+
+
+def decides(ran: Sequence[dict], *, tip: str | None) -> dict | None:
+    """The one of `ran`, runs of the whole check of one build, oldest first, that decides
+    at `tip` (`deciding`)."""
+    return next((one for one in reversed(ran) if tip is not None
+                 and one.get("commit") == tip and not is_cut(one)), None)
+
+
+def met(state: states.State, stage: str, seen) -> bool:
+    """Whether the project's whole check of the stage is met at `seen.head` (`why_not`),
+    by the commands `seen` (`steps.Seen`) gives: the check's, and in a queue project the
+    full one."""
+    return seen.head is not None and any(
+        argv is not None and passes(state, stage, CHECK, tip=seen.head, argv=argv,
+                                    declared=seen.declared)
+        for argv in (seen.check, seen.full_check))
+
+
 def why_not(state: states.State, stage: str, step: str, *, tip: str,
-            argv: Sequence[str]) -> str | None:
-    """Why the newest run of `step` for the stage does not pass at `tip` with `argv`,
-    in words; None when it passes."""
-    run = newest(state, stage, step)
+            argv: Sequence[str],
+            declared: Sequence[Sequence[str]] | None = None) -> str | None:
+    """Why `step` of the stage is not met at `tip`, in words; None when it is.
+
+    The project's whole check (`CHECK`) goes by the run that decides at `tip`
+    (`deciding`), which must have exited 0. From a lane or the cloud it counts then. From
+    here it counts while the words it was declared with are among `declared`, the ones the
+    settings give now (`declared_now`); a record that names none, or a call that gives
+    none, is compared by its argv, which must be `argv`, and so is a run by CI, whose own
+    gate is `ci.build_why_not`. Any other step goes by its newest run, which must be at
+    `tip`, exit 0 and have run `argv`."""
+    run = deciding(state, stage, tip=tip) if step == CHECK else None
+    run = newest(state, stage, step) if run is None else run
     if run is None:
         return f"{step} has no run on record for {stage}"
     if run.get("commit") != tip:
@@ -503,14 +585,18 @@ def why_not(state: states.State, stage: str, step: str, *, tip: str,
         code = run.get("exit_code")
         how = "was ended at its time limit" if code is None else f"exited {code}"
         return f"the newest run of {step} for {stage}, at {tip[:12]}, {how}"
-    lane = run.get("lane")
-    on = f" on lane {lane}" if lane else ""
-    if lane and not argv:
-        return (f"the newest run of {step} for {stage} passed at {tip[:12]} on lane "
-                f"{lane}, which the project no longer sends checks to")
+    if step == CHECK and (run.get("lane") or run.get("by") == BY_CLOUD):
+        return None
+    ran = run.get("declared")
+    if declared is not None and ran is not None:
+        if _words(ran) in [_words(one) for one in declared]:
+            return None
+        now = " or ".join(shlex.join(one) for one in declared) or "not declared"
+        return (f"the newest run of {step} for {stage} passed at {tip[:12]}, but its "
+                f"command was {shlex.join(ran)}, and the project's is now {now}")
     if _words(run.get("argv") or ()) != _words(argv):
-        return (f"the newest run of {step} for {stage} passed at {tip[:12]}{on}, but ran "
-                f"{shlex.join(run.get('argv') or ())}, and the command{on} is now "
+        return (f"the newest run of {step} for {stage} passed at {tip[:12]}, but ran "
+                f"{shlex.join(run.get('argv') or ())}, and the command is now "
                 f"{shlex.join(argv)}")
     return None
 
@@ -528,9 +614,10 @@ def recorded_argv(argv: Sequence[str]) -> list[str]:
 
 
 def passes(state: states.State, stage: str, step: str, *, tip: str,
-           argv: Sequence[str]) -> bool:
-    """Whether the newest run of `step` for the stage passed at `tip` with `argv`."""
-    return why_not(state, stage, step, tip=tip, argv=argv) is None
+           argv: Sequence[str],
+           declared: Sequence[Sequence[str]] | None = None) -> bool:
+    """Whether `step` of the stage is met at `tip` (`why_not`)."""
+    return why_not(state, stage, step, tip=tip, argv=argv, declared=declared) is None
 
 
 def finding_waits(state: states.State, build: builds.Build, *, name: str
@@ -563,11 +650,26 @@ def step_entry(state: states.State, step: str) -> Mapping | None:
     return None
 
 
+def stage_entry(state: states.State, step: str, stage: str | None) -> Mapping | None:
+    """The entry of the command step `step` for the stage `stage`: for `done-when` of a
+    stage that names `done_run`, the entry made of it, read from the stage's record
+    (`done_when.entry`); else the flow's (`step_entry`)."""
+    if step == done_when.STEP:
+        made = done_when.entry(done_when.of_stage(state, stage))
+        if made is not None:
+            return made
+    return step_entry(state, step)
+
+
 def command_steps(state: states.State) -> tuple[str, ...]:
     """The names of the command steps of the user's own in the round's recorded flow,
-    in the flow's order."""
-    return tuple(str(entry.get("step")) for entry in state.steps
-                 if flows.is_user_step(entry) and entry.get("does") == flows.COMMAND)
+    in the flow's order, and `done-when` last where a stage names `done_run` and the
+    flow has no step of that name."""
+    found = tuple(str(entry.get("step")) for entry in state.steps
+                  if flows.is_user_step(entry) and entry.get("does") == flows.COMMAND)
+    if done_when.runs_anywhere(state) and done_when.STEP not in found:
+        found += (done_when.STEP,)
+    return found
 
 
 def report_steps(state: states.State) -> tuple[str, ...]:
@@ -753,8 +855,8 @@ def seen_of(state: states.State, name: str, *, settings,
             check=None if argv is None and declared(settings, build.repo) is None
             else tuple(argv or ()),
             values=None if head is None else values(name, build, root=root, tip=head),
-            full_check=_full_check(settings, name, build, root=root, tip=head,
-                                   state=state),
+            full_check=_full_check(settings, name, build, root=root, tip=head),
+            declared=declared_now(settings, build.repo),
             ci=(_ci_now(settings, build, name=name, root=root, tip=head, is_build=True)
                 if by_ci(settings, build.repo)
                 else None if queued(settings, build.repo)
@@ -775,17 +877,13 @@ def seen_of(state: states.State, name: str, *, settings,
 
 
 def _full_check(settings, name: str, build: builds.Build, *, root,
-                tip: str | None, state: states.State | None = None
-                ) -> tuple[str, ...] | None:
+                tip: str | None) -> tuple[str, ...] | None:
     """In a queue project, the argv the repo's `check.command` gives now at `tip`, which
-    meets the check step as the scoped argv does, picked by the newest run's lane as
-    `argv_now` picks it; None elsewhere, or with no tip or no such command."""
-    if tip is None or declared(settings, build.repo) is None or not queued(
-            settings, build.repo):
+    meets the check step as the scoped argv does; None elsewhere, or with no tip or no
+    such command."""
+    words = declared(settings, build.repo)
+    if tip is None or words is None or not queued(settings, build.repo):
         return None
-    words = declared(settings, build.repo, run_lane(state, build.stage))
-    if words is None:
-        return ()
     return tuple(fill(words, values(name, build, root=root, tip=tip)))
 
 
@@ -879,10 +977,11 @@ class Ran:
 
 @dataclass(frozen=True)
 class NotRun:
-    """What `check` with `if_due` did when it found the stage checked already: nothing
-    ran and nothing was recorded. `commit` is the tip it read (None where it read none),
-    `run` the `check.ran` it yielded to, the newest at the tip, or for a `finished`
-    build with none there its build's newest (None with none at all)."""
+    """What `check` did when it found the stage checked already, with `if_due`, or by a
+    run recorded while it waited (`while_waiting`): nothing ran and nothing was recorded.
+    `commit` is the tip it read (None where it read none), `run` the `check.ran` it
+    yielded to at the tip, or for a `finished` build with none there its build's newest
+    (None with none at all)."""
 
     name: str
     stage: str
@@ -890,6 +989,7 @@ class NotRun:
     commit: str | None
     run: dict | None
     finished: bool = False
+    while_waiting: bool = False
 
     @property
     def exit_code(self) -> int | None:
@@ -906,8 +1006,9 @@ class NotRun:
         if self.run is not None and self.run.get("commit") == self.commit:
             code = self.run.get("exit_code")
             exit_word = "none, ended at its time limit" if code is None else code
-            return (f"{where} already checked at {self.commit[:12]} (run "
-                    f"{self.run.get('n')}, exit {exit_word})")
+            found = (f"at {self.commit[:12]} (run {self.run.get('n')}, exit {exit_word})")
+            return (f"{where} was checked while this check waited, {found}"
+                    if self.while_waiting else f"{where} already checked {found}")
         if self.run is None:
             return f"{where} is already finished, with no {self.step} run on record"
         code = self.run.get("exit_code")
@@ -917,29 +1018,76 @@ class NotRun:
 
 
 class _AlreadyChecked(Exception):
-    """Raised inside a check with `if_due` that finds the stage checked already, so that
-    nothing runs; `check` catches it and gives its `NotRun`."""
+    """Raised inside a check that finds the stage checked already, with `if_due` or while
+    it waited, so that nothing runs; `check` catches it and gives its `NotRun`."""
 
     def __init__(self, found: NotRun) -> None:
         super().__init__(found.line)
         self.found = found
 
 
+class ReadAgain(Exception):
+    """Raised inside a check whose places include the cloud, to let go of its machines and
+    read its newest cloud request again (`cloud_place`); with `done`, a
+    `cloud_check.CloudChecked`, the check ends with that instead."""
+
+    def __init__(self, done=None) -> None:
+        super().__init__("the newest cloud request is to be read again")
+        self.done = done
+
+
 def _checked_already(state: states.State, stage: str, step: str, *, name: str,
-                     tip: str | None) -> NotRun | None:
-    """What a check with `if_due` yields to: the newest `check.ran` of `step` recorded
-    at `tip` for the stage's build, of any result, or the build being finished; None
-    when neither holds."""
+                     tip: str | None, settings) -> NotRun | None:
+    """What a check with `if_due` yields to: the run of the whole check that stands at
+    `tip` for the stage's build (`_stands`), or for another step its newest run there, of
+    any result; or the build being finished. None when neither holds."""
     build = builds.current(state, stage)
     every = runs(state, stage, step)
+    finished = build is not None and build.ended == builds.FINISHED
     at_tip = [one for one in every if tip is not None and one.get("commit") == tip]
-    if at_tip:
-        return NotRun(name=name, stage=stage, step=step, commit=tip, run=at_tip[-1],
-                      finished=build is not None and build.ended == builds.FINISHED)
-    if build is not None and build.ended == builds.FINISHED:
+    run = at_tip[-1] if at_tip else None
+    if step == CHECK and build is not None and not finished:
+        run = _stands(state, build, at_tip, name=name, tip=tip, settings=settings)
+    if run is not None:
+        return NotRun(name=name, stage=stage, step=step, commit=tip, run=run,
+                      finished=finished)
+    if finished:
         return NotRun(name=name, stage=stage, step=step, commit=tip,
                       run=every[-1] if every else None, finished=True)
     return None
+
+
+def _stands(state: states.State, build: builds.Build, at_tip: Sequence[dict], *,
+            name: str, tip: str | None, settings) -> dict | None:
+    """The one of `at_tip`, the build's runs of the whole check at its tip, oldest first,
+    that leaves nothing to run there: the one that decides (`decides`), or the newest
+    where every one was cut. None with none, and where the one that decides is a green
+    here that no longer counts (`met`), which `check_due` reads as due too; one whose
+    repo or command can't be read stands, as there. In a project checked by CI it is the
+    newest."""
+    from . import steps
+
+    if not at_tip:
+        return None
+    if by_ci(settings, build.repo):
+        return at_tip[-1]
+    run = decides(at_tip, tip=tip)
+    if run is None:
+        return at_tip[-1]
+    if (run.get("exit_code") != 0 or run.get("lane")
+            or run.get("by") in (BY_CLOUD, BY_CI)):
+        return run
+    try:
+        _key, root = folders.root(build.repo)
+        argv = argv_now(settings, name, build, root=root, tip=tip, state=state)
+    except RoundsError:
+        return run
+    if argv is None:
+        return run
+    now = steps.Seen(head=tip, check=tuple(argv),
+                     full_check=_full_check(settings, name, build, root=root, tip=tip),
+                     declared=declared_now(settings, build.repo))
+    return run if met(state, build.stage, now) else None
 
 
 @dataclass
@@ -951,6 +1099,7 @@ class _Look:
     tip: str | None = None
     merge_base: str | None = None
     argv: list[str] | None = None
+    declared: list[str] | None = None
     timeout_s: float | None = None
     values: dict | None = None
     ci: object = None
@@ -966,6 +1115,8 @@ class _Look:
     into_head: str | None = None
     brought: object = None
     lanes: tuple[str, ...] = ()
+    choice: check_places.Choice | None = None
+    cloud: object = None
     pick: list[str] | None = None
     pick_dir: str | None = None
     gate: _Gate | None = None
@@ -1059,27 +1210,33 @@ def lock_file(env=None) -> Path:
 _LOCK_DEFAULTS = {field.name: field.default for field in dataclasses.fields(check_line.Limits)
                   if field.name not in ("pressure_max", "problem", "pressure_problem")
                   } | {"at_once": 1, "need_mib": 0}
+#: The settings key of a figure whose `check_line.Limits` field has another name: `pass`
+#: is a Python keyword.
+_LOCK_KEYS = {"passing": "pass"}
 
 
 def lock_setting(settings, key: str) -> int | bool | tuple:
     """The machine's `check_lock.<key>` as the settings give it: `at_once`, `need_mib`,
     `reserve_mib`, `growth_mib`, `peak_runs`, `peak_min_runs`, `workers_max`,
-    `disk_need_mib`, `load_wait_max_s`, `start_free_mib`, `hold_spacing_max_s` or
-    `between_checks_s`, a whole number, `reserve_growth`, `by_package` or `by_memory`, a bool, or `start_spacing_s`,
-    pairs of a load and its seconds; each its default where the settings hold no such key."""
+    `disk_need_mib`, `load_wait_max_s`, `start_free_mib`, `hold_spacing_max_s`,
+    `between_checks_s` or `pass_max_s`, a whole number, `reserve_growth`, `by_package`,
+    `by_memory` or `passing` (the key `check_lock.pass`, `_LOCK_KEYS`), a bool, or
+    `start_spacing_s`, pairs of a load and its seconds; each its default where the
+    settings hold no such key. `key` is the figure's `check_line.Limits` field."""
     default = _LOCK_DEFAULTS[key]
+    name = f"check_lock.{_LOCK_KEYS.get(key, key)}"
     if key == "start_spacing_s":
         try:
-            return own.start_spacing(settings[f"check_lock.{key}"])
+            return own.start_spacing(settings[name])
         except (AttributeError, KeyError):
             return default
     if isinstance(default, bool):
         try:
-            return settings[f"check_lock.{key}"] is True
+            return settings[name] is True
         except KeyError:
             return default
     try:
-        return int(settings[f"check_lock.{key}"])
+        return int(settings[name])
     except (KeyError, TypeError):
         return default
 
@@ -1087,8 +1244,14 @@ def lock_setting(settings, key: str) -> int | bool | tuple:
 def declared_mib(settings, table) -> int | None:
     """The memory a run that is not a repo's whole check declares to the check line, its
     repo's check `table` at hand: the table's `memory_mib`, else the machine's
-    `check_lock.need_mib`, None when that is 0 too."""
-    return own.memory_mib(table) or lock_setting(settings, "need_mib") or None
+    `check_lock.need_mib` as a `check_line.StandIn`, which marks it on the ticket as no
+    declaration, so the run needs `need_mib` itself and not that plus the headroom
+    figures (`check_line.own_need`); None when that is 0 too."""
+    found = own.memory_mib(table)
+    if found:
+        return found
+    need = lock_setting(settings, "need_mib")
+    return check_line.StandIn(need) if need else None
 
 
 def lock_limits(settings) -> check_line.Limits:
@@ -1185,7 +1348,8 @@ class LockLimits:
 def lock_fields(taken: check_line.Taken) -> dict:
     """What a run's record says of the check lock's place it held: `check_lock`, the
     test workers it declared (`workers`) when it declared them, its estimate
-    (`estimate_mib`) when its need was its own by its pick, and for a run started beside
+    (`estimate_mib`) when its need was its own estimate from recorded peaks (not when it
+    was its declared `memory_mib`, `check_line.Need.by_declared`), and for a run started beside
     others the `available_mib` and `need_mib` read when it took it and how many places
     were held then (`places_held`), with the room it kept for the running checks to grow
     (`reserved_mib`) when it reserved it; beside either, the `measure` the peaks they
@@ -1193,8 +1357,9 @@ def lock_fields(taken: check_line.Taken) -> dict:
     found: dict = {"check_lock": taken.k}
     if taken.workers is not None:
         found["workers"] = taken.workers
-    if taken.decision.own_need is not None:
-        found["estimate_mib"] = taken.decision.own_need.estimate_mib
+    need = taken.decision.own_need
+    if need is not None and not need.by_declared:
+        found["estimate_mib"] = need.estimate_mib
     if taken.beside:
         found.update(available_mib=taken.decision.available_mib,
                      need_mib=taken.decision.need_mib,
@@ -1267,15 +1432,122 @@ def _watch_ended_for_memory(output: Path) -> bool:
     return _WATCH_MEMORY_END.search(tail) is not None
 
 
+@quiet.restarts
 def check(name: str, stage: str, *, by: str, step: str | None = None,
           full: bool = False, timeout_s: float | None = None, settings=None,
           wait_s: float = write.WAIT_S, at: str | None = None,
           env=None, wait: bool = True, say=None, urgent: bool = False,
           lane: str | None = None, if_due: bool = False, ask_again: bool = False,
           wait_for_result: bool = False, local: bool = False, early: bool = False,
-          first: bool = False
+          first: bool = False, on_done_when: Callable | None = None
           ) -> (Ran | CiChecked | NotRun | cloud_check.CloudChecked
                 | precheck_owed.Stopped):
+    """Run the check as `_check_run` says, and give what it gives; then, for a check
+    with no `step` whose pass at the tip it ran, read or yielded to, run the stage's
+    `done-when` step (`done_when_after`). `on_done_when` gets that run's `Ran`, or the
+    `Refused` that kept it from running. The result is the check's own, whatever the
+    `done-when` run gives. An update of the install that comes before that run starts
+    this process again only where the check isn't run twice for it."""
+    from . import check_driver
+
+    settings = own.load() if settings is None else settings
+    with check_driver.Driver(name, stage, by=by, env=env) as driver:
+        try:
+            found = _check_run(
+                name, stage, by=by, step=step, full=full, timeout_s=timeout_s,
+                settings=settings, wait_s=wait_s, at=at, env=env, wait=wait, say=say,
+                urgent=urgent, lane=lane, if_due=if_due, ask_again=ask_again,
+                wait_for_result=wait_for_result, local=local, early=early, first=first,
+                driver=driver)
+        except quiet.Blocked as exc:
+            exc.env.update(driver.carried())
+            raise
+        if step is None:
+            done_when_after(found, by=by, settings=settings, wait_s=wait_s, at=at, env=env,
+                            wait=wait, say=say, on_done_when=on_done_when, if_due=if_due)
+    return found
+
+
+def _passed_at(found) -> tuple[str | None, bool]:
+    """The tip a check's result says the check passed at, None where it says no pass;
+    and whether the check ran or read it now, not only found it run."""
+    from . import cloud_check
+
+    if isinstance(found, Ran):
+        return (found.commit if found.passed and found.step == CHECK else None), True
+    if isinstance(found, NotRun):
+        passed = (not found.finished and found.run is not None
+                  and found.run.get("commit") == found.commit
+                  and found.run.get("exit_code") == 0)
+        return (found.commit if passed else None), False
+    if isinstance(found, (CiChecked, cloud_check.CloudChecked)):
+        # A pass read before, not now, is yielded to as a check with `if_due` is.
+        return (found.commit if found.passed else None), not found.already
+    return None, False
+
+
+def done_when_after(found, *, by: str, settings, wait_s: float = write.WAIT_S,
+                    at: str | None = None, env=None, wait: bool = True, say=None,
+                    on_done_when: Callable | None = None, if_due: bool = False):
+    """Run the `done-when` step of the stage a check's result `found` is of, right after
+    the check passed at the tip, where the stage's record names `done_run`: at once
+    after a run, a read of CI or of a cloud session, or a run on a lane that passed
+    there; and after a check with `if_due` that yielded to a pass at the tip, only
+    while no `done-when` run is recorded at that tip. A check that ended with a result
+    recorded while it waited leaves it to the command that recorded it, which runs it
+    itself. It runs here, as `check --step
+    done-when` does, so it takes a command step's worktree, scratch, moved-tip rules,
+    time limit and output file; where those refuse it (a worktree on another machine,
+    one that is not clean), nothing runs, and it is left to be run by hand. Gives
+    the `Ran`, or the `Refused`, also passed to `on_done_when`; None where nothing was
+    due.
+
+    Where an update of the install goes first, a check that ran just now is not to run
+    again for this: the `done-when` run is left to be run by hand. After a check with
+    `if_due`, or a read of CI or of a cloud session, `quiet.Blocked` goes out to
+    `quiet.restarts`: started again, without `--again`, that check yields to its pass, or
+    reads it."""
+    from . import cloud_check
+    tip, now = _passed_at(found)
+    if tip is None or (isinstance(found, NotRun) and found.while_waiting):
+        return None
+    project, slug = folders.split(found.name)
+    home = folders.home(project, settings)
+    state = write.look(write.Where(home.project, home.rounds_dir, slug), wait_s=wait_s,
+                       env=env).state
+    if done_when.entry(done_when.of_stage(state, found.stage)) is None:
+        return None
+    if not now and any(one.get("commit") == tip
+                       for one in runs(state, found.stage, done_when.STEP)):
+        return None
+    try:
+        ran = _check_run(found.name, found.stage, by=by, step=done_when.STEP,
+                         settings=settings, wait_s=wait_s, at=at, env=env, wait=wait,
+                         say=say)
+    except Refused as exc:
+        ran = exc
+    except quiet.Blocked:
+        if if_due or not isinstance(found, Ran):
+            raise quiet.Blocked(done=[cloud_check.AGAIN]) from None
+        ran = Refused([Unmet(
+            "an update of the install goes first, and started again after it this check "
+            "would run a second time",
+            f"once the update is through: moxi rounds check {found.name} {found.stage} "
+            f"--step {done_when.STEP}")])
+    if on_done_when is not None:
+        on_done_when(ran)
+    return ran
+
+
+def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
+               full: bool = False, timeout_s: float | None = None, settings=None,
+               wait_s: float = write.WAIT_S, at: str | None = None,
+               env=None, wait: bool = True, say=None, urgent: bool = False,
+               lane: str | None = None, if_due: bool = False, ask_again: bool = False,
+               wait_for_result: bool = False, local: bool = False, early: bool = False,
+               first: bool = False, driver: check_driver.Driver | None = None
+               ) -> (Ran | CiChecked | NotRun | cloud_check.CloudChecked
+                     | precheck_owed.Stopped):
     """Run the repo's check for the build of `stage` in the round `name` at its tip,
     and record the run; with `step`, run that command step of the user's own instead,
     and record the run under its name. In a repo that declares `ci`, with neither
@@ -1306,9 +1578,25 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     that lane, waiting in its line unless `wait` is false, and refuses it, with nothing
     recorded, when that lane gives no result. A run on a lane holds no place here.
 
+    In a project that names its places in order (`check_places`), a check that names none
+    itself goes to the first of them that fits the build's pick and can start it now
+    (`check_places.fitting`, `check_places.Choice`): this machine counts once every lane
+    named ahead of it has had its say, and only then does the check's ticket take it. A
+    build that fits no place is refused. Where no place is left, or the wait stalls, it
+    raises `cloud_send.NoResult`, worth running again. `local` keeps such a project's check
+    here, as `urgent` does, and with `lane` it is refused. Where the cloud is in the list,
+    the check goes by its newest cloud request first and the cloud is weighed as one of the
+    places (`cloud_place`); it gives a `cloud_check.CloudChecked` where the cloud ended it.
+    There a check with neither `wait_for_result` nor `if_due` sends nothing: beside a
+    request that a session may have been started for it reads its branch once and ends,
+    with no lock of the build taken, and where it picks the cloud it records the request
+    and ends. `local` and `lane` run at that place whatever the requests there say, and
+    `ask_again` records a request that the cloud alone may answer, whatever its limits.
+
     With `if_due`, a run of `run_as` (the check, or `step`) recorded at the tip, of any
     result, or the build being finished, makes it run nothing and record nothing and
-    give a `NotRun`: read under the round's lock before it takes its place in the line,
+    give a `NotRun`; a green here by a command the project no longer declares does not
+    (`_stands`). It is read under the round's lock before it takes its place in the line,
     and read again once it holds a place of the check lock, or a lane it chose itself
     has placed it (`_Held.on_held`), so a check that ran while it waited in line is
     yielded to. Between the two, for the repo's own check, every part its pre-check still
@@ -1322,19 +1610,40 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     waits for the result. Where the newest request there ended with a check that didn't
     finish, it says so and asks for nothing. Beside `ask_again` it changes nothing.
 
+    Where the project names a cloud task (`cloud_check.start`), rounds sends its checks
+    itself (`cloud_send`): with `wait_for_result` or `if_due` the check asks where nothing
+    was asked, sends, waits and records, and starts again after an update of the install;
+    `ask_again` records one request and ends, and is refused beside either of them.
+
     `first` puts the run's tickets ahead of every other waiting check, as `moxi rounds
-    line --first` does; a check that takes no place here is not changed by it.
+    line --first` does, in the line of the checks that wait to be sent to the cloud too
+    where the cloud is in the project's list; any other check that takes no place here is
+    not changed by it.
 
     Started inside a place of the line (a held command, another check), a run that needs
     a place here is refused, its owed pre-check parts too (`_not_inside`): one job holds
     one place.
+
+    In a project that sets `check_places`, a check that names no place of its own drives
+    its build (`driver`): it holds the build's lock from before the parts to the end of
+    the command, and waits for a run of this check that was left with nobody to record it
+    (`check_driver`). A run of the whole check that is recorded at the tip after the
+    command began ends it, whatever it waits for: nothing runs, and it gives a `NotRun`
+    with that run; with `full`, only another full run does.
+
+    Where an update of the install is pending or was made, before a place is asked for, at
+    a poll of a wait or as the place is given, it lets go of everything it holds, waits
+    until the update is through and starts this process again (`quiet.restarts`).
 
     Raises `BadArgument` for no stage, a time limit that is not above 0, `early` without
     `if_due` or with `step`, `step` with
     `full`, `urgent` with `lane`, `step` with `lane`, a `step` whose name no step of
     the user's own can have, `local` with any of `step`, `full`, `ask_again` and
     `wait_for_result`; `ask_again`, `wait_for_result` or `local` for a check that is not
-    in the cloud; and `urgent` or `lane` for one that is, unless with `local`; what
+    in the cloud; and `urgent` or `lane` for one that is, unless with `local`, but where
+    the cloud is in the project's list only `urgent`, `lane` with any of `local`,
+    `ask_again` and `wait_for_result`, and `wait` false with `wait_for_result` or `if_due`
+    in a check that names no place; what
     `folders.home` raises for a round that can't be found; and `Refused` with every
     condition that does not hold before the run, with a refused push, with what
     changed during the run, with the check lock held and `wait` false, or with a
@@ -1347,10 +1656,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         raise BadArgument(f"{timeout_s!r} is no time limit",
                           "give --timeout-s a number of seconds above 0")
     _step_name(name, stage, step)
-    # The quiet gate compares the install's record from the process's start; it
-    # announces only once this run holds a place of the check lock (`_announce_gate`).
-    gate: dict = {"stamp": quiet.record_stamp(), "stage": stage, "ticket": None,
-                  "tried": False, "stack": ExitStack()}
+    gate = quiet.Gate("check", round_name=name, stage=stage, env=env)
     if full and step is not None:
         raise BadArgument("--full runs the repo's check, and --step a step of your own",
                           "give one of them")
@@ -1372,45 +1678,124 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     project, slug = folders.split(name)
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
-    name = f"{home.project}/{slug}"
-    in_the_cloud = step is None and not full and _in_the_cloud(
-        home, slug, stage, settings, wait_s=wait_s, env=env)
-    if local and not in_the_cloud:
-        raise BadArgument(f"--local runs here the check of a build whose project is "
-                          f"checked in a cloud session (check_by = \"cloud\"), and the "
-                          f"check of {name} {stage} is not: it runs here already",
-                          "leave --local out")
-    standing: dict = {}
+    name = gate.round_name = f"{home.project}/{slug}"
+    cloud_repo = None if step is not None or full else _cloud_repo(
+        home, slug, stage, settings, wait_s=wait_s, env=env,
+        say=say if wait_for_result or if_due else None, look=gate.look)
+    in_the_cloud = cloud_repo is not None
+    #: Whether the cloud is one of the places the project names in order.
+    cloud_listed = in_the_cloud and check_places.order(settings, cloud_repo) is not None
     where = write.Where(home.project, home.rounds_dir, slug)
+    if local and not in_the_cloud and not _names_places(where, stage, settings,
+                                                        wait_s=wait_s, env=env):
+        raise BadArgument(f"--local runs here the check of a build whose project is "
+                          f"checked in a cloud session (check_by = \"cloud\") or names "
+                          f"the places of its checks (check_places), and the check of "
+                          f"{name} {stage} is neither: it runs here already",
+                          "leave --local out")
+    if local and lane is not None and (cloud_listed or not in_the_cloud):
+        raise BadArgument("--local keeps the check on this machine, and --lane sends it "
+                          "to another", "give one of them")
+    if cloud_listed and lane is not None and (ask_again or wait_for_result):
+        raise BadArgument("--lane runs the check on that lane, and --again and --wait ask "
+                          "the cloud for it", "give one of them")
+    if (cloud_listed and not wait and (wait_for_result or if_due)
+            and not (local or early or lane is not None)):
+        raise BadArgument("--no-wait asks each place of the check once, and --wait and "
+                          "--if-due send it to a cloud session and wait for the result",
+                          "leave --no-wait out, or name the place: --local or --lane NAME")
+    if in_the_cloud and ask_again and (wait_for_result or if_due):
+        from . import cloud_send
+
+        if cloud_send.starts(settings, cloud_repo):
+            command = f"moxi rounds check {name} {stage}"
+            raise BadArgument(
+                "--again asks for a fresh cloud session and ends, and --wait and --if-due "
+                "send what is asked for, so that a check started again never asks twice",
+                f"run {command} --again, then {command} --wait")
+    standing: dict = {}
+    count = queue_count.found(env, wait=wait and lane is None, say=say)
+    waiting = _Held(wait=wait, say=say, env=env, name=name,
+                    again=(f"moxi rounds check {name} {stage}"
+                           + (" --if-due" if if_due else " --wait" if wait_for_result
+                              else "")),
+                    limits=LockLimits(settings), quiet_gate=gate, count=count)
+    names_none = not (step is not None or early or urgent or local or lane is not None
+                      or ask_again)
+
+    def in_the_place(**more) -> cloud_send.Checked:
+        """The check as the cloud, one of its project's places, has it."""
+        return cloud_send.Checked(
+            name, stage, repo=cloud_repo, by=by, settings=settings, home=home, slug=slug,
+            stamp=gate.stamp, wait_s=wait_s, at=at, env=env, say=say, among_places=True,
+            **more)
+
+    if cloud_listed:
+        from . import cloud_place, cloud_send
+
+        if names_none and not (wait_for_result or if_due):
+            done = cloud_place.read_sent(in_the_place())
+            if done is not None:
+                return done
+    if driver is not None and names_none and (cloud_listed or not wait_for_result):
+        driver.begin(name, where, settings, full=full, wait_s=wait_s,
+                     read=(functools.partial(
+                         _past_lock, where, stage, settings=settings, wait_s=wait_s,
+                         say=say, env=env, look=gate.look)
+                         if cloud_listed and say is not None else None))
+    drives = driver is not None and driver.drives
+    # A check of a build whose cloud is one of its places, and that names none itself.
+    by_choice = drives and cloud_listed
+    if drives:
+        waiting = dataclasses.replace(waiting, on_look=driver.poll, try_again=True)
+        try:
+            with _count_kept(count):
+                driver.take(waiting, first=first)
+        except _AlreadyChecked as exc:
+            return exc.found
     if if_due and step is None:
         from . import precheck_owed
 
+        goes_on = False
         try:
             stopped, standing = precheck_owed.run_owed(
                 name, stage, by=by, where=where, settings=settings, early=early,
                 first=first, check_in_line=lane is None, wait_s=wait_s, at=at, env=env,
-                held=_Held(wait=wait, say=say, env=env, name=name,
-                           again=f"moxi rounds check {name} {stage} --if-due",
-                           limits=LockLimits(settings)),
+                held=waiting,
                 look=lambda view: _look(
                     view, name=name, stage=stage, step=None, settings=settings,
                     again=f"moxi rounds check {name} {stage} --if-due", timeout_s=timeout_s,
                     by_ci_run=False, full=full, findings_wait=False))
+            goes_on = stopped is None
         except _AlreadyChecked as exc:
             return exc.found
+        finally:
+            # A driver that left the count for its build's lock comes back into it with
+            # its place in hand, not here.
+            if count is not None and not (goes_on and drives):
+                count.end()
         if stopped is not None:
             return stopped
-    if in_the_cloud and not local:
-        from . import cloud_check
+    if in_the_cloud and not (local or by_choice or (cloud_listed and lane is not None)):
+        from . import cloud_check, cloud_send
 
-        cloud_check.refuse_elsewhere(urgent=urgent, lane=lane)
+        cloud_check.refuse_elsewhere(urgent=urgent, lane=lane, listed=cloud_listed)
         # An asked-for fresh run looks for no run on record and waits only when told to.
         yields = if_due and not ask_again
+        waits = wait_for_result or yields
+        sends = cloud_send.starts(settings, cloud_repo)
+        run = cloud_send.check if sends else cloud_check.check
+        options = ({"repo": cloud_repo, "stamp": gate.stamp, "listed": cloud_listed}
+                   if sends
+                   else {"quiet_gate": gate})
         try:
-            return cloud_check.check(name, stage, by=by, settings=settings, home=home,
-                                     slug=slug, again=ask_again,
-                                     wait=wait_for_result or yields, if_due=yields,
-                                     wait_s=wait_s, at=at, env=env, say=say)
+            done = run(name, stage, by=by, settings=settings, home=home, slug=slug,
+                       again=ask_again, wait=waits, if_due=yields, wait_s=wait_s, at=at,
+                       env=env, say=say, **options)
+            if done.ran is not None:
+                # A result on record ends its session, whoever recorded it.
+                cloud_send.Sessions(cloud_repo, env, say).remove(done.branch)
+            return done
         except _AlreadyChecked as exc:
             return exc.found
         except cloud_check.KeptHere as exc:
@@ -1418,16 +1803,28 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             if say is not None:
                 say(f"{exc.why}, so its check runs here, as --local runs it")
             local, ask_again, wait_for_result = True, False, False
-    if ask_again or wait_for_result:
+    if (ask_again or wait_for_result) and not by_choice:
         raise BadArgument("--again and --wait read a check in a cloud session, and this "
                           "build's check is not one", "leave them out")
+    if drives:
+        try:
+            with _count_kept(count):
+                driver.wait_for_left_run(waiting, timeout_s=_check_limit(
+                    where, stage, name=name, settings=settings, full=full,
+                    given_s=timeout_s, wait_s=wait_s, env=env))
+        except _AlreadyChecked as exc:
+            return exc.found
     run_as = CHECK if step is None else step
     again = (f"moxi rounds check {name} {stage}" + ("" if step is None else f" --step {step}")
-             + (" --local" if local else ""))
+             + (" --local" if local else "")
+             + (" --wait" if by_choice and wait_for_result else ""))
     looked: dict[int, _Look] = {}
     passed_over: set[str] = set()
     pick_read = False
     picked: tuple[list[str] | None, str | None] = (None, None)
+    # What each place of the project's list says of this check, and those it may go to now.
+    listed: check_places.Choice | None = None
+    choice: check_places.Choice | None = None
 
     def look(view) -> _Look:
         if id(view) not in looked:
@@ -1435,7 +1832,10 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                           settings=settings, again=again, timeout_s=timeout_s,
                           by_ci_run=step is None and not full, full=full)
             if step is None:
-                _lanes_look(found, settings, lane=lane, urgent=urgent, again=again,
+                # A driver asks its project's places once the pick is read (`act`).
+                here_only = urgent or drives or (local and (cloud_listed
+                                                            or not in_the_cloud))
+                _lanes_look(found, settings, lane=lane, urgent=here_only, again=again,
                             say=say, said=passed_over)
             looked[id(view)] = found
         return looked[id(view)]
@@ -1453,24 +1853,29 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
 
     def checked(state: states.State) -> None:
         tip = looks[0].tip if looks else None
-        found = _checked_already(state, stage, run_as, name=name, tip=tip)
+        found = _checked_already(state, stage, run_as, name=name, tip=tip,
+                                 settings=settings)
         if found is not None:
             raise _AlreadyChecked(found)
 
     def on_held() -> None:
-        checked(write.look(where, wait_s=wait_s, env=env).state)
+        state = write.look(where, wait_s=wait_s, env=env).state
+        if drives:
+            driver.look(state)
+        if if_due:
+            checked(state)
 
-    count = queue_count.found(env, wait=wait, say=say)
     held = _Held(wait=wait, say=say, again=again, env=env, name=name, step=run_as,
                  limits=LockLimits(settings), on_poll=alert,
-                 on_held=on_held if if_due else None, standing=standing,
-                 quiet_gate=gate, count=count)
+                 on_held=on_held if if_due or drives else None, standing=standing,
+                 quiet_gate=gate, count=count, on_look=driver.poll if drives else None,
+                 try_again=drives)
     ran_argv: list = []
 
     gated: list[dict] = []
 
     def act(view):
-        nonlocal pick_read, picked
+        nonlocal pick_read, picked, listed, choice
         found = look(view)
         if found.scratch_line and say is not None:
             say(found.scratch_line)
@@ -1483,16 +1888,28 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             _hand(found, None, env=env)
             looks[0].handed = found.handed
             if not pick_read:
-                picked = _read_pick(found, settings=settings, say=say)
+                *picked, pick_failed = _read_pick(found, settings=settings, say=say)
+                # A check by CI runs its local part here and asks no place.
+                if drives and found.ci is None:
+                    listed = _places_look(found, picked[0], settings=settings, say=say,
+                                          full=full, pick_failed=pick_failed)
                 pick_read = True
+            if listed is not None:
+                choice = listed if cloud is None else cloud.among(listed, view.state)
+                if not choice.places:
+                    raise Refused([check_places.none_fits(
+                        choice.fitting, repo=found.build.repo, again=again)])
             found.pick, found.pick_dir = picked
             looks[0].pick, looks[0].pick_dir = picked
+            if choice is not None:
+                found.choice, found.lanes = choice, choice.lanes
+                found.cloud = cloud if choice.cloud else None
         if found.ci is not None:
             return _by_ci(found, again=again, held=held)
         where = ("the check's command in the settings" if step is None
                  else f"the argv of the step {step} in the round's flow")
         fix = f"fix {where}, then {again}"
-        if found.lanes:
+        if found.lanes or found.cloud is not None:
             return _choose(found, fix, held=held, keep=keep, settings=settings,
                            lane=lane)
         return _run(found, found.argv, found.timeout_s, fix, held=held,
@@ -1512,47 +1929,70 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         argv = taken.argv if on_lane else before.argv
         handed = {} if on_lane or before.handed is None else before.handed.fields()
         ran_argv.append(argv)
+        # Only a run of the project's check here names the words it was declared with: a
+        # step of the user's own is compared by its argv, and a lane's run with nothing.
+        words = ({} if on_lane or before.declared is None
+                 else {"declared": recorded_argv(before.declared)})
+        place = taken.lane if on_lane else HERE
+        passed = {} if choice is None else {
+            "passed_over": [one.field() for one in choice.passed_over(place)]}
         return write.Entry(RAN, {
-            "stage": stage, "step": run_as, "commit": before.tip,
-            "merge_base": before.merge_base, "argv": recorded_argv(argv),
+            "stage": stage, "step": run_as, "place": place,
+            "commit": before.tip, "merge_base": before.merge_base,
+            "argv": recorded_argv(argv), **words,
             "exit_code": code, "duration_s": duration_s,
             "output": places.contract_home(output),
-            **_pick_fields(before),
+            **passed, **_pick_fields(before),
             **(_lane_fields(taken, settings, before) if on_lane else lock_fields(taken)),
             **cap,
+            **({"full": True} if before.full else {}),
             **_first_at(before), **gate, **handed})
 
     def gate_and_keep(view):
+        if drives:
+            driver.look(view.state)
         found = look(view)
         if not looks:
             looks.append(found)
         if if_due:
             checked(view.state)
+        if cloud is not None and not found.unmet:
+            cloud.checked.read_build(view)  # the build is where its request was read
         return found.unmet
 
+    cloud = None
+    if by_choice:
+        cloud = cloud_place.CloudPlace(
+            in_the_place(count=count, on_look=driver.poll, first=first),
+            lock_path=lock_file(env), sends=wait_for_result or if_due, if_due=if_due,
+            standing=standing)
+        driver.watch = cloud.watch
     # The place a run takes is let go only once its record is appended or refused.
     try:
-        try:
-            with ExitStack() as keep:
-                written = write.record(
-                    where, by=by, gates=[gate_and_keep],
-                    act=act, event=event, long_act=True, wait_s=wait_s, at=at, env=env)
-        except _QuietBlocked:
-            # The slot is given back as `_check_lock` leaves; wait out the update,
-            # then start again fresh (exec on POSIX, a child on Windows).
-            quiet.wait_clear(env=env)
-            if count is not None:
-                count.end()
-            raise quiet.Restarted(quiet.restart()) from None
+        while True:
+            if cloud is not None:
+                done = cloud.read()
+                if done is not None:
+                    return done
+            try:
+                with ExitStack() as keep:
+                    written = write.record(
+                        where, by=by, gates=[gate_and_keep],
+                        act=act, event=event, long_act=True, wait_s=wait_s, at=at, env=env)
+                break
+            except ReadAgain as exc:
+                if exc.done is not None:
+                    return exc.done
+                looks.clear()
+                looked.clear()
+                gated.clear()
     except _AlreadyChecked as exc:
         return exc.found
     finally:
         if count is not None:
             count.end()
-        gate["stack"].close()
-        if gate["ticket"] is not None:
-            quiet.remove(gate["ticket"].path)
-            gate["ticket"] = None
+        # The place is let go and the run on record, or refused.
+        gate.leave()
     if looks[0].ci is not None:
         return _ci_checked(looks[0], written, name=name, stage=stage)
     one = written.events[-1]
@@ -1563,17 +2003,78 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                failed=written.failed, lane=one.get("lane"), lane_host=one.get("lane_host"))
 
 
-def _in_the_cloud(home: folders.Home, slug: str, stage: str, settings, *,
-                  wait_s: float, env) -> bool:
-    """Whether the current build of `stage` is in a repo checked in a cloud session
-    (`by_cloud`), read under the round's lock; False when no project is, with nothing
-    read."""
+@contextmanager
+def _count_kept(count: queue_count.Count | None) -> Iterator[None]:
+    """End the check's wait outside the launcher's command count (`Count.end`) where the
+    block raises, so a check that ends there leaves no mark; else keep it as it is."""
+    raised = True
+    try:
+        yield
+        raised = False
+    finally:
+        if raised and count is not None:
+            count.end()
+
+
+def _names_places(where: write.Where, stage: str, settings, *, wait_s: float, env) -> bool:
+    """Whether the project of the current build of `stage` names the places its checks may
+    run on (`check_places`). The round is read only where some project does."""
+    if not check_places.any_order(settings):
+        return False
+    build = builds.current(write.look(where, wait_s=wait_s, env=env).state, stage)
+    return build is not None and check_places.order(settings, build.repo) is not None
+
+
+def _places_look(found: _Look, picked: list[str] | None, *, settings, say, full: bool,
+                 pick_failed: str | None) -> check_places.Choice:
+    """The places a check that drives its build may run on, said to `say` in the project's
+    order with each that doesn't fit."""
+    fits = check_places.fitting(settings, found.build.repo, picked, full=full,
+                                pick_failed=pick_failed)
+    for line in fits.lines() if say is not None else ():
+        say(line)
+    return check_places.Choice(fits)
+
+
+def _past_lock(where: write.Where, stage: str, **options) -> write.View:
+    """`cloud_send.past_lock`: the round, read once its lock is free."""
+    from . import cloud_send
+
+    return cloud_send.past_lock(where, stage, **options)
+
+
+def _check_limit(where: write.Where, stage: str, *, name: str, settings, full: bool,
+                 given_s: float | None, wait_s: float, env) -> float:
+    """The time limit in seconds of the whole check of the current build of `stage`, as a
+    run of it reads it."""
+    state = write.look(where, wait_s=wait_s, env=env).state
+    build = builds.current(state, stage)
+    own_s = None if build is None else _command(state, build, None, name=name,
+                                                settings=settings, full=full)[1]
+    return _limit(given_s, own_s)
+
+
+def _cloud_repo(home: folders.Home, slug: str, stage: str, settings, *,
+                wait_s: float, env, say=None,
+                look: Callable[[], None] | None = None) -> str | None:
+    """The repo of the current build of `stage` where it is checked in a cloud session
+    (`by_cloud`), read under the round's lock; None where it isn't, with nothing read when
+    no project is. For a check that waits (`say` given) a round's lock that is held is
+    waited for where rounds starts the cloud checks of the project the stage is built in
+    (`cloud_send.past_lock`), `look` called at each poll of that wait."""
     if not any(table.get("check_by") == own.CHECK_BY_CLOUD
                for table in settings["projects"].values()):
-        return False
+        return None
     where = write.Where(home.project, home.rounds_dir, slug)
-    build = builds.current(write.look(where, wait_s=wait_s, env=env).state, stage)
-    return build is not None and by_cloud(settings, build.repo)
+    if say is None:
+        view = write.look(where, wait_s=wait_s, env=env)
+    else:
+        from . import cloud_send
+
+        view = cloud_send.past_lock(where, stage, settings=settings, wait_s=wait_s,
+                                    say=say, env=env, look=look)
+    build = builds.current(view.state, stage)
+    return build.repo if build is not None and by_cloud(settings, build.repo) else None
 
 
 def _one_at_a_time() -> check_line.Limits:
@@ -1606,12 +2107,18 @@ class _Held:
     on_poll: object = None
     on_held: Callable[[], None] | None = None
     standing: Mapping = dataclasses.field(default_factory=dict)
-    #: The quiet gate's state for this run (a dict `check` makes), or None when the
-    #: run is not gated. Announced from the moment the run holds its slot.
-    quiet_gate: object = None
+    #: The quiet gate as this process meets it, or None when the run is not gated: looked
+    #: at before a place is asked for, entered once one is held.
+    quiet_gate: quiet.Gate | None = None
     #: The run's asks of the launcher's command count (`queue_count.Count`), or None
     #: when it is no queued run that waits.
     count: queue_count.Count | None = None
+    #: Called with no argument wherever the run looks at the quiet gate, so at each poll of
+    #: every wait; it may raise to end the wait, all that is held let go. None for none.
+    on_look: Callable[[], None] | None = None
+    #: Whether a wait that stalls (`check_line.STALL_S`) ends as one worth running again
+    #: (`TRY_AGAIN_EXIT`), in place of a refusal.
+    try_again: bool = False
 
 
 def _not_inside(held: _Held) -> None:
@@ -1626,37 +2133,40 @@ def _not_inside(held: _Held) -> None:
 
 
 def _now_held(held: _Held) -> None:
-    """Call `held.on_held`, where one is given: the run now holds its place."""
+    """The run now holds its place: call `held.on_held`, where one is given, then take the
+    quiet gate's ticket (`quiet.Gate.enter`), so an update waits for what runs there.
+    Raises `quiet.Blocked`, with no ticket left, where an update came first."""
     if held.on_held is not None:
         held.on_held()
-    _announce_gate(held)
+    if held.quiet_gate is not None:
+        held.quiet_gate.enter()
 
 
-class _QuietBlocked(Exception):
-    """The quiet gate refused this run once it held its slot; its ticket is removed
-    and the slot is given back as this leaves `_check_lock`, then `check` waits for
-    the update to clear and starts again fresh."""
+def _look_at_gate(held: _Held) -> None:
+    """Raise `quiet.Blocked` where an update of the install is pending or was made: what a
+    run asks, holding no ticket, before it asks for a place and at each poll of a wait.
+    `held.on_look` is called first, where one is given."""
+    if held.on_look is not None:
+        held.on_look()
+    if held.quiet_gate is not None:
+        held.quiet_gate.look()
 
 
-def _announce_gate(held: _Held) -> None:
-    """Announce this run to the quiet gate, from the moment it holds its slot.
+def _stalled(held: _Held, reason: str, fix: str) -> RoundsError:
+    """What a wait raises that ended with no place and nothing wrong with the build: a
+    refusal, or with `held.try_again` a `cloud_send.NoResult`."""
+    if not held.try_again:
+        return Refused([Unmet(reason, fix)])
+    from . import cloud_send
 
-    Writes the run's ticket once (`quiet.enter` with the record read at `check`'s
-    start) and passes it to the commands the run makes (`quiet.passing`). Nested
-    under a live ticket it writes none and does not wait. Raises `_QuietBlocked`
-    on a live pending or a changed record."""
-    gate = held.quiet_gate
-    if gate is None or gate["ticket"] is not None or gate["tried"]:
-        return
-    gate["tried"] = True
-    try:
-        ticket = quiet.enter("check", gate["stamp"], round_name=held.name,
-                             stage=gate["stage"], env=held.env)
-    except quiet.Blocked:
-        raise _QuietBlocked from None
-    gate["ticket"] = ticket
-    if ticket is not None:
-        gate["stack"].enter_context(quiet.passing(ticket))
+    return cloud_send.NoResult(reason, fix)
+
+
+def _place_gone(held: _Held) -> None:
+    """The place was let go with nothing run there: give the quiet gate's ticket back
+    (`quiet.Gate.leave`), so the run holds no update up while it waits for another."""
+    if held.quiet_gate is not None:
+        held.quiet_gate.leave()
 
 
 @contextmanager
@@ -1671,8 +2181,12 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
     takes a place only when one can be taken now, and raises `check_line.NotFree` otherwise, having taken nothing. The block gets the place
     taken, to name its output and its command in the holder record
     (`check_line.update_holder`, `check_line.name_first`). Refused inside a place the
-    caller is in (`_not_inside`)."""
+    caller is in (`_not_inside`). Raises `quiet.Blocked`, with the place and the line's
+    ticket let go, where an update of the install is pending or was made: before the place
+    is asked for, at each poll of the wait, while the launcher's count is asked with the
+    place in hand, and as the block is about to start."""
     _not_inside(held)
+    _look_at_gate(held)
     path = lock_file(held.env)
     build = found.build
     fields = {**check_line.me(), "round": held.name,
@@ -1684,9 +2198,17 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
                              alone=alone, root=found.worktree,
                              limits=held.limits, wait=False, say=held.say,
                              available=held.available or check_line.available_mib) as taken:
+            if held.count is not None:
+                held.count.rejoin(lambda: _look_at_gate(held))
             _now_held(held)
             yield taken
         return
+
+    def on_poll(ticket: Path) -> None:
+        _look_at_gate(held)
+        if held.on_poll is not None:
+            held.on_poll(ticket)
+
     count = held.count
     with ExitStack() as stack:
         taken = None
@@ -1703,15 +2225,16 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
                 taken = stack.enter_context(check_line.slot(
                     path, fields, memory_mib=memory_mib, workers=workers, alone=alone,
                     root=found.worktree, limits=held.limits, wait=held.wait,
-                    say=held.say, on_poll=held.on_poll,
+                    say=held.say, on_poll=on_poll,
                     available=held.available or check_line.available_mib))
             except check_line.NotFree as exc:
                 fix = (f"run the check again: {held.again}" if exc.timed_out else
                        f"run it again once those are done: {held.again}, or leave "
                        "--no-wait out to wait in line")
-                raise Refused([Unmet(exc.words, fix)]) from None
+                raise (_stalled(held, exc.words, fix) if exc.timed_out
+                       else Refused([Unmet(exc.words, fix)])) from None
         if count is not None:
-            count.rejoin()
+            count.rejoin(lambda: _look_at_gate(held))
         _now_held(held)
         yield taken
 
@@ -1746,29 +2269,51 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
             lane: str | None) -> tuple:
     """Where the run goes, and its run: on `lane` when one is named; else here when a
     place is free now, else the first of `found.lanes` that takes it now, else here,
-    waiting in line (refused at once where `held.wait` is false). What `_run` gives,
-    with an `_OnLane` in place of the place held for a run on a lane."""
+    waiting in line (refused at once where `held.wait` is false). With `found.choice`, the
+    places are its places in their order, this machine tried first only where it is named
+    first, and not at all where it isn't named. With `found.cloud`, a `CloudPlace`, the
+    cloud is one of them: while it takes checks only the machines named ahead of it are
+    asked, once, and where none starts the run, `ReadAgain` is raised with the
+    check sent. What `_run` gives,
+    with an `_OnLane` in place of the place held for a run on a lane. Raises
+    `quiet.Blocked` where an update of the install is pending or was made: before a place
+    is asked for, at each poll of a wait or as a place is given, with the place, the line's
+    ticket and every lane session given back."""
     from . import sending
 
     say = held.say or (lambda _line: None)
     if lane is not None:
         try:
-            return _on_lane(found, lane, settings=settings, wait=held.wait, say=say,
-                            name=held.name)
+            return _on_lane(found, lane, settings=settings, held=held, say=say)
         except sending.LaneError as exc:
+            _place_gone(held)
             raise Refused([Unmet(exc.reason, exc.fix or held.again)]) from None
     try:
         plan = check_cap(found.memory_mib, env=held.env)
     except OSError as exc:
         raise RoundsError(f"the command {shlex.join(found.argv)} could not be started in "
                           f"{found.worktree}: {exc}", fix) from None
-    try:
-        taken = keep.enter_context(_check_lock(held, found, memory_mib=found.memory_mib,
-                                               workers=found.workers, alone=found.alone,
-                                               now=True))
-    except check_line.NotFree as exc:
-        why = [exc.words]
+    choice = found.choice
+    why: list[str] = []
+    taken = None
+    machines, cloud = choice, found.cloud
+    if cloud is not None and cloud.goes_first(choice):
+        machines = choice.before_cloud()
+    if choice is None or HERE in machines.takes(_monotonic()):
+        try:
+            taken = keep.enter_context(_check_lock(
+                held, found, memory_mib=found.memory_mib, workers=found.workers,
+                alone=found.alone, now=True))
+        except check_line.NotFree as exc:
+            why = [exc.words]
+            if choice is not None:
+                choice.said(HERE, exc.words)
     else:
+        _not_inside(held)
+        _look_at_gate(held)
+    if taken is not None:
+        if choice is not None:
+            say(f"this check runs on {check_places.named(HERE)}")
         output = _output_file(found.scratch)
         code, duration_s = run_held(taken, found.argv, cwd=found.worktree, output=output,
                                     timeout_s=found.timeout_s, fix=fix, cap=plan,
@@ -1776,8 +2321,13 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
         return code, duration_s, output, taken, cap_fields(plan, code, output)
     if held.count is not None:
         held.count.leave()
-    return _coordinated_choose(found, fix, held=held, keep=keep, settings=settings,
-                               initial_why=why, one_cycle=not held.wait)
+    try:
+        return _coordinated_choose(found, fix, held=held, keep=keep, settings=settings,
+                                   initial_why=why, one_cycle=not held.wait,
+                                   ahead=None if machines is choice else machines)
+    except quiet.Blocked:
+        sending.wait_ended()
+        raise
 
 
 LANE_POLL_S = 5.0
@@ -1805,7 +2355,7 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                        on_taken: Callable[[check_line.Taken], None]) -> tuple | None:
     """Run locally when the coordinated ticket is first and a place is free now, by the
     check lock's figures `limits`. A wait gives `on_wait` its reason with those figures
-    and the run's own need by its pick, and its words. `line_state` is the one item its
+    and the run's own need, and its words. `line_state` is the one item its
     caller keeps between the tries of one wait: the line as the last try read it while
     the window after a whole check held it."""
     try:
@@ -1829,10 +2379,12 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
         return None
     if held.count is not None:
         close()
-        held.count.rejoin()
+        held.count.rejoin(lambda: _look_at_gate(held))
     _now_held(held)
     close()
     on_taken(taken)
+    if found.choice is not None and held.say is not None:
+        held.say(f"this check runs on {check_places.named(HERE)}")
     output = output or _output_file(found.scratch)
     code, duration_s = run_held(taken, found.argv, cwd=found.worktree, output=output,
                                 timeout_s=found.timeout_s, fix=fix, cap=plan,
@@ -1857,14 +2409,30 @@ def _restore_ticket(lock_path: Path, away: Path, lane: str, *, again: str) -> Pa
 
 
 def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
-                        settings, initial_why: list[str], one_cycle: bool) -> tuple:
+                        settings, initial_why: list[str], one_cycle: bool,
+                        ahead: check_places.Choice | None = None) -> tuple:
     """Keep trying local admission and automatic lanes. A plain wait owns and polls
-    all of its lane heads; a no-wait cycle asks headed lanes one at a time."""
+    all of its lane heads; a no-wait cycle asks headed lanes one at a time. With `ahead`,
+    the choice among the machines named before the cloud, those are asked once and the
+    check then goes to the cloud; where that takes nothing it goes on with every machine,
+    and to the cloud again once that may take checks and no machine named before it can
+    start the check."""
     from . import sending
 
     lock_path = lock_file(held.env)
     say = held.say or (lambda _line: None)
-    ticket = check_line.take(lock_path, _coordinated_fields(found, held))
+    choice = found.choice
+    cloud = found.cloud
+    # The one item is the check's ticket in the line, replaced where a lane that ran
+    # nothing gives it a new one.
+    mine = [check_line.take(lock_path, {
+        **_coordinated_fields(found, held),
+        **({} if choice is None else {
+            check_line.TAKES: list((ahead or choice).takes(_monotonic()))}),
+        **({} if cloud is None else {check_line.FOR_CLOUD: cloud.sends and ahead is None}),
+    })]
+    still = ("still trying this machine" if choice is None or choice.here
+             else "it is asked again")
     output: Path | None = None
     why = list(initial_why)
     wait_started = _monotonic()
@@ -1872,7 +2440,18 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     line_state: list[check_line.LineState | None] = [None]
     figures = check_line.FiguresSaid()
 
+    def here_counts() -> bool:
+        """Whether the check would start here now, its ticket saying so first."""
+        if choice is None:
+            return True
+        takes = choice.takes(_monotonic())
+        return check_line.rewrite_takes(
+            lock_path, mine[0], takes,
+            for_cloud=None if cloud is None else cloud.sends) and HERE in takes
+
     def on_local_wait(reason: tuple, words: str) -> None:
+        if choice is not None:
+            choice.said(HERE, words)
         if one_cycle:
             return
         if local_reason[0] != reason:
@@ -1883,16 +2462,11 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
         if not one_cycle and local_reason[0] is not None:
             say(check_line._got_words(taken, _monotonic() - wait_started))
 
-    if one_cycle:
-        try:
-            return _coordinated_once(found, fix, held=held, keep=keep, settings=settings,
-                                     ticket=ticket, output=output, why=why, say=say,
-                                     on_wait=on_local_wait, on_taken=on_local_taken)
-        finally:
-            current = check_line.ticket_at(ticket)
-            if current is not None:
-                check_line.release_lanes(lock_path, current)
-                check_line.leave(lock_path, ticket)
+    def let_go() -> None:
+        current = check_line.ticket_at(mine[0])
+        if current is not None:
+            check_line.release_lanes(lock_path, current)
+            check_line.leave(lock_path, mine[0])
 
     polls: dict[str, sending.PollSession] = {}
     next_try = {lane: 0.0 for lane in found.lanes}
@@ -1905,8 +2479,10 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     def lane_failed(lane: str, exc: Exception) -> None:
         if isinstance(exc, sending.Unreachable):
             unreached[lane] = exc.reason
+        if choice is not None:
+            choice.said(lane, exc.reason)
         if last_reason.get(lane) != exc.reason:
-            say(f"{exc.reason}; still trying this machine")
+            say(f"{exc.reason}; {still}")
             last_reason[lane] = exc.reason
 
     def close_all(except_lane: str | None = None) -> None:
@@ -1916,24 +2492,69 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             poll.close()
             polls.pop(lane, None)
 
+    def here_now(limits: check_line.Limits) -> tuple | None:
+        return _local_coordinated(
+            found, fix, held=held, keep=keep, ticket=mine[0], output=output, limits=limits,
+            line_state=line_state, close=close_all, on_wait=on_local_wait,
+            on_taken=on_local_taken)
+
     try:
+        if ahead is not None:
+            if ahead.places:
+                ran = _coordinated_once(
+                    dataclasses.replace(found, choice=ahead, lanes=ahead.lanes), fix,
+                    held=held, keep=keep, settings=settings, mine=mine, output=output,
+                    why=why, say=say, on_taken=on_local_taken,
+                    on_wait=lambda _reason, words: ahead.said(HERE, words))
+                if ran is not None:
+                    return ran
+            _look_at_gate(held)
+            cloud.go(choice, mine[0], wait=True)
+        if one_cycle:
+            ran = _coordinated_once(found, fix, held=held, keep=keep, settings=settings,
+                                    mine=mine, output=output, why=why, say=say,
+                                    on_wait=on_local_wait, on_taken=on_local_taken)
+            if ran is not None:
+                return ran
+            raise Refused([Unmet(
+                "; ".join(why) if choice is None else choice.words(),
+                f"run it again once those are done: {held.again}, or leave --no-wait out to "
+                "wait in line")])
         while True:
+            _look_at_gate(held)
             limits = held.limits()
             for line in figures.note(limits):
                 say(line)
-            local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
-                                        output=output, limits=limits,
-                                        line_state=line_state, close=close_all,
-                                        on_wait=on_local_wait, on_taken=on_local_taken)
-            if local is not None:
-                return local
-            owned = set(check_line.own_lanes(lock_path, ticket))
+            if cloud is not None and cloud.is_next(choice, mine[0]):
+                # A machine named ahead of the cloud goes first. A lane there was asked
+                # all through the wait; this machine is asked now.
+                if choice.before_cloud().here and here_counts():
+                    local = here_now(limits)
+                    if local is not None:
+                        return local
+                close_all()
+                cloud.go(choice, mine[0], wait=False)
+            tried_here = here_counts()
+            no_machine = choice is not None and not choice.takes(_monotonic())
+            if no_machine:
+                if cloud is None:
+                    raise _stalled(
+                        held, f"no place is left to start this check: {choice.words()}",
+                        f"run the check again: {held.again}")
+                cloud.end_if_over()
+            if tried_here:
+                local = here_now(limits)
+                if local is not None:
+                    return local
+            owned = set(check_line.own_lanes(lock_path, mine[0]))
             for lane in tuple(polls):
                 if lane not in owned:
                     polls.pop(lane).close()
             now = _monotonic()
             for lane in found.lanes:
                 if lane not in owned:
+                    if choice is not None and lane in choice.takes(now):
+                        choice.said(lane, "an earlier check waits for it")
                     continue
                 if lane not in polls and now >= reconnect[lane]:
                     try:
@@ -1950,13 +2571,16 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     try:
                         poll.ask(now)
                         next_try[lane] = now + LANE_POLL_S
+                        if choice is not None and poll.answer_by is not None:
+                            choice.asked(lane, poll.answer_by)
                     except sending.LaneError as exc:
                         polls.pop(lane, None)
                         reconnect[lane] = now + LANE_RECONNECT_S
                         lane_failed(lane, exc)
             tick = _monotonic() + check_line.LINE_POLL_S
             placed: tuple[str, sending.PollSession] | None = None
-            for lane, poll in tuple(polls.items()):
+            for lane, poll in sorted(polls.items(),
+                                     key=lambda one: found.lanes.index(one[0])):
                 try:
                     answer = poll.read(tick)
                 except sending.LaneError as exc:
@@ -1971,13 +2595,19 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 unreached.pop(lane, None)
                 if kind == "busy":
                     reason = f"lane {lane} ({poll.lane['host']}) is busy: {value}"
+                    if choice is not None:
+                        choice.said(lane, reason)
                     if last_reason.get(lane) != reason:
-                        say(f"{reason}; still trying this machine")
+                        say(f"{reason}; {still}")
                         last_reason[lane] = reason
                 elif kind == "placed":
                     placed = lane, poll
                     break
             if placed is None:
+                if not tried_here and here_counts():
+                    local = here_now(limits)
+                    if local is not None:
+                        return local
                 active = frozenset(one.n for one in check_line.tickets(lock_path)
                                    if not one.dead)
                 state = (check_line._shared_state(lock_path, active, limits.at_once),
@@ -1986,42 +2616,49 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                                       check_line.lane_owners(lock_path).items())),
                          tuple(sorted(last_reason.items())))
                 now = _monotonic()
-                if previous_state is not None and state != previous_state:
+                if previous_state is not None and state != previous_state or (
+                        no_machine and cloud.takes_nothing):
                     last_progress = now
                 previous_state = state
                 if now - last_progress >= check_line.STALL_S:
-                    raise Refused([Unmet(
-                        f"check line stalled for {check_line.STALL_S:g} s while waiting "
-                        "for this machine or an eligible lane",
-                        f"run the check again: {held.again}")])
+                    raise _stalled(
+                        held, f"check line stalled for {check_line.STALL_S:g} s while "
+                        "waiting for this machine or an eligible lane",
+                        f"run the check again: {held.again}")
                 if held.on_poll is not None:
-                    held.on_poll(ticket, {lane: unreached[lane] for lane in found.lanes
+                    held.on_poll(mine[0], {lane: unreached[lane] for lane in found.lanes
                                           if lane in unreached})
                 remaining = tick - _monotonic()
                 if remaining > 0:
                     _sleep(remaining)
                 continue
             lane, poll = placed
-            local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
-                                        output=output, limits=limits,
-                                        line_state=line_state, close=close_all,
-                                        on_wait=on_local_wait, on_taken=on_local_taken)
-            if local is not None:
-                return local
+            if choice is None or (choice.is_here_before(lane) and here_counts()):
+                local = here_now(limits)
+                if local is not None:
+                    return local
             if held.count is not None and not held.count.rejoin_for_lane(
                     lane, LANE_RECONNECT_S):
+                if choice is not None:
+                    choice.lost(lane, "it had a place while the queue's command count was "
+                                      "full")
                 polls.pop(lane, None).close()
                 reconnect[lane] = _monotonic() + LANE_RECONNECT_S
                 continue
             _now_held(held)
-            away = check_line.place_away(lock_path, ticket, lane)
+            away = check_line.place_away(lock_path, mine[0], lane)
             if away is None:
                 polls.pop(lane, None).close()
+                _place_gone(held)
+                if choice is not None:
+                    choice.lost(lane, "it lost its place before the build was sent")
                 if held.count is not None:
                     held.count.leave()
                 continue
             polls.pop(lane, None)
             close_all()
+            if choice is not None:
+                say(f"this check runs on {check_places.named(lane)}")
             try:
                 output = output or _output_file(found.scratch)
                 _far, here = _lane_argv(found, lane, settings=settings)
@@ -2029,8 +2666,11 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     ran = poll.finish(worktree=found.worktree, output=output,
                                       brought=found.brought)
                 except sending.NotReady as exc:
+                    _place_gone(held)
+                    if choice is not None:
+                        choice.drop(lane, exc.reason)
                     say(f"{exc.reason}; so another place is tried")
-                    ticket = _restore_ticket(lock_path, away, lane, again=held.again)
+                    mine[0] = _restore_ticket(lock_path, away, lane, again=held.again)
                     if held.count is not None:
                         held.count.leave()
                     continue
@@ -2046,31 +2686,47 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     _OnLane(lane, ran.host, ran.check_lock, tuple(here)), cap)
     finally:
         close_all()
-        current = check_line.ticket_at(ticket)
-        if current is not None:
-            check_line.release_lanes(lock_path, current)
-            check_line.leave(lock_path, ticket)
+        let_go()
 
 
 def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
-                      settings, ticket: Path, output: Path | None, why: list[str],
+                      settings, mine: list[Path], output: Path | None, why: list[str],
                       say, on_wait: Callable[[tuple, str], None],
-                      on_taken: Callable[[check_line.Taken], None]) -> tuple:
-    """One local-first, sequential no-wait cycle."""
+                      on_taken: Callable[[check_line.Taken], None]) -> tuple | None:
+    """One sequential no-wait cycle, this machine first; with `found.choice`, in the order
+    of its places. None where no machine starts the run now, each reason added to `why`.
+    `mine` holds the check's ticket, replaced where a lane that ran nothing gives it a new
+    one; its caller lets it go."""
     from . import sending
 
     lock_path = lock_file(held.env)
     line_state: list[check_line.LineState | None] = [None]
+    choice = found.choice
+
+    def here_now(close: Callable[[], None] = lambda: None) -> tuple | None:
+        """The run made here, None where it can't start here now or a lane ahead of this
+        machine has not had its say."""
+        if choice is not None:
+            takes = choice.takes(_monotonic())
+            if not check_line.rewrite_takes(lock_path, mine[0], takes) or HERE not in takes:
+                return None
+        return _local_coordinated(found, fix, held=held, keep=keep, ticket=mine[0],
+                                  output=output, limits=held.limits(),
+                                  line_state=line_state, close=close, on_wait=on_wait,
+                                  on_taken=on_taken)
+
+    def lane_said(lane: str, reason: str) -> None:
+        why.append(reason)
+        if choice is not None:
+            choice.said(lane, reason)
+
     for lane in found.lanes:
-        local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
-                                    output=output, limits=held.limits(),
-                                    line_state=line_state, close=lambda: None,
-                                    on_wait=on_wait,
-                                    on_taken=on_taken)
+        _look_at_gate(held)
+        local = here_now()
         if local is not None:
             return local
-        if lane not in check_line.own_lanes(lock_path, ticket, lanes=[lane]):
-            why.append(f"lane {lane} has an earlier eligible check")
+        if lane not in check_line.own_lanes(lock_path, mine[0], lanes=[lane]):
+            lane_said(lane, f"lane {lane} has an earlier eligible check")
             continue
         try:
             request, here, machine = _lane_request(found, lane, settings=settings,
@@ -2078,52 +2734,50 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             poll = sending.PollSession(lane, machine, request, say=say)
             poll.ask()
         except sending.LaneError as exc:
-            why.append(exc.reason)
-            check_line.release_lanes(lock_path, check_line.ticket_at(ticket) or {})
+            lane_said(lane, exc.reason)
+            check_line.release_lanes(lock_path, check_line.ticket_at(mine[0]) or {})
             continue
         try:
             while True:
+                _look_at_gate(held)
                 tick = _monotonic() + check_line.LINE_POLL_S
                 try:
                     answer = poll.read(tick)
                 except sending.LaneError as exc:
-                    why.append(exc.reason)
+                    lane_said(lane, exc.reason)
                     break
                 if answer is None:
-                    local = _local_coordinated(found, fix, held=held, keep=keep,
-                                                ticket=ticket, output=output,
-                                                limits=held.limits(),
-                                                line_state=line_state,
-                                                close=poll.close, on_wait=on_wait,
-                                                on_taken=on_taken)
+                    local = here_now(poll.close)
                     if local is not None:
                         return local
                     continue
                 kind, value = answer
                 if kind == "busy":
-                    why.append(f"lane {lane} ({machine['host']}) is busy: {value}")
+                    lane_said(lane, f"lane {lane} ({machine['host']}) is busy: {value}")
                     break
-                local = _local_coordinated(found, fix, held=held, keep=keep,
-                                            ticket=ticket, output=output,
-                                            limits=held.limits(),
-                                            line_state=line_state,
-                                            close=poll.close, on_wait=on_wait,
-                                            on_taken=on_taken)
+                local = here_now(poll.close)
                 if local is not None:
                     return local
                 _now_held(held)
-                away = check_line.place_away(lock_path, ticket, lane)
+                away = check_line.place_away(lock_path, mine[0], lane)
                 if away is None:
-                    why.append(f"lane {lane} lost its place before the bundle")
+                    poll.close()
+                    _place_gone(held)
+                    lane_said(lane, f"lane {lane} lost its place before the bundle")
                     break
+                if choice is not None:
+                    say(f"this check runs on {check_places.named(lane)}")
                 try:
                     output = output or _output_file(found.scratch)
                     try:
                         ran = poll.finish(worktree=found.worktree, output=output,
                                           brought=found.brought)
                     except sending.NotReady as exc:
-                        why.append(exc.reason)
-                        ticket = _restore_ticket(lock_path, away, lane, again=held.again)
+                        _place_gone(held)
+                        lane_said(lane, exc.reason)
+                        if choice is not None:
+                            choice.drop(lane, exc.reason)
+                        mine[0] = _restore_ticket(lock_path, away, lane, again=held.again)
                         break
                     except sending.Lost as exc:
                         raise Refused([Unmet(exc.reason, exc.fix or held.again)]) from None
@@ -2137,32 +2791,39 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         _OnLane(lane, ran.host, ran.check_lock, tuple(here)), cap)
         finally:
             poll.close()
-            current = check_line.ticket_at(ticket)
+            current = check_line.ticket_at(mine[0])
             if current is not None:
                 check_line.release_lanes(lock_path, current)
-    current = check_line.ticket_at(ticket)
-    if current is not None:
-        check_line.release_lanes(lock_path, current)
-        check_line.leave(lock_path, ticket)
-    raise Refused([Unmet("; ".join(why), f"run it again once those are done: "
-                         f"{held.again}, or leave --no-wait out to wait in line")])
+    if choice is not None and choice.here and not (
+            found.lanes and choice.is_here_before(found.lanes[-1])):
+        _look_at_gate(held)
+        local = here_now()
+        if local is not None:
+            return local
+    return None
 
 
-def _on_lane(found: _Look, lane: str, *, settings, wait: bool, say, name: str) -> tuple:
+def _on_lane(found: _Look, lane: str, *, settings, held: _Held, say) -> tuple:
     """Run the check on `lane` (`sending.send`): the lane's words, filled here but for
     `{root}`, which the far side fills; its time limit (the call's, else the project's
     lane table's, else the check's, else `DEFAULT_TIMEOUT_S`); its `memory_mib`
     (`lane_memory_mib`), its preflight and its machine's shared lock; and what the run
     is, which the far side admits it by: its pick, the pick's folder and its test
-    workers (`lane_workers`). Gives what `_run`
-    gives, with an `_OnLane`. Raises what `sending.send` raises."""
+    workers (`lane_workers`). `held` says whether it waits in that machine's line, and
+    names the quiet gate it looks at before it asks and while it waits there, and whose
+    ticket it takes once the lane's locks are had. Gives what `_run`
+    gives, with an `_OnLane`. Raises what `sending.send` raises, and `quiet.Blocked`."""
     from . import sending
 
-    request, here, machine = _lane_request(found, lane, settings=settings, wait=wait,
-                                           poll=False, name=name)
+    _look_at_gate(held)
+    request, here, machine = _lane_request(found, lane, settings=settings, wait=held.wait,
+                                           poll=False, name=held.name)
     output = _output_file(found.scratch)
+    gate = held.quiet_gate
     ran = sending.send(lane, machine, request, worktree=found.worktree, output=output,
-                       brought=found.brought, say=say)
+                       brought=found.brought, say=say,
+                       on_poll=None if gate is None else gate.look,
+                       on_place=None if gate is None else gate.enter)
     cap = ({"cap_mib": ran.cap_mib} if ran.cap_mib is not None else {})
     if ran.cap_end is not None:
         cap["cap_end"] = ran.cap_end
@@ -2533,10 +3194,14 @@ def _push(found: _Look, *, again: str) -> tuple[str | None, bool]:
 
 
 def _by_ci(found: _Look, *, again: str, held: _Held) -> _ByCi:
+    """Push the tip, run the local part where it is due, and read CI. The quiet gate is
+    looked at before the push, and its ticket stands from the local part's place, or from
+    before the read where no local part runs, until the check's caller gives it back."""
     from . import ci
 
     pushed = ref = None
     already = False
+    _look_at_gate(held)
     if found.ci.remote:
         ref, already = _push(found, again=again)
         pushed = found.ci.remote
@@ -2549,6 +3214,9 @@ def _by_ci(found: _Look, *, again: str, held: _Held) -> _ByCi:
         if local[0] != 0:
             # A failed local run stops the check there: CI is not read.
             return _ByCi(pushed, local, ref=ref, already=already)
+    elif held.quiet_gate is not None:
+        # No place was taken here, and what CI says is recorded as a run is.
+        held.quiet_gate.enter()
     runs: tuple = ()
     try:
         if found.is_build:
@@ -2581,7 +3249,7 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str,
     if result.local is not None:
         code, duration_s, output, taken, cap = result.local
         entries.append(write.Entry(RAN, {
-            "stage": stage, "step": ci.LOCAL, "commit": before.tip,
+            "stage": stage, "step": ci.LOCAL, "place": HERE, "commit": before.tip,
             "merge_base": before.merge_base, "argv": recorded_argv(before.local_argv),
             "exit_code": code, "duration_s": duration_s,
             "output": places.contract_home(output), **lock_fields(taken), **cap,
@@ -2602,7 +3270,8 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str,
             # A finished run is the build's check: green exits 0, red 1. A pending or
             # absent one is only read.
             entries.append(write.Entry(RAN, {
-                "stage": stage, "step": CHECK, "by": BY_CI, "commit": before.tip,
+                "stage": stage, "step": CHECK, "by": BY_CI, "place": BY_CI,
+                "commit": before.tip,
                 "merge_base": before.merge_base,
                 "workflows": [dict(one) for one in found.workflows], **run,
                 "exit_code": 0 if found.whole == ci.GREEN else 1, **pushed,
@@ -2700,7 +3369,7 @@ def _command(state: states.State, build: builds.Build, step: str | None, *, name
                 f'set check = {{ command = "...", timeout_s = N }} in '
                 f"[projects.{build.repo}] of {paths.LAYOUT.config_file()}")
         return words, own.build_setting(settings, build.repo, "check").get("timeout_s"), None
-    entry = step_entry(state, step)
+    entry = stage_entry(state, step, build.stage)
     if entry is None:
         commands = [str(one.get("step")) for one in state.steps if flows.is_user_step(one)
                     and one.get("does") == flows.COMMAND]
@@ -2787,6 +3456,7 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
         table = own.build_setting(settings, build.repo, "check")
         found.memory_mib, found.workers = own.memory_mib(table), own.workers(table)
         found.alone = own.alone(table)
+        found.declared = as_written(settings, build.repo, full=full)
         # A build checked by CI or in the cloud has no pre-check: the run there is it.
         if not checked_elsewhere(settings, build.repo):
             _gate_look(found, state, settings, root=root, name=name, stage=stage)
@@ -2864,15 +3534,17 @@ def run_pick(found: _Look, *, settings
     return packages, table.get(own.PICK_DIR_KEY, "{name}"), None
 
 
-def _read_pick(found: _Look, *, settings, say) -> tuple[list[str] | None, str | None]:
-    """Run a scoped check's optional package pick before it takes a ticket. A failed
-    pick is said once and leaves the run with no pick; it never refuses the check."""
+def _read_pick(found: _Look, *, settings, say
+               ) -> tuple[list[str] | None, str | None, str | None]:
+    """Run a scoped check's optional package pick before it takes a ticket, giving what
+    `run_pick` gives. A failed pick is said once and leaves the run with no pick; it never
+    refuses the check."""
     packages, pick_dir, why = run_pick(found, settings=settings)
     if why is not None:
         if say is not None:
             say(f"the pick could not be read ({why}); this check's need is its repo's "
                 "figure")
-    return packages, pick_dir
+    return packages, pick_dir, why
 
 
 def _lane_fields(taken: _OnLane, settings, before: _Look) -> dict:
@@ -3357,17 +4029,28 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "fill_base",
            "BY_CI",
            "BY_CLOUD",
+           "HERE",
            "MAIN",
+           "ReadAgain",
+           "TRY_AGAIN_EXIT",
+           "as_written",
            "by_ci",
            "by_cloud",
            "checked_elsewhere",
+           "decides",
+           "deciding",
+           "declared_now",
            "first_at",
+           "is_cut",
            "look_build",
+           "met",
            "moved_since",
            "newest_by_ci",
-           "argv_now", "run_lane", "runs", "newest", "why_not", "passes",
+           "place_of",
+           "argv_now", "runs", "newest", "why_not", "passes",
            "finding_waits", "recorded_argv",
-           "step_entry", "report_steps", "verdict_steps", "first_commit_at",
+           "step_entry", "stage_entry", "done_when_after", "report_steps", "verdict_steps",
+           "first_commit_at",
            "committed_stamp",
            "check_from_at",
            "commission_of", "run_held", "hold",

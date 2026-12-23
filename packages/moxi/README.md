@@ -128,8 +128,15 @@ commands:
   install <module> --units-only writes it` (for a switch other units share, the commands
   that turn it off, write it and turn it on again), printed after the change, or added
   to `units` under `--json`; the change and its exit are the same.
-  Run inside an agent's session, a `set` or `unset` that would turn a module's timer on
-  is refused (exit 3): turning a timer on is for the person at the keyboard.
+  A `set`, `unset` or `answer` that would turn a module's timer or daemon on is refused
+  (exit 3) unless the run is at a person's own terminal or is the Settings page's write
+  for a page signed in there: turning one on is for the person at the keyboard. The
+  refusal names `moxi services enable <module>/<name>`, which asks the operator's
+  approval, when services is installed and can turn the unit on; else, as for a daemon's
+  login switch, it says the operator turns it on at their own terminal. Run
+  inside an agent's session, a `set` or `unset` is refused too for any other change a
+  module keeps for that person, which its announcement's `CONFIG_FENCE` names: a function given the module's settings as they stand and as the change would
+  leave them, which returns what only the person may do, in words, or None.
 - Each key that is one of the module's install questions carries `install` in `show
   --json`: the question, whether it is answered and whether it is suggested on. A key
   counts as answered when an install recorded it or the config file sets it, the same
@@ -195,7 +202,11 @@ checkout's top with the subfolder as a path; only commits that touch a source's 
 count as its being behind. The record keeps the old record's file mode, or the umask's
 for a new one. `--update TEXT` gives the one line the doctor names as the fix (by default "update this
 environment from <root>"); `--state updating` before an update and `--state failed` after
-one that stopped keep the last finished record's sources. `moxi.source.carries(repo,
+one that stopped keep the last finished record's sources. `--run ID` names the run that
+writes, kept in the record: an updating record keeps the start of the update only from
+one updating by the same run, so an update started after one that was killed starts its
+own clock and the doctor doesn't take it for stalled; with no `--run` the start is kept
+from any record that is updating. `moxi.source.carries(repo,
 commit)` answers whether the install holds a commit, and `moxi.source.behind()` how many
 commits on each source's branch since its commit change its paths, each by asking git in
 the source repo.
@@ -207,9 +218,11 @@ map a package name to a placed copy, such as a harness plugin, that the process 
 again after a restart. `moxi.code.look(held)` returns `state` (`current`, `old` or
 `unknown`), the changed `packages`, the update time in `since`, and an explanation in
 `why` when it cannot decide. Imports and looks read only the stamps of the RECORDs and
-placed files, and note which files are loaded. When a stamp moved they start one
-background comparison of the hashes and never wait for it: until it ends a look answers
-`unknown`, and a later look gives what it found. While the newest RECORD is under a minute
+placed files, note which files are loaded, and check whether a package new to the process
+is installed. When a stamp moved, or such a package is there, they start one background
+comparison of the hashes and never wait for it: until it ends a look answers `unknown`,
+and a later look gives what it found. Asking for a package that isn't installed changes
+nothing. While the newest RECORD is under a minute
 old, or one is missing for under a minute, the answer stays `unknown`, and the next
 comparison starts when a stamp moves again or that minute is over. Once `old`, a process
 stays `old`. On the first read, a RECORD newer than the process means the process started
@@ -245,7 +258,7 @@ Moxi knows each harness by one row of facts (`moxi.harnesses`):
 | `own_dir` | its own folder when that variable is unset or empty, `~`-relative or absolute |
 | `tool_marks` | variables it sets in the environment of every command its tools run |
 | `accounts` | whether its home variable moves both its transcripts and its sign-in, so it may have several accounts (below); only a shipped row says so |
-| `signin_status` | the command that says whether its folder is signed in: its arguments, and the JSON fields of its answer for signed in, tier and the provider's plan id; only a shipped row has one |
+| `signin_status` | the command that says whether its folder is signed in: its arguments, and the JSON fields of its answer for signed in, tier, the provider's plan id and `who`, the one that names the signed-in account (none when the answer names nobody); only a shipped row has one |
 
 Moxi ships these rows:
 
@@ -264,7 +277,7 @@ Of these, `claude` and `codex` have `accounts`: `CLAUDE_CONFIG_DIR` holds Claude
 OpenCode's transcripts and sign-in follow `XDG_DATA_HOME`, not `OPENCODE_CONFIG_DIR`, and
 the others are not checked. Only `claude` has `signin_status`: `claude auth status`, whose
 `loggedIn`, `subscriptionType` and `planTier` say whether it is signed in, its tier and its
-plan.
+plan, and whose `email` names the account signed in (`who`).
 
 An empty folder cell means the harness has none: OpenCode has no single folder of its own, and Muse keeps its
 files in the system's standard user folders with no variable to move them. Antigravity's row means the agy

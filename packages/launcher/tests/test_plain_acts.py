@@ -268,12 +268,12 @@ def test_the_joiner_knows_nothing_of_a_plain_launch():
 
 
 def test_a_plain_slot_launch_has_no_ready_wait_and_no_seed(conn):
-    comp = SimpleNamespace(harness="toy", mode="interactive")
+    comp = SimpleNamespace(harness="toy", mode="interactive", env={})
     launch = SimpleNamespace(composition=comp)
     turns = SimpleNamespace(wait_ready=lambda **kw: pytest.fail("asked turns"))
     assert targets._ready(turns, launch, toy_row(session_id=SID), 42) is None
     assert targets._seed(conn, "r1", launch, None) == {}
-    assert targets._startup_list("toy", object(), {}) == []
+    assert targets._startup_list(comp, object(), {}) == []
 
 
 # -- the lists --------------------------------------------------------------------------------

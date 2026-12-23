@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 
+import design_kit
 import pytest
 from moxi import times as moxi_times
 
@@ -48,7 +49,8 @@ def question(id_, text=ASKED, **more) -> str:
 
 def stage(id_, *, after="[]", minutes=40) -> str:
     return "\n".join(["[[stage]]", f'id = "{id_}"', 'repo = "proj-a"',
-                      f'branch = "branch-{id_.lower()}"', f"after = {after}", "",
+                      f'branch = "branch-{id_.lower()}"', 'done_when = "tests"',
+                      f"after = {after}", "",
                       "  [[stage.slice]]", '  id = "1a"', '  what = "a piece"',
                       f"  minutes = {minutes}"])
 
@@ -64,7 +66,7 @@ def fold(round_dir, *entries, **how):
     freeze it. The prose differs each time, as a design's does."""
     text = (f"# A design\n\nDraft {next(_folds)}.\n\n```toml rounds\n"
             + "\n\n".join(entries or PLAN) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
     return freezing.freeze(ROUND, by="scout", **how)
 
 
@@ -80,6 +82,7 @@ def verdict(round_dir, word="fold-first", *, design=1, pass_="re-check"):
     count = next(_reports)
     keys = ['kind = "design"', f'verdict = "{word}"', f'pass = "{pass_}"',
             'by = "critic"', 'model = "a-model"', f"design = {design}"]
+    keys += ['exists = "searched"'] if pass_ == "full" else []
     path = round_dir / f"report-{count}.md"
     path.write_text(f"# A report\n\nPass {count}.\n\n```toml rounds\n"
                     + "\n".join(keys) + "\n```\n", encoding="utf-8")
@@ -913,7 +916,7 @@ def test_the_text_of_an_older_version_frozen_again_is_counted_as_a_new_one(round
     text = (round_dir / "design.md").read_text(encoding="utf-8")
     first = verdict(round_dir, pass_="full")
     fold(round_dir)
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
     freezing.freeze(ROUND, by="scout")
 
     second = verdict(round_dir, design=3)
@@ -1240,7 +1243,8 @@ def test_a_full_pass_after_a_re_check_alone_is_no_extra(round_dir, capsys):
     verdict(round_dir, pass_="re-check")
     path = round_dir / "full.md"
     path.write_text('```toml rounds\nkind = "design"\nverdict = "publishable"\n'
-                    'pass = "full"\nby = "critic"\nmodel = "a-model"\ndesign = 1\n```\n',
+                    'pass = "full"\nby = "critic"\nmodel = "a-model"\ndesign = 1\n'
+                    'exists = "searched"\n```\n',
                     encoding="utf-8")
 
     assert main(["verdict", ROUND, str(path)]) == 0
@@ -1254,7 +1258,8 @@ def test_verdict_prints_the_flag(round_dir, capsys):
     verdict(round_dir, pass_="full")
     path = round_dir / "again.md"
     path.write_text('```toml rounds\nkind = "design"\nverdict = "fold-first"\n'
-                    'pass = "full"\nby = "critic"\nmodel = "a-model"\ndesign = 1\n```\n',
+                    'pass = "full"\nby = "critic"\nmodel = "a-model"\ndesign = 1\n'
+                    'exists = "searched"\n```\n',
                     encoding="utf-8")
 
     assert main(["verdict", ROUND, str(path)]) == 0

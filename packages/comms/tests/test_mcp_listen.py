@@ -7,6 +7,7 @@ manager or launchd."""
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import functools
 import http.client
@@ -933,30 +934,52 @@ def test_doctor_rows_ask_the_running_daemon(serving):
 
 # ==================================================================== idle cost
 
-def _switches() -> int:
-    total = 0
-    for tid in os.listdir("/proc/self/task"):
-        try:
-            with open(f"/proc/self/task/{tid}/status") as fh:
-                for line in fh:
-                    if line.startswith("voluntary_ctxt_switches:"):
-                        total += int(line.split()[1])
-        except OSError:
-            pass
-    return total
+def _waker(handle) -> str:
+    """The name of what `handle` wakes: the coroutine of the task it resumes, directly
+    or through the future it completes (`asyncio.sleep`, `wait_for`), else its callback."""
+    callback = handle._callback
+    for arg in handle._args:
+        for done, _ in getattr(arg, "_callbacks", None) or ():
+            callback = done
+    task = getattr(callback, "__self__", None)
+    if isinstance(task, asyncio.Task):
+        return task.get_coro().__qualname__
+    return getattr(callback, "__qualname__", repr(callback))
 
 
-def _idle(seconds: float) -> int:
-    before = _switches()
-    time.sleep(seconds)
-    return _switches() - before
+async def _sleepers() -> list[str]:
+    """On a loop: what each timer the loop holds will wake, by name, sorted. A timer
+    that has come due waits in the loop's ready queue, as a timer or, once it ran, as
+    the wake of its task, until its task runs and sleeps again: those count too, so a
+    sleeper is named once whichever of these it is in."""
+    loop = asyncio.get_running_loop()
+    # asyncio has no public way to list a loop's timers. A Python that renames these
+    # fails here and says so, and the timers are then to be read another way.
+    probe = loop.call_later(3600, print)
+    missing = [name for owner, names in ((loop, ("_scheduled", "_ready")),
+                                         (probe, ("_callback", "_args")))
+               for name in names if not hasattr(owner, name)]
+    probe.cancel()
+    assert not missing, f"asyncio in Python {sys.version.split()[0]} has no {missing}"
+    held = [h for h in loop._scheduled if not h.cancelled()]
+    ready = [h for h in loop._ready if not h.cancelled()
+             and (isinstance(h, asyncio.TimerHandle)
+                  or isinstance(getattr(h._callback, "__self__", None), asyncio.Task))]
+    return sorted(_waker(h) for h in held + ready)
 
 
-@pytest.mark.skipif(not LINUX, reason="counts context switches in /proc")
+def _timers(daemon) -> list[str]:
+    return daemon.host.run_on_loop(_sleepers(), timeout=PROC_WAIT_S)
+
+
 def test_the_endpoint_adds_no_idle_wakeups(serving, rig):
-    """With the endpoint on and no clients, the process's voluntary context switches
-    over 5 s match a daemon with it off; uvicorn's tick alone would add 50."""
-    off = _idle(5.0)
-    serving()
-    on = _idle(5.0)
-    assert on <= off + 15, (off, on)
+    """With the endpoint on and no clients, the loop it runs on holds the same timers as
+    a daemon's loop with it off: the endpoint keeps none of its own, as uvicorn's main
+    loop would (a sleep of 0.1 s, again and again). The timers are read on the loop
+    itself, so nothing else in the process comes into the answer."""
+    off = _timers(rig.daemon)
+    assert off, "the daemon's loop holds no timer, so this test reads nothing"
+    daemon = serving()
+    (listener,) = daemon.mcp_endpoint._server.servers
+    assert listener.get_loop() is daemon.host.loop       # the endpoint is on this loop
+    assert _timers(daemon) == off

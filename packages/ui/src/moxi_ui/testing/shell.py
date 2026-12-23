@@ -63,6 +63,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from moxi import files
 from moxi.paths import ANCHOR_HOME_ENV, HOME_ENV
 from moxi.terminal import TEST_RUN_PID_ENV
 
@@ -77,7 +78,7 @@ STOP_TIMEOUT = 15.0
 #: Lines of the shell process's stderr kept for a failure's message.
 STDERR_LINES = 200
 #: The route `TestShell.session` reads to see that its kept sign-in is still honoured:
-#: the shell's own modules view, which reaches no page server.
+#: the Modules page's value, the shell's own, which reaches no page server.
 SESSION_CHECK = "/m/ui/api/modules"
 
 #: The variables passed on from this process, when set. `MOXI_ANCHOR_HOME` is the test
@@ -265,7 +266,9 @@ class TestShell:
     `site` are directories put on the shell's `PYTHONPATH`, where a test installs modules
     of its own. `child_args` go to every page server the shell starts (for example
     `("--idle-s", "0.5")`), and `leave_out` names installed modules the shell's snapshot
-    leaves out. `failed_for` shortens the seconds a page server's failed start answers
+    leaves out, and as `<module>[<extra>]` extras that read not installed (`ui[gateway]`);
+    a left-out module is out of the listing and each module's `requires`, reads `absent`
+    in the catalogue, and its name as an extra reads not installed. `failed_for` shortens the seconds a page server's failed start answers
     with its failure (10 by default), for a test that waits out several. These reach only
     this shell: no setting or variable carries them. `port` is the port it binds on
     127.0.0.1, 0 (the default) for one the system picks. `env` adds variables to the
@@ -275,7 +278,11 @@ class TestShell:
     `without` names built-in harness programs the shell and its children must not find.
     `checks` lets the shell run the doctor for its kept run. Without it (the default)
     `/m/ui/api/checks` and its run act answer with what is kept and start no doctor, so
-    no test starts a process it did not ask for.
+    no test starts a process it did not ask for. `kept` is a doctor run to keep before the
+    shell starts, `{"rows": [...], "at": ..., "error": ...}` as `/m/ui/api/checks` answers
+    it: `start()` writes it to ui's `checks.json`, `at` the time it is written unless given
+    (`YYYY-MM-DDTHH:MM:SSZ`), `error` None unless given; each row is a doctor row, `fix`
+    and `needs` None unless given.
     """
 
     __test__ = False  # pytest: not a test class
@@ -285,7 +292,8 @@ class TestShell:
                  failed_for: float | None = None, port: int = 0,
                  env: Mapping[str, str] | None = None,
                  start_timeout: float = START_TIMEOUT, gateway: bool = False,
-                 checks: bool = False, anchor_at_home: bool = False,
+                 checks: bool = False, kept: Mapping[str, Any] | None = None,
+                 anchor_at_home: bool = False,
                  without: Sequence[str] = ()):
         self.home = Path(home)
         self.site = tuple(Path(path) for path in site)
@@ -296,6 +304,7 @@ class TestShell:
         self.start_timeout = start_timeout
         self.gateway = bool(gateway)
         self.checks = bool(checks)
+        self.kept = None if kept is None else dict(kept)
         self.without = _without_names(without)
         self.env = shell_env(self.home, self.site, env, gateway=self.gateway,
                              anchor_at_home=anchor_at_home, without=self.without)
@@ -336,6 +345,8 @@ class TestShell:
         os.chmod(self.home / "run", 0o700)
         write_stand_ins(self.home, gateway=self.gateway, without=self.without,
                         pathext=self.env.get("PATHEXT", ""))
+        if self.kept is not None:
+            self._write_kept()
         cwd = Layout("ui").runtime_dir(self.env, create=True)
         given: dict[str, Any] = {"child_args": list(self.child_args),
                                  "leave_out": list(self.leave_out), "port": self.bind_port,
@@ -361,9 +372,19 @@ class TestShell:
         # wait here, so no test's first page pays for it.
         status, _ = self.session(timeout=self.start_timeout).get("/m/ui/api/modules")
         if status != 200:
-            raise ShellError(f"the test shell's modules view answered {status}"
+            raise ShellError(f"the test shell's modules route answered {status}"
                              + self._stderr_text())
         return self
+
+    def _write_kept(self) -> None:
+        """Write `kept` to ui's `checks.json`, as the shell keeps a run."""
+        from moxi_ui.checks import CHECKS_FILE
+
+        assert self.kept is not None
+        rows = [{"fix": None, "needs": None, **row} for row in self.kept.get("rows", [])]
+        at = self.kept.get("at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        files.atomic_write(self.state_dir("ui") / CHECKS_FILE,
+                           json.dumps({"at": at, "rows": rows, "error": self.kept.get("error")}))
 
     def _ready_line(self) -> str:
         assert self._process is not None and self._process.stdout is not None
@@ -486,7 +507,7 @@ class TestShell:
 
     def sign_in(self, page: Any) -> Any:
         """Sign the Playwright `page`'s browser context in, and leave the page on the
-        shell's document at `/m/ui/` with the modules view placed. Returns the page.
+        shell's document at `/m/ui/` with ui's page placed. Returns the page.
 
         It is a first load (`moxi_ui.testing._first_load`). Loaded again, a page already on
         `/m/ui/` is signed in, so it reloads where it stands and the ticket's URL is never

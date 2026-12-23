@@ -190,6 +190,27 @@ export interface Line {
   cells: (Cell | null)[];
   workers: Worker[];
   started_in: StartedIn | null;
+  /** Its stage's repo, as the design writes it; null on a line with no stage. */
+  repo?: string | null;
+  /** Its stage's open build: when its builder started and when it was handed over, each
+   * null where no record shows it; null with no open build. Left out by an older board. */
+  building?: Building | null;
+}
+
+/** When an open build's builder started and when it was handed over. */
+export interface Building {
+  started_at: string | null;
+  handed_over_at: string | null;
+}
+
+/** How long building usually takes in one repo: the range's ends in seconds, null until
+ * `builds` reaches `needed`, unless `guess` holds the guess for a small project. */
+export interface Usual {
+  low_s: number | null;
+  high_s: number | null;
+  builds: number;
+  needed: number;
+  guess: boolean;
 }
 
 export interface Folds {
@@ -209,6 +230,8 @@ export interface Round {
   step: { step: string; stage: string | null; state: string } | null;
   counts: { open: number | null; parked: number | null };
   stalls: Stall[];
+  /** Its stages on hold; left out by an older board. */
+  on_hold?: OnHold[];
   lead?: Lead | null;
   /** `yours`, `stuck`, `wrapping` or `moving`. */
   group: string;
@@ -220,6 +243,18 @@ export interface Round {
   folds: Folds;
   /** Where the newest build of the round was started. */
   started_in: StartedIn | null;
+}
+
+/** A stage that waits on purpose: `whose` mark holds it, `stage` or `project`, the
+ * pointer to the ruling that says so, and `said`, whose mark it is and its pointer in
+ * the words the list says them in. */
+export interface OnHold {
+  stage: string;
+  whose: string;
+  record: string | null;
+  by: string | null;
+  at: string | null;
+  said: string;
 }
 
 export interface StallDelivery {
@@ -280,6 +315,8 @@ export interface Board {
   closed: Closed[];
   unreadable: Unreadable[];
   notices: UnresolvedNotice[];
+  /** Each repo's usual building time, by its key as the projects list writes it. */
+  usual: Record<string, Usual>;
 }
 
 /** One event of a record. */
@@ -452,6 +489,9 @@ export function parseBoard(data: unknown): Board | null {
     unreadable: list<Unreadable>(unreadable, (one) => typeof one.name === "string"),
     notices: list<UnresolvedNotice>(notices, (one) => typeof one.repo === "string"
       && typeof one.delivery === "string"),
+    usual: object(data.usual) ? Object.fromEntries(Object.entries(data.usual).filter(
+      ([, one]) => object(one) && typeof one.builds === "number" && typeof one.needed === "number")) as Record<string, Usual>
+      : {},
   };
 }
 

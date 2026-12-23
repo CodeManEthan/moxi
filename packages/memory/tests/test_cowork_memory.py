@@ -19,8 +19,6 @@ from moxi_memory import cli, doctor, index, ingest, links, module, roots, search
 ClaudeTranscript = sessions_api.testing.ClaudeTranscript
 CoworkAudit = sessions_api.testing.CoworkAudit
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 SID_LIVE = "0190b000-0000-7000-8000-00000000a001"
 SID_CW_TRANS = "0190b000-0000-7000-8000-00000000a002"
@@ -40,14 +38,20 @@ def _walk(**kw):
 
 @pytest.fixture
 def cowork_env(tmp_path, monkeypatch):
-    home = tmp_path / "own-home"
+    home = tmp_path / "h"
     home.mkdir()
     xdg_config = home / ".config"
     # Claude Desktop's folder is where the product looks for it: under the XDG config
-    # folder on Linux, and under Library on macOS.
+    # folder on Linux, under Library on macOS, and under the roaming app data folder on
+    # Windows, which the test puts at the home folder itself to keep paths short of 260
+    # characters.
     desktop = xdg_config / "Claude"
     if sys.platform == "darwin":
         desktop = home / "Library" / "Application Support" / "Claude"
+    if sys.platform == "win32":
+        desktop = home / "Claude"
+        monkeypatch.setenv("WIN_PD_OVERRIDE_APPDATA", str(home))
+        monkeypatch.setenv("WIN_PD_OVERRIDE_LOCAL_APPDATA", str(home / "local"))
     cw_root = desktop / "local-agent-mode-sessions"
     cw_root.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))

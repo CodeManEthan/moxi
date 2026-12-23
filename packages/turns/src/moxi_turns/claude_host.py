@@ -6,7 +6,8 @@ An internal entry, spawned and never typed: comms' Claude wrapper execs it once 
 bound its name and forked its adapter. The host serves a turns endpoint whose harness is
 `claude` and whose pid is the host's own, so `turns.find(pid=<host>)` finds it. It
 offers `deliver`, `only-if-idle`, `steer`, `stop-handler`, `exit`, `agents`,
-`after-tool`, `usage` and `reply-text`; no `clear` and no `compact`.
+`after-tool`, `usage` and `reply-text`; no `clear` and no `compact`. Its `session` answer
+gives `window` false and no `guards`.
 
 The run. A delivered turn runs in a `claude -p --input-format stream-json
 --output-format stream-json --verbose --replay-user-messages` run on the session, in
@@ -649,6 +650,11 @@ class ClaudeHostHarness(Harness):
     def tool_points() -> dict[str, bool]:
         """Claude Code's PostToolUse command hook; no pre-tool point of the host's."""
         return {"pre": False, "after": True}
+
+    def has_window(self) -> bool:
+        """False: the host's runs are `claude -p` runs, with nobody at a prompt. Its
+        `guards` stay unknown, since each run's guards-only endpoint loads its own table."""
+        return False
 
     def __init__(self, plan: Plan, *, env=None, ping=None, extra_words=(),
                  clock=time.monotonic, hold_s: float = HOLD_S, tick_s: float = TICK_S,

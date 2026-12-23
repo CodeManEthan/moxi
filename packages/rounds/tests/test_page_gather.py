@@ -6,12 +6,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import threading
+from pathlib import Path
 
+import design_kit
 import pytest
+from conftest import GitRepo
 
-from moxi_rounds import (asking, board, checking, freezing, listing, log, next_step, open_builds,
-                         opening, paths, showing, steps, verdicts)
+from moxi_rounds import (asking, board, checking, freezing, gitreads, listing, log, next_step,
+                         open_builds, opening, paths, showing, steps, verdicts)
 from moxi_rounds.errors import RoundsError
 
 ph = pytest.importorskip("moxi_rounds.pagehandlers")
@@ -55,13 +59,14 @@ def kit(tmp_path, add_project, write_config, capsys):
 def verified(rounds_dir, name: str) -> None:
     """Freeze a design of one stage, B1, for the round `name`, verified publishable."""
     round_dir = rounds_dir / name.partition("/")[2]
-    (round_dir / "design.md").write_text(
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
         "# A design\n\n```toml rounds\n[[stage]]\nid = \"B1\"\nrepo = \"kestrel\"\n"
-        "branch = \"branch-b1\"\nafter = []\n```\n", encoding="utf-8")
+        "branch = \"branch-b1\"\ndone_when = \"tests\"\nafter = []\n```\n")), encoding="utf-8")
     freezing.freeze(name, by="lead")
     report = round_dir / "report-1.md"
     report.write_text('# Report\n\n```toml rounds\nverdict = "publishable"\npass = "full"\n'
-                      'by = "checker"\nmodel = "m"\nkind = "design"\ndesign = 1\n```\n',
+                      'by = "checker"\nmodel = "m"\nkind = "design"\ndesign = 1\n'
+                      'exists = "searched"\n```\n',
                       encoding="utf-8")
     verdicts.record(name, report, by="checker")
 
@@ -488,3 +493,253 @@ def test_the_parts_seen_is_what_seen_of_reads_with_the_one_reading(kit, monkeypa
         kwargs.get("read")) or real(*args, **kwargs))
     ph.Board(clock=Clock()).current()
     assert all(read is not None for read in given)
+
+
+# -- how long building usually takes -----------------------------------------------------
+
+BUILT = "kestrel/four-builds"
+
+
+def _at(minute: int) -> str:
+    return f"2026-11-27T10:{minute:02d}:00Z"
+
+
+def _claim(round_dir, stage_id: str, role: str, minute: int,
+           build: str = "0123456789abcdef") -> None:
+    append(round_dir, "build.claimed", at=_at(minute), stage=stage_id, build=build,
+           role=role, harness=None, session=None, act="a" * 16, sole=False)
+
+
+def _four_builds(rounds_dir) -> None:
+    """The round `BUILT`, its design of four stages verified: B1 being built, B2 handed
+    over, B3 with no claim and B4 finished."""
+    opening.open_round(BUILT, description="a placeholder round", by="planner")
+    round_dir = rounds_dir / "four-builds"
+    blocks = "".join(f'[[stage]]\nid = "B{k}"\nrepo = "kestrel"\nbranch = "branch-b{k}"\n'
+                     'done_when = "tests"\nafter = []\n' for k in range(1, 5))
+    (round_dir / "design.md").write_text(
+        design_kit.with_rows(
+            design_kit.with_round_line(f"# A design\n\n```toml rounds\n{blocks}```\n")),
+        encoding="utf-8")
+    freezing.freeze(BUILT, by="lead")
+    (round_dir / "report-1.md").write_text(
+        '# Report\n\n```toml rounds\nverdict = "publishable"\npass = "full"\n'
+        'by = "checker"\nmodel = "m"\nkind = "design"\ndesign = 1\nexists = "searched"\n```\n',
+        encoding="utf-8")
+    verdicts.record(BUILT, round_dir / "report-1.md", by="checker")
+    for k in range(1, 5):
+        commission(round_dir, f"B{k}", at=_at(k))
+    _claim(round_dir, "B1", "builder", 10)
+    _claim(round_dir, "B2", "builder", 11)
+    _claim(round_dir, "B2", "checker", 40)
+    _claim(round_dir, "B4", "builder", 12)
+    append(round_dir, "finish.done", at=_at(50), stage="B4", tip="1" * 40)
+
+
+def _ended(rounds_dir, slug: str, ending: str, took_minutes: int) -> None:
+    """A round of `kestrel` with one build handed over after `took_minutes`, then
+    ended by `ending`."""
+    name = f"kestrel/{slug}"
+    opening.open_round(name, description="a placeholder round", by="planner", flow="fix")
+    round_dir = rounds_dir / slug
+    append(round_dir, "stage.declared", at=_at(0), id="B1", repo="kestrel",
+           branch="branch-b1", after=[])
+    commission(round_dir, at=_at(1))
+    _claim(round_dir, "B1", "builder", 2)
+    _claim(round_dir, "B1", "checker", 2 + took_minutes)
+    if ending == "round.dropped":
+        append(round_dir, ending, at=_at(55), by="operator", record="comms:30")
+    else:
+        append(round_dir, "finish.done", at=_at(50), stage="B1", tip="1" * 40)
+        append(round_dir, ending, at=_at(55))
+
+
+def test_every_line_serves_its_open_build_s_building(kit, capsys):
+    _four_builds(kit)
+    capsys.readouterr()
+    value = ph.Board(clock=Clock()).current()
+    [row] = [one for one in value["rounds"] if one["name"] == BUILT]
+    by_stage = {line["stage"]: line["building"] for line in row["lines"]}
+    assert by_stage == {
+        "B1": {"started_at": _at(10), "handed_over_at": None},
+        "B2": {"started_at": _at(11), "handed_over_at": _at(40)},
+        "B3": {"started_at": None, "handed_over_at": None},
+        "B4": None}
+    for one in value["rounds"]:
+        assert all("building" in line for line in one["lines"])
+        if one["name"] in (QUIET, OTHER):
+            assert [line["building"] for line in one["lines"]] == [None]
+    [busy] = [one for one in value["rounds"] if one["name"] == BUSY]
+    assert busy["lines"][0]["building"] == {"started_at": None, "handed_over_at": None}
+    # B2, handed to its checker, and B4, finished, have build times: too few for a range.
+    assert value["usual"] == {
+        "kestrel": {"low_s": None, "high_s": None, "builds": 2, "needed": 20, "guess": False}}
+
+
+def test_closed_and_dropped_rounds_count_in_the_usual_time(kit, capsys):
+    _ended(kit, "shut", "round.closed", 10)
+    _ended(kit, "gone", "round.dropped", 20)
+    capsys.readouterr()
+    value = ph.Board(clock=Clock()).current()
+    assert value["usual"]["kestrel"]["builds"] == 2
+    assert {one["name"] for one in value["rounds"]} == {BUSY, QUIET, OTHER}
+
+
+def test_twenty_builds_give_the_range_and_an_unreadable_round_holds_up_nothing(
+        kit, capsys):
+    for k in range(20):
+        _ended(kit, f"old-{k:02d}", "round.closed", 10 + k)
+    with log.round_log(kit / "ledger").open("ab") as fh:
+        fh.write(b"not an event\n")
+    capsys.readouterr()
+    value = ph.Board(clock=Clock()).current()
+    assert [one["name"] for one in value["unreadable"]] == [QUIET]
+    # Ten to 29 minutes: the cuts are 11.1 and 27.9 minutes, rounded out to 10 and 30.
+    assert value["usual"] == {
+        "kestrel": {"low_s": 600, "high_s": 1800, "builds": 20, "needed": 20, "guess": False}}
+
+
+def test_the_value_in_state_error_has_no_usual_time(kit, monkeypatch):
+    def read(*args, **kwargs):
+        raise RoundsError("git could not be run", "install git")
+
+    monkeypatch.setattr(open_builds, "read", read)
+    value = ph.Board(clock=Clock()).current()
+    assert (value["state"], value["usual"]) == ("error", {})
+    assert ph._empty(log.stamp(0))["usual"] == {}
+
+
+def test_a_hand_over_in_one_round_changes_the_usual_time_and_no_other_round_s_rev(kit):
+    board_ = ph.Board(clock=Clock())
+    before = board_.current()
+    _claim(kit / "billing-export", "B1", "builder", 10)
+    _claim(kit / "billing-export", "B1", "checker", 30)
+    after = board_.current()
+    assert before["usual"]["kestrel"]["builds"] == 0
+    assert after["usual"]["kestrel"]["builds"] == 1
+
+    def revs(value):
+        return {one["name"]: one["rev"] for one in value["rounds"]}
+
+    assert revs(after)[OTHER] == revs(before)[OTHER]
+    assert revs(after)[QUIET] == revs(before)[QUIET]
+    assert revs(after)[BUSY] != revs(before)[BUSY]
+
+
+def test_a_gather_folds_no_log_for_the_usual_time_when_the_rows_are_fresh(
+        kit, monkeypatch, capsys):
+    from moxi_rounds import index
+
+    _ended(kit, "shut", "round.closed", 10)
+    _claim(kit / "billing-export", "B1", "builder", 10)
+    listing.projects()  # brings every row up to its log
+    capsys.readouterr()
+    derived = []
+    real = index._derive
+    monkeypatch.setattr(index, "_derive", lambda *args: derived.append(args[1]) or real(
+        *args))
+    value = ph.Board(clock=Clock()).current()
+    assert value["usual"]["kestrel"]["builds"] == 1
+    assert derived == []
+
+
+# -- the guess while a project has too few builds ----------------------------------------
+
+#: The guess's part of an entry, for a small project with too few build times.
+GUESSED = {"low_s": 300, "high_s": 2700, "guess": True}
+
+
+@pytest.fixture
+def kestrel_git(kit, _git_template):
+    """kestrel's root a git repo of one commit on `main`, its target; returns it."""
+    root = Path.home() / "roots" / "kestrel"
+    shutil.rmtree(root)
+    shutil.copytree(_git_template, root, symlinks=True)
+    return GitRepo(root)
+
+
+@pytest.fixture
+def counts(monkeypatch):
+    """The commits whose files git counted, in order."""
+    found: list[str] = []
+    real = gitreads.Git._file_count
+
+    def counting(self, commit):
+        found.append(commit)
+        return real(self, commit)
+
+    monkeypatch.setattr(gitreads.Git, "_file_count", counting)
+    gitreads._MEMO.clear()
+    yield found
+    gitreads._MEMO.clear()
+
+
+def test_a_new_project_s_first_build_with_its_builder_is_served_the_guess(
+        kit, kestrel_git, counts):
+    _claim(kit / "billing-export", "B1", "builder", 10)
+    value = ph.Board(clock=Clock()).current()
+    assert value["usual"] == {"kestrel": {"builds": 0, "needed": 20, **GUESSED}}
+    assert counts == [kestrel_git.rev()]
+
+
+def test_files_are_counted_once_per_commit_and_again_at_a_new_head(
+        kit, kestrel_git, counts, capsys):
+    _four_builds(kit)
+    capsys.readouterr()
+    first = ph.Board(clock=Clock()).current()
+    assert first["usual"]["kestrel"] == {"builds": 2, "needed": 20, **GUESSED}
+    ph.Board(clock=Clock()).current()
+    assert counts == [kestrel_git.rev()]
+    later = kestrel_git.commit("more.txt")
+    ph.Board(clock=Clock()).current()
+    assert counts == [counts[0], later]
+
+
+def test_nothing_is_counted_with_no_build_still_with_its_builder(
+        kit, kestrel_git, counts):
+    # B1 of billing-export has no claim: it is not being built.
+    value = ph.Board(clock=Clock()).current()
+    assert value["usual"]["kestrel"] == {"low_s": None, "high_s": None, "builds": 0,
+                                         "needed": 20, "guess": False}
+    _claim(kit / "billing-export", "B1", "builder", 10)
+    _claim(kit / "billing-export", "B1", "checker", 30)
+    value = ph.Board(clock=Clock()).current()
+    assert value["usual"]["kestrel"]["guess"] is False
+    assert counts == []
+
+
+def test_nothing_is_counted_for_a_project_with_twenty_builds(
+        kit, kestrel_git, counts, capsys):
+    for k in range(20):
+        _ended(kit, f"old-{k:02d}", "round.closed", 10 + k)
+    _claim(kit / "billing-export", "B1", "builder", 10)
+    capsys.readouterr()
+    value = ph.Board(clock=Clock()).current()
+    assert value["usual"] == {
+        "kestrel": {"low_s": 600, "high_s": 1800, "builds": 20, "needed": 20,
+                    "guess": False}}
+    assert counts == []
+
+
+@pytest.mark.parametrize("broken", ["no-commit", "no-repo", "git-fails"])
+def test_a_repo_that_can_t_be_counted_gets_no_guess_and_the_gather_goes_on(
+        kit, kestrel_git, monkeypatch, broken):
+    def failing(self, commit):
+        raise gitreads.GitError(["git", "ls-tree"], "exited 128")
+
+    if broken == "git-fails":
+        monkeypatch.setattr(gitreads.Git, "_file_count", failing)
+    else:
+        # Moved, not removed: Windows refuses to delete git's read-only object files.
+        kestrel_git.root.rename(Path.home() / "kestrel-gone")
+    if broken == "no-commit":
+        kestrel_git.root.mkdir()
+        kestrel_git.git("init", "-q", "-b", "main")
+    _claim(kit / "billing-export", "B1", "builder", 10)
+    value = ph.Board(clock=Clock()).current()
+    assert value["state"] == "up"
+    assert {one["name"] for one in value["rounds"]} == {BUSY, QUIET, OTHER}
+    assert value["usual"] == {"kestrel": {"low_s": None, "high_s": None, "builds": 0,
+                                          "needed": 20, "guess": False}}
+    [busy] = [one for one in value["rounds"] if one["name"] == BUSY]
+    assert busy["lines"][0]["building"] == {"started_at": _at(10), "handed_over_at": None}

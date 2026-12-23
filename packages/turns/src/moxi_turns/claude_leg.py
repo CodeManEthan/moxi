@@ -48,14 +48,16 @@ in its own process (`moxi_turns.guards.run` states the rule). Each entry:
     {"id": "<module>.<name>", "calls": ["<pattern>", ...], "who": "any" | "main" | "agents",
      "match": {"<input field>": "<regex>"} | null, "match_flags": "" | "i",
      "judge": bool, "deny": "<text>", "wants": ["prompts"]?, "on_error": "allow" | "deny",
-     "deadline_ms": n, "step": "call" | "ask"}
+     "deadline_ms": n, "step": "call" | "ask", "log_only": bool}
 
 `guards_ok` says whether turns' config read when the table was made; a table made while
 it didn't holds no guard of the list, and the runner keeps refusing by the record of the
 last table. `stand_in` names the record's facts (`removal`, `no_nested_agents`,
 `ask_step`) whose stand-ins apply: a guard configured on that stands for the fact didn't
 load, so the runner refuses what that guard covers by its own copy of the cover rule. A
-runner that finds no `guards_ok` reads it as true, and no `stand_in` as empty.
+runner that finds no `guards_ok` reads it as true, no `stand_in` as empty, and no
+`log_only` as false. A `log_only` entry's break gives no line the model reads, whether the
+endpoint or the runner found it: its `broken` leaves it out, and so does the runner.
 
 `deadline_ms` is already clamped to `guards.max_wait_ms`. A covering entry with no judge
 refuses with its `deny` and no trip; covering judge entries are asked on `/ask/guard`.
@@ -318,12 +320,14 @@ open (`block`), null lets it end. The endpoint answers within the first line's
 `/ask/context` — `{event: "ready" | "prompt", source, session_id, wait_ms}` at
 `classic.SessionStart` (`ready`) and `classic.UserPromptSubmit` (`prompt`). A `ready` also
 carries `transcript_path`, the file Claude writes the session's records to (the hook
-input's), and `late: true` when the runner makes it after its SessionStart passed (its
-context goes nowhere, so the endpoint keeps a reporting child's duty line for the next
-prompt's answer); a `prompt` carries `text`, the prompt as the hook got it, `origin`, its
-origin's kind as the runner's `prompt.submit` hook recorded it, or null when the runner
-can't tie the two, and `opens`, true when no main-loop turn was open in the runner as the
-hook ran. The first ask also carries `abandon_ms`, the runner's outer bound. The endpoint
+input's), `is_interactive`, the `isInteractive` the runner's first `session.start` carried,
+as it came (left out when that carried none; the endpoint reads only true or false, as
+whether a person is at the prompt), and `late: true` when the runner makes it after its
+SessionStart passed (its context goes nowhere, so the endpoint keeps a reporting child's
+duty line for the next prompt's answer); a `prompt` carries `text`, the prompt as the hook
+got it, `origin`, its origin's kind as the runner's `prompt.submit` hook recorded it, or
+null when the runner can't tie the two, and `opens`, true when no main-loop turn was open
+in the runner as the hook ran. The first ask also carries `abandon_ms`, the runner's outer bound. The endpoint
 runs the event once. While it is unfinished, it answers
 `{"ok": true, "ask": <id>, "pending": true}`; the runner polls with
 `{ask: <id>, wait_ms}`. If the runner abandons an ask after receiving its id, it sends
@@ -383,7 +387,7 @@ per guard that broke and let the call through) go after the tool's result, in th
 A trip that fails or overruns breaks every entry it asked: the runner refuses with
 "turns could not check this call with guard <id> (<why>)" when one declared `on_error`
 `deny`, else adds the line "[turns] guard <id> could not check this call (<why>); it ran
-unchecked." per entry.
+unchecked." per entry that is not `log_only`.
 
 `/hook-times` — `{samples: [{event, ms}]}` from the runner or the gate, each at most
 once a minute: how long each of its hook handlers took, entry to return less the time in

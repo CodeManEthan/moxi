@@ -85,7 +85,8 @@ def test_the_verbs_that_act_stay_four():
     itself posts nothing and reaches no credential, so the acting four are still four.
     `codex` is the same wrapper for a Codex session, through turns' Codex host,
     `opencode` for an OpenCode session, through its own server, `pi` for a Pi session,
-    and `acp` for any ACP session through turns' ACP host.
+    `acp` for any ACP session through turns' ACP host, and `terminal` for a tool in the
+    person's own terminal, through turns' terminal host.
 
     `migrate` is the STORE verb: it moves comms 0.2's files into comms.db through the
     store's one opener, as the daemon's start does, or with `--dry-run` says what that
@@ -97,21 +98,25 @@ def test_the_verbs_that_act_stay_four():
     name a program holds, writing comms.db and this process's credential chain. It posts
     nothing either: a send under the name goes through `send --as`, one of the four.
     `notices` reads the durable expiry list and can explicitly timestamp one row as
-    resolved; it posts nothing and reaches no credential."""
+    resolved; it posts nothing and reaches no credential. `unseen` reads the messages
+    sent into a terminal that hasn't shown them, and asks the daemon to send one again
+    or let it go; it posts nothing and reaches no credential either."""
     from moxi_comms import cli
 
     sub = [a for a in cli.build_parser()._actions if hasattr(a, "choices") and a.dest
            == "verb"][0]
     assert set(sub.choices) == {"send", "reply", "agents", "history", "help", "whois",
                                 "explain", "cache", "doctor", "owner", "whoami",
-                                "acp", "claude", "codex", "opencode", "pi", "migrate",
+                                "acp", "claude", "codex", "opencode", "pi", "terminal",
+                                "migrate",
                                 "remove", "reserved",
-                                "send-only", "exit-session", "status", "notices"}
+                                "send-only", "exit-session", "status", "notices",
+                                "unseen"}
     acting = {"send", "reply", "agents", "history"}
     reading = {"help", "whois", "explain", "cache", "doctor", "owner"}
     claim = {"whoami", "exit-session", "status"}
-    wrapper = {"acp", "claude", "codex", "opencode", "pi"}
-    store_verb = {"migrate", "reserved", "send-only", "notices"}
+    wrapper = {"acp", "claude", "codex", "opencode", "pi", "terminal"}
+    store_verb = {"migrate", "reserved", "send-only", "notices", "unseen"}
     # `remove` acts only on the sender's own message, taking back what it sent.
     withdraw = {"remove"}
     assert (acting | reading | claim | wrapper | store_verb | withdraw
@@ -300,7 +305,6 @@ def test_retired_vocabulary_scanner_rejects_an_extra_site_in_an_allowed_file(tmp
 _RETIRED_TEST_SLOT_FILES = {
     "test_binding_tokens.py",      # protocol frames intentionally exercise the old field
     "test_codex_roster.py",        # the retired roster-key refusal
-    "test_opencode_server.py",     # the retired roster-key refusal
     "test_settings.py",            # the retired config-key refusal
     "test_hygiene.py",             # this file contains the scanner's mutation sample
 }

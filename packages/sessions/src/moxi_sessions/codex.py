@@ -102,8 +102,11 @@ def _entries(path: Path, start_line: int) -> Iterator[dict]:
 
 # --- what Codex writes -----------------------------------------------------------------
 
-#: The Codex versions the mapping was checked against.
-CHECKED_VERSIONS = ("0.153.0",)
+#: The Codex versions the mapping was checked against. Each list below was checked
+#: against Codex 0.153.0's rollout policy and its rollouts, and again against 0.172.0's:
+#: its source, compared with 0.153.0's, and four rollouts it wrote (two threads a user
+#: started, two spawned ones; all `paginated`).
+CHECKED_VERSIONS = ("0.153.0", "0.172.0")
 
 #: The Codex versions that write no `token_usage_record`. In a rollout whose line 1 names
 #: one of them (a patch release included), each `token_count` event's
@@ -111,18 +114,22 @@ CHECKED_VERSIONS = ("0.153.0",)
 #: list does not know included, reads in record mode.
 LEGACY_VERSIONS = ("0.145", "0.146")
 
-#: Every top-level line kind Codex 0.153.0 persists in a rollout, as far as one has been
-#: seen. `inter_agent_communication_metadata`, written by a spawning thread and its child
-#: when a message passes between them, carries only whether the message starts a turn
-#: (`trigger_turn`), so it gives no record of its own. Codex 0.153.0 can also write
-#: `inter_agent_communication`, `security_risk_score` and `realtime_item`; none has been
-#: seen, so each reads as not recognised until the mapping is checked against one.
+#: Every top-level line kind Codex persists in a rollout, as far as one has been seen or
+#: read in its source. `inter_agent_communication_metadata`, written by a spawning thread
+#: and its child when a message passes between them, carries only whether the message
+#: starts a turn (`trigger_turn`), so it gives no record of its own. `retained_context`
+#: (0.172.0, from its source alone) holds facts Codex keeps beside the history and the
+#: model never sees. Codex can also write `inter_agent_communication`,
+#: `security_risk_score` and `realtime_item`, none of them seen, and from 0.172.0
+#: `dynamic_tools_updated`, which replaces the tools later requests send; each reads as not
+#: recognised.
 TOP_KINDS = ("session_meta", "turn_context", "world_state", "token_usage_record",
              "compacted", "event_msg", "response_item",
-             "inter_agent_communication_metadata")
+             "inter_agent_communication_metadata", "retained_context")
 
-#: `event_msg` payload types Codex 0.153.0 persists in a rollout (its rollout policy's
-#: `should_persist_event_msg`), by their serialized names.
+#: `event_msg` payload types Codex persists in a rollout (its rollout policy's
+#: `should_persist_event_msg`; in 0.172.0 the function is persisted_event_msg, and the
+#: set is the same), by their serialized names.
 EVENT_KINDS = ("item_completed", "token_count", "thread_goal_updated", "thread_rolled_back",
                "turn_aborted", "task_started", "task_complete", "thread_settings_applied",
                "user_message", "agent_message", "agent_reasoning",
@@ -130,19 +137,39 @@ EVENT_KINDS = ("item_completed", "token_count", "thread_goal_updated", "thread_r
                "patch_apply_end", "context_compacted", "mcp_tool_call_end", "web_search_end",
                "image_generation_end", "sub_agent_activity")
 
-#: `response_item` payload types Codex 0.153.0 persists (`should_persist_response_item`).
+#: `response_item` payload types Codex persists (`should_persist_response_item`). The last
+#: two are 0.172.0's: `additional_tools`, the tool namespaces Codex adds to the thread's
+#: requests, written near a new thread's start and seen in its rollouts; and
+#: `configuration_update`, a reasoning effort changed mid-thread, from its source alone. A
+#: `response_item` line of 0.172.0 can carry a top-level `metadata` object, which the
+#: record keeps in `extra`.
 RESPONSE_KINDS = ("message", "agent_message", "reasoning", "local_shell_call",
                   "function_call", "tool_search_call", "function_call_output",
                   "tool_search_output", "custom_tool_call", "custom_tool_call_output",
                   "web_search_call", "image_generation_call", "compaction",
-                  "context_compaction")
+                  "context_compaction", "additional_tools", "configuration_update")
 
-#: The `session_meta` payload keys Codex 0.153.0 writes on line 1. A key off this list
-#: (`forked_from_id`, `history_base`, a key not seen before) is named in the
-#: `session_meta` marker's `unlisted_keys`.
+#: The `session_meta` payload keys Codex writes on line 1 of a thread whose rollout is its
+#: whole history. The first fourteen are 0.153.0's. 0.172.0 adds `account_scoped` and
+#: `runtime_workspace_roots`, seen in its rollouts, and `creator_user_id` and
+#: `creator_account_id`, from its source alone (written when Codex is signed in to a
+#: ChatGPT account). A key off this list (`forked_from_id`, `history_base`, a key not seen
+#: before) is named in the `session_meta` marker's `unlisted_keys`.
 META_KEYS = ("session_id", "id", "timestamp", "cwd", "originator", "cli_version", "source",
              "thread_source", "model_provider", "base_instructions", "history_mode",
-             "multi_agent_version", "context_window", "git")
+             "multi_agent_version", "context_window", "git", "account_scoped",
+             "creator_account_id", "creator_user_id", "runtime_workspace_roots")
+
+#: The line-1 keys Codex writes that stay off `META_KEYS` on purpose. Each of the first
+#: nine says the rollout is not the thread's whole history, or that another thread began
+#: it. Codex 0.153.0 writes the last three too, and listing one would change how its
+#: rollouts read. The doctor's notice of what a later Codex writes counts none of them as
+#: unknown.
+_KNOWN_UNLISTED_KEYS = ("forked_from_id", "forked_from_ordinal_exclusive",
+                        "attached_thread", "parent_thread_id", "agent_nickname",
+                        "agent_role", "agent_path", "history_base",
+                        "subagent_history_start_ordinal", "dynamic_tools",
+                        "selected_capability_roots", "memory_mode")
 
 #: The `history_mode` values line 1 can hold.
 HISTORY_MODES = ("legacy", "paginated")
@@ -1679,3 +1706,145 @@ def read_spawns(path: str | Path, *, thread_id: str | None = None,
     return Spawns(meta, tuple(Spawned(child, paths[child], calls[child],
                                       tuple(kinds[child])) for child in order), size,
                   unread)
+
+
+# --- what a later Codex writes ------------------------------------------------------------
+
+#: How many of the newest rollouts `_newer_unknowns` looks at, and how much of each it reads.
+_NEWEST_FILES = 5
+_NEWEST_READ_BYTES = 256 * 1024
+_VERSION_RE = re.compile(r"^\d+(?:\.\d+)*$")
+
+
+@dataclass(frozen=True)
+class _Newer:
+    """What the newest rollouts of a Codex version off `CHECKED_VERSIONS` hold that the
+    mapping does not know: line kinds (`raw_kind`, as `event_msg/<type>`) and line-1
+    keys, each by name as the file spells it, sorted."""
+    version: str
+    kinds: tuple[str, ...]
+    keys: tuple[str, ...]
+
+
+def _newest_rollouts(sessions_root: Path) -> list[Path]:
+    """Up to `_NEWEST_FILES` uncompressed rollouts under `sessions_root`, newest first by
+    name: down the year, month and day folders, newest first, listed only until enough are
+    found. Raises OSError when a folder cannot be listed."""
+    found: list[Path] = []
+
+    def listed(parent_dir: Path, width: int) -> list[str]:
+        with os.scandir(parent_dir) as entries:
+            names = [entry.name for entry in entries
+                     if len(entry.name) == width and entry.name.isdigit() and entry.is_dir()]
+        return sorted(names, reverse=True)
+
+    for year in listed(sessions_root, 4):
+        for month in listed(sessions_root / year, 2):
+            for day in listed(sessions_root / year / month, 2):
+                day_dir = sessions_root / year / month / day
+                with os.scandir(day_dir) as entries:
+                    names = [entry.name for entry in entries
+                             if (match := NAME_RE.match(entry.name)) is not None
+                             and not match.group("zst") and entry.is_file()]
+                for name in sorted(names, reverse=True):
+                    found.append(day_dir / name)
+                    if len(found) == _NEWEST_FILES:
+                        return found
+    return found
+
+
+def _bounded_lines(path: Path) -> list[bytes]:
+    """The whole lines in the first `_NEWEST_READ_BYTES` of `path`. Raises OSError."""
+    with open(path, "rb") as fh:
+        data = fh.read(_NEWEST_READ_BYTES)
+    lines = data.split(b"\n")
+    if len(data) == _NEWEST_READ_BYTES:
+        lines.pop()                       # cut by the bound, or empty after a last newline
+    return lines
+
+
+def _line_one(lines: list[bytes]) -> dict | None:
+    """Line 1's `session_meta` payload, or None."""
+    if not lines:
+        return None
+    entry, why = decode(lines[0])
+    if why is not None or entry is None or entry.get("type") != "session_meta":
+        return None
+    payload = entry.get("payload")
+    return payload if isinstance(payload, dict) else None
+
+
+def _version_key(version: str) -> tuple[int, ...] | None:
+    return tuple(int(part) for part in version.split(".")) if _VERSION_RE.match(version) else None
+
+
+def _later_version(version: str) -> bool:
+    """Whether `version` is off `CHECKED_VERSIONS` and not older than its oldest. A version
+    that does not compare (a development build) counts as later."""
+    if version in CHECKED_VERSIONS:
+        return False
+    key = _version_key(version)
+    if key is None:
+        return True
+    oldest = min(k for k in map(_version_key, CHECKED_VERSIONS) if k is not None)
+    return key > oldest
+
+
+def _unknowns(lines: list[bytes], meta: dict) -> tuple[set[str], set[str]]:
+    """The line kinds that map to an `Other` the lists do not recognise, and line 1's keys
+    neither on `META_KEYS` nor among `_KNOWN_UNLISTED_KEYS`. A malformed line is not
+    counted."""
+    kinds: set[str] = set()
+    state = State()
+    offset = 0
+    for number, raw in enumerate(lines, start=1):
+        records, state = line_records(raw, position={"line": number, "offset": offset},
+                                      state=state)
+        offset += len(raw) + 1
+        kinds.update(rec.raw_kind for rec in records
+                     if isinstance(rec, Other) and not rec.recognised)
+    keys = {key for key in meta if key not in META_KEYS and key not in _KNOWN_UNLISTED_KEYS}
+    return kinds, keys
+
+
+def _newer_unknowns(sessions_root: str | Path) -> _Newer | None:
+    """What the newest rollout under `sessions_root` holds that the mapping does not know,
+    when a Codex version off `CHECKED_VERSIONS`, and not older than its oldest, wrote it;
+    else None.
+
+    The newest rollout is the newest by name (`_newest_rollouts`); its version is line
+    1's `cli_version`, so a thread a newer Codex only resumed counts as its creator's.
+    What is not known is looked for in it and in those of the same version among the
+    `_NEWEST_FILES` newest, in each file's first `_NEWEST_READ_BYTES`, whole lines only: a
+    kind that first turns up later in a long rollout is not seen. A folder that cannot be
+    listed, a newest file that cannot be read or whose line 1 is not a `session_meta`
+    naming a version, gives None; this never raises for what it finds on disk.
+    """
+    try:
+        paths = _newest_rollouts(Path(sessions_root))
+    except OSError:
+        return None
+    kinds: set[str] = set()
+    keys: set[str] = set()
+    version = None
+    for path in paths:
+        try:
+            lines = _bounded_lines(path)
+        except OSError:
+            if version is None:
+                return None
+            continue
+        meta = _line_one(lines)
+        said = meta.get("cli_version") if meta is not None else None
+        if version is None:
+            if not isinstance(said, str) or not _later_version(said):
+                return None
+            version = said
+        elif said != version:
+            continue
+        found_kinds, found_keys = _unknowns(lines, meta)
+        kinds |= found_kinds
+        keys |= found_keys
+    if version is None or not (kinds or keys):
+        return None
+    return _Newer(version, tuple(sorted(kinds)), tuple(sorted(keys)))

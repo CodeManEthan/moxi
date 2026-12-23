@@ -37,6 +37,7 @@ packages/rounds/tests/test_pointers.py	0a1b2c3d@2026-13-02	data: a made-up sessi
 packages/rounds/tests/test_open.py	0a1b2c3d@2026-01-02	data: a made-up session pointer the test gives open as the go pointer, to see its shape accepted
 packages/rounds/tests/test_rule.py	0a1b2c3d@2026-01-02	data: a made-up session pointer the test gives rule as its pointer, to see its shape accepted
 packages/rounds/tests/test_rule.py	round proj-a/c-round	data: the message the test expects for a made-up round that was never opened; the scan reads it as a round cite
+packages/rounds/tests/test_rule_said_from_message.py	0a1b2c3d@2026-01-02	data: a made-up session pointer a ruling is given, to see its typed words kept as typed
 packages/rounds/README.md	round alpha/ranking	data: the first words of what next prints for a made-up round of the example project; the scan reads it as a round cite
 packages/rounds/src/moxi_rounds/report_block.py	L1	data: the example report block in the module docstring gives its finding this id, the shape a report block's finding ids take
 packages/rounds/tests/test_report_block.py	L1	data: a finding id in the report blocks the reader's tests feed it
@@ -72,6 +73,11 @@ packages/repo/src/moxi_repo/commit_proof.py	companion	product term for the post-
 packages/rounds/tests/test_references.py	0a1b2c3d@2026-01-02	data: a made-up session pointer the tests give a question as a reference, to see it kept and shown
 packages/rounds/tests/test_connector_open_questions.py	0a1b2c3d@2026-01-02	data: a made-up session pointer given as a reference, which gets no note
 packages/rounds/web/test/model.test.mjs	0a1b2c3d@2026-01-02	data: a made-up session pointer given as a reference, to see the page list it
+packages/sessions/README.md	claude.ai/code/session	the cloud sessions feature takes a session's claude.ai/code link as input and shows it, so the link's shape is its subject, not a pasted session
+packages/sessions/src/moxi_sessions/cloud.py	claude.ai/code/session	the cloud sessions feature takes a session's claude.ai/code link as input and shows it, so the link's shape is its subject, not a pasted session
+packages/sessions/web/test/list.test.mjs	claude.ai/code/session	data: a made-up link the list's cloud row test shows
+packages/sessions/web/test/opened.test.mjs	claude.ai/code/session	data: a made-up link the opened view's Open in Claude test shows
+packages/sessions/src/moxi_sessions/doctor.py	(X86)	data: the Windows variable name PROGRAMFILES(X86), not a tag
 packages/cloud/tests/test_guard.py	round acme/gate	data: the trigger gate's tests feed a made-up commission line to the guard they test
 packages/cloud/tests/test_ledger.py	round acme/gate	data: the trigger ledger's tests feed a made-up commission line to the briefs the ledger reads
 packages/cloud/tests/test_start.py	round acme/gate	data: the start's tests feed a made-up commission line to the task the trigger gate judges

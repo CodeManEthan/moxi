@@ -103,11 +103,11 @@ sentence, or a few, saying what is built or not built.
   the operator got there.
 - One rule per ruling, so each can be corrected alone.
 - Add a short reason when the rule looks arbitrary without one.
-- Keep the operator's meaning, and the operator's words in said, copied as whoever heard
-  them wrote them, with the ask where no question on record holds it. Missing the ask?
-  Ask back.
-- If a ruling's sentence and kept words differ, or the words read two ways, ask
-  which before recording or acting.
+- Keep the operator's meaning. Point a ruling at the relay that carries the operator's
+  words: rounds copies them, and your own account goes in the reason. At another pointer,
+  copy them as heard, with the ask; they print marked typed.
+- If a ruling's sentence and the operator's words differ, or the words read two ways,
+  ask which before recording or acting.
 
 ## Writing a question
 
@@ -160,6 +160,10 @@ searches cover the subject is the verifier's call: read the version's stored sea
 (`show --json`) against what the design changes. A search that misses part of the
 subject, or a passed hit that does apply, is a finding.
 
+Name the existing code for each mechanism in an `[[exists]]` row; `new` over found code
+argues `why`. A rebuilding option says "rebuild". The checker searches once; a missed
+feature is major.
+
 ## What a re-check reads
 
 A re-check reads what changed and what depends on it, not the whole.
@@ -174,3 +178,7 @@ A re-check reads what changed and what depends on it, not the whole.
 Restate every list in full: each finding still open on the build, with its id, in its
 state now. A new finding takes a new id. A re-check that grows into a full pass is the
 extra pass the brake counts.
+
+Each open finding of a build report `goes`: `fix` when a fixer can make it plainly;
+`design` when it changes the design; `question` when only the operator can say;
+`later` for after the build, never a blocker or a major.

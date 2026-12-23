@@ -179,7 +179,7 @@ export class RoundsRound extends LitElement {
     const columns = value.columns;
     const opened = () => this.#opened;
     return {
-      unfolded: this.#unfolded, many: false, now: this.#feed?.now() ?? null, duration,
+      unfolded: this.#unfolded, many: false, now: this.#feed?.now() ?? null, duration, usual: value.usual,
       flip: (key) => {
         if (this.#unfolded.has(key)) this.#unfolded.delete(key);
         else this.#unfolded.add(key);

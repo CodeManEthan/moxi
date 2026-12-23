@@ -109,6 +109,8 @@ def conforms(sent, shape) -> bool:
     type. A declared key may be absent only where the shape is a union of kinds."""
     if sent is None:
         return shape.nullable
+    if shape.type == "table" and isinstance(shape.items, type(shape)):  # keys are data
+        return isinstance(sent, dict) and all(conforms(v, shape.items) for v in sent.values())
     if shape.type == "table":
         return (isinstance(sent, dict) and set(sent) <= set(shape.items)
                 and all(conforms(sent[k], shape.items[k]) for k in sent))
@@ -186,6 +188,16 @@ def test_the_topic_is_the_board_without_now(kit):
     assert set(route.topics) == {ph.TOPIC}
     assert conforms(ph.BOARD.current(), route.topics[ph.TOPIC])
     assert "now" not in route.topics[ph.TOPIC].items
+
+
+def test_a_table_whose_keys_are_data_conforms_only_with_values_of_its_shape():
+    usual = page.BOARD["usual"]
+    good = {"low_s": 600, "high_s": 1800, "builds": 20, "needed": 20}
+    assert conforms({"kestrel": good, "osprey": {**good, "low_s": None}}, usual)
+    assert not conforms({"kestrel": {**good, "builds": "20"}}, usual)
+    assert not conforms({"kestrel": {**good, "extra": 1}}, usual)
+    assert not conforms({"kestrel": None}, usual)
+    assert not conforms([good], usual)
 
 
 # -- the records -------------------------------------------------------------------------

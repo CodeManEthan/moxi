@@ -902,7 +902,7 @@ def test_a_raising_turns_keeps_claude_agents_list_and_logs_once(root, sessions, 
         w.tick()
     lines = [r.getMessage() for r in caplog.records if "turns' live sessions" in
              r.getMessage()]
-    words = "; the tick keeps claude agents' list and writes no OpenCode record"
+    words = "; the tick keeps claude agents' list and writes no OpenCode or Codex record"
     assert lines == [f"turns' live sessions could not be listed (probe failed){words}",
                      f"turns' live sessions could not be listed (and again){words}"]
 
@@ -927,8 +927,8 @@ class _TurnsSession:
 
 
 def test_hosted_sessions_reads_turns_claude_sessions_and_closes_each(monkeypatch):
-    """Only a `claude` session is Claude's evidence: Codex's, and one of a harness name
-    cache has no note for, are passed over."""
+    """A `claude` session is Claude's evidence and a `codex` one Codex's; one of a harness
+    name cache has no note for is passed over."""
     from types import SimpleNamespace
 
     listed = [_TurnsSession("claude", 77, B), _TurnsSession("codex", 78, C),
@@ -937,7 +937,7 @@ def test_hosted_sessions_reads_turns_claude_sessions_and_closes_each(monkeypatch
     api_ = SimpleNamespace(sessions=lambda: listed)
     monkeypatch.setattr(watch.modules, "load",
                         lambda name: SimpleNamespace(ok=name == "turns", api=api_))
-    assert watch.hosted_sessions() == [watch.Live(77, B)]
+    assert watch.hosted_sessions() == [watch.Live(77, B), watch.Live(78, C, "codex")]
     assert all(s.closed for s in listed)
     monkeypatch.setattr(watch.modules, "load",
                         lambda name: SimpleNamespace(ok=False, api=None))
@@ -1577,3 +1577,243 @@ def test_reading_leaves_out_an_uncovered_entry_not_in_the_format(entry_):
     path.write_text(json.dumps({"v": 1, "pid": 7, "tick_at": 10, "listed_at": None,
                                 "stale_after": 30, "uncovered": [entry_, {**good, "x": 1}]}))
     assert records.reading()["uncovered"] == [good]
+
+
+# --- Codex sessions turns hosts ---------------------------------------------------------------
+
+CX = "0190c000-0000-7000-8000-00000000000a"
+CX2 = "0190c000-0000-7000-8000-00000000000b"
+
+
+def test_hosted_sessions_reads_codex_sessions_with_the_hosts_sessions_dir(monkeypatch):
+    from types import SimpleNamespace
+
+    sessions_dir = os.path.join("home", "you", ".codex", "sessions")
+    listed = [_TurnsSession("codex", 81, CX, {"cache_source": sessions_dir}),
+              _TurnsSession("codex", 82, CX2, {"cache_source": ""}),
+              _TurnsSession("codex", 83, "t3", {"cache_source": 7}),
+              _TurnsSession("codex", 84, "t4"),
+              _TurnsSession("codex", None, "t5", {"cache_source": sessions_dir}),
+              _TurnsSession("codex", 86, None, {"cache_source": sessions_dir}),
+              _TurnsSession("codex", True, "t7")]  # noqa: FBT003 -- a bool is no pid
+    api_ = SimpleNamespace(sessions=lambda: listed)
+    monkeypatch.setattr(watch.modules, "load",
+                        lambda name: SimpleNamespace(ok=name == "turns", api=api_))
+    assert watch.hosted_sessions() == [
+        watch.Live(81, CX, "codex", cache_source=sessions_dir), watch.Live(82, CX2, "codex"),
+        watch.Live(83, "t3", "codex"), watch.Live(84, "t4", "codex")]
+    assert all(s.closed for s in listed)
+
+
+class FakeStore:
+    """A stand-in for the read-only drift store: only its file's path is read."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+
+
+class Opener:
+    """A drift store opener that counts its calls; `fail` makes it raise."""
+
+    def __init__(self, path, fail=None):
+        self.path, self.fail, self.calls = path, fail, 0
+
+    def __call__(self):
+        self.calls += 1
+        if self.fail is not None:
+            raise self.fail
+        return FakeStore(self.path)
+
+
+def codex_live(tmp_path, session=CX, pid=78) -> watch.Live:
+    sessions_dir = tmp_path / "codex-home" / "sessions"
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    return watch.Live(pid, session, "codex", cache_source=str(sessions_dir))
+
+
+def cx_watcher(fake, hosted, reader, opener) -> watch.Watcher:
+    return watch.Watcher(agents=fake.agents, read=reader, now=fake.now, started=started,
+                         hosted=hosted, open_store=opener, **STAND_INS)
+
+
+@pytest.mark.parametrize("doc", [watch.AgentsUnreadable("no claude"), []],
+                         ids=["unreadable", "empty"])
+def test_codex_records_are_written_whatever_claude_agents_says(tmp_path, sessions, doc):
+    live = codex_live(tmp_path)
+    reader = Reader()
+    w = cx_watcher(Fake(doc), Hosted([live]), reader, Opener(tmp_path / "drift.json"))
+    assert w.tick() == [live]
+    record = rec(CX)
+    assert (record["harness"], record["pid"], record["ttl"]) == ("codex", 78, 1800.0)
+    assert record["account"] is None
+    (harness, session, report), = reader.reads
+    assert (harness, session, report["cache_source"]) == ("codex", CX, live.cache_source)
+    assert isinstance(report["store"], FakeStore)
+    assert set(w.current) == {CX}
+
+
+def test_each_record_leaves_by_its_own_harness_list_alone(root, tmp_path, sessions):
+    oc, cx = opencode_live(tmp_path), codex_live(tmp_path)
+    hosted = Hosted([oc, cx])
+    fake = Fake([entry(11, A)])
+    w = cx_watcher(fake, hosted, Reader(), Opener(tmp_path / "drift.json"))
+    w.tick()
+    assert rec(A) and rec(OC) and rec(CX)
+    # Claude's list is read and lacks A; turns' list raises: the hosted records stay.
+    fake.doc = []
+    hosted.live = RuntimeError("probe failed")
+    poke(sessions)
+    w.tick()
+    assert rec(A) is None and rec(OC) and rec(CX)
+    assert w.held == {OC, CX}
+    # turns' list is read without the Codex session while Claude's can't be read.
+    fake.doc = [entry(12, B)]
+    hosted.live = [oc, cx]
+    poke(sessions)
+    w.tick()
+    assert rec(B) is not None
+    fake.doc = watch.AgentsUnreadable("exited 1")
+    hosted.live = [oc]
+    poke(sessions)
+    w.tick()
+    assert rec(CX) is None and rec(OC) is not None and rec(B) is not None
+    hosted.live = []
+    poke(sessions)
+    w.tick()
+    assert rec(OC) is None and rec(B) is not None, "Claude's record stands still"
+
+
+def test_a_restart_removes_records_on_disk_by_their_own_harness_list(root, tmp_path,
+                                                                     sessions):
+    oc, cx = opencode_live(tmp_path), codex_live(tmp_path)
+    fake = Fake([entry(11, A), entry(12, B)])
+    cx_watcher(fake, Hosted([oc, cx]), Reader(), Opener(tmp_path / "drift.json")).tick()
+    assert rec(A) and rec(B) and rec(OC) and rec(CX)
+    # A new watcher: Claude's list is read without A, and turns' list raises.
+    fake.doc = [entry(12, B)]
+    w = cx_watcher(fake, Hosted(), Reader(), Opener(tmp_path / "drift.json"))
+    w.hosted.live = RuntimeError("probe failed")
+    w.tick()
+    assert rec(A) is None and rec(B) and rec(OC) and rec(CX)
+    # Another: Claude's list can't be read, and turns' list lacks the Codex session.
+    fake.doc = watch.AgentsUnreadable("exited 1")
+    cx_watcher(fake, Hosted([oc]), Reader(), Opener(tmp_path / "drift.json")).tick()
+    assert rec(CX) is None and rec(OC) is not None and rec(B) is not None
+
+
+def test_a_codex_clock_is_read_once_and_then_only_on_a_change(tmp_path, sessions):
+    live = codex_live(tmp_path)
+    rollout = (Path(live.cache_source) / "2026" / "10" / "05"
+               / f"rollout-2026-10-05T15-55-21-{CX}.jsonl")
+    rollout.parent.mkdir(parents=True)
+    rollout.write_text("{}\n")
+    store_path = tmp_path / "drift.json"
+    reader = Reader()
+    fake = Fake([])
+    w = cx_watcher(fake, Hosted([live]), reader, Opener(store_path))
+    for _ in range(7):
+        w.tick()
+        fake.t += 10
+    assert len(reader.reads) == 1, "seven ticks with no change read once"
+    rollout.write_text("{}\n{}\n")
+    w.tick()
+    assert len(reader.reads) == 2, "a changed rollout is read"
+    w.tick()
+    store_path.write_text('{"entries": []}')
+    w.tick()
+    assert len(reader.reads) == 3, "a changed drift record is read"
+    w.tick()
+    other = tmp_path / "other" / "sessions"
+    other.mkdir(parents=True)
+    w.hosted = Hosted([watch.Live(78, CX, "codex", cache_source=str(other))])
+    poke(sessions)
+    w.tick()
+    assert len(reader.reads) == 4, "a changed reported folder is read"
+    assert reader.reads[-1][2]["cache_source"] == str(other)
+    reader.clock = Clock("unknown", code="no-record")
+    w.tick()
+    assert len(reader.reads) == 4
+    store_path.write_text('{"entries": [], "n": 1}')
+    w.tick()
+    w.tick()
+    w.tick()
+    assert len(reader.reads) == 7, "an unknown read is read again at each tick"
+
+
+def test_a_codex_session_with_no_sessions_dir_has_a_record_with_no_clock(tmp_path, sessions):
+    fake = Fake([])
+    w = watch.Watcher(agents=fake.agents, now=fake.now, started=started,
+                      hosted=Hosted([watch.Live(78, CX, "codex")]), **STAND_INS)
+    w.tick()
+    record = rec(CX)
+    assert (record["kind"], record["code"], record["ttl"], record["last_request"]) == (
+        "unknown", "no-source", None, None)
+
+
+def test_a_codex_id_that_cannot_name_a_file_gets_no_record(tmp_path, sessions, caplog):
+    bad = watch.Live(78, "../x", "codex", cache_source=str(tmp_path))
+    reader = Reader()
+    w = cx_watcher(Fake([]), Hosted([bad]), reader, Opener(tmp_path / "drift.json"))
+    with caplog.at_level(logging.WARNING, logger="moxi.cache"):
+        w.tick()
+        w.tick()
+    assert reader.reads == [] and not w.current
+    assert not list(records.record_dir().glob("*.json"))
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines == ["turns listed a Codex session id that cannot name a record file "
+                     "('../x'); it gets no clock record"]
+
+
+# --- Codex: a real rollout and a real read-only store ----------------------------------------
+
+def sol_rollout(tmp_path):
+    """A `gpt-5.6-sol` thread under a Codex sessions folder, its one request 600 s before
+    the clock tests' NOW, in Codex 0.153.0's shapes; and that NOW."""
+    from test_codex_clock import NOW as CX_NOW
+    from test_codex_clock import Rollout
+
+    sessions_dir = tmp_path / "codex-home" / "sessions"
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    Rollout(CX).turn("t1", CX_NOW - 605, model="gpt-5.6-sol").write(sessions_dir)
+    return watch.Live(78, CX, "codex", cache_source=str(sessions_dir)), CX_NOW
+
+
+def test_a_measured_codex_model_reads_through_a_read_only_store(tmp_path, sessions):
+    from moxi_cache import drift, table
+    from test_codex_clock import entry as drift_entry
+
+    live, now = sol_rollout(tmp_path)
+    shipped = table.load_table().lookup("codex", "openai", "gpt-5.6-sol").seconds
+    fake = Fake([], now=now)
+    w = watch.Watcher(agents=fake.agents, now=fake.now, started=started,
+                      hosted=Hosted([live]), **STAND_INS)
+    w.tick()
+    assert (rec(CX)["kind"], rec(CX)["ttl"]) == ("warm", shipped)
+    assert w.store is not None and w.store.learning is False
+    assert not drift.record_path().exists() and not drift.lock_path().exists()
+    drift.write(drift.record_path(), [drift_entry(1800)])
+    fake.t += 10
+    w.tick()
+    assert (rec(CX)["kind"], rec(CX)["ttl"]) == ("warm", 1800), "the lowering is read"
+    assert not drift.lock_path().exists(), "no learning lock is taken"
+
+
+def test_a_drift_store_that_will_not_open_is_logged_once_and_tried_again(tmp_path, sessions,
+                                                                        caplog):
+    live, now = sol_rollout(tmp_path)
+    fake = Fake([], now=now)
+    opener = Opener(tmp_path / "drift.json", fail=OSError("no state dir"))
+    w = watch.Watcher(agents=fake.agents, now=fake.now, started=started,
+                      hosted=Hosted([live]), open_store=opener, **STAND_INS)
+    with caplog.at_level(logging.WARNING, logger="moxi.cache"):
+        w.tick()
+        fake.t += 10
+        w.tick()
+    assert (rec(CX)["kind"], rec(CX)["code"]) == ("unknown", "no-drift-record")
+    assert opener.calls == 2, "each tick tries again"
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines == ["cannot open the cache drift record (OSError: no state dir); Codex "
+                     "sessions on a measured model read unknown until it opens"]
+    w.open_store = watch.read_only_store
+    w.tick()
+    assert rec(CX)["kind"] == "warm"

@@ -44,9 +44,14 @@ TYPES = _types(
     # flow has no design step the checklist marks it was opened with (`marked`), and
     # `ruling_search`, true where its design's trace check asks for the ruling search;
     # a round opened without it is never held for one.
+    # `small_fixes` lists the projects whose setting was "grouped" at the opening,
+    # `fix_group` the names of the small fixes of a group's round, and `broken` (use,
+    # data or landings) with `proof`, a pointer, what an opening past the small fixes'
+    # list says is broken now; each written only then.
     EventType("round.opened",
               ("description", "flow", "steps", "parent", "inherits", "record", "lead",
-               "marked", "ruling_search"),
+               "marked", "ruling_search",
+               "small_fixes", "fix_group", "broken", "proof"),
               required=("description", "flow", "steps")),
     # The round's own lead was set or changed: the new name (`lead`) and the round's
     # own lead before, None when it had none (`was`). A lead is a record the leads
@@ -62,7 +67,8 @@ TYPES = _types(
     # (`declared`), what of that was new to the record and is added by this event
     # (`added`), what the block took away, which waits for a verdict or a ruling
     # (`pending`), and each ruling search of the block as the freezing ran it, with
-    # its hits (`searches`).
+    # its hits (`searches`). `declared` holds the block's `exists_at` and `exists` rows,
+    # and a question's `rebuilds`, each only where the block gives it.
     EventType("design.frozen",
               ("version", "digest", "records_only", "record", "trace", "declared",
                "added", "pending", "searches"),
@@ -77,11 +83,18 @@ TYPES = _types(
     # off it and `blocks` the hold that leaves), and `not_applied` the ones it leaves,
     # each with `why`. `flags` are what is noted of
     # the report and refuses nothing. A build report's `switches` are its `[[switch]]`
-    # rows, each `{id, key, what, how, needs}`.
+    # rows, each `{id, key, what, how, needs}`. A build or retro report's `done_when` is
+    # its answer to the stage's or the round's done-when line, `{answer, ran, saw}` with
+    # `until` and the waiting item's `wait` id for an answer that waits. A design
+    # report's `exists` is its word that the code was searched for what the design
+    # adds, and a finding of one may carry `missed`, the existing feature the design's
+    # `[[exists]]` rows missed. `launch` is the launcher's request id of the run that
+    # recorded it, set only when recorded inside a launch.
     EventType("verdict.recorded",
               ("kind", "pass", "verdict", "design", "stage", "stages", "head",
                "merge_base", "step", "model", "by", "report", "sha256", "findings",
-               "waits", "decisions", "switches", "applied", "not_applied", "flags")),
+               "waits", "decisions", "switches", "applied", "not_applied", "flags",
+               "done_when", "exists", "launch")),
     # A question was put: its id, sentence, origin and what it holds up, its state, and
     # who asked it and when, which outlive a move to another log. `record` is the
     # operator's pointer when the question is the operator's own; it is then the origin too.
@@ -131,10 +144,12 @@ TYPES = _types(
     # round it stands for, the stages it comes after, the builds of other rounds it
     # needs, its slices, the pages its build's shots always take in (`render_pages`,
     # each `<module>[:<route>]`) and the systems its fix targets (`systems`, each
-    # `macos` or `windows`), each of those two written only when it names some.
+    # `macos` or `windows`), each of those two written only when it names some; and its
+    # done-when line (`done_when`), what outside the package it touches (`touches`) and
+    # the command that answers the line (`done_run`), each written only when declared.
     EventType("stage.declared",
               ("id", "repo", "branch", "round", "after", "slices", "why", "render_pages",
-               "systems", "needs")),
+               "systems", "needs", "done_when", "touches", "done_run")),
     # A stage changed: it waits for more stages (`after`, the ones added) or needs more
     # builds of other rounds (`needs`, the ones added), which a mark writes. A stage
     # waits for fewer, or leaves the plan, by the operator's ruling or by a verdict that
@@ -143,14 +158,28 @@ TYPES = _types(
     # What the lead gave ahead for the self-start of a stage: the builder `commission`
     # gets (`builder`), and the body of a queued builder's brief (`brief`, its
     # `brief_sha256`, and `harness` as given). Each event holds the whole of it, so the
-    # newest for a stage is what stands; one with all four empty takes it back.
-    EventType("stage.start_set", ("stage", "builder", "brief", "brief_sha256", "harness"),
+    # newest for a stage is what stands; one with all four empty takes it back. `kind`
+    # is the kind the lead gives the stage's build ahead; the self-start reads only the
+    # builder and the brief.
+    EventType("stage.start_set",
+              ("stage", "builder", "brief", "brief_sha256", "harness", "kind"),
               required=("stage",)),
     # Work waits on purpose, or does so no longer: the `state` the mark gives it (`held`
     # or `released`) and the pointer to the ruling that says so (`record`). In a round's
     # log it names the `stage` it marks; in a project's it names none, and is of every
     # stage of the project. The newest of a stage, or of a project, is what stands.
     EventType("hold.marked", ("stage", "state", "record"), required=("state", "record")),
+    # The small fixes' list, in a project's log: a fix put on it with its `name`,
+    # `packages`, `files`, `text`, the pointer `see` and the build it comes `after`;
+    # a group's claim of fixes, with the group's round, its `packages`, `branch` and the
+    # `names` in it; a fix of a group sent `back` to wait, with the group's round and the
+    # `reason`; and a waiting fix taken `off`, with the `reason`.
+    EventType("fix.added", ("name", "packages", "files", "text", "see", "after"),
+              required=("name", "packages", "files", "text")),
+    EventType("fix.back", ("name", "round", "reason"), required=("name", "reason")),
+    EventType("fix.grouped", ("round", "packages", "branch", "names"),
+              required=("round", "packages", "branch", "names")),
+    EventType("fix.off", ("name", "reason"), required=("name", "reason")),
     # A ruling: its id and sentence, the pointer to where the operator said it, a reason,
     # the repos and paths or the stages it applies to, its kind (of substance, or an act
     # on the process) and the item it rules, the key of the option an answer chose, and
@@ -169,14 +198,15 @@ TYPES = _types(
     # `<round>:C<n>`. A ruling
     # that replaces an earlier one names it in `supersedes`, and one that takes an
     # earlier one back in `revokes`; the earlier ruling's line is never changed. `said`
-    # holds the operator's words, and the ask they answered, as whoever heard them
-    # wrote them down. `tags` are the ruling's index words, written only when it has
-    # some.
+    # holds the operator's words, and the ask they answered; `said_from` says where
+    # they came from, `message` (copied from the comms message of `record`) or `typed`
+    # (by whoever recorded it), and is absent from a line written before it was kept.
+    # `tags` are the ruling's index words, written only when it has some.
     EventType("ruling.recorded",
               ("id", "text", "record", "reason", "scope", "stages", "kind", "rules",
                "chose", "question", "state", "until", "blocks", "covers", "supersedes",
                "revokes", "moved_to", "was", "flow", "steps", "build", "head",
-               "settlement", "answered_by", "said", "tags"),
+               "settlement", "answered_by", "said", "said_from", "tags"),
               required=("id", "record", "kind")),
     # A ruling's tags were set: the ruling's `id` and its `tags` from then on, an empty
     # list for none. Tags are an index, not the operator's words, so the event carries
@@ -208,6 +238,21 @@ TYPES = _types(
     EventType("build.claimed",
               ("stage", "build", "role", "harness", "session", "act", "sole", "launch"),
               required=("stage", "build", "role", "act")),
+    # A build's kind, level or rank was set or changed: the stage, the build's id
+    # (`build`, as its commission recorded it), its `kind`, the `level`'s name, what that
+    # level declared when it was set (`as_set`: `{runs, lands_while_paused, side}`, and
+    # `keeps_urgent_place` true for a build marked urgent before levels raised to a level
+    # that asks, which keeps its place in the queue while the operator's answer is out),
+    # its `rank` within the level (a whole number from -99 to 99, higher first), what the
+    # build unblocks for a kind that names it (`unblocks`: `B<n>` or `Q<n>`, either with
+    # `<round>:` before it), why in words (`reason`), the pointer to where that was said
+    # (`record`), the ruling that agreed to a level that asks (`agreed`) and who set it
+    # (`by`). The newest after the build's commission is what stands; a later edit of the
+    # config changes nothing of it.
+    EventType("build.level",
+              ("stage", "build", "kind", "level", "as_set", "rank", "unblocks", "reason",
+               "record", "agreed", "by"),
+              required=("stage", "level", "as_set", "rank", "by")),
     # A worker claimed a round's own step: the `step`, the `role` it works in, the
     # `harness` and `session` turns found above the command (both None where it found
     # none), the act's id (`act`), the agents gate's answer (`sole`) and the launcher's
@@ -235,8 +280,8 @@ TYPES = _types(
     # where it kept room for the running checks to grow, that room (`reserved_mib`): the
     # sum of each running check's expected peak less its use then, and how many places
     # were held then (`places_held`). A run whose need was
-    # its own by its pick names its estimate (`estimate_mib`), what it was expected to
-    # reach. Beside either figure, the measure of the peaks it came from (`measure`:
+    # its own estimate from recorded peaks names it (`estimate_mib`), what it was expected
+    # to reach; one admitted on its declared memory_mib names none. Beside either figure, the measure of the peaks it came from (`measure`:
     # `pss` or `rss`). A run whose scoped check read a package pick names its packages (`pick`)
     # and the folder template that places each one in the run's root (`pick_folder`).
     # A run on a lane names the lane (`lane`), the name its machine gave (`lane_host`) and the
@@ -258,15 +303,23 @@ TYPES = _types(
     # argv: the request's `branch`, the commit its result was read from
     # (`result_commit`), the result's own exit code (`result_exit`), the `packages` it
     # checked, its `failed_ids`, `flaky` tests and `environment_failures`, and the exit
-    # code 0 for a green result, 1 for any other.
+    # code 0 for a green result, 1 for any other. Every run names its `place`: `here`, the
+    # lane's name, `ci` or `cloud`; a record without one is read by its `lane` and `by`
+    # (`checking.place_of`). In a project that names its places in order it names each one
+    # it was not run at with the reason (`passed_over`, tables of `place` and `why`),
+    # unless a person named the place. A run of the project's full check says so (`full`);
+    # one without it is the scoped check, or older than the field. A run of the repo's
+    # check here names the words the settings
+    # gave for it before any placeholder or figure was filled in (`declared`), which is
+    # what the check's gate compares; one without them is compared by its argv.
     EventType("check.ran",
-              ("stage", "step", "by", "commit", "merge_base", "argv", "exit_code",
-               "workflows", "run", "branch", "result_commit", "result_exit", "packages",
+              ("stage", "step", "by", "place", "commit", "merge_base", "argv", "declared",
+               "exit_code", "workflows", "run", "branch", "result_commit", "result_exit", "packages",
                "failed_ids", "flaky", "environment_failures", "duration_s",
-               "output", "pick", "pick_folder", "pushed", "candidate", "batch",
+               "output", "passed_over", "pick", "pick_folder", "pushed", "candidate", "batch",
                "check_lock", "available_mib", "need_mib", "estimate_mib", "reserved_mib",
                "measure", "places_held", "cap_mib", "cap_end", "lane", "lane_host", "lane_check_lock", "workers",
-               "first_commit_at", "precheck", "fingerprint", "passed", "settings")),
+               "first_commit_at", "full", "precheck", "fingerprint", "passed", "settings")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
     # run's url, and for one read by its jobs each job's reading and url (with the
@@ -284,10 +337,27 @@ TYPES = _types(
     # (`commit`) and its merge-base with the target, and the branch the check's code and
     # result are pushed to. Nothing else rounds records means a check asked of someone
     # else and not yet run; the `check.ran` by the cloud for that branch answers it, or
-    # the `check.unfinished`.
+    # the `check.unfinished`. `again` is true where a person asked for a fresh session in a
+    # project that names its check places: the cloud is then the only place for it.
     EventType("check.requested",
-              ("stage", "commit", "merge_base", "branch"),
+              ("stage", "commit", "merge_base", "branch", "again"),
               required=("stage", "commit", "merge_base", "branch")),
+    # A check's code is about to be pushed to its request's branch and a cloud session
+    # started on it: the request's fields and the commit pushed (`push_commit`). Written
+    # before the push, so a send that was cut is on record.
+    EventType("check.sending",
+              ("stage", "commit", "merge_base", "branch", "push_commit"),
+              required=("stage", "commit", "merge_base", "branch", "push_commit")),
+    # What became of the send before it, the same fields: its `outcome`, `started` (a
+    # session was), `unclear` (one may have been) or `refused` (none was), the `session`'s
+    # link (None with none), `why` in a line (None when it started) and `retry`, for a
+    # refusal whether rounds tries it again by itself or a person must fix it (None for any
+    # other outcome).
+    EventType("check.sent",
+              ("stage", "commit", "merge_base", "branch", "push_commit", "outcome",
+               "session", "why", "retry"),
+              required=("stage", "commit", "merge_base", "branch", "push_commit",
+                        "outcome")),
     # The result of a check in a cloud session was read and says the check didn't run to
     # its end: the request's fields, the commit the result was read from
     # (`result_commit`), the result's own exit code (`result_exit`, None when it gave
@@ -398,11 +468,15 @@ TYPES = _types(
     EventType("finish.kept", ("stage", "tip", "what", "where", "why"),
               required=("stage", "what", "where", "why")),
     # A build of a queue project joined its repo's queue at its tip `tip`, the target's
-    # head being `main`; `urgent` puts it ahead of every member that is not.
-    EventType("queue.join", ("stage", "tip", "main", "urgent", "by"),
+    # head being `main`; `urgent` puts it ahead of every member that is not. A build
+    # with a level on record names the `level` it joined at, with its `as_set` and
+    # `rank` as `build.level` holds them; one with none joins without them.
+    EventType("queue.join",
+              ("stage", "tip", "main", "urgent", "by", "level", "as_set", "rank"),
               required=("stage", "tip")),
     # The build was marked urgent by `by`, by a finish with --urgent at `tip`: every join
-    # of it is urgent from then on, until it lands or is dropped.
+    # of it is urgent from then on, until it lands or is dropped. The mark counts only
+    # while the build has no `build.level` on record.
     EventType("queue.urgent", ("stage", "tip", "by"), required=("stage", "by")),
     # A member left the queue: by hand, because its branch moved, or a gate it failed.
     EventType("queue.left", ("stage", "tip", "reason", "by", "batch"),

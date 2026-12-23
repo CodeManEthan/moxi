@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `moxi ui gateway enable` turns the gateway on only for the operator at their own terminal,
+  by the test `moxi config set` now takes before it turns a daemon on. From any other run (an
+  agent's, one with no terminal, a window Moxi started) it changes nothing, says why, and
+  exits 3; with the gateway on already it goes on as before. `disable` is open to every run.
+- Settings turns a module's timer or daemon on only from a page signed in with `moxi ui
+  open` at the operator's own terminal. From another page that one change is refused, with
+  the core's reason; the rest of the save is made, and turning off works from every page.
+- For module authors: `moxi_ui.testing.browser.fetch_read(route, **fetch_args)` is
+  `route.fetch` for a read (GET or HEAD), sent again up to twice when its kept-alive
+  connection is reset before any answer, as when the shell's listener closes it as idle
+  just then. It refuses any other method, since an act goes out once.
+- A press on a tab of a strip that goes down before a line drawn above the strip arrives,
+  such as usage's band once its limits are read, and comes up after it, now selects the
+  tab (or closes it, from its close button) when the pointer stayed where it went down.
+  It did nothing before, since the tab had moved from under the pointer. A press dragged
+  off the tab's place first still does nothing.
 - `moxi ui shots` shoots a project's pages for `moxi rounds render` with no code of the
   project's: the tracked pages of a static site under `--site`, or the routes of the
   project's own server, started from the words after `--`. It serves them on the
@@ -12,6 +28,32 @@
   which sends a file to a page's upload route with the session key and
   `Content-Type: application/octet-stream`, reports the bytes sent as they go, and
   resolves as `api` does.
+- The Modules page, at `/m/ui/modules`, replaces the modules view. Health leads: the
+  failing checks and then the warnings, each with its module and its fix to copy, under
+  Home's Health line, `checked <time>` and `Check again`. Then one row per installed
+  module and the core, with its verdict from the kept run, failing modules first; opened,
+  a row shows its checks with `Check <name>`, the checks not in use, ui's page servers,
+  what it requires and what uses it, its page and settings, and its Components, whose
+  `Show` places the blocks the modules view showed. Could add, folded and only when there
+  is something, lists the catalogue's modules and the extras that aren't installed, each
+  with its install line to copy. `modules/<name>`, `modules/<name>/checks`,
+  `modules/<name>/components`, `modules/ui/servers` and `modules/add` open each piece, and
+  the band holds Modules current on them. A check row a module marks with `needs` shows
+  nowhere on the page. On the phone the page reads only, with no fix, `Copy`, links or
+  Could add.
+- `GET /m/ui/api/modules` and `ui.modules` carry the core's version as `core`, and each
+  module's `requires`, `optional` (`{extra, sentence, installed}`) and `has_settings`.
+- `GET /m/ui/api/catalogue`, not a gateway route: the local catalogue's modules, each
+  with its summary, install line and state here. The shell reads it with `moxi modules
+  --available --json` beside each read of the listing, never with `--refresh`; a failed
+  read keeps the last good rows and is tried again as a failed listing is.
+- `<moxi-ui-row>` takes `fact-strong`: the fact in the text colour at normal weight.
+- For module authors: `TestShell(kept=…)`, and `kept` in `ui_shell_options`, writes a
+  doctor run to ui's `checks.json` before the shell starts. `leave_out` also takes
+  `<module>[<extra>]`, an extra that then reads not installed, and a module left out is
+  left out of each module's `requires` and reads `absent` in the catalogue. A module's
+  blocks are read on the Modules page at `modules/<module>/components`, under
+  `moxi-ui-modules .blocks`, each in a `section[data-block=<module>.<name>]`.
 - For module authors: the test kit's one sign-in opens no page, so on WebKit it no
   longer starts a module's page server while its sign-in context closes.
 - A browser session opened from the operator's own terminal, and a phone paired from one,

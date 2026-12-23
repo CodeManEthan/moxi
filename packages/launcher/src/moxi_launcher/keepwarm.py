@@ -327,7 +327,7 @@ def unread(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
     if api is None:
         return
     key = _unread_key(row, session_id, event_id)
-    recipients = _unread_recipients(row, api, settings)
+    recipients = unread_recipients(row, api, settings)
     body = _unread_text(row, session_id, word, code, reason)
     if recipients:
         try:
@@ -365,7 +365,7 @@ def unread_tells(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str
     spell = _unread_spell(conn, row, session_id)
     key = _unread_key(row, session_id, None if spell is None else spell.id)
     body = _unread_text(row, session_id, word, code, reason)
-    recipients = tuple(_unread_recipients(row, api, settings))
+    recipients = tuple(unread_recipients(row, api, settings))
     tells = [UnreadTell(key + OPERATOR_KEY, (), body, api is not None)]
     if recipients:
         tells.insert(0, UnreadTell(key, recipients, body, api is not None))
@@ -393,8 +393,8 @@ def _unread_key(row: store.LaunchRow, session_id: str,
     return key if event_id is None else (*key, str(event_id))
 
 
-def _unread_recipients(row: store.LaunchRow, api: Any | None,
-                       settings: Mapping[str, Any]) -> list[str]:
+def unread_recipients(row: store.LaunchRow, api: Any | None,
+                      settings: Mapping[str, Any]) -> list[str]:
     """The launch's directors and the policy's, never the launch itself, then
     `relaunch.fallback`."""
     from . import notices
@@ -881,7 +881,8 @@ def would_nudge(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
     6. a signal (`signal_of`): a live subagent; an open hold of the chain, wherever
        keep-warm is on; or a directed agent at work in `directed`;
     7. a case that holds is under its cap, counted per case (`chosen`, `run_counts`);
-    8. no draft in the prompt box (`draft` False; a box that could not be read is one);
+    8. no draft in the prompt box (`draft` False; a box that could not be read is one, and
+       so is a Codex launch's window, `recycle.codex_window`);
     9. no keep-warm run ended other than `nudged` since the session's last request.
     """
     return reading(conn, row, session_id, clock, facts, listed, settings, records,
@@ -895,6 +896,8 @@ def reading(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, clo
             directed: waits.Directed | None = None) -> Reading:
     """`would_nudge`'s steps, with its arguments: the first step not passed and the case
     step 6 found. Writes nothing."""
+    from . import recycle
+
     value_on = launch_on(row)
     sid = getattr(facts, "session_id", None) or session_id
     if not value_on:
@@ -922,7 +925,7 @@ def reading(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, clo
     pick = chosen(signal, run_counts(nudges), caps)
     if pick is None:
         return Reading(7, signal.case)
-    if getattr(facts, "draft", None) is not False:
+    if getattr(facts, "draft", None) is not False or recycle.codex_window(row) is not None:
         return Reading(8, pick.case)
     if _ended_since(conn, row.request_id, now - age):
         return Reading(9, pick.case)
@@ -1144,5 +1147,5 @@ __all__ = ["ASK_EVERY_S", "ASK_JOIN_BUDGET_S", "BLOCKED_REFUSALS", "CAPS", "CASE
            "on", "asked_before_shut", "check_name", "delivered",
            "hold", "holds", "keep_warm", "no_window", "nudge_text", "open_hold", "reading", "release",
            "release_hold", "run_counts", "run_of_nudges", "signal_now", "signal_of", "spent",
-           "timed", "unread", "unread_tells", "window", "window_opens", "chosen", "launch_on", "would_nudge", "subagent_room",
+           "timed", "unread", "unread_recipients", "unread_tells", "window", "window_opens", "chosen", "launch_on", "would_nudge", "subagent_room",
            "joins", "can_act"]

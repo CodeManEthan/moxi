@@ -25,7 +25,9 @@ JSON object.
 
 `limits` prints one line per harness: each window's percent used, when it resets and,
 when it is filling, when it reaches 100% at the recent rate, then the age of the oldest
-reading on the line. A window it cannot state says why. It exits 0 whatever the states.
+reading on the line. A window it cannot state says why. Under the line, a window that
+reset ahead of schedule in its current period says when, from what percent, and ahead
+of which reset. It exits 0 whatever the states.
 
 `room HARNESS` prints whether that harness has room under the marks given, and `wrap`
 on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there
@@ -403,6 +405,8 @@ def limits_lines(result: Any) -> list[str]:
     it, then any note under it."""
     from moxi_sessions.api import UNKNOWN
 
+    from .limits import unscheduled_reset_words
+
     lines = []
     groups = dict.fromkeys((row.usage_account_id, row.harness) for row in result.rows)
     named = []
@@ -414,7 +418,8 @@ def limits_lines(result: Any) -> list[str]:
         named.append((name, rows))
     width = max((len(name) for name, _ in named), default=0)
     for name, rows in named:
-        cells = [f"{name:<{width}}"] + [_cell(row, result.now) for row in rows]
+        cells = [f"{name:<{width}}"] + [_cell(row, result.now, result.projection_minutes)
+                                        for row in rows]
         line = "   ".join(cells)
         ages = [row.age_s for row in rows if row.age_s is not UNKNOWN]
         if ages:
@@ -422,12 +427,14 @@ def limits_lines(result: Any) -> list[str]:
         lines.append(line)
         for note in dict.fromkeys(row.note for row in rows if row.note):
             lines.append(f"{'':<{width}}   {note}")
+        lines.extend(f"{'':<{width}}   {words}" for words in (
+            unscheduled_reset_words(row, now=result.now) for row in rows) if words)
     for note in result.notes:
         lines.append(f"note: {note}")
     return lines
 
 
-def _cell(row: Any, now: float) -> str:
+def _cell(row: Any, now: float, projection_minutes: float | None) -> str:
     # The percent is the percent USED, and the word says so: the harnesses' own apps
     # show what is left, and a bare number reads as that.
     # Of what else the reading said, only a spend limit's dollars are worth the line.
@@ -442,12 +449,21 @@ def _cell(row: Any, now: float) -> str:
                 f"{format_reset(row.resets_at, now)}")
         if row.full_at is not None:
             text += f", full by {format_reset(row.full_at, now)}"
+            if projection_minutes is not None:
+                text += f" on a straight line over {_last_minutes(projection_minutes)}"
         return text + extra
     if row.state == "reset":
         if row.reason == NOT_REPORTED:
             return f"{row.label} not reported since {times.near(row.seen_at, now=now)}"
         return f"{row.label} reset since the last reading{extra}"
     return f"{row.label} unavailable ({row.reason}){extra}"
+
+
+def _last_minutes(minutes: float) -> str:
+    """`the last 60 minutes`, or `the last minute` for 1."""
+    if minutes == 1:
+        return "the last minute"
+    return f"the last {minutes:g} minutes"
 
 
 def format_age(seconds: float) -> str:
@@ -463,13 +479,16 @@ def format_age(seconds: float) -> str:
     return f"{seconds // 86400}d{(seconds % 86400) // 3600:02d}h"
 
 
-# --- comparable usage points ----------------------------------------------------------
+# --- usage points ---------------------------------------------------------------------
 
 def _points_parser(verbs: Any) -> None:
     points = verbs.add_parser(
-        "points", help="print comparable usage-point capacity, headroom and burn",
-        description="Print each usage account's plan windows in the fixed common "
-                    "usage-point unit, with provider evidence and provenance labels.")
+        "points", help="print each usage account's windows in usage points: used, left, "
+                       "burn and fill",
+        description="Print one table per window length, each with every usage account: "
+                    "used and left points (a point is one percent of the window), burn "
+                    "per hour and fill time, with the provider's evidence and each "
+                    "number's provenance labels.")
     points.add_argument("--usage-account", help="only this stable usage-account id")
     points.add_argument("--harness", choices=harnesses.SESSIONS,
                         help="only this harness's accounts")
@@ -480,9 +499,11 @@ def _points_parser(verbs: Any) -> None:
                         help="read the token index without updating it")
     points.add_argument("--json", action="store_true", help="print one JSON object")
     children = points.add_subparsers(dest="points_verb", metavar="VERB")
-    jobs = children.add_parser("jobs", help="profile recent queued jobs by work label")
+    jobs = children.add_parser(
+        "jobs", help="print what recent work costs on each window, by work label and harness")
     jobs.add_argument("--work", help="only this work label")
-    jobs.add_argument("--since", metavar="WHEN", help="jobs at or after this time")
+    jobs.add_argument("--since", metavar="WHEN",
+                      help="look back to this time instead of the last 30 days")
     jobs.add_argument("--json", action="store_true", help="print one JSON object")
 
 
@@ -519,76 +540,161 @@ def _points(args: argparse.Namespace, prog: str) -> int:
     return codes.OK
 
 
+#: The window lengths `points` always tables, in this order, with every account.
+_POINT_TABLES = (300, 10_080)
+
+
 def point_lines(result: Any) -> list[str]:
-    """The compact text table of ``moxi usage points``."""
+    """The text of ``moxi usage points``: one table per window length, `5h` and `7d`
+    with every account, then any other length with the accounts that have it."""
+    from moxi.harnesses import display_name
+
+    from . import points, windows
+
+    lengths = list(_POINT_TABLES)
+    lengths += sorted({window.window_minutes for account in result.accounts
+                       for window in account.windows} - set(lengths))
     lines = []
-    for account in result.accounts:
-        plan = "incomplete" if account.plan is None else account.plan.get("tier") or "incomplete"
-        if not account.windows:
-            lines.append(f"{account.name}  {account.harness}  {plan}  no applicable windows")
-            continue
-        for window in account.windows:
-            used = "?" if window.used_percent is None else f"{window.used_percent:g}% used"
-            capacity = _point_bounds(
-                window.capacity, window.capacity_conservative, window.capacity_optimistic)
-            left = _point_bounds(
-                window.usage_points_left, window.usage_points_left_conservative,
-                window.usage_points_left_optimistic)
-            burn = _point_cell(window.burn_per_hour)
-            pace = _percent_rate_cell(window.provider_percent_per_hour)
-            reset = "?" if window.resets_at is None else times.moment(
-                window.resets_at, show_seconds=True)
-            age = "?" if window.reading_age_s is None else times.duration(
-                window.reading_age_s)
-            fills = _point_time(window.fills_at)
-            reasons = "; ".join((*window.calibration.reasons, window.fill_reason))
-            lines.append(
-                f"{account.name}  {account.harness}  {plan}  {window.name}  {used}  "
-                f"capacity {capacity}  left {left}  burn {burn}/h  "
-                f"provider pace {pace}  age {age}  reset {reset}  fills {fills}  "
-                f"{window.calibration.state}: {reasons}")
+    for minutes in lengths:
+        if lines:
+            lines.append("")
+        lines.append(f"{windows.LABELS.get(minutes, f'{minutes}m')} windows")
+        lines.append("account  harness  plan  used  left  burn  fills  evidence")
+        for account in result.accounts:
+            plan = (account.plan or {}).get("tier") or "incomplete"
+            head = f"{account.name}  {display_name(account.harness)}  {plan}"
+            found = [window for window in account.windows
+                     if window.window_minutes == minutes]
+            if account.reason is not None:
+                if minutes in _POINT_TABLES:
+                    lines.append(f"{head}  ?  ?  ?  ?  {account.reason}")
+                continue
+            if not found:
+                if minutes in _POINT_TABLES:
+                    lines.append(f"{head}  {points.NO_SUCH_WINDOW}")
+                continue
+            for window in found:
+                name = account.name
+                if window.limit_id != windows.MAIN_LIMIT.get(account.harness):
+                    name = f"{name} [{window.limit_id}]"
+                lines.append(f"{name}  {display_name(account.harness)}  {plan}  "
+                             + "  ".join(_point_row(window)))
     lines.extend(f"note: {note}" for note in result.notes)
+    lines.extend(f"note: {model} has no price, so a figure it meant is unknown; "
+                 f"{points.PRICE_FIX}" for model in result.unpriced_models)
     return lines
+
+
+def _point_row(window: Any) -> list[str]:
+    """A window's used, left, burn, fills and evidence cells."""
+    calibration = window.calibration
+    ready = calibration.state == "ready"
+    burn = (_point_cell(window.burn_per_hour, per_hour=True) if ready
+            else calibration.state)
+    if window.usage_points_left.value is None:
+        fills = "?"
+    elif not ready:
+        fills = calibration.state
+    elif window.fills_at.value is None:
+        fills = f"? ({window.fill_reason})"
+    elif window.fill_reason == "resets first":
+        fills = "resets first"
+    else:
+        fills = (times.moment(window.fills_at.value, show_seconds=True)
+                 + _point_marks(window.fills_at))
+    reset = "?" if window.resets_at is None else times.moment(
+        window.resets_at, show_seconds=True)
+    age = "?" if window.reading_age_s is None else times.duration(window.reading_age_s)
+    pace = _percent_rate_cell(window.provider_percent_per_hour)
+    evidence = (f"age {age}, reset {reset}, provider pace {pace}; {calibration.state}: "
+                f"{calibration.intervals} intervals, {calibration.partial_intervals} "
+                f"left out, {calibration.quanta:.1f} points of movement")
+    if calibration.reasons:
+        evidence += "; " + "; ".join(calibration.reasons)
+    if ready and window.fills_at.value is None and window.usage_points_left.value is not None:
+        evidence += f"; {window.fill_reason}"
+    return [_point_cell(window.usage_points_used), _point_cell(window.usage_points_left),
+            burn, fills, evidence]
 
 
 def point_job_lines(result: Any) -> list[str]:
-    """The text of ``moxi usage points jobs``."""
+    """The text of ``moxi usage points jobs``: one line per work label and harness, with
+    its typical job's cost and the low-to-high range on every window of every account,
+    then each unpriced model once with its fix."""
+    from moxi.harnesses import display_name
+
+    from . import points
+
     lines = []
     for profile in result.profiles:
-        lines.append(
-            f"{profile.work}: typical {_point_cell(profile.typical)}, {profile.jobs} "
-            f"jobs, range {_point_cell(profile.low)}-{_point_cell(profile.high)}")
+        head = (f"{profile.work} on {display_name(profile.harness)}, {profile.jobs} "
+                f"{'job' if profile.jobs == 1 else 'jobs'}: ")
+        if profile.reason is not None:
+            body = f"? ({profile.reason}"
+            if profile.no_tokens_clear_at is not None:
+                body += f"; the last leaves on {times.day(profile.no_tokens_clear_at)}"
+            body += ")"
+        else:
+            parts = []
+            for item in profile.costs:
+                name = item.account_name
+                if item.window is None:
+                    parts.append((f"{name} ? ({item.reason})", False))
+                    continue
+                if item.limit_id is not None and item.limit_id not in _main_limits():
+                    name = f"{name} [{item.limit_id}]"
+                if item.typical.typical.value is None:
+                    parts.append((f"{name} {item.window} ? ({item.reason})", False))
+                    continue
+                first = not any(part[1] for part in parts)
+                word, range_word = ("typical ", "range ") if first else ("", "")
+                parts.append((
+                    f"{name} {item.window} {word}{_points_text(item.typical.typical.value)} "
+                    f"of 100 ({range_word}{_points_text(item.low.typical.value)}-"
+                    f"{_points_text(item.high.typical.value)})"
+                    + _point_marks(item.typical.typical), True))
+            body = "; ".join(part[0] for part in parts) or "no usage account"
+        if profile.no_end_runs:
+            count = profile.no_end_runs
+            body += (f"; {count} {'run has' if count == 1 else 'runs have'} "
+                     "no end recorded")
+        lines.append(head + body)
+    unpriced = dict.fromkeys(model for profile in result.profiles
+                             for model in profile.unpriced_models)
+    lines.extend(f"note: {model} has no price, so a figure it meant is unknown; "
+                 f"{points.PRICE_FIX}" for model in unpriced)
     return lines
 
 
+def _main_limits() -> set[str]:
+    from . import windows
+
+    return set(windows.MAIN_LIMIT.values())
+
+
+def _points_text(value: float | None) -> str:
+    """A usage point in text: one decimal, `under 0.1` for a small share."""
+    from .points import shown_points
+
+    return "?" if value is None else shown_points(value)
+
+
 def _point_marks(value: Any) -> str:
-    """A value's labels, its uncertainty and the token classes missing from it."""
-    marks = [*value.provenance_labels, *value.uncertainty]
+    """A value's labels and the token classes missing from it."""
+    marks = list(value.provenance_labels)
     if value.absent_classes:
         marks.append("absent " + " and ".join(value.absent_classes))
     return " [" + ", ".join(marks) + "]"
 
 
-def _point_cell(value: Any) -> str:
+def _point_cell(value: Any, *, per_hour: bool = False) -> str:
     if value.value is None:
-        shown = "?"
-    else:
-        shown = f"{value.value:.2f} usage points"
-    return shown + _point_marks(value)
-
-
-def _point_bounds(typical: Any, conservative: Any, optimistic: Any) -> str:
-    return (f"typical {_point_cell(typical)}, conservative {_point_cell(conservative)}, "
-            f"optimistic {_point_cell(optimistic)}")
+        return "?" + _point_marks(value)
+    return f"{_points_text(value.value)}{'/h' if per_hour else ''}" + _point_marks(value)
 
 
 def _percent_rate_cell(value: Any) -> str:
-    shown = "?" if value.value is None else f"{value.value:.2f}%/h"
-    return shown + _point_marks(value)
-
-
-def _point_time(value: Any) -> str:
-    shown = "?" if value.value is None else times.moment(value.value, show_seconds=True)
+    shown = "?" if value.value is None else f"{value.value:.1f}%/h"
     return shown + _point_marks(value)
 
 
@@ -634,6 +740,12 @@ def _room_parser(verbs: Any) -> None:
                       help="a wrap mark at a percent; repeat for more than one")
     room.add_argument("--when-unknown", choices=("wait", "go"),
                       help="what to answer when a mark cannot be told; wait by default")
+    room.add_argument("--min-usage-points-left", type=float, metavar="POINTS",
+                      help="the usage points of 100 each window must keep after the job")
+    room.add_argument("--when-usage-points-unknown", choices=("wait", "go"),
+                      help="what to answer when the floor cannot be told on a window; "
+                           "wait by default")
+    room.add_argument("--work", help="the job's work label, whose profile the floor reads")
     room.add_argument("--no-pull", dest="pull", action="store_false",
                       help="never runs a harness's usage command, even when the newest "
                            "reading is stale")
@@ -652,7 +764,7 @@ def _room(args: argparse.Namespace, prog: str) -> int:
         return codes.USAGE
     try:
         answer = room(args.harness, mapping, pull=args.pull,
-                      usage_account=args.usage_account)
+                      usage_account=args.usage_account, work=args.work)
     except StoreTooNew as exc:
         print(f"{prog} room: {exc}", file=sys.stderr)
         return exc.exit_code
@@ -697,6 +809,10 @@ def _command_rule(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         mapping["wrap_marks"] = wrap_marks
     if args.when_unknown is not None:
         mapping["when_unknown"] = args.when_unknown
+    if args.min_usage_points_left is not None:
+        mapping["min_usage_points_left"] = args.min_usage_points_left
+    if args.when_usage_points_unknown is not None:
+        mapping["when_usage_points_unknown"] = args.when_usage_points_unknown
     problems.extend(_shape_problems(mapping))
     return mapping, problems
 
