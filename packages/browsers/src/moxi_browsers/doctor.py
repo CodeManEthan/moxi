@@ -17,6 +17,11 @@ opens a browser, takes a profile's mutex or writes a profile's state.
   history, a hold file that can't be read, or a state folder that can't be written,
   naming `moxi browsers repair-audit` and, where access is the cause, that it must be
   restored first; `warn` for a hold file out of line with the audit.
+- display: whether this system's provider can make a separate display for an agent's
+  browser, found without starting one (`display.status`). `ok` naming what it uses and
+  each open's display in use; `warn` when it can't, saying why and what would let it,
+  for a recorded display that no longer runs or stays separate, and for a display
+  folder no open record keeps, which nothing serves once its display has ended.
 """
 
 from __future__ import annotations
@@ -26,8 +31,9 @@ from collections.abc import Iterator
 from moxi import files
 from moxi.doctor import Row
 
-from . import audit, holds, lock
+from . import audit, display, holds, lock
 from .places import Places, PlacesError, of_account
+from .records import RecordError
 
 MODULE = "browsers"
 PERSON_RUNS = "the person runs it at their own terminal, over SSH too"
@@ -150,17 +156,54 @@ def check_audit(places: Places, policy) -> Row:
                f"{count} line{'' if count == 1 else 's'}, readable and in line with the holds")
 
 
+def check_display(places: Places, policy) -> Row:
+    found = display.status(places)
+    if not found.available:
+        return Row(MODULE, "display", "warn", found.detail, found.fix)
+    used, problems, keep = [], [], []
+    lock_dir = places.state_dir / lock.LOCKS_DIR
+    names = sorted(path.stem for path in lock_dir.glob("*.json")) if lock_dir.is_dir() else []
+    for name in names:
+        try:
+            record = lock.read_open(places, name)
+        except (OSError, RecordError):
+            continue
+        if record is None or record.display is None:
+            continue
+        keep.append(record.display.resources.get("generation", ""))
+        problem = display.probe(record.display)
+        shown = record.display.resources.get("display") or record.display.resources.get(
+            "desktop", "")
+        if problem:
+            problems.append(f"profile {name}'s display: {problem}")
+        else:
+            used.append(f"{name} ({shown})")
+    left = display.abandoned(places, keep)
+    if left:
+        problems.append("display folders no open keeps: " + ", ".join(
+            str(path) for path in left))
+    if problems:
+        return Row(MODULE, "display", "warn", "; ".join(problems),
+                   "the next open of the profile recovers it and its display; a folder no open "
+                   "keeps holds only a used key and can be removed by hand once its "
+                   "display has ended")
+    detail = found.detail + ("; in use: " + ", ".join(used) if used else "")
+    return Row(MODULE, "display", "ok", detail)
+
+
 #: The checks, in the order their rows show.
 CHECKS = (
     ("holds", check_holds),
     ("locks", check_locks),
     ("audit", check_audit),
+    ("display", check_display),
 )
 
 
 __all__ = [
     "CHECKS",
     "check_audit",
+    "check_display",
     "check_holds",
     "check_locks",
     "rows",

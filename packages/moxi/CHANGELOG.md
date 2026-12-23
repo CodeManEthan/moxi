@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi.proc.run` with `end_leftovers` no longer returns while a leftover it killed still
+  runs. A process found by the run's tag stays among those it waits for until it has
+  ended; before, one being killed dropped out as soon as its environment read empty
+  (Linux shows it so once the process has let go of its memory), so `run` could return
+  while it still held its files and ports.
 - `moxi.code`: asking for a Moxi package that isn't installed no longer makes `look`
   answer `unknown` for a minute. It is no sign of an update until this process loads a
   file of it. A launcher relaunch on an install without comms, projects or notes went

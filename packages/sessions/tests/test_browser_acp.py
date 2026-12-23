@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from moxi import modules
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect
 
 from test_browser_list import env_of, sid
@@ -25,6 +26,8 @@ pytestmark = [
 
 PANEL = "#moxi-panel > moxi-sessions-page"
 SESSION = sid(1)
+#: The acts turns' routes take by POST, each of which `TurnsRoutes` records.
+_ACTS = re.compile(r".*/m/turns/api/(answer|cancel|interrupt|next|options/set|release|send)$")
 
 _DROP_TURNS = r"""(() => {
   const fetched = window.fetch.bind(window);
@@ -174,7 +177,7 @@ class TurnsRoutes:
         page.route("**/m/turns/api/chat?*", self._chat)
         page.route("**/m/turns/api/options?*", self._options)
         page.route("**/m/turns/api/answer-status?*", self._status)
-        page.route(re.compile(r".*/m/turns/api/(answer|cancel|interrupt|next|options/set|release|send)$"), self._act)
+        page.route(_ACTS, self._act)
 
     def _status(self, route: Any) -> None:
         route.fulfill(json={"taken": self.status_taken})
@@ -509,20 +512,68 @@ def limited_question() -> dict:
     return ask
 
 
+#: Notes each press and submit that reaches the page, with what it reached and where, in
+#: `window.moxiPresses`, so a press that posts nothing can be told from one that never
+#: reached the page.
+_NOTE_PRESSES = r"""(() => {
+  window.moxiPresses = [];
+  for (const type of ["pointerdown", "mousedown", "mouseup", "click", "submit"]) {
+    addEventListener(type, (event) => {
+      const at = event.composedPath()[0];
+      const name = at instanceof Element
+        ? at.localName + (at.getAttribute("name") ? `[name=${at.getAttribute("name")}]` : "")
+        : String(at);
+      const point = "clientX" in event ? ` at ${event.clientX},${event.clientY}` : "";
+      window.moxiPresses.push(`${type} on ${name}${point}`);
+    }, { capture: true });
+  }
+})()"""
+
+#: The question's state, as one line: its fields' values, whether Answer is drawn and
+#: enabled, the focused element, the chat's status line and the presses noted.
+_QUESTION_STATE = r"""(article) => {
+  let focused = document.activeElement;
+  while (focused && focused.shadowRoot && focused.shadowRoot.activeElement) {
+    focused = focused.shadowRoot.activeElement;
+  }
+  const named = (one) => one === null ? "nothing"
+    : one.localName + (one.getAttribute("name") ? `[name=${one.getAttribute("name")}]` : "");
+  const fields = Object.fromEntries(
+    [...article.querySelectorAll("input, select")].map((one) => [one.name, one.value]));
+  const answer = article.querySelector('button[value="accept"]');
+  const status = article.getRootNode().querySelector('[role="status"]');
+  return `fields ${JSON.stringify(fields)}; `
+    + `Answer ${answer === null ? "not drawn" : answer.disabled ? "disabled" : "enabled"}; `
+    + `focus on ${named(focused)}; `
+    + `status ${status === null ? "none" : JSON.stringify(status.textContent)}; `
+    + `presses that reached the page: ${(window.moxiPresses || []).join(", ") || "none"}`;
+}"""
+
+
 def open_limited_question(page: Any) -> tuple[Any, TurnsRoutes]:
     turns = TurnsRoutes(page, items=[
         chat_item("reply", 10, role="assistant", text="I need two answers."),
         chat_item("question", 30, kind="interaction", ask=limited_question()),
     ])
+    page.add_init_script(_NOTE_PRESSES)
     panel = open_session(page)
     return panel.locator("moxi-sessions-chat").get_by_label("Tell the agent"), turns
 
 
-def wait_posts(turns: TurnsRoutes) -> list:
-    for _ in range(50):
-        if turns.posts:
-            return turns.posts
-        time.sleep(0.1)
+def wait_posts(turns: TurnsRoutes, question: Any) -> list:
+    """The acts posted after a press in `question`. When none is yet, waits up to 5 s for
+    an act's request to finish. Playwright runs the route that records a post only inside
+    one of its own calls, so a request sent after the press's click returned is recorded
+    during this wait, and never during a sleep. None in that time fails, with the
+    question's state and the presses that reached the page."""
+    if not turns.posts:
+        try:
+            question.page.wait_for_event(
+                "requestfinished", predicate=lambda request: _ACTS.match(request.url),
+                timeout=5000)
+        except PlaywrightTimeoutError:
+            pass
+    assert turns.posts, f"nothing was posted: {question.evaluate(_QUESTION_STATE)}"
     return turns.posts
 
 
@@ -534,9 +585,9 @@ def test_decline_sends_with_an_empty_required_and_an_over_limit_field(full_shell
     question.get_by_label("Code").fill("abc12345678")
     expect(question.get_by_label("Code")).to_have_value("abc12345678")
     question.get_by_role("button", name="Decline", exact=True).click()
-    assert wait_posts(turns) == [("answer", {"session": SESSION,
-                                             "interaction": "question-1",
-                                             "action": "decline"})]
+    assert wait_posts(turns, question) == [("answer", {"session": SESSION,
+                                                       "interaction": "question-1",
+                                                       "action": "decline"})]
 
 
 @pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
@@ -548,9 +599,9 @@ def test_cancel_request_sends_with_an_empty_required_and_an_over_limit_field(
     question.get_by_label("Code").fill("abc12345678")
     expect(question.get_by_label("Code")).to_have_value("abc12345678")
     question.get_by_role("button", name="Cancel request", exact=True).click()
-    assert wait_posts(turns) == [("answer", {"session": SESSION,
-                                             "interaction": "question-1",
-                                             "action": "cancel"})]
+    assert wait_posts(turns, question) == [("answer", {"session": SESSION,
+                                                       "interaction": "question-1",
+                                                       "action": "cancel"})]
 
 
 @pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
@@ -561,7 +612,7 @@ def test_a_value_matching_the_pattern_in_its_middle_is_answered(full_shell, ui_c
     question.get_by_label("Name").fill("Ada")
     question.get_by_label("Code").fill("abc123")
     question.get_by_role("button", name="Answer", exact=True).click()
-    posts = wait_posts(turns)
+    posts = wait_posts(turns, question)
     assert len(posts) == 1 and posts[0][0] == "answer"
     assert json.loads(posts[0][1]["content"]) == {"name": "Ada", "code": "abc123"}
 

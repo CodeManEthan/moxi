@@ -105,13 +105,15 @@ def _not_run(one: cloud_send.Checked, run: Mapping) -> checking.NotRun:
 class CloudPlace:
     """The cloud as a place of the check that `checked` sends (`cloud_send.Checked`, made
     `among_places`), whose machine ticket stands in the line at `lock_path`. `sends` says
-    whether it may send, `standing` what its ticket adds of its run, and with `if_due` it
-    yields at the start to a run on record at the tip."""
+    whether it may send, `standing` what its ticket adds of its run, `level` its build's
+    level as its ticket carries it (`checking._LevelWatch`, None for none), and with
+    `if_due` it yields at the start to a run on record at the tip."""
 
     def __init__(self, checked: cloud_send.Checked, *, lock_path: Path, sends: bool,
-                 if_due: bool = False, standing: Mapping | None = None) -> None:
+                 if_due: bool = False, standing: Mapping | None = None,
+                 level: checking._LevelWatch | None = None) -> None:
         self.checked, self.lock_path, self.sends = checked, lock_path, sends
-        self.standing = dict(standing or {})
+        self.standing, self.level = dict(standing or {}), level
         #: What the newest request says of the check, and the standing it was read from.
         self.step: check_places.CloudStep | None = None
         self._found: cloud_send.Standing | None = None
@@ -247,8 +249,9 @@ class CloudPlace:
         if noted is not None:
             self._nothing(choice, noted)
             return False
+        standing = {**self.standing, **({} if self.level is None else self.level.fields())}
         if check_line.ahead_for_cloud(self.lock_path, self.checked.repo, ticket,
-                                      standing=self.standing) is not None:
+                                      standing=standing) is not None:
             self._not_now(choice, "an earlier check waits for it to take checks again")
             return False
         return True

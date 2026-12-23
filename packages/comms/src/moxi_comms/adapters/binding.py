@@ -445,14 +445,19 @@ class InHand:
 
 
 def query_owed(socket_path, identity: str, authors: dict, referents: list, *,
-               client_type) -> dict:
+               client_type, through=0) -> dict:
     """The daemon's `owed` query on a short connection of its own, with a 0.5 s timeout.
-    Raises on any failure. `client_type` is the caller's module's `DaemonClient`."""
+    Raises on any failure. `client_type` is the caller's module's `DaemonClient`.
+    `through` is the highest id the caller has reported `injected` on its binding
+    (`InHand.injected_high`), sent when above 0: the daemon may read this query before
+    that `injected`, and would count the message undelivered."""
     client = client_type(socket_path, timeout=constants.OWED_QUERY_TIMEOUT)
     client.connect()
+    params = {"identity": identity, "authors": authors, "referents": referents}
+    if int(through) > 0:
+        params["through"] = str(through)
     try:
-        return client.call("owed", {"identity": identity, "authors": authors,
-                                    "referents": referents})
+        return client.call("owed", params)
     finally:
         client.close()
 

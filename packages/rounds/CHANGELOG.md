@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `rule` flags a `--text` sentence that holds an entry of the new
+  `defaults.widening_words` setting (scope and time words such as `standing` and
+  `from now on`) that neither the operator's words nor the ask hold: the ruling is
+  recorded with them as `widens` and one warning; `--answered-by` carries them.
+  `Recorded as`, `show`, the round note and `rulings.md` print a `widens:` line.
 - rounds' page says under each open build's line when its builder started and how long
   building usually takes in its project, from rounds' own logs: `usually built in` a
   repo's range once it has 20 build times, else for a project that tracks fewer than
@@ -11,6 +16,14 @@
   `usual` entries gain `guess`, and `gitreads.Git` gains `file_count`.
 - The watched-paths guard sees Antigravity's `write_file` and `edit_file`. Grok's writes
   aren't seen, since the names of its write tools aren't known.
+- A build with an urgency level on record joins the queue with it at every join, its
+  `level`, `as_set` and `rank` in the queue file and in `queue.join`, and `urgent` false;
+  `finish --urgent` on it marks nothing. Every check ticket carries the build's level
+  and rank, and the check line stands by them after the landers and before priority, so
+  `line --first` and `check --first` raise a ticket among its own level and rank only.
+  The check of a parked build is refused before anything runs; one already waiting
+  leaves the line until the build is released, then takes a ticket again. `check
+  --here` is a second name of `check --urgent`.
 - A verdict recorded inside a launch carries the launch's request id, and the read API's
   `launch_results` says, for each launch that claimed a step recording its own result or
   was queued for one, whether that result is recorded.

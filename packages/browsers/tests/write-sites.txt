@@ -3,4 +3,6 @@
 # that no longer matches one, so this list only shrinks. One line per site:
 # <path> <enclosing scope> <call>.
 #
-# browsers has none: its settings are read, and its state written, through moxi.files.
+# browsers writes its settings and state through moxi.files; the one site of its own is the
+# log a separate display's Xvfb writes into.
+src/moxi_browsers/display_linux.py _start open

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A press on a level in a session page's `Levels` row, such as Background's `Shown`,
+  still counts when the dock grows over it before the press comes up, as a button's or a
+  link's press already did: the page picks the level if the pointer came up inside the
+  box it went down on. The level stayed as it was before.
 - The transcript-read guard judges Grok's `read_file` (its `target_file`), `grep` (its
   `path`) and `list_dir` (its `target_directory`), each of the two by the working
   directory when it names none, and its `run_terminal_command` and `monitor`, and

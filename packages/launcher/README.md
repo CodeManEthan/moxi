@@ -2468,6 +2468,19 @@ launcher never clears or compacts a session at a context limit.
   `warn_at` unset and one warning, so the session still comes back; a fork drops its
   parent's mark as it always does.
 
+  **The safety limit on context.** Besides its own mark, every launch is stamped with
+  this machine's safety limit, usage's `marks.safety_limit_percent` (0, no limit, as
+  shipped), as `MOXI_USAGE_SAFETY_AT=<n>%`: every harness and target, a plain harness's
+  too, whatever its `warn_at`, `off` included. The limit is read at each launch, resume,
+  relaunch and queued run, so a replay takes the value in force then, and a running
+  session keeps its stamp. At 0, with a usage older than interface 21, or when the read
+  fails (the failure is logged), nothing is stamped and the launch goes on. The name is
+  scrubbed from what a launch inherits, so no launch takes another's stamp. A session with
+  no launch above it gets nothing; one started by hand from a launched session's shell
+  inherits that session's stamp.
+  usage tells the session past n% (usage's README, "The warn-at mark"); the watch tells
+  whoever leads it at n + 10 (see "The watch").
+
   **Retired.** `recycle_at_limit = compact` and the `limit_at` row are retired. Typed
   or set by a preset, each is refused (`retired`, exit 2) with what to do instead; from
   `[defaults]`, each is left out of the launch with a warning naming the fix
@@ -4392,6 +4405,38 @@ the table, and none when it had nothing to do; a failed fetch changes nothing an
 nobody, and the next try is a day later. With an older usage, or no model found, nothing is
 fetched, and a dry run fetches nothing.
 
+**A context safety limit.** With usage installed (interface 21), every pass also reads
+each live launch's newest session against the safety limit its launch was stamped with
+(`MOXI_USAGE_SAFETY_AT`, above), under the launch's own environment and harness, with
+`watch.enabled` on or off. A session at or past the limit plus 10 is told of once per
+launch, session and rise, under `("context-safety", <request id>, <session id>, <rise>)`:
+`Moxi launcher: launch <id>[ in slot <slot>] (session <id>) is at 71% of its
+200,000-token context window, past this machine's safety limit of 60% plus 10. The
+session itself was told at 61%.`, with usage's words after the window when it is borrowed
+or assumed, and the last sentence `The session itself has not been told yet.` or
+`Whether the session was told can't be read.` where usage says so. The rise is usage's:
+the time the session's safety was last armed, so a compaction below the limit starts a
+new one; a session with no marks file yet goes by its fold's cycle. It goes to whoever
+leads the launch:
+
+1. for a queued run (its request id among its job's runs, the current one or an earlier
+   one), the name the job notifies (`--notify`, or `queue.notify_default`) alone,
+   whatever its `--notify-on`;
+2. for any other launch, and for a queued run whose job's notify name is empty (its end
+   goes to comms' queue owner), names the run itself or is no comms name (one line in
+   the pass's output), the launch's directors, the policy's directors and
+   `relaunch.fallback`, as the unknown model's tell. A run that relaunched itself inside a
+   queued run has a request id its job's runs don't hold, and is told of this way too;
+3. with none of them, the operator's comms copy without a ring: `Moxi launcher: launch
+   <id> is past its context safety limit; details in comms`.
+
+The queue owner is not told of it. Each pass first retries the kept `context-safety`
+tells; one whose session usage now reads under the limit plus 10, or on another rise, is
+dropped, and one it can't read is sent. A session usage can't size (a harness it has no
+reader for, a transcript gone) is one line of the pass's output, and nothing is kept.
+Without usage at interface 21 nothing is read; without comms nothing is told or kept. A
+dry run says each tell comms doesn't already hold.
+
 ## In the UI shell
 
 With the UI shell installed (`moxi install launcher --with ui`), the launcher works on the
@@ -4947,7 +4992,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
 | memory | the `memory_snapshot`, `memory_snapshot_session` and `memory_snapshot_sandboxed` rows: a launch on a memory snapshot, and its OS sandbox (see "On a memory snapshot") | the rows are not offered |
-| usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop; the watch's tell of a launch on a model usage can't price, with the watch on or off (interface 18, see "The watch") | the rows are not offered; queued runs run unmarked, the gap shown; no unknown model is told |
+| usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop; the watch's tell of a launch on a model usage can't price, with the watch on or off (interface 18, see "The watch"); the safety limit on context, stamped on every launch and told to whoever leads a launch past it plus 10 (interface 21) | the rows are not offered; queued runs run unmarked, the gap shown; no unknown model is told; no safety limit is stamped or told |
 | ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the Modules page, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page; with interface 7, a yes quoted with `--said` looked for in the session | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list; a quoted yes is recorded `unchecked` |
 | cloud | `Cloud` under the caret of Home's box: a session started on claude.ai from a link, through cloud's start; with interface 2, its `Notes` line | no `Cloud` choice |

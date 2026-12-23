@@ -2809,6 +2809,9 @@ CLI_USAGE_INTERFACE = 16
 #: usage's interface that has `is_mark`: a warning mark is a named mark or a percent of
 #: the context window.
 MARK_USAGE_INTERFACE = 20
+#: usage's interface that has the safety limit on context: `SAFETY_AT_ENV`, the name a
+#: launch stamps it under, `safety_limit_percent` and `session_safety`.
+SAFETY_USAGE_INTERFACE = 21
 #: The hint of a `warn_at` that names no mark, where usage takes a percent.
 WARN_MARK_HINT = ("set it to 1x, 1.5x or 2x, to a whole percent of the context window "
                   "from 1% to 90% such as 30%, or to off")

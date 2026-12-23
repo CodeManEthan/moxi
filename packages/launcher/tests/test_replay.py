@@ -1349,3 +1349,30 @@ def test_a_row_that_names_a_model_takes_no_pin(work, harness, no_exec):
     assert got.argv[got.argv.index("--model") + 1] == "opus"
     assert "claude-fable-5-2" not in got.argv
     assert row("r2").values["model"] == "opus" and events_of("r2", api.MODEL_PIN) == []
+
+
+# -- the safety limit on context ------------------------------------------------------------
+
+
+def test_a_replay_is_stamped_with_the_safety_limit_in_force_at_the_replay(work, harness,
+                                                                        no_exec,
+                                                                        monkeypatch):
+    limit = {"now": 50}
+    real = modules.load
+
+    def load(name, **kw):
+        if name == "usage" and kw.get("interface") == catalog.SAFETY_USAGE_INTERFACE:
+            return SimpleNamespace(ok=True, api=SimpleNamespace(
+                SAFETY_AT_ENV="MOXI_USAGE_SAFETY_AT",
+                safety_limit_percent=lambda *, env=None: limit["now"]))
+        return real(name, **kw)
+
+    monkeypatch.setattr(modules, "load", load)
+    api.launch(request(work, warn_at="off"))
+    assert row("r1").env["MOXI_USAGE_SAFETY_AT"] == "50%"
+    limit["now"] = 70
+    api.launch(ReplayRequest(row("r1"), relaunch_of="r1", request_id="r2", actor="ann"))
+    assert row("r2").env["MOXI_USAGE_SAFETY_AT"] == "70%"
+    limit["now"] = 0
+    api.launch(ReplayRequest(row("r1"), relaunch_of="r1", request_id="r3", actor="ann"))
+    assert "MOXI_USAGE_SAFETY_AT" not in row("r3").env

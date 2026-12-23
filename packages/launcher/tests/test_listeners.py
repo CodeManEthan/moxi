@@ -529,9 +529,14 @@ def test_an_old_endpoint_alive_past_the_wait_keeps_the_claim_until_the_next_read
 
 def test_a_clear_inside_the_overlap_is_learned_in_arrival_order(
         conn, endpoint, sibling, monkeypatch):
-    # A long step, so the old endpoint ends and a third event arrives before the wait
-    # looks again.
-    monkeypatch.setattr(listen_ready, "OVERLAP_STEP_S", 1.0)
+    # The wait doesn't look again until the test lets it, so the old endpoint ends and a
+    # third event arrives while the first two are still queued, however slow the machine.
+    look_again = threading.Event()
+
+    def step(_step_s):
+        look_again.wait(listen_ready.OVERLAP_WAIT_S)
+    monkeypatch.setattr(listen_ready, "time",
+                        SimpleNamespace(monotonic=time.monotonic, sleep=step))
     held_by(conn, sibling.name)
     endpoint(NEW, parent=SEAT)
     listen_ready.observe(load("claude", CLAUDE_ID, "r1"))
@@ -541,6 +546,7 @@ def test_a_clear_inside_the_overlap_is_learned_in_arrival_order(
     assert store.endpoint_gone(sibling.name)
     listen_ready.observe(ready("claude", COMPACTED_ID, "r1", source="compact"))
     assert len(listen_ready._queue) == 3
+    look_again.set()
     drained()
     row = store.get(conn, "r1")
     assert (row.endpoint, row.state) == (NEW, "ready")

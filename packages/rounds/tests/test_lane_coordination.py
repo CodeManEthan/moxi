@@ -708,6 +708,19 @@ def test_a_raised_check_goes_to_the_cloud_ahead_of_an_older_one(fenced):
     assert check_line.ahead_for_cloud(lock(), "p", standing={"priority": 1}).path == raised
 
 
+def test_checks_go_back_to_the_cloud_by_level_and_rank_before_priority(fenced):
+    plain = for_cloud("p/plain", priority=5)
+    higher = for_cloud("p/higher", **check_line.ticket_level(-1, 0))
+    first = for_cloud("p/first", **check_line.ticket_level(-1, 2))
+    assert check_line.ahead_for_cloud(lock(), "p", plain).path == first
+    assert check_line.ahead_for_cloud(lock(), "p", higher).path == first
+    assert check_line.ahead_for_cloud(lock(), "p", first) is None
+    for level, rank, ahead in ((-1, 3, None), (-1, 2, first), (-2, 0, None), (1, 0, first)):
+        found = check_line.ahead_for_cloud(lock(), "p",
+                                           standing=check_line.ticket_level(level, rank))
+        assert (found and found.path) == ahead
+
+
 def test_a_ticket_keeps_its_place_for_the_cloud_through_a_try_and_a_lane_that_ran_nothing(
         fenced):
     first = for_cloud("p/one", ["far", "near"], lanes=("far", "near"))

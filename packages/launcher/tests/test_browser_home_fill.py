@@ -31,6 +31,8 @@ from playwright.sync_api import expect
 import launcher_page_kit as kit
 from moxi_launcher import presets, scratch
 
+fetch_read = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").fetch_read
+
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
                                  reason="projects' picker is checked in a browser on Linux")]
@@ -377,7 +379,7 @@ def pick_harness(piece, label: str) -> None:
 
 def comms_shown(route) -> None:
     """`/api/catalog`'s answer with the comms identity and scope rows shown, as with comms."""
-    answer = route.fetch()
+    answer = fetch_read(route)
     data = answer.json()
     for harness in data["harnesses"]:
         for row in harness["fields"]:

@@ -309,6 +309,9 @@ SESSION_ENV = {
                               "limit; scrubbed even without usage installed",
     "MOXI_USAGE_WARN_AT": "usage's warning mark, set from warn_at; scrubbed even without "
                           "usage installed",
+    "MOXI_USAGE_SAFETY_AT": "this machine's safety limit on context, a percent mark set "
+                            "on every launch while the limit is on; scrubbed even without "
+                            "usage installed",
     "MOXI_USAGE_STOP_AT": "usage's stop mark, set from stop_at; scrubbed even without usage "
                           "installed",
     "MOXI_USAGE_STOP_AT_COMMIT": "usage's commit switch, set from stop_at_commit; scrubbed "

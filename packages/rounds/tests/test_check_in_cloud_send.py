@@ -1288,6 +1288,21 @@ def test_a_round_s_lock_that_is_held_is_waited_for_and_ends_with_75(waits, monke
     assert main(["check", ROUND, "B1", "--wait"]) == 75
 
 
+def test_a_lock_held_as_the_builds_level_is_read_is_waited_for_too(waits, monkeypatch):
+    real, looks = write.look, [0]
+
+    def look(where, **options):
+        looks[0] += 1
+        if looks[0] == 2:
+            raise Locked(waits.path, 1, 30)
+        return real(where, **options)
+
+    monkeypatch.setattr(write, "look", look)
+    waits.on_sleep = at_sleep(2, waits.answer)
+    assert waits.run().state == "green"
+    assert len([line for line in waits.said if "trying again every" in line]) == 1
+
+
 def held_from(waits, monkeypatch, for_s: float) -> dict:
     """The round's lock as another process holds it for `for_s` seconds from the time
     `held["from"]` is set to; each ask in that time takes the whole of its wait."""

@@ -978,7 +978,8 @@ def test_a_host_with_no_window_says_no_line_of_terminal_shells(rig, turns_env):
 
 
 @LINUX
-def test_a_host_with_a_window_says_no_line_before_the_window_or_after_it(rig, turns_env):
+@pytest.mark.parametrize("end", ["it quits", "it is killed"])
+def test_a_host_with_a_window_says_no_line_before_the_window_or_after_it(rig, turns_env, end):
     import fcntl
     import termios
 
@@ -1006,8 +1007,11 @@ def test_a_host_with_a_window_says_no_line_before_the_window_or_after_it(rig, tu
     try:
         assert _until(lambda: events(rig.records, "window"))
         assert turns_client.wait_ready(harness_pid=host.pid, timeout_s=WAIT)
-        (rig.records / "quit").touch()
-        assert _exit(host) == 0
+        if end == "it quits":
+            (rig.records / "quit").touch()
+        else:
+            os.kill(events(rig.records, "window")[0]["pid"], signal.SIGKILL)
+        assert _exit(host) == 0, bytes(out).decode(errors="replace")
         assert _until(lambda: RESTORE_SCREEN in out), bytes(out).decode(errors="replace")
     finally:
         os.close(slave)

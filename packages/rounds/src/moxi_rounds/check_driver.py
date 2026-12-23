@@ -17,14 +17,14 @@ and holds no ticket. Both leave the launcher's command count at their first wait
 wait raises goes through the block that holds the lock, so the lock is free before the
 check waits for an update of the install and starts again.
 
-A run of the whole check that somebody records at the tip while the check waits, for this
-or for a place, ends it with that run's result (`Driver.poll`, and `Driver.look` once
-more before anything runs): red or green, but no cut (`checking.is_cut`), and for a full
-check only a full run. It counts from the last event in the round's log as the command
+A run of the whole check that somebody records at the tip while the check waits, for this,
+for a place or out of the line for a parked build, ends it with that run's result
+(`Driver.poll`, and `Driver.look` once more before anything runs): red or green, but no
+cut (`checking.is_cut`), and for a full check only a full run. It counts from the last event in the round's log as the command
 began, and that number goes with it when it starts again after an update (`BEGAN_ENV`).
 
-`--local`, `--lane` and `--urgent` name the place, so such a check drives nothing: it
-takes no lock and waits for no other check of its build.
+`--local`, `--lane` and `--here` (or `--urgent`) name the place, so such a check drives
+nothing: it takes no lock and waits for no other check of its build.
 """
 
 from __future__ import annotations
@@ -209,9 +209,9 @@ class Driver:
             held.say(line)
 
     def _raise_other(self, held: checking._Held) -> None:
-        """Put the ticket of the build's other check ahead of every other, as `moxi
-        rounds prioritize` does, and say so, or say that it holds none. One that waits to
-        be sent to the cloud goes ahead in that line too."""
+        """Put the ticket of the build's other check ahead of every other of
+        its level and rank (`check_line.prioritize`), and say so, or say that it holds none.
+        One that waits to be sent to the cloud goes ahead in that line too."""
         raised = 0
         for line in (checking.lock_file(self.env), self.cloud_line):
             if line is None:

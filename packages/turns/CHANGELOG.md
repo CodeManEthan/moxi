@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A Codex window that is closed or killed just after it opens, while the host's launch
+  is still finishing, ends the session as any window's end does: the host exits 0 and
+  logs why the session ended. It used to say the launch failed ("the Codex endpoint
+  opened but could not be found") and exit 1.
 - A module's guard file may name guards in `LOG_ONLY_BREAKS`, beside `GUARDS`: when such a
   guard can't check a call, the agent reads no line about it, on any harness and in a
   cloud session, and the reason goes to turns' log and `moxi doctor turns`. The table's

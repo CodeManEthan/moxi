@@ -252,7 +252,8 @@ ROUND_KEYS = ("flow", "dir", "ratify", "trace", "exists_check", "idle_days", "do
               "small_fixes_most",
               "stage_files",
               "stage_packages",
-              "start_when_ready")
+              "start_when_ready",
+              "widening_words")
 #: The round keys that cap one stage of a design: the files it declares, and its
 #: packages. 0 is no cap.
 STAGE_CAPS = (

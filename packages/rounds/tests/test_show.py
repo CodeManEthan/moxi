@@ -323,8 +323,8 @@ rulings: 3
         "id": "C1", "text": RULED, "record": "comms:12",
         "reason": "it is only a display", "kind": "substance", "rules": None,
         "stages": "all", "chose": None, "by": "planner", "at": T2,
-        "said": "the operator's words", "said_from": "message", "answers": None,
-        "supersedes": None,
+        "said": "the operator's words", "said_from": "message", "widens": [],
+        "answers": None, "supersedes": None,
         "revokes": None, "replaced_by": None, "revoked_by": None, "tags": []}
 
 

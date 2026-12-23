@@ -14,6 +14,9 @@ and not again for anything that lands after (the lander's member finish reads it
 A build whose finish actions are anything but one merge is refused, since the lander
 only merges. Then, under the round's lock and the queue file's, it appends `join` to
 the queue file and `queue.join {stage, tip: T, main: J, urgent}` to the round's log.
+It reads the build's urgency level (`levels.recorded`) in that same read: a build with a
+level on record joins with it, `level`, `as_set` (as recorded) and `rank`, at every
+join, in the queue file and in `queue.join` alike, and with `urgent` false.
 
 A build already waiting at `T` joins nothing new: its place is given. One waiting at an
 older tip (its branch moved) is recorded `left` as moved, then joins at `T`, at the
@@ -26,7 +29,10 @@ member at every join, with `urgent` or without, until it lands or is dropped
 every finish again. An urgent member goes ahead of every member that is not urgent and is
 batched only with other urgent members, even while the queue is paused. `urgent` on a
 build already waiting at `T` and not urgent makes that member urgent where it stands
-(`urgent` in the queue file), so it is taken ahead of every member that is not.
+(`urgent` in the queue file), so it is taken ahead of every member that is not. A
+build with a level on record has its place by that level alone: `urgent` on it writes
+no `urgent` event and no `queue.urgent`, and a mark from before its level is not read.
+A finish again of one already waiting at `T` writes nothing about its level.
 
 `leave` takes a member out at once: `left {reason: "by hand", by}` in the queue file and
 `queue.left` in the round's log. A member inside a running batch leaves too; the lander's
@@ -45,7 +51,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import checking, finishing, folders, queue_file, queue_log, write
+from . import checking, finishing, folders, levels, queue_file, queue_log, write
 from . import settings as own
 from .errors import BadArgument, Refused, RoundsError, Unmet
 from .gitreads import Git
@@ -141,12 +147,13 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
                          f"make {build.target} again, then moxi rounds finish {name} "
                          f"{stage}")
         read.update(build=build, tip=seen.tip, main=main,
-                    marked=queue_log.urgent_by(view.state, stage) is not None)
+                    marked=queue_log.urgent_by(view.state, stage) is not None,
+                    level=_joins_level(levels.recorded(view.state, stage)))
         return None
 
     def act(_view):
         build, tip = read["build"], read["tip"]
-        urgent_now = urgent or read["marked"]
+        urgent_now = (urgent or read["marked"]) and not read["level"]
         with queue_file.appending(build.repo, env) as (queue, add):
             member = queue.member(name, stage)
             if member is not None and member.state == queue_file.HELD and member.tip == tip:
@@ -156,7 +163,8 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
                              and one.get("tip") == tip), {})
                 group_id = f"{hold.get('batch')}:release:{member.line}"
                 add({"event": queue_file.JOIN, write.ROUND: name, "stage": stage,
-                     "tip": tip, "main": read["main"], "urgent": urgent_now, "by": by})
+                     "tip": tip, "main": read["main"], "urgent": urgent_now, "by": by,
+                     **read["level"]})
                 add({"event": queue_file.RELEASED, write.ROUND: name, "stage": stage,
                      "tip": tip, "batch": hold.get("batch"), "role": "released",
                      "group_id": group_id, "why": "finished again at the same tip",
@@ -170,8 +178,8 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
                         "event": queue_file.URGENT, write.ROUND: name, "stage": stage,
                         "tip": tip, "by": by}])
                     return (made.position(name, stage), True, None, True, False, True)
-                return (queue.position(name, stage), True, None, member.urgent, False,
-                        False)
+                return (queue.position(name, stage), True, None,
+                        member.old_urgent and not read["level"], False, False)
             moved = None
             if member is not None and member.waiting:
                 _refuse_landed(queue, member, build.repo)
@@ -179,13 +187,13 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
                 add({"event": queue_file.LEFT, "round": name, "stage": stage,
                      "tip": member.tip, "reason": queue_file.MOVED, "by": by})
             add({"event": queue_file.JOIN, "round": name, "stage": stage, "tip": tip,
-                 "main": read["main"], "urgent": urgent_now, "by": by})
+                 "main": read["main"], "urgent": urgent_now, "by": by, **read["level"]})
             return (queue.position(name, stage), False, moved, urgent_now, False, False)
 
     def event(_view, result):
         _position, already, moved, urgent_now, released, _made = result
         entries = []
-        if urgent and not read["marked"]:
+        if urgent and not read["marked"] and not read["level"]:
             entries.append(write.Entry(queue_log.URGENT, {"stage": stage,
                                                           "tip": read["tip"], "by": by}))
         if already:
@@ -193,7 +201,7 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
         if released:
             return [*entries, write.Entry(JOINED, {
                 "stage": stage, "tip": read["tip"], "main": read["main"],
-                "urgent": urgent_now, "by": by}),
+                "urgent": urgent_now, "by": by, **read["level"]}),
                     write.Entry(queue_log.RELEASED, {
                         "stage": stage, "tip": read["tip"],
                         "why": "finished again at the same tip", "by": by})]
@@ -202,7 +210,7 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
                                               "reason": queue_file.MOVED, "by": by}))
         entries.append(write.Entry(JOINED, {"stage": stage, "tip": read["tip"],
                                             "main": read["main"], "urgent": urgent_now,
-                                            "by": by}))
+                                            "by": by, **read["level"]}))
         return entries
 
     written = write.record(where, by=by, gates=[gate], act=act, event=event,
@@ -262,6 +270,16 @@ def leave(name: str, stage: str, *, by: str, settings=None,
     tip, rebuilds, was_held = written.result
     return Left(name=name, stage=stage, repo=read["build"].repo, tip=tip,
                 rebuilds=rebuilds, held=was_held)
+
+
+def _joins_level(record: dict | None) -> dict:
+    """What a join carries of the build's level on record (`levels.recorded`): its
+    `level`, its `as_set` as recorded and its `rank`; nothing for a build with none."""
+    if record is None:
+        return {}
+    rank = record.get("rank", 0)
+    return {"level": record.get("level"), "as_set": dict(record.get("as_set") or {}),
+            "rank": rank if isinstance(rank, int) and not isinstance(rank, bool) else 0}
 
 
 def still_urgent(name: str, stage: str, *, settings=None, env=None) -> bool:
