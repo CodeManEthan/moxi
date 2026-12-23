@@ -4,8 +4,9 @@ Browser profiles your agents may use: register them, open them, and have your ru
 
 This version registers the module with Moxi, declares its settings and checks them,
 defines the records the module keeps, works out the account's folders, finds the agent
-session above the process that asks, and has the gate a person act will go through. It
-has no command yet, and nothing acts on the settings.
+session above the process that asks, keeps each profile's state (its mutex and open
+record, its holds and the audit), and has the gate a person act will go through. It has
+no command yet, and nothing opens a browser.
 
 ## Folders
 
@@ -113,3 +114,44 @@ session and harness, the profile, the URL, the act, what came of it and the comp
 person act's line also keeps the approval: the command and the terminal it was typed at,
 or the request, the person's words, where they said them, who answered and when. A
 record that doesn't hold to its shape is refused, never taken as a good one.
+
+## State
+
+browsers' state folder holds the audit, each profile's hold file, mutex and open record,
+the damaged files a repair kept, and the record of a repair owed or unfinished. Every change
+to a profile's state happens under that profile's mutex, and the audit's mutex is taken
+after it. A mutex held past 10 seconds refuses, naming the process that holds it.
+
+A profile's open record names the processes of its open and who owns it. An open left
+behind is recovered before the next one: busy while its owner lives, ended where its
+recorded processes still run, and refused while any process uses the store outside Moxi
+or the browser's own lock can't be explained (another computer's, one of no known shape,
+or a process that can't be read). A stale lock of the browser's, left by a crash, is
+removed; what its links point to is not.
+
+A hold shuts a profile until the person clears it. It is kept twice, as a line of the
+audit and in the profile's hold file, and stands while either names it and no clear does,
+so a crash or a deleted file never opens a held profile. A clear names exactly the holds
+that stand. A hold file that can't be read keeps its profile shut, and nothing writes
+over it: `moxi browsers repair-audit` keeps it under a new name and holds that profile
+until the person clears it.
+
+The audit is one line per act: when, who, the session and harness, the profile, the URL,
+the act, what came of it and the computer, with a person act's approval. A missing or
+damaged audit refuses every open, and nothing deletes it. `moxi browsers repair-audit` is
+the person's way out: it keeps the damaged file under a new name, starts a new audit and
+holds every registered profile until each is cleared. A repair that stops partway keeps
+the opens refused, and the next one finishes it. A state folder this account can't write
+needs its access restored first.
+
+The deny list holds sign-in, mail, recovery, password and account-security pages agents
+never open; the challenge list holds captchas and verify-it's-you pages, which hold the
+profile. A pattern is `[host][/path][?key]`: a host covers its subdomains and a path is a
+prefix. `deny.urls` and `challenge.urls` add to the built-in lists.
+
+`moxi doctor browsers` shows the holds waiting for the person, live and stale opens, and
+whether the audit reads whole and in line with the holds, naming the command to run.
+
+What these checks are for: they run under your own account, guide agents that aren't
+trying to get around them, and catch mistakes and crashes. They don't stop a program set
+on getting past them, which can edit the files.
