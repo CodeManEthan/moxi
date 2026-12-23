@@ -205,7 +205,8 @@ A hook that keeps some rows for the person at the keyboard adds two more:
     preview(row, op, value, env) -> RowPreview
              the row's value before and after the change, whether each was set, and a
              stamp of the file as it was read (`RowPreview`, or a tuple in its order).
-             Writes nothing, and raises what `change` would for a refusal.
+             Writes nothing, and raises what `change` would for a refusal; a held lock
+             and a `ValueError` are answered as a config file's, as `change`'s are.
     person_only(row, before, after) -> str | None
              what the change does that only the person may, in words, or None.
 
@@ -1344,7 +1345,7 @@ def _judged_row(module: str, key: str, op: str, value, env) -> Judged | None:
     """`judged` for a row of a table the module declares, by its hook (module doc)."""
     import inspect
 
-    from . import modules
+    from . import files, modules
 
     env = os.environ if env is None else env
     table, _, row = key.partition(".")
@@ -1356,7 +1357,15 @@ def _judged_row(module: str, key: str, op: str, value, env) -> Judged | None:
     if asks is None:
         return None
     target = found.config_tables[table]
-    path = hook.file(env)
+    try:
+        path = hook.file(env)
+    except ConfigError as exc:
+        raise _keyed(exc, row, key) from None
+    except (files.LockTimeout, ValueError) as exc:
+        raise _edit_refused(exc, None, key) from None
+    except Exception as exc:
+        raise FenceBroken(None, key, f"{module}'s table hook {target} can't name its file "
+                          f"({_first_line(exc)})", "reinstall or repair the module") from None
     preview = getattr(hook, "preview", None)
     try:
         takes_base = "base" in inspect.signature(hook.change).parameters
@@ -1370,7 +1379,10 @@ def _judged_row(module: str, key: str, op: str, value, env) -> Judged | None:
         seen = RowPreview(*preview(row, op, value, env))
     except ConfigError as exc:
         raise _keyed(exc, row, key) from None
-    except TypeError as exc:
+    except (files.LockTimeout, ValueError) as exc:
+        # As `change_table` answers them: a held lock, a file that isn't valid.
+        raise _edit_refused(exc, path, key) from None
+    except Exception as exc:
         raise FenceBroken(path, key, f"{module}'s table hook {target} gave no preview "
                           f"({_first_line(exc)})", "reinstall or repair the module") from None
     words = _fence_words(module, target, key, path,

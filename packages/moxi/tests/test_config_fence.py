@@ -111,6 +111,14 @@ class _Rows:
     def preview(self, row, op, value, env):
         if value == "bad":
             raise ConfigError(self.file(env), row, f"cannot be {value!r}", "give another")
+        if value == "invalid":
+            raise ValueError("the rows file is not valid")
+        if value == "locked":
+            from moxi.files import LockTimeout
+
+            raise LockTimeout(Path(str(self.file(env)) + ".lock"), 4242)
+        if value == "crash":
+            raise RuntimeError("the preview broke")
         data = self._read(env)
         return (data.get(row), None if op == "unset" else value, row in data,
                 op != "unset", _stamp(self.file(env)))
@@ -152,9 +160,26 @@ class _Plain(_Rows):
     preview = None
 
 
+class _FileRaises(_Rows):
+    def file(self, env):
+        how = env.get("DEMO_FILE_RAISES")
+        if how == "bad":
+            raise ConfigError(None, "backup", "has no file to name", "set DEMO_ROWS_FILE")
+        if how == "invalid":
+            raise ValueError("the rows file is not valid")
+        if how == "locked":
+            from moxi.files import LockTimeout
+
+            raise LockTimeout(Path(env["DEMO_ROWS_FILE"] + ".lock"), 4242)
+        if how == "crash":
+            raise RuntimeError("the file broke")
+        return super().file(env)
+
+
 NO_PREVIEW = _NoPreview()
 NO_BASE = _NoBase()
 PLAIN = _Plain()
+FILE_RAISES = _FileRaises()
 '''
 
 
@@ -622,6 +647,75 @@ def test_a_table_hook_that_keeps_rows_without_preview_or_base_is_a_broken_fence(
     code, _, err = run(capsys, "config", "set", "demo", "rows.backup", "tar")
     assert code == 3 and lacks in err and not demo.rows.exists()
     assert demo.state["loads"] == 0
+
+
+@pytest.mark.parametrize(("value", "code", "said"), [
+    ("locked", 75, "is locked by pid 4242"),
+    ("crash", 3, "gave no preview (the preview broke)"),
+])
+def test_a_preview_that_raises_ends_as_a_refusal_not_a_traceback(demo, capsys, value,
+                                                                 code, said):
+    before = snapshot(demo)
+    got, out, err = run(capsys, "config", "set", "demo", "rows.backup", value)
+    assert got == code and said in err and "Traceback" not in out + err
+    assert snapshot(demo) == before and demo.launcher.asked == []
+
+
+@pytest.mark.parametrize(("value", "said"), [
+    ("invalid", "cannot be written as TOML (the rows file is not valid)"),
+    ("locked", "is locked by pid 4242"),
+])
+def test_judged_answers_a_previews_lock_or_bad_file_as_the_files_refusal(demo, value,
+                                                                        said):
+    with pytest.raises(config.ConfigError) as caught:
+        config.judged("demo", "rows.backup", "set", value)
+    assert said in str(caught.value) and not isinstance(caught.value, config.FenceBroken)
+
+
+@pytest.fixture
+def file_raises(demo, site, monkeypatch):
+    """`demo` with the table `rows` kept by a hook whose `file` raises as
+    `DEMO_FILE_RAISES` says."""
+    site.module("demo", SETTINGS="'settings.toml'", CONFIG_FENCE="'moxi_demo.fence:fence'",
+                CONFIG_TABLES="{'rows': 'moxi_demo.rows:FILE_RAISES'}")
+    modules.reset()
+    demo.raising = lambda how: monkeypatch.setenv("DEMO_FILE_RAISES", how)
+    return demo
+
+
+@pytest.mark.parametrize(("how", "code", "said"), [
+    ("bad", 2, "has no file to name"),
+    ("crash", 3, "can't name its file (the file broke)"),
+    ("locked", 75, "is locked by pid 4242"),
+])
+def test_a_table_hooks_file_that_raises_ends_as_a_refusal_not_a_traceback(
+        file_raises, capsys, how, code, said):
+    before = snapshot(file_raises)
+    file_raises.raising(how)
+    got, out, err = run(capsys, "config", "set", "demo", "rows.backup", "tar")
+    assert got == code and said in err and "Traceback" not in out + err
+    assert snapshot(file_raises) == before and file_raises.launcher.asked == []
+
+
+@pytest.mark.parametrize(("how", "said", "broken"), [
+    ("bad", "key 'rows.backup': has no file to name", False),
+    ("crash", "can't name its file (the file broke)", True),
+    ("invalid", "cannot be written as TOML (the rows file is not valid)", False),
+    ("locked", "is locked by pid 4242", False),
+])
+def test_judged_answers_a_table_hooks_file_that_raises(file_raises, how, said, broken):
+    file_raises.raising(how)
+    with pytest.raises(config.ConfigError) as caught:
+        config.judged("demo", "rows.backup", "set", "tar")
+    assert said in str(caught.value)
+    assert isinstance(caught.value, config.FenceBroken) is broken
+
+
+def test_a_held_lock_lets_the_persons_change_go_on_to_the_change(demo, capsys):
+    as_person(demo)
+    code, _, err = run(capsys, "config", "set", "demo", "rows.backup", "locked")
+    assert code == 0, err
+    assert json.loads(demo.rows.read_text()) == {"backup": "locked"}
 
 
 def test_judged_gives_the_file_stamp_the_change_takes_as_base(demo, capsys):

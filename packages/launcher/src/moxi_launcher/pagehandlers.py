@@ -2293,8 +2293,8 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     left out. Each value is read as typed, as the command line reads it: its words go
     through `catalog.parse` for the launch's harness (`values["harness"]`, else the
     layers'), and a row its target (`values["target"]`, else the layers',
-    `presets.target_of`) doesn't take is refused, but for a switch whose default is on,
-    sent on, which is dropped. Then each row is compared with what
+    `presets.target_of`) doesn't take is refused, but for a value equal to the row's
+    default, such as a switch whose default is on sent on, which is dropped. Then each row is compared with what
     `presets.layered` gives it for the same preset, harness and target: a value equal to
     it is dropped, and the rest are typed. A
     leave-out is kept when `[defaults]` or the preset names the row itself, the place and
@@ -2345,12 +2345,12 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     offered = catalog.offered(harness, available, target)
     for name in list(sent):
         row = catalog.row(harness, name)
-        if (name not in offered and row is not None and row.type == "bool"
-                and row.default is True and sent[name] is True):
-            # The panel sends a switch whose default is on as on, never a leave-out: the
-            # row of another target, as a form drawn with no target shows it, says nothing.
-            del sent[name]
-        elif name not in offered and row is not None and row.settable:
+        if name not in offered and row is not None and row.settable:
+            if sent[name] == row.default:
+                # The form's default for a row only other targets take, such as a box
+                # ticked by default: the same as not sent.
+                del sent[name]
+                continue
             raise catalog.NeedsModule(
                 row, *(row.unoffered(available, harness, target) or ()))
     unoffered = tuple(name for name in asked_out if name not in offered)

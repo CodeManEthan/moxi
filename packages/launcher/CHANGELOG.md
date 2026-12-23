@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A named Grok or Muse launch is taken on acp and, behind comms' terminal wrapper, in a
+  terminal or a slot. Its own refusals there end `or start it with --target acp`, and a
+  named headless launch's refusal names the terminal, slot and acp targets.
+- A Grok or Muse launch with an identity in a terminal or a slot runs behind comms'
+  terminal wrapper (`moxi comms terminal`), with its scope, directors, start posture and
+  instructions, and both targets watch its bind as for Codex. It is refused before
+  anything starts on a system not yet tried, for a Grok with a sandbox profile, for a Grok
+  or Muse too old, and for a comms or turns without the terminal wrapper or host. An
+  unnamed launch is composed as before. `moxi launcher catalog grok` and the launch form
+  offer those rows on the terminal and slot targets, and the form's default for a row
+  the launch's target doesn't take is left out rather than refused.
 - A launch on `--target acp` with a comms name runs comms' ACP wrapper (`moxi comms acp`),
   for every harness with an `acp` mode: the launch waits for the bind before the session,
   and an exit 75 or 3 there ends the row unbound with no first turn. A comms without that
