@@ -875,14 +875,18 @@ Each name comms' connector acts for (`[connector] identity`, and each name in
 under that name, under the one `ring_chat` switch. Each name keeps its own address and
 ring state: the default name's in `chat-address.json` in comms' state folder, every
 other name's in `chat-addresses/<name>.json` there, each with its own lock, its own
-one-ring-a-minute gap and its own backoff. The connector keeps the names it read when it
-started: a change to either key takes effect when it starts again.
+ten-second gap between rings and its own backoff. The connector keeps the names it read
+when it started: a change to either key takes effect when it starts again.
 
 - **What rings.** Mail from any verified agent, whatever harness it runs on (Claude
   Code, Codex, OpenCode or another). The operator's mail, a module's post under a
   reserved name and any unverified post never ring; they wait for `check_messages`.
 - **When.** While `[connector] ring_chat` is on (the default), the connector is running
-  and an address is recorded and not stale. At most one ring a minute per chat. No ring
+  and an address is recorded and not stale. At most one ring every ten seconds per chat,
+  counted from the start of the last one, and never two at once: a ring still running
+  when the ten seconds are over holds the next until it ends. One ring carries all the
+  mail that waits, so messages that come inside the ten seconds go together in the next
+  ring. No ring
   starts while the chat's own `send_and_wait` call is waiting for a reply; once the last
   one ends, mail that came meanwhile rings.
 - **What it carries.** An opening line of comms' own (`[comms] mail for claude-app · 2
@@ -944,8 +948,8 @@ started: a change to either key takes effect when it starts again.
   chat: a rung turn may be one you don't see. The chat answers it as it answers mail,
   and may reply through `send`. A ring asks for no handoff, though if your own
   instructions to the app ask for a handoff every turn, a rung turn files one too. Each
-  ring is a turn of the chat, counted toward your usage like a typed prompt: at most 60
-  an hour per chat.
+  ring is a turn of the chat, counted toward your usage like a typed prompt: at most six
+  a minute per chat.
 - **What the command loads.** Nothing of yours: `--safe-mode` loads no hooks, plugins,
   MCP servers, skills or `CLAUDE.md`; `--strict-mcp-config` with no config loads no MCP
   server, so comms' own never starts; `--no-session-persistence` writes no local
@@ -980,7 +984,7 @@ The settings, in `[connector]`:
 
 Another Moxi module can ring the chat with one line of its own fixed words through
 comms' API, `moxi_comms.api.ring_chat(by=..., what=...)`. It shares the address, the
-setting and the once-a-minute limit with the mail's rings, carries no message, and
+setting and the ten-second gap with the mail's rings, carries no message, and
 answers `rung`, `too-soon`, `off` or `failed` with why, which covers comms' config or the
 ring state that can't be read or written; it raises only for a bad `by` or `what`. Its
 attempt's row goes to the logger `moxi.connector.comms`: in the connector's process that

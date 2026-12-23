@@ -510,9 +510,9 @@ def test_ring_chat_from_a_second_process_shares_the_open_attempt_and_the_gap(tmp
     assert got["state"] == "too-soon" and 0 < got["wait_s"] <= ring.RING_OPEN_MAX_S
     assert not (bin_dir / "call.json").exists()
     update(lambda old: {**old, "attempt": None,
-                                "last_at": address.stamp(time.time() - 10)})
-    got = ring_chat_elsewhere(bin_dir)
-    assert got["state"] == "too-soon" and 0 < got["wait_s"] <= ring.RING_GAP_S - 9
+                                "last_at": address.stamp(time.time() - 2)})
+    got = ring_chat_elsewhere(bin_dir)           # the gap counts from last_at, not now
+    assert got["state"] == "too-soon" and 0 < got["wait_s"] <= ring.RING_GAP_S - 2
     update(lambda old: {**old, "last_at": address.stamp(time.time() - 120)})
     got = ring_chat_elsewhere(bin_dir)
     assert got["state"] == "rung", got

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A chat is rung at most once every ten seconds, where it was once a minute, so an answer
+  that comes soon after the last ring wakes the chat in seconds. A ring still running
+  holds the next until it ends, and one ring still carries all the mail that waits. The
+  backoff after a refused ring keeps its minute's base (2, 4, 8 and 16 minutes, then
+  every 30), and the ringer still waits a minute before it looks again after a look that
+  failed, an alert it couldn't post, or a `claude` that couldn't be started. `ring` adds
+  `RING_BACKOFF_S`.
 - The connector's `startup` line counts each of the name's unread messages once, from
   the daemon's `unread` read, mail held back or in an open digest included, instead of
   at most the 64 pushed to the connector, and a second line counts its late replies and
