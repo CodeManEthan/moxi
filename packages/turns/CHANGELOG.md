@@ -9,8 +9,8 @@
   guard, a file of your own among them, keeps its line, and `on_error = "deny"` still
   refuses. Claude Code's runner and Pi's extension leave out the lines they make
   themselves for such a guard (a failed or late trip, a `match` that doesn't compile
-  there) and write the reason to their own log. The runner is 0.3.18.
-- The Claude Code runner is 0.3.18, so that `moxi install turns` updates an installed copy.
+  there) and write the reason to their own log.
+- The Claude Code runner is 0.3.19, so that `moxi install turns` updates an installed copy.
   An older copy doesn't pass on whether a person is at the prompt, and `Session.window` is
   None there.
 
