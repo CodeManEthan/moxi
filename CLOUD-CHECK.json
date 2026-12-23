@@ -1,0 +1,19 @@
+{
+  "tip": "fe43b5aceffb1b3d867ef956005a3b767a5ce4b5",
+  "base": "1f5b5ba6d8980f4ed96d1f9eff5829d1877a020c",
+  "command": "uv run --locked moxi-dev check --base 1f5b5ba6d8980f4ed96d1f9eff5829d1877a020c",
+  "exit": 0,
+  "packages": {
+    "moxi-dev": "passed",
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi-dev": 16,
+    "launcher": 1
+  },
+  "duration_s": 1760,
+  "notes": "All static steps and both suites passed, browser tests included (Chromium 1243 linked as 1248). git 2.43.0 (git-core PPA blocked by proxy); memory not capped (no systemd user manager)."
+}
