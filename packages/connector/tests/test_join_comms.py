@@ -542,6 +542,41 @@ def test_a_failed_write_leaves_comms_messages_unread(door, registry, rig):
     wait_for(lambda: not unread(rig))
 
 
+def test_a_sign_in_that_names_an_app_name_reads_only_that_names_mail(rig, registry, door):
+    """comms on a host offering interface 11: a sign-in whose code names `gemini-app`
+    reads that name's mail, bound once the host pushes its identity, and a sign-in that
+    names none still reads the default name's."""
+    bound(registry)
+    mine = post(rig, "for the default")
+    wait_for(lambda: pending() == [mine])
+    body = comms("machine_line").compose(["gemini-app"], "for gemini")
+    theirs = str(rig.record.post_as_identity("planner@proj-a", rig.names_channel, body).id)
+
+    async def read(d, identity):
+        _, tokens = await d.sign_in(identity=identity)
+        access = [("authorization", f"Bearer {tokens['access_token']}")]
+        schemas = await schemas_through(d, access)
+        assert set(NAMES) <= set(schemas)
+        got = await request(d.front, "POST", "/mcp", call("check_messages"), headers=access)
+        result = validate_result(got.json()["result"], schemas, "check_messages")
+        return [m["id"] for m in result["structuredContent"]["messages"]]
+
+    async def main():
+        d = await door()
+        provider = comms("connector").COMMS
+        assert await asyncio.to_thread(provider.check_identity, "gemini-app") is None
+        assert await asyncio.to_thread(provider.check_identity, "grok-bot") is not None
+        for thread in registry.push_identities(frozenset({None, "gemini-app"})):
+            await asyncio.to_thread(thread.join, PROC_WAIT_S)
+        link = provider.apps.get("gemini-app").link
+        await asyncio.to_thread(wait_for, link.pending)
+        assert await read(d, "gemini-app") == [theirs]
+        assert await read(d, None) == [mine]
+        await d.close()
+
+    asyncio.run(main())
+
+
 # -- a caller that hangs up, on a real socket ---------------------------------------------------
 
 def sent_by_me(rig) -> str | None:

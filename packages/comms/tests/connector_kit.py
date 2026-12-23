@@ -42,4 +42,19 @@ def interface_3(api):
     return SimpleNamespace(Provider=provider, **{n: getattr(api, n) for n in names})
 
 
-__all__ = ["check", "interface_3"]
+def host_at(monkeypatch, top: int) -> None:
+    """Make the installed host one that offers interfaces 1 to `top` only: comms' load of
+    any later interface is refused, as `moxi.modules.load` refuses it."""
+    real = connector.modules.load
+
+    def load(name, interface=None, **kw):
+        if name == connector.MODULE and interface is not None and interface > top:
+            return SimpleNamespace(ok=False, api=None, state="broken",
+                                   reason=f"offers interfaces 1 to {top}; the caller "
+                                          f"speaks {interface}")
+        return real(name, interface=interface, **kw)
+
+    monkeypatch.setattr(connector.modules, "load", load)
+
+
+__all__ = ["check", "host_at", "interface_3"]

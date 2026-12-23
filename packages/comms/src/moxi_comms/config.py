@@ -246,6 +246,15 @@ ACCOUNT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 IDENTIFIER_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
 #: How many more names `[connector] identities` may list, besides `identity`.
 IDENTITIES_MAX = 7
+#: The names a chat app's sign-in acts as when its code names no identity, one per
+#: callback list that admits it (the connector's `callbacks.<app>`, and `other` for
+#: `redirect_uris`). comms acts for each beside its configured names.
+APP_NAMES = (
+    "chatgpt-app",
+    "gemini-app",
+    "grok-app",
+    "other-app",
+)
 
 
 @dataclass
@@ -258,6 +267,10 @@ class ConnectorConfig:
 
     identity: str = _default("connector.identity")
     identities: tuple = ()
+    #: The app names (`APP_NAMES`) that pass `identities`' checks, and each one left
+    #: out with why, as `(name, why)`.
+    app_names: tuple = APP_NAMES
+    left_out: tuple = ()
     wait_default_s: int = _default("connector.wait_default_s")
     wait_max_s: int = _default("connector.wait_max_s")
     ring_chat: bool = _default("connector.ring_chat")
@@ -270,6 +283,13 @@ class ConnectorConfig:
     def names(self) -> tuple:
         """Every name the connector acts for, in order: `identity`, then `identities`."""
         return (self.identity, *self.identities)
+
+    @property
+    def name_set(self) -> tuple:
+        """Every name comms acts for, in order: `names`, then each app name that isn't
+        one of them. The one set the provider, `ring_chat` and the send's chat names
+        read; the first is the name whose address file is `chat-address.json`."""
+        return (*self.names, *(name for name in self.app_names if name not in self.names))
 
 
 @dataclass
@@ -594,7 +614,9 @@ def _connector(bad, v, operator: str) -> ConnectorConfig:
         raise bad("connector.account", f"is {account!r}",
                   "name a Claude account by its id in the core's accounts list (letters, "
                   "digits, _ or -), or leave it empty for the default")
+    app_names, left_out = _app_names(operator)
     return ConnectorConfig(identity=identity, identities=identities,
+                           app_names=app_names, left_out=left_out,
                            wait_default_s=wait_default,
                            wait_max_s=wait_max, ring_chat=bool(v["connector.ring_chat"]),
                            ring_text=bool(v["connector.ring_text"]),
@@ -642,6 +664,30 @@ def _identities(bad, value, identity: str, operator: str) -> tuple:
                       "list each name once")
         names.append(name)
     return tuple(names)
+
+
+def _app_names(operator: str) -> tuple:
+    """`(names, left_out)`: the app names that pass `identities`' checks of an entry,
+    and each other one with why. An app name may be `identity`, or listed in
+    `identities`: it is then that one name."""
+    from moxi.names import portable_fault
+
+    from .scoping import is_auto_name
+
+    names, left_out = [], []
+    for name in APP_NAMES:
+        fault = portable_fault(name)
+        if fault is None and not IDENTIFIER_RE.fullmatch(name):
+            fault = "it is not a Moxi identifier"
+        if fault is None and is_auto_name(name):
+            fault = "it is an agent-N name"
+        if fault is None and name == operator:
+            fault = "it is the operator's own name"
+        if fault is None:
+            names.append(name)
+        else:
+            left_out.append((name, fault))
+    return tuple(names), tuple(left_out)
 
 
 def _chain(bad, chain) -> tuple:

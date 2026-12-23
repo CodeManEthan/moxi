@@ -1,25 +1,32 @@
 """comms' connector acting for several names: `[connector] identities`, the tools' optional
-`identifier`, and what an older host does with names listed. Against a real daemon on the
-rig, through the provider the host loads; nothing here starts the connector's listener."""
+`identifier`, and what an older host does with names listed; then the app names a
+sign-in acts as on a host offering interface 11, which name each call acts for, how an
+app name joins and leaves, and the load on older hosts. Against a real daemon on the rig,
+through the provider the host loads; nothing here starts the connector's listener."""
 
 from __future__ import annotations
 
 import asyncio
 import os
+import threading
+import time
 
 import pytest
 from moxi import modules
 
 from moxi_comms import api as comms_api
 from moxi_comms import chat_address as address
-from moxi_comms import cli, connector, directory, machine_line, name_holders, wire
+from moxi_comms import cli, config, connector, directory, machine_line, mail_status
+from moxi_comms import name_holders, wire
 from moxi_comms.client import DaemonClient, DaemonError
+from moxi_comms.config import APP_NAMES
+from moxi_comms.connector import identities as identities_mod
 from moxi_comms.connector import mail
 from moxi_comms.connector import tools as tools_mod
 from moxi_comms.connector.link import BOUND, HELD, WAITING, Link
 from moxi_comms.paths import comms_db, daemon_socket
 
-from connector_kit import check, interface_3
+from connector_kit import check, host_at, interface_3
 from conftest import wait_until, write_config
 
 _host = modules.load("connector", interface=1)
@@ -717,3 +724,392 @@ def test_a_send_names_each_listed_chat_mail_cant_wake(listed):
                SimpleNamespace(label="planner@proj-a", adapter="claude-shim")]
     got = sending._asleep(SimpleNamespace(env=dict(os.environ)), targets)
     assert got == ({CALL: sending.CHAT_ASLEEP} if listed else {})
+
+
+# --------------------------------------------------------------------------- app names
+
+GEMINI, GROK = "gemini-app", "grok-app"
+SESSION_B = "session_" + "b2" * 12
+_at_11 = modules.load("connector", interface=connector.IDENTITY_INTERFACE)
+needs_11 = pytest.mark.skipif(not _at_11.ok, reason="the connector offers no interface 11")
+
+
+class GrantCtx(Ctx):
+    """`Ctx` for a call whose grant names `identity` (None: names none)."""
+
+    def __init__(self, identity):
+        super().__init__()
+        self.grant_identity = identity
+
+
+class Host:
+    """comms' provider as the connector runs it: started on a loop that stays up in a
+    thread of its own, each call made on that loop, each with its grant's identity."""
+
+    def __init__(self, rig, link=make_link):
+        self.comms, self.provider = connector.build(api, make_link=link, record=rig.record)
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
+        self.thread.start()
+        self.on(self.provider.start(dict(os.environ)))
+
+    def on(self, coro):
+        return asyncio.run_coroutine_threadsafe(coro, self.loop).result(30)
+
+    def call(self, name, args=None, *, identity=None):
+        tool = next(t for t in self.provider.tools if t.name == name)
+        ctx = GrantCtx(identity)
+
+        async def go():
+            got = await tool.call(dict(args or {}), ctx)
+            await ctx.answered()
+            return got
+        return self.on(go()), ctx
+
+    def push(self, *ids):
+        self.provider.on_identities(frozenset(ids))
+
+    def bound(self):
+        return [one.identity for one in self.comms.apps.all()]
+
+    def rows(self):
+        return {r.name: r for r in self.provider.status()}
+
+    def close(self):
+        self.on(self.provider.stop())
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join(10)
+        self.loop.close()
+
+
+@pytest.fixture
+def host(rig):
+    write_config(None, ONE_NAME)
+    got = Host(rig)
+    assert wait_until(lambda: got.comms.link.bound)
+    yield got
+    got.close()
+
+
+def test_the_name_set_is_the_configured_names_then_each_app_name(rig):
+    assert APP_NAMES == ("chatgpt-app", GEMINI, GROK, "other-app")
+    assert config.load().connector.name_set == (ME, *APP_NAMES)
+    write_config(None, f'[connector]\nidentities = ["{GEMINI}", "{CALL}"]\n')
+    assert config.load().connector.name_set == (ME, GEMINI, CALL, "chatgpt-app", GROK,
+                                                "other-app")
+    write_config(None, f'[connector]\nidentity = "{GROK}"\n')
+    assert config.load().connector.name_set == (GROK, "chatgpt-app", GEMINI, "other-app")
+
+
+def test_an_app_name_that_is_the_operators_is_left_out_and_refused(rig):
+    write_config(None, f'[provision]\noperator = "{GEMINI}"\n[connector]\nring_chat = false\n')
+    conf = config.load().connector
+    assert GEMINI not in conf.name_set
+    assert conf.left_out == ((GEMINI, "it is the operator's own name"),)
+    host = Host(rig)
+    try:
+        assert host.comms.check_identity(GEMINI) == connector.NOT_ONE_OF_OURS.format(
+            name=GEMINI)
+        got, _ctx = host.call("agents", identity=GEMINI)
+        assert got.is_error and got.refusal == "identity-refused"
+        row = host.rows()[f"app name: {GEMINI}"]
+        assert row.level == "warn" and "operator's own name" in row.text
+    finally:
+        host.close()
+
+
+@needs_11
+def test_on_interface_11_comms_acts_as_the_caller_and_checks_each_minted_name(rig):
+    comms, provider, _tools = built()
+    assert provider.identity == "caller"
+    assert provider.on_identities == comms.on_identities
+    assert provider.on_chat_session_as == comms.take_as
+    assert provider.section.read_as == comms.read_as
+    for name in (ME, *APP_NAMES):
+        assert provider.check_identity(name) is None
+    assert provider.check_identity("grok-bot") == (
+        "grok-bot isn't one of comms' names here: list it in comms' [connector] "
+        "identities, or use an app's own name (chatgpt-app, gemini-app, grok-app, "
+        "other-app).")
+    write_config(None, '[connector]\nidentities = ["grok-bot"]\n')
+    assert connector.build(api, make_link=make_link)[1].check_identity("grok-bot") is None
+
+
+@needs_11
+@pytest.mark.parametrize("tool", sorted(ARGS))
+def test_a_grant_that_names_an_app_name_acts_as_it_whatever_its_identifier(rig, host, tool):
+    rig.shim(name="planner", scope="proj-a", project="proj-a")
+    for identifier in (None, ME, "grok"):
+        args = {**ARGS[tool], **({} if identifier is None else {"identifier": identifier})}
+        got, ctx = host.call(tool, args, identity=GEMINI)
+        assert not got.is_error, got.text
+        assert ctx.fields.get("identity") == GEMINI
+    got, ctx = host.call(tool, {**ARGS[tool], "identifier": "Not An Id"}, identity=GEMINI)
+    assert got.is_error and got.refusal == "bad-input"
+    assert host.bound() == [GEMINI]
+    assert rig.daemon.bindings[GEMINI].adapter == "connector"
+
+
+@needs_11
+@pytest.mark.parametrize("tool", sorted(ARGS))
+def test_a_grant_that_names_a_name_outside_the_set_is_refused_on_every_tool(rig, host,
+                                                                             tool):
+    got, ctx = host.call(tool, ARGS[tool], identity="grok-bot")
+    assert got.is_error and got.refusal == "identity-refused"
+    assert got.text == connector.NOT_IN_SET.format(name="grok-bot")
+    assert "identity" not in ctx.fields
+    assert host.bound() == [] and "grok-bot" not in rig.daemon.bindings
+    host.push(None, "grok-bot")
+    assert host.rows()["sign-in identity: grok-bot"].text == connector.NOT_IN_SET.format(
+        name="grok-bot")
+
+
+@needs_11
+def test_a_grant_that_names_a_listed_name_uses_its_bound_tools(rig):
+    rig.shim(name="planner", scope="proj-a", project="proj-a")
+    write_config(None, QUIET)
+    host = Host(rig)
+    try:
+        assert wait_until(lambda: all(link.bound for link in host.comms.links.values()))
+        got, ctx = host.call("agents", {"identifier": ME}, identity=CALL)
+        assert not got.is_error and ctx.fields["identity"] == CALL
+        host.push(None, CALL)
+        assert host.bound() == []
+        got, ctx = host.call("agents", {"identifier": CALL})
+        assert ctx.fields["identity"] == CALL
+        got, ctx = host.call("agents", {"identifier": GEMINI})
+        assert ctx.fields["identity"] == ME, "an app name isn't in the identifier's choice"
+    finally:
+        host.close()
+
+
+@needs_11
+def test_an_app_name_joins_at_the_push_and_leaves_when_no_grant_names_it(rig, host):
+    host.push(None, GEMINI, GROK, "grok-bot")
+    assert host.bound() == [GEMINI, GROK]
+    assert wait_until(lambda: {GEMINI, GROK} <= set(rig.daemon.bindings))
+    db = directory.connect(comms_db(), read_only=True)
+    try:
+        assert all(directory.standing_row(db, name, "global") is not None
+                   for name in (GEMINI, GROK))
+    finally:
+        db.close()
+    mid = post(rig, GEMINI, "for gemini")
+    host.push(None, GROK)
+    assert host.bound() == [GROK]
+    assert wait_until(lambda: GEMINI not in rig.daemon.bindings)
+    host.push(None, GEMINI)
+    got, _ctx = host.call("check_messages", identity=GEMINI)
+    assert [m["id"] for m in got.structured["messages"]] == [mid]
+
+
+@needs_11
+def test_a_call_before_the_push_binds_its_name_and_a_push_of_the_same_starts_no_other(rig):
+    made = []
+
+    def counting(name, operator):
+        made.append(name)
+        return make_link(name, operator)
+
+    write_config(None, ONE_NAME)
+    host = Host(rig, counting)
+    try:
+        got, _ctx = host.call("agents", identity=GEMINI)
+        assert not got.is_error, got.text
+        for _ in range(3):
+            host.push(None, GEMINI)
+        assert made == [ME, GEMINI] and host.bound() == [GEMINI]
+    finally:
+        host.close()
+
+
+@needs_11
+def test_calls_and_a_push_at_once_start_one_link(rig):
+    made = []
+
+    def slow(name, operator):
+        made.append(name)
+        time.sleep(0.05)
+        return make_link(name, operator)
+
+    write_config(None, ONE_NAME)
+    host = Host(rig, slow)
+    try:
+        gate, got = threading.Barrier(5), []
+
+        def take():
+            gate.wait(10)
+            got.append(host.comms.apps.take(GEMINI))
+
+        def push():
+            gate.wait(10)
+            host.push(GEMINI)
+
+        threads = [threading.Thread(target=take) for _ in range(4)]
+        threads.append(threading.Thread(target=push))
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        assert made == [ME, GEMINI] and len(got) == 4 and len({id(one) for one in got}) == 1
+        assert wait_until(lambda: got[0].link.bound)
+    finally:
+        host.close()
+
+
+@needs_11
+def test_after_stop_no_app_name_is_bound_again(rig):
+    write_config(None, ONE_NAME)
+    host = Host(rig)
+    host.push(GEMINI)
+    host.close()
+    assert wait_until(lambda: not {ME, GEMINI} & set(rig.daemon.bindings))
+    host.push(GEMINI, GROK)
+    assert host.comms.apps.take(GROK) is None
+    assert GROK not in rig.daemon.bindings
+
+
+@needs_11
+def test_each_bound_app_name_has_its_own_ringer_while_ringing_is_on(rig):
+    host = Host(rig)
+    try:
+        host.push(None, GEMINI)
+        one = host.comms.apps.get(GEMINI)
+        assert one.tools.ringer is not None and one.tools.ringer.identity == GEMINI
+        assert one.tools.ringer.names == config.load().connector.name_set
+        assert one.tools.tells_wake
+    finally:
+        host.close()
+    write_config(None, ONE_NAME)
+    host = Host(rig)
+    try:
+        host.push(None, GEMINI)
+        assert host.comms.apps.get(GEMINI).tools.ringer is None
+    finally:
+        host.close()
+
+
+@needs_11
+def test_a_departing_names_ringer_stop_is_owned_until_it_ends_across_stop(rig, monkeypatch):
+    monkeypatch.setattr(identities_mod, "RINGER_STOP_WAIT", 0.1)
+    host = Host(rig)
+    stopped = threading.Event()
+    try:
+        host.push(GEMINI)
+        one = host.comms.apps.get(GEMINI)
+
+        async def stuck():
+            try:
+                await asyncio.sleep(0.5)
+            finally:
+                stopped.set()
+
+        one.tools.ringer.stop = stuck
+        host.push()
+        assert host.bound() == [] and not one.link.bound
+    finally:
+        host.close()
+    assert stopped.is_set(), "the provider's stop waits for the departing ringer's stop"
+
+
+@needs_11
+def test_the_hand_off_by_grant_records_each_names_own_file(rig):
+    names = config.load().connector.name_set
+    before = address.dumps(address.with_session(None, ME, SESSION, 1_800_000_000.0))
+    path = address.address_path(name=ME, names=names)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(before)
+    write_config(None, ONE_NAME)
+    host = Host(rig)
+    try:
+        assert host.provider.on_chat_session_as(SESSION_B, GEMINI) is True
+        assert host.provider.on_chat_session_as(SESSION_B, "grok-bot") is False
+        assert host.provider.on_identified_session("grok", SESSION) is True
+    finally:
+        host.close()
+    gemini = address.address_path(name=GEMINI, names=names)
+    assert gemini.name == f"{GEMINI}.json" and gemini.parent.name == "chat-addresses"
+    assert address.read(name=GEMINI, names=names)["session"] == SESSION_B
+    assert path.name == "chat-address.json"
+    assert address.read(name=ME, names=names)["session"] == SESSION
+    assert not address.address_path(name="grok-bot", names=("x", "grok-bot")).exists()
+
+
+@needs_11
+def test_an_untouched_install_keeps_its_address_file_byte_for_byte(rig):
+    names = config.load().connector.name_set
+    before = address.dumps(address.with_session(None, ME, SESSION, 1_800_000_000.0))
+    path = address.address_path(name=ME, names=names)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(before)
+    write_config(None, ONE_NAME)
+    host = Host(rig)
+    try:
+        host.push(None)
+        assert host.bound() == []
+        host.call("agents")
+    finally:
+        host.close()
+    assert path.read_bytes() == before
+    assert not (path.parent / "chat-addresses").exists()
+
+
+@needs_11
+def test_the_mail_line_is_the_grants_names(rig, host):
+    host.push(None, GEMINI)
+    assert wait_until(lambda: host.comms.apps.get(GEMINI).link.bound)
+    post(rig, GEMINI, "for gemini")
+    assert wait_until(lambda: host.comms.apps.get(GEMINI).link.pending())
+    read_as = host.provider.section.read_as
+    gemini = read_as("grok", GEMINI)
+    assert gemini.lines[0].startswith(f"You are {GEMINI} in comms.")
+    assert gemini.counts["waiting"] == 1
+    assert read_as("grok", "grok-bot").lines == (mail.NOT_OURS,)
+    assert read_as("grok", None).lines == (f"You are {ME} in comms. No mail waits.",)
+    assert read_as("BAD!", None).lines == (mail.NO_NAME,)
+
+
+@needs_11
+def test_status_rows_name_each_bound_app_name(rig, host):
+    host.push(None, GEMINI)
+    assert wait_until(lambda: host.comms.apps.get(GEMINI).link.bound)
+    rows = host.rows()
+    assert rows[f"identity: {GEMINI}"].level == "ok"
+    assert f"chat address: {GEMINI}" in rows
+    info = {"bindings": [{"qualified": GEMINI, "adapter": "connector", "handed": 0},
+                         {"qualified": ME, "adapter": "connector", "handed": 0}],
+            "waiting": {GEMINI: {"count": 2}}}
+    got = mail_status.app_identities(info, frozenset(APP_NAMES))
+    assert mail_status.app_lines(got) == [
+        f"app identity {GEMINI}: bound through the connector, 2 unread"]
+
+
+@pytest.mark.parametrize("top", [8, 9, 10])
+def test_a_host_below_11_gets_no_identity_and_says_why(rig, monkeypatch, top):
+    host_at(monkeypatch, top)
+    loaded, interface = connector._load()
+    assert interface == (9 if top >= 9 else 3)
+    comms, provider = connector.build(make_link=make_link)
+    assert not comms.declares
+    assert provider.identity is None and provider.on_identities is None
+    assert provider.check_identity is None and provider.on_chat_session_as is None
+    assert provider.section.read_as is None
+    assert connector.build(api, interface=top, make_link=make_link)[1].identity is None
+    write_config(None, ONE_NAME)
+
+    async def go():
+        await provider.start(dict(os.environ))
+        try:
+            return {r.name: r for r in provider.status()}
+        finally:
+            await provider.stop()
+
+    rows = asyncio.run(go())
+    assert rows["sign-in identities"].text == connector.NO_INTERFACE_11
+
+
+@needs_11
+def test_a_host_at_11_is_loaded_at_11_and_older_fakes_stay_older():
+    assert connector._load() == (api, connector.IDENTITY_INTERFACE)
+    assert connector.build(api, make_link=make_link)[0].declares
+    assert not connector.build(interface_3(api), make_link=make_link)[0].declares
