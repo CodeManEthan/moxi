@@ -303,10 +303,13 @@ browsers' data folder, one for each of those programs that is on your PATH now. 
 that isn't there gets none, so no shim claims a browser you don't have; one you install
 later needs `moxi browsers shim` again. The command says what it wrote and what it left
 out, and prints the line that puts the folder first on PATH: for your shell's profile on
-Linux and macOS, and on Windows for PowerShell's `$PROFILE` or your user PATH. It edits
-no profile file and no PATH itself. It is a person act; an agent's call changes nothing.
+Linux and macOS, and on Windows for PowerShell's `$PROFILE` or your user PATH. On
+Windows the user PATH comes after the machine PATH, so a program on the machine PATH still
+comes before the shims, and `moxi doctor browsers` shows it. It edits no profile file and
+no PATH itself. It is a person act; an agent's call changes nothing.
 
-Each shim runs the browser's own program, found on PATH past the shim folder, after the
+Each shim runs the browser's own program, found in the folders PATH names past the shim
+folder, and never in the current folder unless PATH names it, after the
 guard's own launch and driver rules judge the run: a launch of a registered profile's
 store, its default store, or a debugging port another session holds, and a driver whose
 words, `PLAYWRIGHT_MCP_USER_DATA_DIR`, `PLAYWRIGHT_MCP_CDP_ENDPOINT`,

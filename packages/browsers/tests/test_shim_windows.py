@@ -1,7 +1,8 @@
 """The Windows PATH shims, run for real: a shim is a copy of the launcher, a program gets
 the same words through it from cmd, Windows PowerShell and PowerShell 7 as it gets
 without it, whether it is an .exe or an npm-style .cmd with a .ps1 beside it, a
-registered store is refused, and the exit code and Ctrl+C pass through."""
+registered store is refused, the exit code and Ctrl+C pass through, and a shim run in
+its own folder, or beside a program of its name, still reaches the one on PATH."""
 
 from __future__ import annotations
 
@@ -115,17 +116,18 @@ def lab(guarded, shim_env, tmp_path):
     assert {name for name, _ in done.written} == {"chrome", "playwright-cli"}
     out = tmp_path / "words.txt"
 
-    def run(shell, lines, *, shimmed, extra=None):
+    def run(shell, lines, *, shimmed, extra=None, cwd=None, programs=True):
         script = tmp_path / ("run.bat" if shell == "cmd" else "run.ps1")
         script.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8" if shell != "cmd"
                           else "ascii", newline="")
-        env = {**shim_env, "PATH": os.pathsep.join([str(shims)] * shimmed + tail),
+        env = {**shim_env, "PATH": os.pathsep.join([str(shims)] * shimmed
+                                                   + (tail if programs else tail[2:])),
                "PATHEXT": ".COM;.EXE;.BAT;.CMD", "SHIM_ECHO_OUT": str(out), **(extra or {})}
         command = (["cmd.exe", "/d", "/c", str(script)] if shell == "cmd" else
                    [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)])
         out.unlink(missing_ok=True)
-        ran = subprocess.run(command, env=env, cwd=tmp_path, capture_output=True, text=True,
-                             timeout=120)
+        ran = subprocess.run(command, env=env, cwd=cwd or tmp_path, capture_output=True,
+                             text=True, timeout=120)
         got = [[base64.b64decode(word[1:]).decode("utf-8") for word in line.split()]
                for line in out.read_text(encoding="utf-8").splitlines()] \
             if out.exists() else []
@@ -186,6 +188,50 @@ def test_the_exit_code_passes_through(lab):
         ran, got = lab("cmd", [f"{name} x", "exit /b %ERRORLEVEL%"], shimmed=True,
                        extra={"SHIM_ECHO_EXIT": "7"})
         assert ran.returncode == 7 and got == [["x"]], ran.stderr
+
+
+def _reaches_only_path(lab, run_dir, monkeypatch):
+    """Checks in this process that a shim run in `run_dir` finds each real program on PATH
+    or none, never one in `run_dir`, before any shim runs there: a shim that found itself
+    would start itself again without end."""
+    monkeypatch.chdir(run_dir)
+    full = os.pathsep.join([str(lab.shims), *lab.tail])
+    bare = os.pathsep.join([str(lab.shims), *lab.tail[2:]])
+    for name, where in (("chrome", lab.tail[0]), ("playwright-cli", lab.tail[1])):
+        found = shim.real_program(name, lab.shims, path=full, pathext=".COM;.EXE;.BAT;.CMD")
+        assert found is not None and Path(found).parent == Path(where), (name, found)
+        assert shim.real_program(name, lab.shims, path=bare,
+                                 pathext=".COM;.EXE;.BAT;.CMD") is None, name
+
+
+def test_a_shim_run_with_the_shims_dir_as_cwd_reaches_the_real_program(lab, monkeypatch):
+    _reaches_only_path(lab, lab.shims, monkeypatch)
+    for name in ("chrome", "playwright-cli"):
+        # cmd looks in the current folder first, so this runs the shim from there.
+        ran, got = lab("cmd", [f"{name} x", "exit /b %ERRORLEVEL%"], shimmed=True,
+                       cwd=lab.shims)
+        assert ran.returncode == 0 and got == [["x"]], (name, ran.stderr)
+        ran, got = lab("cmd", [f"{name} x", "exit /b %ERRORLEVEL%"], shimmed=True,
+                       cwd=lab.shims, programs=False)
+        assert ran.returncode == shim.NOT_FOUND and got == [], (name, ran.stderr)
+        assert "isn't on PATH past the shim folder" in ran.stderr
+
+
+def test_a_shim_run_beside_a_program_of_its_name_reaches_the_one_on_path(lab, tmp_path,
+                                                                         monkeypatch):
+    here = tmp_path / "here"
+    here.mkdir()
+    for name in ("chrome", "playwright-cli"):
+        (here / f"{name}.cmd").write_text("@exit /b 99\r\n", encoding="ascii", newline="")
+    _reaches_only_path(lab, here, monkeypatch)
+    for name in ("chrome", "playwright-cli"):
+        # PowerShell runs nothing from the current folder by a bare name: the shim on PATH.
+        ran, got = lab("powershell", [f"{name} x", "exit $LASTEXITCODE"], shimmed=True,
+                       cwd=here)
+        assert ran.returncode == 0 and got == [["x"]], (name, ran.stdout, ran.stderr)
+        ran, got = lab("powershell", [f"{name} x", "exit $LASTEXITCODE"], shimmed=True,
+                       cwd=here, programs=False)
+        assert ran.returncode == shim.NOT_FOUND and got == [], (name, ran.stderr)
 
 
 def test_ctrl_c_reaches_the_program_and_its_exit_code_comes_back(lab, tmp_path):

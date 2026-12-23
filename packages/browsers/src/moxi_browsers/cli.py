@@ -35,7 +35,9 @@ writes the profile's table to the config file, so a stop between the two leaves 
 line, not a profile with no history. `repair-audit` passes every registered profile's
 name to `audit.repair`. `shim` writes the PATH shims (`shim.install`), keeps an audit line
 of what it wrote, and prints the line that puts their folder first on PATH for each place
-this system's shells read one from; it edits no shell profile and no PATH itself. Exit
+this system's shells read one from; on Windows it says that the user PATH comes after the
+machine PATH, so a program on the machine PATH still comes before the shims, and that
+`moxi doctor browsers` shows it. It edits no shell profile and no PATH itself. Exit
 codes: 0 done or nothing to do, 1 an error, 2 a usage
 error, 3 refused, 75 a profile's mutex was busy.
 """
@@ -802,6 +804,10 @@ def _shim(args) -> int:
         print("Moxi edits no shell profile or PATH. To put the shims first on PATH, add:")
         for where, line in shim.path_lines(done.shims_dir):
             print(f"  to {where}:\n    {line}")
+        if sys.platform == "win32":
+            print("Windows puts your user PATH after the machine PATH, so a program on the "
+                  "machine PATH still comes before the shims; `moxi doctor browsers` shows "
+                  "it.")
         print("A program run by its full path reaches no shim.")
     return codes.OK
 

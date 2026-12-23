@@ -14,18 +14,20 @@ absolute path, since an agent's PATH may lack Moxi's own folder, and runs
 its Python by its absolute path too, and hands the program's words on as they came, so no
 shell reads them again on the way (`entry`).
 
-`main(argv)` is that run. It finds the real program on PATH, leaving out every entry that
-is the shim folder by its real path, so that no shim runs itself; with none, it exits 127
-and says so. It judges the run with the guard's own rules (`guard.judge_program`), for
+`main(argv)` is that run. It finds the real program in the folders PATH names, never the
+current folder unless PATH names it, leaving out every entry that is the shim folder by
+its real path, so that no shim runs itself (`real_program`); with none, it exits 127 and
+says so. It judges the run with the guard's own rules (`guard.judge_program`), for
 everyone, the person too, whether or not `guard.profile_open` is on: installing the shims
 is the person's own yes. A refusal exits 3 and names `moxi browsers open NAME URL`. When it
 can't check (the config can't be read, the account has no home), it says so in one line
 on standard error and runs the program, as the guard's `on_error` does. On Linux and macOS
 it replaces itself with the program (`exec`), so that the pid, the terminal and signals
 stay; on Windows it runs the program, ignores Ctrl+C while it runs and passes its exit
-code on. A `.cmd` or `.bat` program, as npm's are, runs through `cmd.exe /d /s /c` with
-each word in double quotes, a double quote in it doubled and a `%` outside the quotes, as
-`^%`, so that `cmd.exe` hands the batch file the words it was given.
+code on. A `.cmd` or `.bat` program, as npm's are, runs through `cmd.exe /d /s /c`, named
+by its full path (`cmd_exe`), with each word in double quotes, a double quote in it
+doubled and a `%` outside the quotes, as `^%`, so that `cmd.exe` hands the batch file the
+words it was given.
 
 **What it misses.** A program run by its full path, or by a name the shims don't hold,
 reaches no shim. A batch file's own lines may still read a word again where they use it
@@ -34,8 +36,8 @@ outside `%*`.
 
 from __future__ import annotations
 
+import ntpath
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -87,22 +89,26 @@ def shims_dir(places) -> Path:
 def real_program(name: str, shim_dir, *, path: str | None = None,
                  pathext: str | None = None) -> str | None:
     """The program `name` is on `path` (PATH by default) past every entry that is
-    `shim_dir` by its real path, as an absolute path, or None."""
-    search = os.pathsep.join(entry for entry in _entries(path) if not _same(entry, shim_dir))
+    `shim_dir` by its real path, as an absolute path, or None. Only the folders `path`
+    names are searched, one by one: never the current folder, unless `path` names it, as
+    Windows' own search would; on Windows each takes `name` with each of `pathext`'s
+    endings (PATHEXT by default) as well. The shim, `install` and the doctor all read the
+    real program here."""
+    names = [name]
     if _WINDOWS:
-        exts = (pathext if pathext is not None else os.environ.get("PATHEXT", ""))
-        old = os.environ.get("PATHEXT")
-        try:
-            os.environ["PATHEXT"] = exts or ".COM;.EXE;.BAT;.CMD"
-            found = shutil.which(name, path=search)
-        finally:
-            if old is None:
-                os.environ.pop("PATHEXT", None)
-            else:
-                os.environ["PATHEXT"] = old
-    else:
-        found = shutil.which(name, path=search)
-    return os.path.abspath(found) if found else None
+        text = pathext if pathext is not None else os.environ.get("PATHEXT", "")
+        exts = [ext for ext in (text or ".COM;.EXE;.BAT;.CMD").split(";") if ext]
+        lower = name.lower()
+        names = ([name] if any(lower.endswith(ext.lower()) for ext in exts) else []) + [
+            name + ext for ext in exts]
+    for entry in _entries(path):
+        if _same(entry, shim_dir):
+            continue
+        for one in names:
+            candidate = os.path.join(entry, one)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return os.path.abspath(candidate)
+    return None
 
 
 def install(places, *, path: str | None = None, python: str | None = None) -> Installed:
@@ -239,7 +245,17 @@ def windows_command(real: str, args: Sequence[str]):
     if Path(real).suffix.lower() not in (".cmd", ".bat"):
         return [real, *args]
     inner = " ".join(cmd_word(word) for word in (real, *args))
-    return f'cmd.exe /d /s /c "{inner}"'
+    return f'"{cmd_exe()}" /d /s /c "{inner}"'
+
+
+def cmd_exe() -> str:
+    """`cmd.exe` by its full path, so that Windows never looks for it in the current
+    folder: `%ComSpec%` where that is a full path, else System32's under `%SystemRoot%`."""
+    spec = os.environ.get("ComSpec", "")
+    if ntpath.splitdrive(spec)[0] and ntpath.isabs(spec):
+        return spec
+    root = os.environ.get("SystemRoot") or "C:\\Windows"
+    return ntpath.join(root, "System32", "cmd.exe")
 
 
 def cmd_word(word: str) -> str:
@@ -362,6 +378,7 @@ __all__ = [
     "NOT_FOUND",
     "OPEN",
     "account_places",
+    "cmd_exe",
     "cmd_word",
     "current",
     "entry",

@@ -159,6 +159,35 @@ def test_the_real_program_is_found_past_the_shims_by_their_real_path(tmp_path):
     assert shim.real_program("playwright-cli", shims, path=str(shims)) is None
 
 
+def test_the_real_program_is_never_found_in_the_cwd(tmp_path, monkeypatch):
+    shims, real_dir, here = tmp_path / "shims", tmp_path / "bin", tmp_path / "here"
+    _program(shims, "chrome")
+    real = _program(real_dir, "chrome")
+    mine = _program(here, "chrome")
+    search = os.pathsep.join([str(shims), str(real_dir)])
+    for run_dir in (shims, here):
+        monkeypatch.chdir(run_dir)
+        found = shim.real_program("chrome", shims, path=search)
+        assert found is not None and os.path.samefile(found, real), run_dir
+        assert shim.real_program("chrome", shims, path=str(shims)) is None, run_dir
+    # A current folder PATH names itself counts, unless it is the shim folder.
+    found = shim.real_program("chrome", shims, path=os.curdir)
+    assert found is not None and os.path.samefile(found, mine)
+    monkeypatch.chdir(shims)
+    assert shim.real_program("chrome", shims, path=os.curdir) is None
+
+
+def test_install_leaves_out_a_program_only_the_cwd_holds(account_places, tmp_path,
+                                                                    monkeypatch):
+    here = tmp_path / "here"
+    _program(here, "chrome")
+    monkeypatch.chdir(here)
+    shims, empty = shim.shims_dir(account_places), tmp_path / "empty"
+    empty.mkdir()
+    done = shim.install(account_places, path=os.pathsep.join([str(shims), str(empty)]))
+    assert done.written == () and "chrome" in done.left_out
+
+
 def test_moxi_s_own_open_finds_the_engine_without_path(account_places, tmp_path, monkeypatch):
     shims = tmp_path / "shims"
     _program(shims, "google-chrome")
@@ -242,9 +271,20 @@ def test_a_cmd_program_s_words_are_quoted_for_cmd_and_its_program():
     assert shim.cmd_word("50%off") == '"50"^%"off"'
     assert shim.cmd_word('say "hi"') == '"say ""hi"""'
     assert shim.cmd_word("C:\\dir\\") == '"C:\\dir\\\\"'
-    assert shim.windows_command("C:\\npm\\playwright-cli.CMD", ["goto", "a b"]) == (
-        'cmd.exe /d /s /c ""C:\\npm\\playwright-cli.CMD" "goto" "a b""')
     assert shim.windows_command("C:\\chrome.exe", ["a b"]) == ["C:\\chrome.exe", "a b"]
+
+
+def test_cmd_exe_is_started_by_its_full_path(monkeypatch):
+    monkeypatch.setenv("ComSpec", "D:\\Win\\system32\\cmd.exe")
+    monkeypatch.setenv("SystemRoot", "D:\\Win")
+    assert shim.windows_command("C:\\npm\\playwright-cli.CMD", ["goto", "a b"]) == (
+        '"D:\\Win\\system32\\cmd.exe" /d /s /c ""C:\\npm\\playwright-cli.CMD" "goto" "a b""')
+    for spec in ("cmd.exe", "system32\\cmd.exe", ""):
+        monkeypatch.setenv("ComSpec", spec)
+        assert shim.cmd_exe() == "D:\\Win\\System32\\cmd.exe"
+    monkeypatch.delenv("ComSpec")
+    monkeypatch.delenv("SystemRoot")
+    assert shim.cmd_exe() == "C:\\Windows\\System32\\cmd.exe"
 
 
 # --- a run ----------------------------------------------------------------------------------
@@ -345,6 +385,20 @@ def test_the_doctor_row_says_whether_the_shims_are_first_on_path(verb, account_p
     shims = shim.shims_dir(account_places)
     monkeypatch.setenv("PATH", os.pathsep.join([str(shims), os.environ["PATH"]]))
     assert doctor.check_shim(account_places, policy).state == "ok"
+
+
+def test_the_doctor_row_finds_no_program_in_the_cwd(verb, account_places,
+                                                                tmp_path, monkeypatch):
+    policy = settings.read_at(account_places)
+    verb(agent=False)
+    shims = shim.shims_dir(account_places)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", os.pathsep.join([str(shims), str(empty)]))
+    monkeypatch.chdir(tmp_path / "bin")
+    row = doctor.check_shim(account_places, policy)
+    assert row.state == "warn" and "no program past the shim folder for playwright-cli" in (
+        row.detail)
 
 
 # --- a real shim file -------------------------------------------------------------------------
