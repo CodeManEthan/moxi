@@ -691,6 +691,7 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
     assert all(entry["private"] and entry["lazy"] for entry in found.stores.values())
     assert set(found.session_env) == {
         "MOXI_USAGE_ACCOUNT",
+        "MOXI_USAGE_CLI",
         "MOXI_USAGE_CROSSING_AT",
         "MOXI_USAGE_SAFETY_AT",
         "MOXI_USAGE_STOP_AT",
