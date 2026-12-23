@@ -597,6 +597,39 @@ def test_the_browser_install_retries_only_an_apt_failure():
                 in fonts), name
 
 
+#: The jobs that run memory's ordinary tests on Linux, each workflow's own.
+BUBBLEWRAP_JOBS = (("check.yml", "scoped"), ("ci.yml", "linux"), ("queue.yml", "scoped"))
+#: The lines of the step that gives those jobs bubblewrap, in order.
+BUBBLEWRAP_LINES = (
+    '"$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" retry-packages bubblewrap',
+    "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0",
+    'echo MOXI_TEST_BUBBLEWRAP=1 >> "$GITHUB_ENV"',
+)
+
+
+@pytest.mark.parametrize(("name", "job"), BUBBLEWRAP_JOBS)
+def test_each_linux_job_running_memory_s_tests_installs_bubblewrap_before_them(name, job):
+    """memory's really sandboxed test fails, not skips, where MOXI_TEST_BUBBLEWRAP is set,
+    so a job sets it only in the step that installs bubblewrap and lets it make a user
+    namespace, and that step comes before every step that runs tests."""
+    block = jobs(name)[job]
+    assert "    runs-on: ubuntu-latest" in block
+    found = steps(block)
+    given = [at for at, step in enumerate(found) if "MOXI_TEST_BUBBLEWRAP" in step]
+    assert len(given) == 1, given
+    run = run_of(found[given[0]])
+    places = [run.find(line) for line in BUBBLEWRAP_LINES]
+    assert -1 not in places and places == sorted(places), run
+    assert re.search(r"^        if:", found[given[0]], re.MULTILINE) is None
+    tests = [at for at, step in enumerate(found) if runs_tests(step)]
+    assert tests and given[0] < min(tests)
+
+
+def test_memory_s_sandboxed_test_reads_the_variable_the_jobs_set():
+    module = REPO / "packages" / "memory" / "tests" / "test_snapshot_sandbox_run.py"
+    assert 'BUBBLEWRAP_ENV = "MOXI_TEST_BUBBLEWRAP"' in module.read_text(encoding="utf-8")
+
+
 WHOLE_SOURCE = """\
 Types: deb
 URIs: mirror+file:/etc/apt/apt-mirrors.txt
