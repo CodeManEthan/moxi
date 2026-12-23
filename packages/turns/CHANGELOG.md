@@ -7,7 +7,9 @@
   cloud session, and the reason goes to turns' log and `moxi doctor turns`. The table's
   entries carry `log_only`; a runner that gets none gives the line as before. Every other
   guard, a file of your own among them, keeps its line, and `on_error = "deny"` still
-  refuses.
+  refuses. Claude Code's runner and Pi's extension leave out the lines they make
+  themselves for such a guard (a failed or late trip, a `match` that doesn't compile
+  there) and write the reason to their own log.
 - turns no longer writes `unified_exec_tty = false` under `[features]` in your Codex config,
   and asks Codex nothing about it. `moxi install turns` takes that line out of every file on
   turns' record (`codex-terminal-shells.json`), whatever the guards, with its `[features]`

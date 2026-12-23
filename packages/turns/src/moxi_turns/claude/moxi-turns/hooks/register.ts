@@ -247,7 +247,7 @@
 // its own process, and only a call a judge entry covers leaves it. An entry is
 //   {id, calls: [pattern], who: any|main|agents, match: {field: regex} | null,
 //    match_flags: ""|"i", judge, deny, wants: ["prompts"]?, on_error: allow|deny,
-//    deadline_ms, step: call|ask}
+//    deadline_ms, step: call|ask, log_only: true?}
 // A `call` entry is matched at each tool call (`tool.call`), an `ask` entry at each
 // permission ask (`classic.PermissionRequest`, which fires only when Claude Code would put
 // the call to a person), and never the other way.
@@ -275,7 +275,9 @@
 //   with "turns could not check this call with guard <id> (<why>)" when one of them
 //   declared `on_error` deny, else it runs with one line per entry, "[turns] guard <id>
 //   could not check this call (<why>); it ran unchecked.". An entry whose `match` does not
-//   compile here breaks each call its patterns and `who` take, the same way.
+//   compile here breaks each call its patterns and `who` take, the same way. An entry with
+//   `log_only` true gets no such line: the runner logs the break instead, and its
+//   `on_error` deny still refuses.
 // The trip is timed as the hook-time event `guard`, and the tool.call event's own time
 // leaves it out. The runner's own tool calls (its TaskStop) are never matched. The hook's
 // catch makes no trip, since it gets 1 s: it refuses "turns could not check this call"
@@ -585,6 +587,8 @@ export type Guard = {
   step: 'call' | 'ask'
   /** Why the entry can't be matched here (a `match` regex that does not compile), or null. */
   bad: string | null
+  /** A break of this entry goes to the log only, never to a line the model reads. */
+  logOnly: boolean
 }
 /** A prompt the `prompt.submit` hook saw. */
 type Seen = {
@@ -718,7 +722,7 @@ const forkToolLists = new Map<string, string[]>()
 /** A synthetic tool-list guard entry for one fork agent, or null when it has no list. */
 export function forkToolGuard(agentId: unknown): Guard | null {
   if (typeof agentId !== 'string' || !forkToolLists.has(agentId)) return null
-  return { id: TOOL_LIST_ID, calls: [/.*/], who: 'any', match: [], judge: true, deny: '', wantsPrompts: false, onError: 'deny', deadlineMs: 1000, step: 'call', bad: null }
+  return { id: TOOL_LIST_ID, calls: [/.*/], who: 'any', match: [], judge: true, deny: '', wantsPrompts: false, onError: 'deny', deadlineMs: 1000, step: 'call', bad: null, logOnly: false }
 }
 /** The latest checked decision for each child id. A late native notice waits on it and
  *  is then dropped; settled promises are tombstones after the round leaves `held`. */
@@ -2042,6 +2046,15 @@ export function globRegex(pattern: string): RegExp {
 export const breakLine = (id: string, why: string): string => `[turns] guard ${id} could not check this call (${why}); it ran unchecked.`
 /** The refusal of a call whose broken guard declared `on_error` deny. */
 export const breakDeny = (id: string, why: string): string => `turns could not check this call with guard ${id} (${why})`
+/** The break lines the model reads for `broken`: a `logOnly` entry's break goes to the log. */
+function breakLines($: Dollar, broken: readonly Guard[], why: (g: Guard) => string): string[] {
+  const out: string[] = []
+  for (const g of broken) {
+    if (g.logOnly) log($, `guard ${g.id} could not check this call (${why(g)}); it ran unchecked`)
+    else out.push(breakLine(g.id, why(g)))
+  }
+  return out
+}
 
 /** One table entry as the leg gives it, ready to match; null when it is not one. */
 export function parseGuard(v: unknown): Guard | null {
@@ -2076,6 +2089,7 @@ export function parseGuard(v: unknown): Guard | null {
     deadlineMs: num(d.deadline_ms, GUARD_DEADLINE_MS),
     step: d.step === 'ask' ? 'ask' : 'call',
     bad,
+    logOnly: d.log_only === true,
   }
 }
 
@@ -2437,12 +2451,10 @@ const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is s
 /** What the guards say before the tool runs: a refusal, or the lines for after it. */
 async function judge($: Dollar, w: Watch, e: Json, d: Decision): Promise<{ deny: string } | { lines: string[] }> {
   if (d.deny !== null) return { deny: d.deny.deny !== '' ? d.deny.deny : `guard ${d.deny.id} refused this call` }
-  const late: string[] = []
-  for (const g of d.broken) {
-    const why = g.bad ?? 'its match does not compile here'
-    if (g.onError === 'deny') return { deny: breakDeny(g.id, why) }
-    late.push(breakLine(g.id, why))
-  }
+  const badWhy = (g: Guard): string => g.bad ?? 'its match does not compile here'
+  const denied = d.broken.find(g => g.onError === 'deny')
+  if (denied !== undefined) return { deny: breakDeny(denied.id, badWhy(denied)) }
+  const late = breakLines($, d.broken, badWhy)
   if (d.ask.length === 0) return { lines: late }
   const boundMs = Math.max(...d.ask.map(g => g.deadlineMs)) + MARGIN_MS
   const call: Json = { tool: e.tool, tool_use_id: e.tool_use_id, input: inputOf(e), agentId: isMain(e.agentId) ? null : e.agentId }
@@ -2455,7 +2467,8 @@ async function judge($: Dollar, w: Watch, e: Json, d: Decision): Promise<{ deny:
   if ('why' in trip) {
     const denies = d.ask.find(g => g.onError === 'deny')
     if (denies !== undefined) return { deny: breakDeny(denies.id, trip.why) }
-    return { lines: [...d.ask.map(g => breakLine(g.id, trip.why)), ...late] }
+    const why = trip.why
+    return { lines: [...breakLines($, d.ask, () => why), ...late] }
   }
   const deny = trip.answer.deny
   if (typeof deny === 'string' && deny !== '') return { deny }

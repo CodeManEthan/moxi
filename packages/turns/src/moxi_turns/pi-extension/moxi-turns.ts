@@ -245,6 +245,8 @@ type Guard = {
   deadlineMs: number
   step: 'call' | 'ask'
   bad: string | null
+  /** A break of this entry goes to the log only, never to a line the model reads. */
+  logOnly: boolean
 }
 
 type Decision = { deny: Guard | null; ask: Guard[]; broken: Guard[]; covering: Guard[] }
@@ -727,6 +729,15 @@ function globRegex(pattern: string): RegExp {
 
 const breakLine = (id: string, why: string): string => `[turns] guard ${id} could not check this call (${why}); it ran unchecked.`
 const breakDeny = (id: string, why: string): string => `${CANNOT_CHECK} with guard ${id} (${why})`
+/** The break lines the model reads for `broken`: a `logOnly` entry's break goes to the log. */
+function breakLines(broken: readonly Guard[], why: (g: Guard) => string): string[] {
+  const out: string[] = []
+  for (const g of broken) {
+    if (g.logOnly) log(`guard ${g.id} could not check this call (${why(g)}); it ran unchecked`)
+    else out.push(breakLine(g.id, why(g)))
+  }
+  return out
+}
 
 function parseGuard(v: unknown): Guard | null {
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return null
@@ -754,6 +765,7 @@ function parseGuard(v: unknown): Guard | null {
     wantsPrompts: Array.isArray(d.wants) && d.wants.includes('prompts'),
     onError: d.on_error === 'deny' ? 'deny' : 'allow',
     deadlineMs: num(d.deadline_ms, GUARD_DEADLINE_MS), step: d.step === 'ask' ? 'ask' : 'call', bad,
+    logOnly: d.log_only === true,
   }
 }
 
@@ -841,12 +853,10 @@ function removalDeny(tool: string, input: Json, facts: { removal: boolean }): st
 /** What the guards say before the tool runs: a refusal, or the lines for after it. */
 async function judge(d: Decision, tool: string, input: Json, callId: string, ctx: ExtensionContext): Promise<{ deny: string } | { lines: string[] }> {
   if (d.deny !== null) return { deny: d.deny.deny !== '' ? d.deny.deny : `guard ${d.deny.id} refused this call` }
-  const late: string[] = []
-  for (const g of d.broken) {
-    const why = g.bad ?? 'its match does not compile here'
-    if (g.onError === 'deny') return { deny: breakDeny(g.id, why) }
-    late.push(breakLine(g.id, why))
-  }
+  const badWhy = (g: Guard): string => g.bad ?? 'its match does not compile here'
+  const denied = d.broken.find(g => g.onError === 'deny')
+  if (denied !== undefined) return { deny: breakDeny(denied.id, badWhy(denied)) }
+  const late = breakLines(d.broken, badWhy)
   if (d.ask.length === 0) return { lines: late }
   const boundMs = Math.max(...d.ask.map(g => g.deadlineMs)) + MARGIN_MS
   const call: Json = { tool, tool_use_id: callId, input, agentId: null }
@@ -868,7 +878,7 @@ async function judge(d: Decision, tool: string, input: Json, callId: string, ctx
     if (byRecord !== null) return { deny: byRecord }
     const denies = d.ask.find(g => g.onError === 'deny')
     if (denies !== undefined) return { deny: breakDeny(denies.id, reason) }
-    return { lines: [...d.ask.map(g => breakLine(g.id, reason)), ...late] }
+    return { lines: [...breakLines(d.ask, () => reason), ...late] }
   }
   const deny = answer.deny
   if (typeof deny === 'string' && deny !== '') return { deny }
