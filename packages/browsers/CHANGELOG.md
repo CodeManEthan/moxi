@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- browsers makes the separate display an agent's browser runs on, headed and never on the
+  person's screen: on Linux an Xvfb of the open's own, found at its usual places and never
+  on the PATH, that only a program holding its private key may use; on Windows a desktop
+  of the open's own that is never switched to; on macOS none, so an agent's open there is
+  refused, saying why. A display and the programs started on it end when the process that
+  made it ends, a start that fails leaves nothing, and a display left behind is ended by
+  its recorded process. Its doctor row says whether a display can be made here and which
+  are in use. Nothing opens a browser yet.
 - browsers keeps each profile's state: a mutex taken before the audit's, a whole open
   record, and the recovery of an open left behind, which ends its recorded processes,
   refuses a store in use or a browser lock it can't explain, and removes a crashed
