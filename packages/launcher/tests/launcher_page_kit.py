@@ -540,9 +540,13 @@ def without_cloud(where: Any) -> None:
     `cloud_offered` and `cloud_notes_offered` false, so the button's menu lists the same
     places whether cloud is installed and loads on this machine or not. The launcher's
     `ui_contexts` does this to every context it opens; a test that wants the Cloud row
-    answers the read on its page, and a page's route is taken before its context's."""
+    answers the read on its page, and a page's route is taken before its context's. The
+    read goes on through ui's `fetch_read`, so a kept connection the shell closes as idle
+    just as the read goes out on it does not fail the test."""
+    fetch_read = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").fetch_read
+
     def targets(route: Any) -> None:
-        answer = route.fetch()
+        answer = fetch_read(route)
         route.fulfill(response=answer, json={**answer.json(), "cloud_offered": False,
                                              "cloud_notes_offered": False})
     where.route("**/m/launcher/api/targets", targets)

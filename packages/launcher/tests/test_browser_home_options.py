@@ -28,6 +28,7 @@ from moxi_launcher import presets
 
 WAIT_S = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_S
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+fetch_read = _copying.fetch_read
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
@@ -579,7 +580,7 @@ def test_the_warning_colour_is_the_themes_in_light_and_in_dark(fake, ui_contexts
 
 def test_a_row_whose_flag_the_harness_hides_carries_a_dim_mark(fake, ui_page):
     def hide(route) -> None:
-        answer = route.fetch()
+        answer = fetch_read(route)
         data = answer.json()
         for one in data["harnesses"]:
             for field in one["fields"]:
@@ -935,7 +936,7 @@ def test_a_new_read_of_the_slots_builds_the_rows_for_the_place_it_gives(toy_page
 
 def test_a_place_that_rules_cloud_out_builds_the_rows_for_the_place_the_button_falls_back_to(toy_page):
     def offered(route) -> None:
-        answer = route.fetch()
+        answer = fetch_read(route)
         route.fulfill(response=answer, json={**answer.json(), "cloud_offered": True,
                                              "cloud_notes_offered": False})
 
