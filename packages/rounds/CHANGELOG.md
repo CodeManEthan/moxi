@@ -10,6 +10,21 @@
   saying so. One at any other pointer keeps `--said SAID` and its line. With comms not
   installed, the command a correction is kept with, and the one the page's tray shows,
   read `--text TEXT [--said SAID unless PTR is comms:<digits>]`.
+- A project can say which machines its checks run on, and in what order: `check_places`
+  lists `"here"` and the names of its lanes. A check then goes to the first of them that
+  fits the build and can start it, so a project can use its lanes before this machine. A
+  lane's new `packages_max` and `not_packages` keep a build off it by the packages it
+  picks. A build that fits no place is refused with each place's reason. All three ship
+  unset, and a project without the list is checked as before.
+- In such a project one check at a time runs or waits for a build. A second one waits for
+  the first, and for a run left behind by a check that was killed; with `--first` it raises
+  the first one's ticket. A result another command records while a check waits ends that
+  check, which exits with the run's own code. `--local` runs the check on this machine
+  whatever the order, as `--urgent` does and `--lane` on a lane. `--no-wait` is refused
+  while another check of the build runs or waits. A check with no place left, or whose
+  line hasn't moved for six hours, exits 75.
+- A run's record in such a project names each place passed over with its reason
+  (`passed_over`), and the record of a full check says so (`full`) in every project.
 - A green check lasts as long as what it checked. The newest whole check at a build's tip
   now decides, on this machine, on a lane or in the cloud and by either `check_by`, for the
   check step, finish, join, the read API's `check_due` and what `show` and the board

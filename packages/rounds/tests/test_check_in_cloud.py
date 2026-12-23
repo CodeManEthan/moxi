@@ -1141,13 +1141,15 @@ def restarted_as(monkeypatch) -> list[list[str]]:
     return found
 
 
-@pytest.mark.parametrize("sleep, asked, again", [(None, 1, True), (2, 2, False)],
-                         ids=["before it asks", "as it waits"])
+@pytest.mark.parametrize("sleep, asked, again, unread", [
+    (None, 1, True, False), (2, 2, False, False), (2, 2, False, True)],
+    ids=["before it asks", "as it waits", "as it waits, git refusing each read"])
 def test_a_check_with_again_that_starts_again_asks_no_second_session(
-        made, configure, update, clocked, restarted_as, sleep,  # noqa: F811 -- fixtures
-        asked, again):
+        made, configure, update, clocked, restarted_as, monkeypatch,  # noqa: F811
+        sleep, asked, again, unread):
     path, tree, _bare = made()
     lane_push(tree, ask().branch)
+    reads = failing_reads(monkeypatch, None) if unread else []
     clocked(lambda n: update.start() if n == sleep else None)
     if sleep is None:
         update.start()
@@ -1159,6 +1161,7 @@ def test_a_check_with_again_that_starts_again_asks_no_second_session(
     assert words[1:] == ["-m", "moxi", "rounds", "check", ROUND, "B1",
                          *(["--aga"] if again else []), "--wait", "--as", "coder"]
     assert len(events(path, cloud_check.REQUESTED)) == asked
+    assert bool(reads) == unread
 
 
 def test_a_waiting_check_holds_a_ticket_for_each_read_and_its_record_alone(
