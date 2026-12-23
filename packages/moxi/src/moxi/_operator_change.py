@@ -288,23 +288,24 @@ _PS_SINGLE = "'\u2018\u2019\u201a\u201b"
 
 
 def shown(argv: list[str], *, windows: bool | None = None) -> str:
-    """`argv` quoted for this system's shell: POSIX sh, or PowerShell on Windows. Where a
-    word holds a double quote, Windows PowerShell 5.1 passes it to a program otherwise than
-    PowerShell 7 does, so the line for 5.1 follows on a line of its own."""
+    """`argv` quoted for this system's shell: POSIX sh, or PowerShell on Windows. Windows
+    PowerShell 5.1 passes some words to a program otherwise than PowerShell 7 does; where
+    `argv` holds one, the line for 5.1 follows on a line of its own."""
     lines = shown_lines(argv, windows=windows)
     return "\n".join(lines)
 
 
 def shown_lines(argv: list[str], *, windows: bool | None = None) -> list[str]:
-    """`shown`'s lines: one, or on Windows with a double quote in a word, the line for
-    PowerShell 7 and the line for Windows PowerShell 5.1, each named."""
+    """`shown`'s lines: one, or on Windows with a word 5.1 would change
+    (`_changed_by_5_1`), the line for PowerShell 7 and the line for Windows PowerShell
+    5.1, each named."""
     import shlex
 
     windows = sys.platform == "win32" if windows is None else windows
     if not windows:
         return [shlex.join(argv)]
     seven = _powershell(argv, legacy=False)
-    if not any('"' in word for word in argv):
+    if not any(_changed_by_5_1(word) for word in argv):
         return [seven]
     return [f"in PowerShell 7: {seven}",
             f"in Windows PowerShell 5.1: {_powershell(argv, legacy=True)}"]
@@ -318,9 +319,9 @@ def _lines(lead: str, argv: list[str]) -> str:
 
 
 def _powershell(argv: list[str], *, legacy: bool) -> str:
-    """`argv` as a PowerShell line. `legacy` writes each double quote in a word as a
-    program's C runtime reads it back, as Windows PowerShell 5.1 passes the word on
-    unescaped."""
+    """`argv` as a PowerShell line. `legacy` writes a word Windows PowerShell 5.1 would
+    change (`_changed_by_5_1`) as it has to stand on the program's command line, where 5.1
+    puts it as it is (`_crt_quoted`)."""
     words = []
     for position, word in enumerate(argv):
         if position == 0 and _PS_BARE.fullmatch(word):
@@ -329,30 +330,27 @@ def _powershell(argv: list[str], *, legacy: bool) -> str:
         if position and _PS_BARE.fullmatch(word) and not word.startswith("-"):
             words.append(word)
             continue
-        if legacy and '"' in word:
-            word = _crt_escaped(word)
+        if legacy and _changed_by_5_1(word):
+            word = _crt_quoted(word)
         quoted = "".join(ch * 2 if ch in _PS_SINGLE else ch for ch in word)
         words.append(("& " if position == 0 else "") + f"'{quoted}'")
     return " ".join(words)
 
 
-def _crt_escaped(word: str) -> str:
-    """`word` with each double quote, and the backslashes before it, escaped as the C
-    runtime reads a command line; when it holds a space or a tab, the backslashes that end
-    it doubled too, as 5.1 puts it in double quotes."""
-    out = []
-    slashes = 0
-    for ch in word:
-        if ch == "\\":
-            slashes += 1
-            continue
-        if ch == '"':
-            out.append("\\" * (2 * slashes + 1) + '"')
-        else:
-            out.append("\\" * slashes + ch)
-        slashes = 0
-    tail = "\\" * slashes
-    if tail and any(ch in word for ch in " \t"):
-        tail *= 2
-    out.append(tail)
-    return "".join(out)
+def _changed_by_5_1(word: str) -> bool:
+    """Whether Windows PowerShell 5.1 passes `word` to a program as something else: it
+    drops an empty word, escapes no double quote, and puts a word with whitespace in double
+    quotes without doubling the backslashes that end it."""
+    return (not word or '"' in word
+            or (word.endswith("\\") and any(ch.isspace() for ch in word)))
+
+
+def _crt_quoted(word: str) -> str:
+    """`word` in double quotes, as a program's C runtime reads it back: each quote in it
+    written as two, and the backslashes before a quote or at the end doubled.
+
+    5.1 puts its own quotes around a word that holds whitespace after an even number of
+    double quotes, escaped ones counted. Here every character of the word comes after an
+    odd number, so 5.1 never does; with a quote written as `\\"` it would for some words."""
+    return '"' + re.sub(r'(\\*)("|\Z)', lambda found: found[1] * 2 + found[2] * 2,
+                        word) + '"'
