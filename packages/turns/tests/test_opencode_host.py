@@ -179,6 +179,14 @@ def test_no_instructions_lays_the_options_alone(host):
 
 # -- the session ---------------------------------------------------------------------------
 
+def test_the_session_answer_says_neither_window_nor_guards(host):
+    s, h, world = host()
+    answer = h.endpoint.session()
+    assert "window" not in answer and "guards" not in answer
+    s.refresh()
+    assert (s.window, s.guards) == (None, None)
+
+
 def test_the_host_is_an_endpoint_that_can_start_and_compact(host):
     s, h, world = host()
     assert s.harness == "opencode"
@@ -550,6 +558,40 @@ def test_running_child_sessions_are_subagents(host):
     assert s.facts().agents == 1
     d = s.deliver("x", only_if_idle=True, refuse_agents=True)
     assert bare(d.wait_started(5)) == Refused("busy-agents")
+
+
+def test_a_delivery_left_unposted_puts_the_old_code_line_back(host, monkeypatch):
+    """The OpenCode host knows whether the delivery its prompt answer rode was posted: one
+    refused puts the old-code line back, and the next one posted carries it."""
+    from moxi_turns import code as turns_code
+    from moxi_turns import old_code as turns_old_code
+
+    class Old:
+        def __init__(self, harness, env, *, plugin_file=None):
+            pass
+
+        def look(self):
+            return {"state": "old", "packages": ["turns"], "since": 1.0, "why": None}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(turns_code, "Held", Old)
+    monkeypatch.setattr(turns_old_code, "harness_above", lambda pid, env, view=None: None)
+    monkeypatch.setenv(turns_old_code.OLD_CODE_LINE_ENV, "restart now")
+    s, h, world = host()
+    child = world.fake.create_session(parent=h.session_id)["id"]
+    world.fake.set_status(child, "busy")
+    refused = s.deliver("x", only_if_idle=True, refuse_agents=True)
+    assert bare(refused.wait_started(5)) == Refused("busy-agents")
+    assert until(lambda: h.endpoint._old_code.owed())
+    assert h.endpoint.session()["code"]["asked"] == []
+    world.fake.set_status(child, "idle")
+    posted = s.deliver("hello")
+    assert isinstance(posted.wait_started(PROC_WAIT_S), Started)
+    assert until(lambda: world.posts())
+    assert world.posts()[-1]["parts"][0]["text"].endswith("restart now\n\nhello")
+    assert until(lambda: len(h.endpoint.session()["code"]["asked"]) == 1)
 
 
 def test_child_sessions_are_listed_as_agents_with_no_final_notice(host):
@@ -1326,7 +1368,7 @@ def test_a_launch_whose_server_never_listens_fails_with_the_reason(turns_env, tm
     monkeypatch.setenv("PATH", str(bin_dir))
     with pytest.raises(opencode.OpenCodeOffline, match="exit 3"):
         opencode.launch(tmp_path)
-    assert not list((turns_env / "rt").rglob("hello.json"))
+    assert not list(turns_env.rglob("hello.json"))
 
 
 def test_the_doctor_names_the_opencode_binary(monkeypatch, tmp_path):

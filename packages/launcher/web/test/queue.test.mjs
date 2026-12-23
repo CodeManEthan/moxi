@@ -8,6 +8,7 @@ import {
   entryRoomText, groupJobs, jobKindText, parseQueueAct, parseQueueDetail, parseQueueTick,
   placeHref, positionText, queueCounts, queueReport, runBoundText, sessionLink, shortStamp, wallClockText,
 } from "../src/queue-model.ts";
+import { countsText } from "../src/queue-model.ts";
 
 test("parseQueue preserves rotation entry order and waiting job order without sorting", () => {
   const parsed = parseQueue({
@@ -234,4 +235,92 @@ test("an empty queue, one with only ended jobs, an unread or a failed one is no 
   assert.equal(queueReport(queueOf([["ended", "failed"]])), null);
   assert.equal(queueReport(null), null);
   assert.equal(queueReport(parseQueue({ state: "error", detail: "no", entries: [], jobs: [], walked: 0 })), null);
+});
+
+// --- the command count ---------------------------------------------------------------------------
+
+/** The command count's numbers, with `changes` laid over a count where all caps are set. */
+const countsOf = (changes = {}) => ({
+  in_count: 6, commands_max: 8, counted_waiting: 1, out: 3, run_waits_max: 8, wanting_in: 1,
+  watchers: 2, watchers_max: 4, ...changes,
+});
+
+/** A queue answer whose one running job carries `fields`, and whose whole carries `whole`. */
+const countedQueue = (fields, whole = {}) => parseQueue({
+  ...queueOf([["running", "running"]]),
+  ...whole,
+  jobs: [{ ...queueOf([["running", "running"]]).jobs[0], harness: "command", ...fields }],
+});
+
+test("parseQueue reads each job's count words and watcher mark, and the count's numbers", () => {
+  const words = "outside the command count: waits for the check lock since 10:00:00 (pid 42)";
+  const parsed = countedQueue({ count: words, watcher: true }, { counts: countsOf() });
+  assert.equal(parsed.jobs[0].count, words);
+  assert.equal(parsed.jobs[0].watcher, true);
+  assert.deepEqual(parsed.counts, countsOf());
+  const plain = countedQueue({ count: null, watcher: false }, { counts: countsOf() });
+  assert.equal(plain.jobs[0].count, null);
+  assert.equal(plain.jobs[0].watcher, false);
+});
+
+test("an answer without the count's fields still parses, with no count, no watcher and no counts", () => {
+  const parsed = parseQueue({
+    state: "up", detail: null, presets_error: null, walked: 0, entries: [],
+    jobs: [{ seq: 1, job_id: "old", group: "running", state: "running", harness: "command" }],
+  });
+  assert.ok(parsed !== null && parsed.state === "up");
+  assert.equal(parsed.jobs[0].count, null);
+  assert.equal(parsed.jobs[0].watcher, false);
+  assert.equal(parsed.counts, null);
+  assert.equal(countsText(parsed.counts), "");
+});
+
+test("malformed count fields leave the answer readable, with no count, no watcher and no counts", () => {
+  for (const counts of [null, "6 of 8", [6, 8], { ...countsOf(), out: "3" }, { ...countsOf(), watchers: 1.5 },
+                        { in_count: 6, commands_max: 8 }]) {
+    const parsed = countedQueue({ count: 7, watcher: "yes" }, { counts });
+    assert.ok(parsed !== null && parsed.state === "up", JSON.stringify(counts));
+    assert.equal(parsed.jobs.length, 1);
+    assert.equal(parsed.jobs[0].count, null);
+    assert.equal(parsed.jobs[0].watcher, false);
+    assert.equal(parsed.counts, null);
+  }
+});
+
+test("a failed read has no counts", () => {
+  const parsed = parseQueue({ state: "error", detail: "no", entries: [], jobs: [], walked: 0, counts: null });
+  assert.equal(parsed.counts, null);
+  assert.equal(countsText(parsed.counts), "");
+});
+
+test("the Running header counts the command count, the waiting runs and the watchers, each of its cap", () => {
+  assert.equal(countsText(countsOf()), "6 of 8 in the count · 3 of 8 waiting runs · 2 of 4 watchers");
+});
+
+test("the Running header leaves out a part whose cap is 0 and which counts nothing", () => {
+  assert.equal(countsText(countsOf({ out: 0, wanting_in: 0, run_waits_max: 0 })),
+               "6 of 8 in the count · 2 of 4 watchers");
+  assert.equal(countsText(countsOf({ watchers: 0, watchers_max: 0 })),
+               "6 of 8 in the count · 3 of 8 waiting runs");
+});
+
+test("the Running header keeps a part whose cap is 0 while it still counts a job", () => {
+  assert.equal(countsText(countsOf({ out: 1, wanting_in: 0, run_waits_max: 0 })),
+               "6 of 8 in the count · 1 of 0 waiting runs · 2 of 4 watchers");
+  assert.equal(countsText(countsOf({ watchers: 1, watchers_max: 0 })),
+               "6 of 8 in the count · 3 of 8 waiting runs · 1 of 0 watchers");
+});
+
+test("with both new caps at 0 the Running header shows the command count alone, also with nothing running", () => {
+  const off = { out: 0, wanting_in: 0, run_waits_max: 0, watchers: 0, watchers_max: 0 };
+  assert.equal(countsText(countsOf(off)), "6 of 8 in the count");
+  assert.equal(countsText(countsOf({ ...off, in_count: 0, counted_waiting: 0 })), "0 of 8 in the count");
+});
+
+test("the Running header says nothing of the counted waits or the runs wanting back in", () => {
+  assert.equal(countsText(countsOf({ counted_waiting: 5, wanting_in: 3 })), countsText(countsOf()));
+});
+
+test("with no counts the Running header has no text", () => {
+  assert.equal(countsText(null), "");
 });

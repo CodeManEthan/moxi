@@ -19,7 +19,7 @@ from moxi.config import ConfigError
 from moxi_dev.testing import console_script
 
 from moxi_rounds import (checking, ci, commissioning, doctor, log, opening, paths,
-                         places, queue_ci, settings, showing, steps)
+                         places, queue_ci, quiet, settings, showing, steps)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused
@@ -376,6 +376,9 @@ def test_while_the_run_goes_a_completed_pick_can_mark_an_unmatched_pattern_skipp
 
 @pytest.mark.parametrize("pattern, name, matched", [
     ("browser (*)", "browser (ui, chromium)", True),
+    ("browser (*)", "browser (launcher, firefox, 1 of 3)", True),
+    ("browser (*)", "browser (every part)", True),
+    ("browser (*)", "browser-other (ui, macos-latest, webkit)", False),
     ("browser (*)", "browser", False),
     ("browser (*, firefox)", "browser (ui, chromium)", False),
     ("a.b", "axb", False),
@@ -442,6 +445,126 @@ def test_the_scoped_split_is_read_by_the_entries_on_either_side_of_it(
                             picked_of=lambda one: {None: list(picked),
                                                    "browser (*)": browsers})
     assert got == whole
+
+
+# Browser jobs a package's tests run in parts, each a job of its own, beside one that
+# counts the parts the pick gave (`browser (every part)`), and the full run's entry that
+# reads them by pattern, before and after the names change.
+_LAUNCHER_FIREFOX = [f"browser (launcher, firefox, {k} of 3)" for k in (1, 2, 3)]
+OLD_FULL = ["linux", "web (ubuntu-latest)", "browser (ui, chromium)",
+            "browser (ui, firefox)", "browser (launcher, chromium)",
+            "browser (launcher, firefox)", "browser (cache, chromium)",
+            "browser (cache, firefox)", "browser-other (ui, macos-latest, webkit)"]
+NEW_FULL = ["linux", "web (ubuntu-latest)", "browser (ui, chromium)",
+            "browser (ui, firefox, 1 of 2)", "browser (ui, firefox, 2 of 2)",
+            "browser (launcher, chromium, 1 of 2)", "browser (launcher, chromium, 2 of 2)",
+            *_LAUNCHER_FIREFOX, "browser (cache, chromium)", "browser (cache, firefox)",
+            "browser (every part)", "browser-other (ui, macos-latest, webkit)"]
+#: The full run's entry that reads the browser jobs by pattern, with no pick.
+FULL_BY_PATTERN = ci.Workflow(FLOW, ("linux", "web (ubuntu-latest)"), ("browser (*)",))
+#: The same with its pick job named, which lets a skipped browser job read skipped.
+FULL_WITH_PICK = ci.Workflow(FLOW, ("pick", "linux", "web (ubuntu-latest)"),
+                             ("browser (*)",), "pick")
+#: The full run's entry that names each browser job exactly, by the old names.
+FULL_BY_NAME = ci.Workflow(FLOW, ("linux", "web (ubuntu-latest)",
+                                  *(name for name in OLD_FULL if name.startswith("browser ("))))
+
+
+def full_read(flow, names, changed=None):
+    """The whole reading of a full run whose jobs are `names`, each green unless
+    `changed` gives its fields, one missing where they are None."""
+    jobs = [job(name, **(changed or {}).get(name, {}))
+            for name in ["pick", *names] if (changed or {}).get(name, {}) is not None]
+    _each, whole = ci.reading([flow], IDS, [run()], TIP, jobs_of=lambda one: jobs,
+                              picked_of=lambda one: {None: ["ui", "launcher", "cache"]})
+    return whole
+
+
+def test_a_part_of_a_split_package_is_read_by_the_browser_pattern():
+    jobs = [*FIXED, *(job(name) for name in _LAUNCHER_FIREFOX)]
+
+    flow, whole, _asked = scoped(jobs, picked=("launcher",))
+
+    assert whole == ci.GREEN
+    assert readings(flow)[3:] == [(name, ci.GREEN) for name in _LAUNCHER_FIREFOX]
+    assert all(one["matrix"] == "browser (*)" for one in flow["jobs"][3:])
+
+
+def test_two_parts_of_three_read_green_alone_and_red_beside_a_red_count_of_the_parts():
+    two = [job(name) for name in _LAUNCHER_FIREFOX[:2]]
+
+    # A pattern that matches a job can't see another one missing.
+    assert scoped([*FIXED, *two], picked=("launcher",))[1] == ci.GREEN
+    flow, whole, _asked = scoped(
+        [*FIXED, *two, job("browser (every part)", conclusion="failure")],
+        picked=("launcher",))
+    assert whole == ci.RED
+    assert readings(flow)[-1] == ("browser (every part)", ci.RED)
+
+
+def test_a_skipped_part_reads_skipped_and_the_red_count_of_the_parts_reads_red():
+    jobs = [*FIXED, job(_LAUNCHER_FIREFOX[0]), job(_LAUNCHER_FIREFOX[1]),
+            job(_LAUNCHER_FIREFOX[2], conclusion="skipped"),
+            job("browser (every part)", conclusion="failure")]
+
+    flow, whole, _asked = scoped(jobs, picked=("launcher",))
+
+    assert dict(readings(flow))[_LAUNCHER_FIREFOX[2]] == ci.SKIPPED
+    assert whole == ci.RED
+
+
+@pytest.mark.parametrize("names", [OLD_FULL, NEW_FULL], ids=["old-names", "new-names"])
+@pytest.mark.parametrize("flow", [FULL_BY_PATTERN, FULL_WITH_PICK],
+                         ids=["no-pick", "pick"])
+def test_the_full_run_s_entry_by_pattern_reads_the_old_names_and_the_new(flow, names):
+    assert full_read(flow, names) == ci.GREEN
+    red = next(name for name in names if name.startswith("browser ("))
+    assert full_read(flow, names, {red: {"conclusion": "failure"}}) == ci.RED
+    assert full_read(flow, names, {red: {"conclusion": "cancelled"}}) == ci.CANCELLED
+
+
+def test_the_full_run_s_entry_by_name_reads_the_new_names_absent():
+    assert full_read(FULL_BY_NAME, OLD_FULL) == ci.GREEN
+    assert full_read(FULL_BY_NAME, NEW_FULL) == ci.ABSENT
+
+
+@pytest.mark.parametrize("flow, whole", [(FULL_BY_PATTERN, ci.RED),
+                                         (FULL_WITH_PICK, ci.GREEN)],
+                         ids=["no-pick", "pick"])
+def test_a_skipped_part_of_the_full_run_reads_red_only_without_the_pick(flow, whole):
+    # Without the count of the parts beside it, as before that job ran.
+    names = [name for name in NEW_FULL if name != "browser (every part)"]
+    assert full_read(flow, names, {_LAUNCHER_FIREFOX[1]: {"conclusion": "skipped"}}) == whole
+    # With it, red either way: it fails on a skipped part.
+    assert full_read(flow, NEW_FULL, {_LAUNCHER_FIREFOX[1]: {"conclusion": "skipped"},
+                                      "browser (every part)": {"conclusion": "failure"}}) \
+        == ci.RED
+
+
+@pytest.mark.parametrize("flow", [FULL_BY_PATTERN, FULL_WITH_PICK], ids=["no-pick", "pick"])
+def test_a_missing_part_of_the_full_run_reads_red_by_the_count_of_the_parts(flow):
+    missing = {_LAUNCHER_FIREFOX[2]: None}
+    # The pattern alone can't see it.
+    assert full_read(flow, NEW_FULL, missing) == ci.GREEN
+    assert full_read(flow, NEW_FULL, {**missing,
+                                      "browser (every part)": {"conclusion": "failure"}}) \
+        == ci.RED
+    # The count itself skipped: red only where the entry names no pick.
+    assert full_read(flow, NEW_FULL, {**missing,
+                                      "browser (every part)": {"conclusion": "skipped"}}) \
+        == (ci.RED if flow.pick is None else ci.GREEN)
+
+
+@pytest.mark.parametrize("entry", [
+    '{ path = ".github/workflows/ci.yml", jobs = ["linux", "web (ubuntu-latest)"], '
+    'matrix = ["browser (*)"] }',
+    '{ path = ".github/workflows/ci.yml", pick = "pick", '
+    'jobs = ["pick", "linux", "web (ubuntu-latest)"], matrix = ["browser (*)"] }',
+], ids=["no-pick", "pick"])
+def test_the_config_check_accepts_the_full_run_s_entry_by_pattern(entry):
+    settings.check_text(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = [{entry}, '
+                        f'{{ path = "q.yml", jobs = ["pick"], matrix = ["browser (*)"], '
+                        f'pick = "pick", reads_candidates = true }}], local = "none" }}\n')
 
 
 def test_stood_for_takes_the_exact_key_then_the_first_matching_pattern():
@@ -1239,6 +1362,29 @@ def test_a_check_by_ci_runs_the_local_part_and_records_the_read(setup, stub, rep
     assert check_step(path).state == steps.DONE
 
 
+def test_one_ticket_stands_from_the_local_part_to_the_record_of_both(
+        setup, stub, monkeypatch):
+    path, tree, _made = setup()
+    green_at(stub, tree.rev())
+    seen: list[tuple[str, int]] = []
+    run_held, read, remove = checking.run_held, ci.read, quiet.remove
+
+    def noted(word, call):
+        def act(*args, **options):
+            seen.append((word, len(quiet.live_tickets())))
+            return call(*args, **options)
+        return act
+
+    monkeypatch.setattr(checking, "run_held", noted("local", run_held))
+    monkeypatch.setattr(ci, "read", noted("read", read))
+    monkeypatch.setattr(quiet, "remove", lambda at: (
+        seen.append(("on record", len(events(path, "check.ran")) + len(events(path, ci.READ)))),
+        remove(at)))
+    checking.check(ROUND, "B1", by="coder")
+    assert seen == [("local", 1), ("read", 1), ("on record", 2)]
+    assert quiet.live_tickets() == []
+
+
 def test_ci_local_s_workers_is_recorded_with_its_run(setup, stub):
     path, tree, _made = setup(local_fields=", workers = 3")
     green_at(stub, tree.rev())
@@ -1247,6 +1393,7 @@ def test_ci_local_s_workers_is_recorded_with_its_run(setup, stub):
 
     [event] = events(path, "check.ran")
     assert (event["step"], event["workers"]) == (ci.LOCAL, 3)
+    assert event["place"] == "here" and "declared" not in event
 
 
 @pytest.mark.parametrize("alone", [True, False])
@@ -1445,6 +1592,22 @@ def test_a_check_reads_the_jobs_named_and_records_each(setup, stub):
     assert f"named now are {FLOW} (jobs linux)" in owes
     setup(ci.NONE, workflows=[FLOW])
     assert "the workflows named now are" in check_step(path).owes[1]
+
+
+def test_a_check_by_ci_asks_no_place_of_a_project_that_names_them(setup, stub):
+    """It runs here, though no place of the list can be used; the full check reads it."""
+    path, tree, _made = setup(extra='check_places = ["far"]\nlanes = { far = {} }\n')
+    green_at(stub, tree.rev())
+    said: list[str] = []
+
+    assert checking.check(ROUND, "B1", by="coder", say=said.append).passed
+
+    assert not any("place" in line for line in said)
+    [local] = events(path, "check.ran")
+    assert "passed_over" not in local
+    checking.check(ROUND, "B1", by="coder", full=True, say=said.append)
+    assert any(line.startswith("passed over lane far: ") for line in said)
+    assert [one["place"] for one in events(path, "check.ran")[1]["passed_over"]] == ["far"]
 
 
 def test_with_no_run_at_the_tip_a_workflow_read_by_its_jobs_owes_ci_reading_absent(

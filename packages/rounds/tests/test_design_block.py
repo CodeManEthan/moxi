@@ -499,7 +499,8 @@ def test_a_stage_is_a_build_or_a_round_and_not_both(block):
     [problem] = problems(path)
     assert problem.line == line_with(path, "files = 3")
     assert "names a round and has `files` too" in problem.what
-    assert "no repo, branch, size, pages, systems or slices of its own" in problem.what
+    assert ("no repo, branch, size, pages, systems, done-when line or slices of its own"
+            in problem.what)
 
     path = block(entry("[[stage]]", {"id": 'id = "B1"', "round": 'round = "proj-b/child"'},
                        'render_pages = ["rounds"]'))
@@ -605,10 +606,15 @@ def test_a_file_with_no_block_or_two_is_refused_as_a_designs(design):
 
 
 FILL = {
-    ("", "checklist"): "[]",
+    ("", "checklist"): "[]", ("", "done_when"): '"an archived note is found by name"',
     ("[[question]]", "id"): '"Q1"', ("[[question]]", "text"): '"Which?"',
     ("[[question]]", "blocks"): '["B1"]',
-    ("[[question]]", "options"): '{ a = "this", b = "that" }',
+    ("[[question]]", "options"): '{ a = "this", b = "rebuild that" }',
+    ("[[question]]", "rebuilds"): '{ b = ["E1"] }', ("", "exists_at"): '"9234723c6"',
+    ("[[exists]]", "id"): '"E1"', ("[[exists]]", "mechanism"): '"mark a ready step"',
+    ("[[exists]]", "found"): '["src/tool/workers.py:254", "make lint"]',
+    ("[[exists]]", "use"): '"new"', ("[[exists]]", "why"): '"the queue marks its own"',
+    ("[[exists]]", "stages"): '["B1"]',
     ("[[question]]", "tags"): '["search"]',
     ("[question.prepared]", "recommend"): '"a"', ("[question.prepared]", "by"): '"scout"',
     ("[question.prepared]", "model"): '"a-model"', ("[question.prepared]", "sure"): '"high"',
@@ -625,6 +631,8 @@ FILL = {
     ("[[stage]]", "why"): '"it is the first"', ("[[stage]]", "round"): '"proj-b/child"',
     ("[[stage]]", "files"): "6", ("[[stage]]", "packages"): '["search"]',
     ("[[stage]]", "render_pages"): '["search"]', ("[[stage]]", "systems"): '["macos"]',
+    ("[[stage]]", "done_when"): '"a search on a mac finds the note"',
+    ("[[stage]]", "touches"): '["harness"]', ("[[stage]]", "done_run"): '["moxi", "{stage}"]',
     ("[[stage.slice]]", "id"): '"1a"', ("[[stage.slice]]", "what"): '"the index"',
     ("[[stage.slice]]", "minutes"): "40",
     ("[[trace]]", "id"): '"S1"', ("[[trace]]", "as"): '"amended"',
@@ -662,7 +670,7 @@ def test_the_empty_block_has_one_comment_for_every_key_of_the_schema():
     assert all(row.count("# ") == 1 for row in rows)
     keys = {row.split(" = ")[0] for row in rows if " = " in row}
     tables = [design_block.QUESTION, design_block.STAGE, design_block.TRACE,
-              design_block.SEARCH, design_block.COMMITMENT]
+              design_block.SEARCH, design_block.COMMITMENT, design_block.EXISTS]
     while tables:
         table = tables.pop()
         assert {key.name for key in table.keys} <= keys
@@ -670,7 +678,7 @@ def test_the_empty_block_has_one_comment_for_every_key_of_the_schema():
     headers = [row.split("#")[0].strip() for row in rows if row.startswith("[")]
     assert headers == ["[[question]]", "[question.prepared]", "[[question.prepared.option]]",
                        "[[stage]]", "[[stage.slice]]", "[[stage]]", "[[trace]]",
-                       "[[search]]", "[[commitment]]"]
+                       "[[search]]", "[[commitment]]", "[[exists]]"]
 
 
 def test_the_empty_block_is_refused_as_it_stands_and_read_once_filled(design):
@@ -684,10 +692,18 @@ def test_the_empty_block_is_refused_as_it_stands_and_read_once_filled(design):
     assert read.stages[0].slices[0].minutes == 40
     assert read.stages[0].render_pages == ("search",)
     assert read.stages[0].systems == ("macos",)
+    assert (read.stages[0].done_when, read.stages[0].touches, read.stages[0].done_run) == (
+        "a search on a mac finds the note", ("harness",), ("moxi", "{stage}"))
+    assert read.done_when == "an archived note is found by name"
     assert read.traces[0].question == "Q1"
     assert [(one.words, one.tags, one.passed) for one in read.searches] == [
         ("archived notes", ("search",), ("S4", "proj-a/other:C2"))]
     assert read.commitments[0].where == "the index"
+    assert read.questions[0].rebuilds == (("b", ("E1",)),)
+    assert read.exists_at == "9234723c6"
+    assert [(one.id, one.found, one.use, one.why, one.stages) for one in read.exists] == [
+        ("E1", ("src/tool/workers.py:254", "make lint"), "new", "the queue marks its own",
+         ("B1",))]
 
 
 def test_a_blocks_prepared_answer_is_stored_as_an_answer_files_is(design, tmp_path):

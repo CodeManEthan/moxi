@@ -24,6 +24,7 @@ import launcher_page_kit as kit
 from moxi_launcher import presets
 
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+fetch_read = _copying.fetch_read
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -110,7 +111,7 @@ def live_after_first(page) -> list[str]:
     reads: list[str] = []
 
     def answer(route) -> None:
-        response = route.fetch()
+        response = fetch_read(route)
         body = response.json()
         reads.append(route.request.url)
         if len(reads) > 1:

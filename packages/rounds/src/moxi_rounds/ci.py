@@ -127,9 +127,9 @@ LOCAL_JOB = "local"
 #: What `local` says for a repo whose CI does all of its check.
 NONE = "none"
 #: The default command that lists a commit's CI runs, and the one that maps workflow
-#: files to ids.
+#: files to ids. A run's `attempt` tells a rerun of it (`queue_ci.Read.attempts`).
 STATUS = ("gh", "run", "list", "--commit", "{tip}", "--json",
-          "databaseId,workflowDatabaseId,headSha,status,conclusion,createdAt,url",
+          "attempt,databaseId,workflowDatabaseId,headSha,status,conclusion,createdAt,url",
           "--limit", "100")
 IDS = ("gh", "workflow", "list", "--all", "--json", "id,path")
 #: The built-in command that lists one run's latest-attempt jobs in pages of at most 50;
@@ -161,7 +161,8 @@ _JOB_FIELDS = ("name", "status", "conclusion")
 RUN = "{run}"
 #: The placeholder of `PICK_LOG` that a job's id fills.
 JOB = "{job}"
-#: The command that prints a job's log, read for the pick job's `picked:` line.
+#: The command that prints a job's log by its id: the pick job's, read for its `picked:`
+#: line, and a failed job's, read for its failed tests (`queue_ci.failed_tests`).
 PICK_LOG = ("gh", "api", "--allow-escape-sequences",
             "repos/{slug}/actions/jobs/{job}/logs")
 #: A line of a pick job's log that names what it picked, as a JSON list: `picked: ` the

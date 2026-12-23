@@ -21,7 +21,7 @@ from collections.abc import Callable, Sequence
 
 from .. import chat_address as address_mod
 from ..client import DaemonError, DaemonOffline
-from ..ring import (ABORT, ACCEPTED, BY_LINK, RING_GAP_S, UNKNOWN, Attempt, Plan,
+from ..ring import (ABORT, ACCEPTED, BY_LINK, RING_BACKOFF_S, UNKNOWN, Attempt, Plan,
                     address_ok, aged_closed, attempt, clock_wait, log_attempt, notice_text,
                     open_wait, plan, resolve, ring_env, ring_identity, framed_text,
                     ringable, run_claude, shown_reason, tell_owed, view)
@@ -119,8 +119,8 @@ class Ringer:
                     raise
                 except Exception:  # noqa: BLE001 - the ring never stops the connector
                     log.exception("the ringer's look failed; it looks again in %s s",
-                                  RING_GAP_S)
-                    delay = float(RING_GAP_S)
+                                  RING_BACKOFF_S)
+                    delay = float(RING_BACKOFF_S)
                 if delay == 0:
                     continue
                 delay = IDLE_LOOK_S if delay is None else min(delay, IDLE_LOOK_S)
@@ -139,11 +139,12 @@ class Ringer:
     async def once(self) -> float | None:
         """One look, then, unless the next is due now, the alert the address owes.
         Returns the seconds until the next look is due (None: only at the next wake; 0:
-        now); an alert still owed is tried again within `RING_GAP_S`."""
+        now); an alert still owed is tried again within `RING_BACKOFF_S`, or at the
+        next look if that comes sooner."""
         delay = await self._look_and_ring()
         if delay != 0 and await asyncio.to_thread(
                 tell_owed, self.identity, names=self.names, env=self.env):
-            return float(RING_GAP_S) if delay is None else min(delay, RING_GAP_S)
+            return float(RING_BACKOFF_S) if delay is None else min(delay, RING_BACKOFF_S)
         return delay
 
     async def _look_and_ring(self) -> float | None:
@@ -294,7 +295,7 @@ class Ringer:
         result.reason = shown_reason(result.reason, redact) if result.cls != ABORT else result.reason
         self.last = result
         if result.cls == ABORT and "couldn't be started" in (result.reason or ""):
-            self.held = (claude, self.clock() + RING_GAP_S, result.reason)
+            self.held = (claude, self.clock() + RING_BACKOFF_S, result.reason)
         names = sorted({str((p.get("author") or {}).get("name") or "") for p in picked
                         if str(p["message_id"]) in ids})
         log_attempt(seq=result.seq, at=result.at, by=BY_LINK, session=session,

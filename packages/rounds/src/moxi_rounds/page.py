@@ -2,7 +2,8 @@
 
     GET /api/rounds   the board: every open round as lines of its steps and overdue
                       stalls, what waits on the operator, unresolved queue notices, the
-                      builds last acted on and the closed rounds, with the server's `now`
+                      builds last acted on and the closed rounds, how long building
+                      usually takes in each repo (`usual`), with the server's `now`
     GET /api/record   `?what=&round=&column=&stage=&id=`: one marker's record, one waiting
                       item's or one round's card, from the last gather; `gone` is true,
                       and `record` null, for a round no longer open or an item no longer
@@ -205,7 +206,9 @@ COMMISSION_WAIT = lb.Out("table", items={
 })
 
 #: A line: its kind, stage, branch and fold, its phrase and cells, and its stage's
-#: current build's workers, newest first, and where that build was started; and of its
+#: current build's workers, newest first, and where that build was started; its stage's
+#: open build's `building`, when its builder started and when it was handed over, each
+#: null where no record shows it, the whole null with no open build; and of its
 #: stage the repo, the stages it waits for (`after`), the builds of other rounds it
 #: needs, each with how it reads (`finished`, `waiting` or `gone`), the child round it
 #: stands for and what its commission waits for (`waits`, empty once it has
@@ -216,6 +219,8 @@ LINE = lb.Out("table", items={
     "repo": _s(), "round": _s(), "after": WORDS,
     "needs": _list(lb.Out("table", items={"need": TEXT, "state": TEXT})),
     "waits": _list(COMMISSION_WAIT),
+    "building": lb.Out("table", nullable=True, items={"started_at": _s(),
+                                                      "handed_over_at": _s()}),
 })
 
 FOLDS = lb.Out("table", items={
@@ -261,13 +266,23 @@ UNRESOLVED_NOTICE = lb.Out("table", items={
     "text": _s("scrub"),
 })
 
+#: How long building usually takes in one repo: the range's ends in whole seconds, each
+#: null until `builds`, the number of build times it is made from, reaches `needed`,
+#: unless `guess` is true: then they hold the guess for a small project with too few.
+USUAL = lb.Out("table", items={
+    "low_s": lb.Out("int", nullable=True), "high_s": lb.Out("int", nullable=True),
+    "builds": INT, "needed": INT, "guess": BOOL,
+})
+
 #: The board, as the route and the topic carry it. `state` is `up`, or `error` when the
-#: reads every row needs failed, with the failure whole in `detail`.
+#: reads every row needs failed, with the failure whole in `detail`. `usual` holds each
+#: repo's usual building time by its key, empty in state `error`.
 BOARD = {
     "today": TEXT, "home": _s("path"), "read_at": TEXT, "state": TEXT,
     "detail": _s("scrub"), "columns": _list(COLUMN), "waiting": WAITING,
     "recent": _list(RECENT), "rounds": _list(ROUND), "closed": _list(CLOSED),
     "unreadable": _list(UNREADABLE), "notices": _list(UNRESOLVED_NOTICE),
+    "usual": lb.Out("table", items=USUAL),
 }
 
 EVENT = lb.Out("table", items={"n": lb.Out("int", nullable=True), "at": _s(), "by": _s(),
@@ -374,7 +389,8 @@ RECORD = lb.Out("table", nullable=True, items={
 QUERY_MAX = 200
 
 #: What one act did: the draft it answers, its state (`recorded`,
-#: `recorded-not-told`, `sent`, `refused` or `kept`), why it was refused or kept, what
+#: `recorded-not-told`, `sent`, `refused` or `kept`), why it was refused or kept (or,
+#: for a correction sent with no command, how it can still count), what
 #: rounds holds after it, the message that told of it, the question words marked
 #: answered and why nobody was told of it, and for a drop what the drop removed and
 #: kept.

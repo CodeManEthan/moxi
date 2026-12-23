@@ -1375,10 +1375,32 @@ def _same_turn(a: Any, b: Any) -> bool:
     return a is b or (known(a) and known(b) and a == b)
 
 
+#: The `raw_kind` of an Antigravity user message, its content read or not.
+_USER_INPUT = "USER_INPUT"
+
+
+def opens_turn(record: Record) -> bool | None:
+    """Whether a turn begins at `record`, in a session whose records' `turn_id` does not
+    mark its turns; None in one whose does, where a turn is a run of one `turn_id`.
+
+    An Antigravity record's `turn_id` is its step number, so a turn of an Antigravity
+    session runs from a user message (a `USER_INPUT` record, the `unmapped` one whose
+    content can't be read among them) to just before the next: True for that record,
+    False for every other, a malformed one or one whose step is unknown included. The
+    records before the first user message are a turn of their own. `window` and the turns
+    of `moxi_sessions.view` both count by this."""
+    if record.harness != ANTIGRAVITY:
+        return None
+    return record.raw_kind == _USER_INPUT
+
+
 class _Turns:
     """Records newest first, counted into turns: a turn is a run of one `turn_id`.
     Records whose turn is unknown (a file's opening lines) join the run they fall in and
-    count as no turn."""
+    count as no turn. In an Antigravity session a turn runs from a user message to just
+    before the next (`opens_turn`): read backward, the user message is the last record of
+    its turn, and the record before it opens another. Every record there counts in the
+    turn it falls in, and the records before the first user message are a turn too."""
 
     def __init__(self, turns: int):
         self.turns = turns
@@ -1386,11 +1408,15 @@ class _Turns:
         self.starts: list[int] = []        # where each counted turn's records begin
         self.records: list[Record] = []
         self.current: Any = None
+        self.closed = True                 # a turn counted by user message has ended
         self.full = False
 
     def take(self, record: Record) -> bool:
         """Add the record; False (and nothing added) when it opens a turn past the
         window's."""
+        opens = opens_turn(record)
+        if opens is not None:
+            return self._take_by_message(record, opens=opens)
         turn = record.turn_id
         if self.current is None or not _same_turn(turn, self.current):
             if known(turn) and not any(_same_turn(turn, t) for t in self.counted):
@@ -1401,6 +1427,18 @@ class _Turns:
                 self.starts.append(len(self.records))
             self.current = turn
         self.records.append(record)
+        return True
+
+    def _take_by_message(self, record: Record, *, opens: bool) -> bool:
+        if self.closed:
+            if len(self.counted) == self.turns:
+                self.full = True
+                return False
+            self.counted.append(len(self.counted))
+            self.starts.append(len(self.records))
+            self.closed = False
+        self.records.append(record)
+        self.closed = opens
         return True
 
     def drop_cut_turn(self) -> None:
@@ -1416,8 +1454,10 @@ def window(source: Any, *, turns: int = 5, before: Any = None,
            limit: int = WINDOW_LIMIT) -> Window:
     """The last `turns` turns of a session as records, oldest first, read backward.
 
-    A turn starts at a Claude user line with a new `promptId`, a Codex turn start, or an
-    OpenCode user message, and runs to the next. `before` (a `Window.before`) reads the
+    A turn starts at a Claude user line with a new `promptId`, a Codex turn start, an
+    OpenCode user message, or an Antigravity user message (`opens_turn`), and runs to the
+    next; an Antigravity session's records before its first user message are a turn of
+    their own. `before` (a `Window.before`) reads the
     turns before an earlier window's instead of the last ones. `limit` bounds the bytes a
     file's backward read takes. Raises Unreadable when the source cannot be read, and
     ValueError for a `before` that is not one of this source's positions.

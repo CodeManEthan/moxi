@@ -15,7 +15,9 @@ count (memory's live data folder holds the snapshots, and the seat's snapshot's 
 - it names a loopback address (`localhost`, `127.x.x.x`, `::1` and the other forms
   sessions' local-path cut reads, `find_loopback`), where Moxi's pages and connector
   answer with live memory and sessions: a shell command, a web or MCP tool, any call but
-  the file tools (`NO_ADDRESS`), whose text names files, not addresses;
+  the file tools (`NO_ADDRESS`, Grok's `read_file`, `grep` and `list_dir` and
+  Antigravity's `read_file`, `write_file` and `edit_file` among them), whose text names
+  files, not addresses;
 - a command in it may set or unset a variable the launch set for the seat
   (`snapshot_seat.seat_variables`), since a `moxi` command would then read live places: a
   word holds its name, whatever the command, other than to read it (`$NAME`), or `env -i`
@@ -23,17 +25,25 @@ count (memory's live data folder holds the snapshots, and the seat's snapshot's 
 - a path it names, or a file it writes, is at or under a protected entry and under none
   of its exceptions, compared as written and by its real path;
 - it searches below a path (a `Grep` or `Glob`, Pi's `grep`, `find` and `ls`, Muse's
-  `search`, every shell word, a path in the input of a tool the reader doesn't know, and
-  a shell command's or a pathless `Grep`'s, `Glob`'s or `search`'s working folder) and a
-  protected entry lies at or under it, whatever its exceptions: `~`, `/`, a drive's root
-  or any folder holding
-  one;
+  `search`, Grok's `grep` and `list_dir`, every shell word, a path in the input of a tool
+  the reader doesn't know, and a shell command's or a pathless `Grep`'s, `Glob`'s,
+  `search`'s, `grep`'s or `list_dir`'s working folder) and a protected entry lies at or
+  under it, whatever its exceptions: `~`, `/`, a drive's root or any folder holding one;
 - it writes (Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`, a Codex
   patch, OpenCode's and Pi's `write` and `edit`, Copilot's `Write` and `Edit`, Muse's
-  `write_file` and `edit_file`) under the snapshot and outside the run clone's folder
-  (`Protected.work_dir`: this run's `work/`, or the caller's for a seat launched from a
-  seat that works in the caller's clone). The frozen notes are open to reads, not writes;
-  a write in the run's clone is the run's own.
+  and Antigravity's `write_file` and `edit_file`) under the snapshot and outside the run
+  clone's folder (`Protected.work_dir`: this run's `work/`, or the caller's for a seat
+  launched from a seat that works in the caller's clone). The frozen notes are open to
+  reads, not writes; a write in the run's clone is the run's own. Grok's write tools have
+  no names here, since none is known, so a Grok write under the snapshot itself is not
+  refused as a write; one that names a live place is still refused as reaching it;
+- in a sandboxed seat (the run folder holds its canary, `snapshot_sandbox`), it writes a
+  Claude Code settings file (`settings.json` or `settings.local.json`) in a `.claude`
+  folder under the run clone's folder, the seat's working folder included, or in the
+  harness's own folder (`SETTINGS_WRITE`): Claude Code may read such a file again while
+  the session runs, and it could widen the sandbox, while its Write and Edit tools run
+  outside the sandbox. Only Claude Code's write tools are read for it, since in this
+  version the sandbox runs Claude Code seats alone.
 
 The paths a call names are read by sessions' reader, the one its transcript-read guard
 uses, in its strict reading (`named_under` with `strict`, interface 14), which reads a
@@ -43,17 +53,20 @@ command running `moxi sessions` passes whatever paths its own arguments name (`E
 in a seat sessions reads past sessions only through the snapshot's cut list. Its leading
 assignments and its redirects are judged like any command's.
 
-**What it covers** (`CALLS`). Every call of Claude Code and Pi, Codex's shell and patches,
-OpenCode's shell and writes, Copilot's shell, reads, searches and writes, and Muse's
-shells, `read_file`, `search` and writes. Other tools of those harnesses, and every call
-of any other harness, are not read.
+**What it covers** (`CALLS`). Every call of Claude Code, Pi, Grok and Antigravity,
+Codex's shell and patches, OpenCode's shell and writes, Copilot's shell, reads, searches
+and writes, and Muse's shells, `read_file`, `search` and writes. A Grok or Antigravity
+tool this module doesn't name is read by its input, as any tool the strict reading doesn't
+know, and not let run unread. Other tools of Codex, OpenCode, Copilot and Muse, and every
+call of any other harness, are not read.
 
 **Fail closed.** It acts only in a test seat, so a call it can't judge is refused: a run
 folder whose protected paths don't read, a sessions without the reader, and what the
 strict reading can't read (a command nested too deep, a relative path with no working
-folder, a `~` with no home, a `..` after a wildcard, a write whose file doesn't read, a
-Pi path Pi's reader can't place, a call past the reader's bounds, such as one naming more
-than about a thousand existing files). Its guard's `on_error` is `deny` as well.
+folder, an Antigravity `read_file` with no `Path` it can read, a `~` with no home, a `..`
+after a wildcard, a write whose file doesn't read, a Pi path Pi's reader can't place, a
+call past the reader's bounds, such as one naming more than about a thousand existing
+files). Its guard's `on_error` is `deny` as well.
 
 **A nudge, not a wall.** These get past it, as past any reader of calls: a path built
 while a command runs (`python -c` joining strings, a variable, a substitution), one
@@ -80,25 +93,30 @@ SNAPSHOT_ENV = "MOXI_MEMORY_SNAPSHOT"
 GUARD_NAME = "snapshot-read"
 GUARD_ID = f"memory.{GUARD_NAME}"
 SETTING = "guard.snapshot_read"
-#: The tools it covers, per harness: every call of Claude Code and Pi, Codex's and
-#: OpenCode's shell and write calls, Copilot's shell, reads, searches and writes, and
-#: Muse's shells, reads, searches and writes.
-CALLS = {"claude": ("*",), "codex": ("Bash", "apply_patch"),
+#: The tools it covers, per harness: every call of Claude Code, Pi, Grok and
+#: Antigravity, Codex's and OpenCode's shell and write calls, Copilot's shell, reads,
+#: searches and writes, and Muse's shells, reads, searches and writes.
+CALLS = {"antigravity": ("*",), "claude": ("*",), "codex": ("Bash", "apply_patch"),
          "copilot": ("Bash", "Edit", "Glob", "Grep", "Read", "Write"),
+         "grok": ("*",),
          "muse": ("bash", "bash_input", "edit_file", "monitor", "powershell",
                   "powershell_input", "read_file", "search", "write_file"),
          "opencode": ("bash", "edit", "shell", "write"), "pi": ("*",)}
 #: The file tools, per harness, whose text names files and not addresses, so no loopback
 #: address is looked for in it.
-NO_ADDRESS = {"claude": frozenset({"Edit", "Glob", "Grep", "MultiEdit", "NotebookEdit",
+NO_ADDRESS = {"antigravity": frozenset({"edit_file", "read_file", "write_file"}),
+              "claude": frozenset({"Edit", "Glob", "Grep", "MultiEdit", "NotebookEdit",
                                    "Read", "Write"}),
               "codex": frozenset({"apply_patch"}),
               "copilot": frozenset({"Edit", "Glob", "Grep", "Read", "Write"}),
+              "grok": frozenset({"grep", "list_dir", "read_file"}),
               "muse": frozenset({"edit_file", "read_file", "search", "write_file"}),
               "opencode": frozenset({"edit", "write"}),
               "pi": frozenset({"edit", "find", "grep", "ls", "read", "write"})}
-#: The tools that write a file, per harness.
-WRITES = {"claude": frozenset({"Edit", "MultiEdit", "NotebookEdit", "Write"}),
+#: The tools that write a file, per harness. Grok has none, since its write tools' names
+#: aren't known.
+WRITES = {"antigravity": frozenset({"edit_file", "write_file"}),
+          "claude": frozenset({"Edit", "MultiEdit", "NotebookEdit", "Write"}),
           "codex": frozenset({"apply_patch"}),
           "copilot": frozenset({"Edit", "Write"}),
           "muse": frozenset({"edit_file", "write_file"}),
@@ -128,6 +146,9 @@ CHANGED = (_SAYS + "this command changes {name}, or names it other than to read 
            + _SEAT)
 LOOPBACK = (_SAYS + "this call names {address}, a loopback address, where Moxi's pages "
             "and connector answer with live memory and sessions." + _SEAT)
+SETTINGS_WRITE = (_SAYS + "this call writes {path}, a Claude Code settings file, and this "
+                  "seat runs its shell commands in a sandbox that such a file could widen."
+                  + _SEAT)
 BROKEN = (_SAYS + "the guard can't judge this call ({reason}), and in a snapshot seat it "
           "refuses what it can't judge.")
 
@@ -204,6 +225,42 @@ def decide(call) -> str | None:
                                                                   "place"), notes=notes)
     if written:
         return WRITTEN.format(snapshot=protected.snapshot_dir, notes=notes)
+    if harness == _SETTINGS_HARNESS and tool in WRITES[harness]:
+        path = _settings_write(call, protected, run_dir, env)
+        if path is not None:
+            return SETTINGS_WRITE.format(path=path, notes=notes)
+    return None
+
+
+#: The harness whose settings files a sandboxed seat keeps from its write tools, and the
+#: input field each of its write tools names its file by.
+_SETTINGS_HARNESS = "claude"
+_FILE_FIELDS = ("file_path", "notebook_path")
+
+
+def _settings_write(call, protected, run_dir: str, env: Mapping[str, str]) -> str | None:
+    """The settings file a write call of a sandboxed seat writes, or None."""
+    from . import snapshot_sandbox
+
+    if not snapshot_sandbox.sandboxed(run_dir):
+        return None
+    tool_input = getattr(call, "input", None)
+    if not isinstance(tool_input, Mapping):
+        return None
+    for name in _FILE_FIELDS:
+        value = tool_input.get(name)
+        if not isinstance(value, str) or not value:
+            continue
+        path = os.path.expanduser(value)
+        if not os.path.isabs(path):
+            cwd = getattr(call, "cwd", None)
+            if not isinstance(cwd, str) or not cwd:
+                raise ValueError(f"the write names {value}, a relative path, with no "
+                                 "working folder")
+            path = os.path.join(cwd, path)
+        if snapshot_sandbox.is_settings_file(os.path.normpath(path),
+                                             work_dir=protected.work_dir, env=env):
+            return value
     return None
 
 
@@ -295,6 +352,7 @@ __all__ = [
     "NO_ADDRESS",
     "SESSIONS_INTERFACE",
     "SETTING",
+    "SETTINGS_WRITE",
     "SNAPSHOT_ENV",
     "WRITES",
     "decide",

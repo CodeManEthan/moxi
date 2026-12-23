@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import shutil
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -79,6 +80,8 @@ class HookLaunch:
     hooks_name: str | None = None
     #: The tools the process's own pre-tool hook judges; None places no such hook.
     pre_matcher: str | None = None
+    #: A value made new for each launch, for a hook path that names its hooks per launch.
+    token: str = field(default_factory=lambda: secrets.token_hex(8))
 
     @property
     def state_dir(self) -> str:
@@ -93,7 +96,9 @@ class HookPath:
     they were proved on, `shell` the shell that runs them (`hookcmd.form_command`), and
     `events` the hooks to place, `check` why the placed hooks would not run now,
     `render` their harness-specific output, and `snapshot`, where present, the placed file
-    the host compares after launch."""
+    the host compares after launch. `remove` takes away what `place` made, when the
+    launch ends; `protects` says why a call is refused for reaching what `place` made,
+    from the call's tool and its input as the guards read it."""
 
     systems: tuple[str, ...]
     place: Callable[[HookLaunch], tuple[str, ...]]
@@ -104,6 +109,8 @@ class HookPath:
     check: Callable[[HookLaunch], str | None] | None = None
     render: Callable[[str, dict], str | None] | None = None
     snapshot: Callable[[HookLaunch], bytes] | None = None
+    remove: Callable[[HookLaunch], None] | None = None
+    protects: Callable[[HookLaunch, str, Mapping[str, object]], str | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -119,6 +126,8 @@ class ProcessLaunch:
     runtime_dir: Path | None = None
     servers: Mapping[str, McpServer] = field(default_factory=dict)
     guards: tuple = ()
+    #: The mode the session is judged in, where it is not the one the launch opens in.
+    mode: str | None = None
     #: The profile command before the launch's agent arguments were appended.
     command: tuple[str, ...] = ()
 
@@ -134,7 +143,9 @@ class ProcessConfig:
     `start_timeout_failure` the reason given past the deadline. `plugin_contact` is a path
     and a random value the agent's plugin must write before the host opens a session, and
     with one the plugin judges every call; `plugin_failure` is the refusal when it does
-    not."""
+    not. `free` holds the forced permissions no agent the session can run asks for or
+    denies any part of, and `initialize_check` reads `initialize`'s agent info and gives
+    the reason to refuse the launch, or None."""
 
     env: Mapping[str, str] = field(default_factory=dict)
     unset: tuple[str, ...] = ()
@@ -145,6 +156,8 @@ class ProcessConfig:
     start_timeout_failure: str | None = None
     plugin_contact: tuple[Path, str] | None = None
     plugin_failure: str | None = None
+    free: frozenset[str] = frozenset()
+    initialize_check: Callable[[Mapping[str, object]], str | None] | None = None
     #: A per-launch answer where guard completeness depends on the effective harness
     #: config (Codex's terminal-shell switch). None keeps the profile's declaration.
     pre_tool_complete: bool | None = None
@@ -183,20 +196,50 @@ class Profile:
     sign_in_with: str | None = None
     #: The variables the agent reads an API key from, the one to name first.
     key_env: tuple[str, ...] = ()
-    #: Variables the host sets in the agent's environment, over the launch's own.
+    #: Variables the host sets in the agent's environment, over the launch's own, and in
+    #: the doctor's version command's.
     spawn_env: Mapping[str, str] = field(default_factory=dict)
+    #: The flag that names the agent's own log file, which goes in turns' state folder.
+    log_flag: str | None = None
+    #: The flag that adds one more folder the session's tools may reach.
+    add_dir_flag: str | None = None
     #: The process-wide config the harness reads, made before the agent starts.
     process_config: Callable[[ProcessLaunch], ProcessConfig] | None = None
     #: Whether a permission request is one `process_config` forced, from its answer, the
-    #: tool's name and the request's kind. The host allows such a request once the
+    #: tool's name and the request's kind; with `subagent=True`, for a request a subagent
+    #: sent or that can't be told from one. The host allows such a request once the
     #: call-step guards pass.
-    policy_allows: Callable[[ProcessConfig, str, object], bool] | None = None
+    policy_allows: Callable[..., bool] | None = None
     client_meta: Mapping[str, object] = field(default_factory=dict)
     session_meta: Callable[[Mapping[str, object]], Mapping[str, object]] = \
         lambda _launch: {}
+    #: The `_meta` at the top of `initialize`'s params, beside `clientCapabilities`.
+    initialize_meta: Mapping[str, object] = field(default_factory=dict)
+    #: The key of a new session's `_meta` that takes the start context and the
+    #: instructions as one text, start context first, in place of where `start_context` and
+    #: `instructions` put them; an empty text sends no key. A resume or load puts them
+    #: where those two say, and one they say is `meta` goes under the key there too. A
+    #: tuple names a key nested in `_meta`, outermost first.
+    rules_meta_key: str | tuple[str, ...] | None = None
+    #: Whether `modes` are set as each session opens and not by an option: each value is
+    #: the field of the session's `_meta` the host sets true on every session/new, resume
+    #: and load of a launch in that mode, or empty for none. The host reads no mode back.
+    modes_at_open: bool = False
+    #: How the host stops one background shell of a session it leaves at a `clear` with
+    #: `stop_shells`: the call's method and params from the session's id and the shell's,
+    #: and the reader of its answer, None for a shell stopped or gone, else why it is left.
+    #: With it the host offers `stop-shells`.
+    stop_shell: tuple[Callable[[str, str], tuple[str, Mapping[str, object]]],
+                      Callable[[object], str | None]] | None = None
+    #: Why the guards can't be shown to see every call with the prompts off, in plain words,
+    #: where the harness has a way past them; the launcher's refusal of prompts off says it.
+    prompts_off_gap: str | None = None
     #: Whether this agent takes systemPrompt.content as ACP content blocks rather than text.
     system_prompt_blocks: bool = False
-    #: Where the instructions file goes: `session`, `first-prompt`, or `process-config`.
+    #: Where the instructions file goes: `session`, `first-prompt`, `process-config`,
+    #: `meta`, under `rules_meta_key` on every session the host opens, new or reopened, or
+    #: `none`, where the harness has no channel and a launch that brings some is refused.
+    #: `start_context` takes the same words but `process-config`, and `hook`.
     instructions: str = "session"
     start_context: str = "session"
     prompt_context: PromptContext = lambda _sign_in: "inline"
@@ -205,6 +248,16 @@ class Profile:
     idle_signal: str | None = None
     #: The notification `idle_signal` comes in, when it is not `session/update`.
     idle_method: str | None = None
+    #: A plain prompt sent while a turn runs joins it: the running prompt returns first,
+    #: and the steer's own request when the work ends.
+    steer_prompt: bool = False
+    #: The prompt text that compacts the conversation, where the harness takes one.
+    compact_prompt: str | None = None
+    #: The mode a launch that names none is set to.
+    default_mode: str | None = None
+    #: A load, a resume or a clear puts the options back to the harness's defaults, so the
+    #: host sets the person's picks again after each.
+    keeps_options: bool = False
     late_grace_ms: int = 2000
     sessions: Sessions = field(default_factory=Sessions)
     hooks: object | None = None
@@ -223,15 +276,23 @@ class Profile:
     #: A call's input as the guards read it, from its tool name and what the harness gave
     #: in its permission request or in turns' own hook. A plugin's call is read as it is.
     tool_input: Callable[[str, Mapping[str, object]], Mapping[str, object]] | None = None
+    #: The subagent a call belongs to, where the harness sends it under its parent's session.
+    call_agent: Callable[[Mapping[str, object]], str | None] | None = None
     #: The ACP kind of a call by the harness's tool name, for the guards matched by kind.
     tool_kind: Callable[[str], str] | None = None
     #: What the doctor says about the calls the guards don't see.
     guard_note: str | None = None
+    #: The harness version whose tool names and permission behavior the guard note lists.
+    guard_list_tested: str | None = None
     #: A pre-launch guard refusal the doctor can read in its own environment.
     guard_check: Callable[[ProcessLaunch], str | None] | None = None
-    #: The covered tools no permission request can be judged for, with why, and whether
-    #: turns' plugin judges them in such a launch.
-    guard_gaps: Callable[[ProcessLaunch], tuple[Mapping[str, str], bool]] | None = None
+    #: The line naming the guards whose tools turns doesn't know on the harness, or None.
+    guard_unknown: Callable[[ProcessLaunch], str | None] | None = None
+    #: The covered tools no permission request can be judged for by the harness's version
+    #: given (None where it couldn't be read), with why, and whether turns' plugin judges
+    #: them in such a launch.
+    guard_gaps: Callable[[ProcessLaunch, str | None],
+                         tuple[Mapping[str, str], bool]] | None = None
     #: What the guards cannot judge under the person's environment, or None.
     guard_gap: Callable[[Mapping[str, str], tuple[str, ...]], str | None] | None = None
     #: The tool name a question is judged as at the ask step.
@@ -258,8 +319,6 @@ class Profile:
     off_posture: Callable[[str, Mapping[str, str]], str | None] | None = None
     #: Rows the doctor adds for an installed harness, by name.
     doctor_notes: Mapping[str, str] = field(default_factory=dict)
-    #: Recheck a complete guarded launch before each prompt. A reason stops the prompt.
-    prompt_guard: Callable[[ProcessLaunch], str | None] | None = None
     #: An idle accepted form is cancelled at the harness and sent as turns' next prompt.
     idle_question_prompt: bool = False
     #: The names the harness's hook gives the tools of each ACP kind, where a guard that
@@ -279,6 +338,9 @@ class Profile:
     agent_lists: Mapping[str, Callable[[object], Iterable[Any]]] = field(default_factory=dict)
     #: Plain lines said by every launch of this profile.
     launch_notes: tuple[str, ...] = ()
+    #: The harness whose reading of `@` names (`moxi.mentions`) the host writes plain in
+    #: every text but one typed on the page; None sends each text as it is.
+    mentions: str | None = None
     #: Private session events, keyed by method name: what each tells the host of the main
     #: loop's turn and the subagents, and the subagent it is about, or None.
     signals: Mapping[str, Callable[[Mapping[str, object]],
@@ -300,6 +362,23 @@ class Profile:
     #: such mark, `over` once the retry is under way, or the attempt's number and the
     #: failure's message.
     retry_of: Callable[[Mapping[str, object]], tuple[int, str] | str | None] | None = None
+    #: The fields that differ for the agent `initialize` reports, from its `agentInfo`, by
+    #: field name: the host sets them once, right after it reads that answer and before it
+    #: offers its capabilities. Nothing differs where it returns none.
+    agent_fields: Callable[[Mapping[str, object]], Mapping[str, object]] | None = None
+    #: The subagent a main agent's tool call starts, from what the call's updates said of it
+    #: so far: the subagent's id and its title or None; None for any other call.
+    child_started: Callable[[Mapping[str, object]],
+                            tuple[str, str | None] | None] | None = None
+    #: Whether the harness tells of a subagent only during the prompt that started it: at
+    #: the prompt's response, and when a turn the agent began is released, each call of a
+    #: subagent still open reads `unknown`, and a question that names no call is shown under
+    #: the one listed subagent whose title starts its message.
+    children_told_in_prompt: bool = False
+    #: Whether the agent's plugin may write its mark after `initialize` has answered: the
+    #: host then opens the session and looks for the mark until the start's deadline, and
+    #: sends no prompt and announces no session before it is there, whole.
+    plugin_mark_late: bool = False
     #: Whether a tool call starts a subagent that may outlive it.
     starts_background: Callable[[Mapping[str, object]], bool] | None = None
     #: Why a launch is refused, from its values and its sign-in kind, or None.
@@ -357,10 +436,10 @@ def register(profile: Profile) -> None:
 
 def _load() -> None:
     """Register the profiles turns ships, once."""
-    from . import codex, copilot, grok, muse, opencode
+    from . import antigravity, codex, copilot, grok, muse, opencode
 
-    for profile in (codex.PROFILE, copilot.PROFILE, grok.PROFILE, muse.PROFILE,
-                    opencode.PROFILE):
+    for profile in (antigravity.PROFILE, codex.PROFILE, copilot.PROFILE, grok.PROFILE,
+                    muse.PROFILE, opencode.PROFILE):
         _PROFILES.setdefault(profile.name, profile)
 
 

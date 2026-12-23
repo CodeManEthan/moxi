@@ -181,7 +181,7 @@ def gateway_topics(mounts: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[st
 
 def own_shapes() -> dict[str, dict[str, Any]]:
     """The shapes of the shell's own topics (export data): `ui.servers`, its rows without
-    the volatile fields, `ui.modules`, the modules view, and `ui.checks`, the kept doctor
+    the volatile fields, `ui.modules`, the Modules page's value, and `ui.checks`, the kept doctor
     run."""
     from moxi_ui.loopback.api import Out
 

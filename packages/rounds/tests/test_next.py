@@ -11,7 +11,9 @@ import sys
 import time
 from pathlib import Path
 
+import design_kit
 import pytest
+from conftest import operator_words
 from moxi import times
 from moxi_dev.testing import time_settings
 from test_queue_read import Busy, Launcher, stand_in
@@ -21,9 +23,9 @@ from test_switch_shown import folded as switch_state
 from test_switch_shown import install as install_switch
 from test_switch_shown import shown as switch_shown
 
-from moxi_rounds import (answer_block, asking, closing, dropping, freezing, log,
-                         next_step, notices, opening, report_block, ruling, showing, steps,
-                         verdicts)
+from moxi_rounds import (answer_block, asking, closing, dropping, exists, freezing, heard,
+                         log, next_step, notices, opening, pointers, report_block, ruling,
+                         showing, steps, verdicts)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, NoRound, Unreadable
@@ -32,6 +34,13 @@ ROUND = "proj-a/a-round"
 ASKED = "Do agent-read times follow the settings?"
 SAID = "Agent-read times follow the settings."
 PTR = "comms:1234567"
+#: An invented session moment, written in two parts so that no line spells a session's
+#: pointer whole.
+MOMENT = "0a1b2c3d@" + "2026-01-02T03:04Z"
+
+#: How a printed command offers `--said`: given beside a pointer that is not a comms
+#: message, and left out beside one.
+SAID_UNLESS = "[--said SAID unless PTR is comms:<digits>]"
 
 FLOWS = """\
     [flows.paper]
@@ -90,7 +99,7 @@ def question(id_, **more) -> str:
 
 def stage(id_, repo="proj-a") -> str:
     return "\n".join(["[[stage]]", f'id = "{id_}"', f'repo = "{repo}"',
-                      f'branch = "branch-{id_.lower()}"', "after = []", "",
+                      f'branch = "branch-{id_.lower()}"', 'done_when = "tests"', "after = []", "",
                       "  [[stage.slice]]", '  id = "1a"', '  what = "a piece"',
                       "  minutes = 40"])
 
@@ -106,7 +115,7 @@ _drafts = iter(range(1, 1000))
 def design(round_dir, *entries) -> None:
     text = (f"# A design\n\nDraft {next(_drafts)}.\n\n```toml rounds\n"
             + "\n\n".join(entries) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
 
 
 #: A ruling search by words that no ruling of these tests matches, which a round
@@ -127,6 +136,7 @@ def report(round_dir, word="fold-first", *, version=1, pass_="full",
     count = next(_reports)
     keys = ['kind = "design"', f'verdict = "{word}"', f'pass = "{pass_}"',
             'by = "critic"', f'model = "{model}"', f"design = {version}"]
+    keys += ['exists = "searched"'] if pass_ == "full" else []
     path = round_dir / f"report-{count}.md"
     path.write_text(f"# A report\n\nPass {count}.\n\n```toml rounds\n"
                     + "\n".join(keys) + "\n```\n", encoding="utf-8")
@@ -163,7 +173,10 @@ def said(printed: list[str], label: str) -> list[str]:
 
 
 def do(capsys, command: str, **filled) -> str:
-    """Run a command as `next` printed it, each placeholder in `filled` put in."""
+    """Run a command as `next` printed it, each placeholder in `filled` put in, with
+    `--said SAID` where the pointer filled in is not a comms message."""
+    by_message = pointers.shape(filled.get("PTR")) == pointers.COMMS
+    command = command.replace(SAID_UNLESS, "" if by_message else "--said SAID")
     for word, value in filled.items():
         if " " in word:
             command = command.replace(word, shlex.quote(value))
@@ -234,6 +247,7 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
         f"write: a report in {round_dir} with the block from: moxi rounds next --schema "
         "design",
         f"then:  moxi rounds verdict {ROUND} <your report>",
+        f"brief: {exists.FULL_LINE}",
         "waits: nothing",
         "",
         f"round {ROUND}   flow full   stage B1   step commission",
@@ -241,14 +255,14 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
         "waits: the design is not verified: it stands at none",
         f"  fix: moxi rounds next {ROUND}",
         f"waits: Q1 holds B1: {ASKED}",
-        f"  fix: moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR",
+        f"  fix: moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR",
         "",
         # The docket is ready too, and is the round's own: the operator may rule while
         # the design is verified.
         f"round {ROUND}   flow full   step docket   by operator",
         "questions: Q1",
         f"export: moxi rounds list {ROUND} --questions --view docket",
-        f"then:  moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR",
+        f"then:  moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR",
         "waits: nothing"]
     do(capsys, said(printed, "then:")[0],
        **{"<your report>": str(report(round_dir, "fold-first"))})
@@ -265,7 +279,7 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
 
     second = round_dir / "versions" / "design-v2.md"
     printed = lines(capsys)
-    assert printed[:7] == [
+    assert printed[:8] == [
         f"round {ROUND}   flow full   step verify-design   by checker, tier third",
         "pass:  re-check of v2: the design changed since v1, the last version a pass "
         "read",
@@ -274,6 +288,7 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
         f"write: a report in {round_dir} with the block from: moxi rounds next --schema "
         "design",
         f"then:  moxi rounds verdict {ROUND} <your report>",
+        f"brief: {exists.RECHECK_LINE}",
         "waits: nothing"]
     do(capsys, said(printed, "then:")[0], **{"<your report>": str(report(
         round_dir, "publishable", version=2, pass_="re-check"))})
@@ -283,10 +298,10 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
         f"round {ROUND}   flow full   step docket   by operator",
         "questions: Q1",
         f"export: moxi rounds list {ROUND} --questions --view docket",
-        f"then:  moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR",
+        f"then:  moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR",
         "waits: nothing"]
     assert ASKED in do(capsys, said(printed, "export:")[0])
-    do(capsys, said(printed, "then:")[0], TEXT=SAID, PTR=PTR)
+    do(capsys, said(printed, "then:")[0], TEXT=SAID, SAID=SAID, PTR=MOMENT)
 
     printed = lines(capsys)
     assert printed[:3] == [f"round {ROUND}   flow full   stage B1   step commission",
@@ -313,10 +328,31 @@ def test_a_question_that_offers_options_is_answered_by_choosing_one(round_dir, c
     assert said(printed, "questions:") == ["Q1, Q2"]
     assert said(printed, "then:") == [
         f"moxi rounds rule {ROUND} Q1 --chose K --record PTR",
-        f"moxi rounds rule {ROUND} Q2 --text TEXT --said SAID --record PTR"]
+        f"moxi rounds rule {ROUND} Q2 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR"]
     do(capsys, said(printed, "then:")[0], K="a", PTR=PTR)
-    do(capsys, said(printed, "then:")[1], TEXT=SAID, PTR=PTR)
+    do(capsys, said(printed, "then:")[1], TEXT=SAID, SAID=SAID, PTR=MOMENT)
     assert at(round_dir) != ("docket", None, "ready")
+
+
+def test_a_printed_answer_records_from_a_comms_message_or_with_said_beside_a_moment(
+        round_dir, real_heard, capsys):
+    fold(round_dir, question("Q1"), question("Q2"))
+    verdict(round_dir, "publishable")
+    real_heard.answers[1234567] = operator_words(1234567, (SAID,), ASKED)
+
+    printed = said(lines(capsys), "then:")
+
+    assert printed == [
+        f"moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR",
+        f"moxi rounds rule {ROUND} Q2 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR"]
+    do(capsys, printed[0], TEXT="Times follow the settings.", PTR=PTR)
+    do(capsys, printed[1], TEXT="Times follow the settings.", SAID=SAID, PTR=MOMENT)
+    ruled = {one.question: one for one in _folded(round_dir).rulings}
+    assert (ruled["Q1"].record, ruled["Q1"].said, ruled["Q1"].said_from) == (
+        PTR, f'Asked: "{ASKED}" Said: "{SAID}"', heard.MESSAGE)
+    assert (ruled["Q2"].record, ruled["Q2"].said, ruled["Q2"].said_from) == (
+        MOMENT, SAID, heard.TYPED)
+    assert real_heard.read == [1234567]
 
 
 def test_what_a_step_s_entry_says_to_read_is_printed(opened, capsys):
@@ -397,7 +433,7 @@ def test_a_flow_with_no_questions_step_prints_the_hold_on_each_stage(opened, cap
         f"{head} B2   step commission",
         f"then:  moxi rounds commission {ROUND} B2 --builder NAME",
         f"waits: Q1 holds B2: {ASKED}",
-        f"  fix: moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR"]
+        f"  fix: moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR"]
 
 
 def test_the_command_printed_for_a_hold_on_a_stage_lifts_it_when_run(opened, capsys):
@@ -409,11 +445,11 @@ def test_the_command_printed_for_a_hold_on_a_stage_lifts_it_when_run(opened, cap
 
     assert said(printed, "fix:") == [
         f"moxi rounds rule {ROUND} Q1 --chose K --record PTR",
-        f"moxi rounds rule {ROUND} Q2 --text TEXT --said SAID --record PTR"]
+        f"moxi rounds rule {ROUND} Q2 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR"]
     shown = run(capsys, "show", ROUND).splitlines()
     assert said([line.strip() for line in shown], "fix:") == said(printed, "fix:")
     do(capsys, said(printed, "fix:")[0], K="a", PTR=PTR)
-    do(capsys, said(printed, "fix:")[1], TEXT=SAID, PTR=PTR)
+    do(capsys, said(printed, "fix:")[1], TEXT=SAID, SAID=SAID, PTR=MOMENT)
     assert said(lines(capsys), "waits:") in ([], ["nothing"])
     assert steps.held_by(_folded(round_dir), "B1") == ()
 
@@ -551,7 +587,8 @@ def test_the_data_holds_each_group_and_each_warning(opened, capsys):
              "claim": f"moxi rounds claim {ROUND} --step verify-design --role checker",
              "questions": [], "waits": [], "causes": [], "pass": "re-check",
              "why": "the design changed since v1, the last version a pass read",
-             "version": 2, "since": 1, "instead": [], "files": [first, second]},
+             "version": 2, "since": 1, "instead": [], "files": [first, second],
+             "brief": [exists.RECHECK_LINE]},
             {"step": "commission", "stage": "B1", "state": "waiting", "built": True,
              "by": None, "tier": None, "model": None, "reads": [], "write": None,
              "then": [f"moxi rounds commission {ROUND} B1 --builder NAME"],
@@ -991,9 +1028,12 @@ def _verdict(tmp_path, work, said="fold-first", findings=()) -> None:
         "findings": list(findings)}, by="critic")
 
 
-def _open_finding(tmp_path, work) -> None:
+def _open_finding(tmp_path, work, **more) -> None:
+    """A `fold-first` verdict at the tip with one open finding, which says nowhere it
+    goes unless `more` gives its `goes`."""
     _verdict(tmp_path, work, findings=[
-        {"id": "L" + "1", "severity": "major", "state": "open", "text": "a fault"}])
+        {"id": "L" + "1", "severity": "major", "state": "open", "text": "a fault",
+         **more}])
 
 
 def _data(capsys) -> dict:
@@ -1057,20 +1097,28 @@ def test_an_open_fix_job_holds_back_the_re_check_until_it_ends(web_build, capsys
     fixing = queue_job("fix-1", "running", name=ROUND, step="fix")
     launcher = stand_in(monkeypatch, Launcher([fixing]))
 
-    for commit in ("before", "after"):
-        verify = _of(_data(capsys), "verify-build")
-        assert verify["state"] == "waiting"
-        assert verify["waits"] == [{
-            "reason": "job fix-1 fixes B1 (running): no re-check starts while a fixer "
-                      "works",
-            "fix": "moxi launcher queue show fix-1"}]
-        assert {"kind": "internal", "slot": 0} in verify["causes"]
-        assert not notices.operator_wait(verify, showing.show(ROUND).state)
-        printed = lines(capsys)
-        assert "queue: job fix-1 (fix) running" in printed
-        assert "  fix: moxi launcher queue show fix-1" in printed
-        if commit == "before":
-            work.commit("tool.py", "print('a fixed tool')")
+    # At the tip the verdict judged, the fix step's group has the job, and the re-check,
+    # which waits for the fix, has no group.
+    found = _data(capsys)
+    assert _steps(found) == [("check", "B1"), ("fix", "B1")]
+    assert [one["job"] for one in _of(found, "fix")["jobs"]] == ["fix-1"]
+    assert "queue: job fix-1 running" in lines(capsys)
+
+    # Once the fixer commits, the fix is done and the open job still holds the re-check.
+    work.commit("tool.py", "print('a fixed tool')")
+    found = _data(capsys)
+    assert _steps(found) == [("check", "B1"), ("verify-build", "B1")]
+    verify = _of(found, "verify-build")
+    assert verify["state"] == "waiting"
+    assert verify["waits"] == [{
+        "reason": "job fix-1 fixes B1 (running): no re-check starts while a fixer "
+                  "works",
+        "fix": "moxi launcher queue show fix-1"}]
+    assert {"kind": "internal", "slot": 0} in verify["causes"]
+    assert not notices.operator_wait(verify, showing.show(ROUND).state)
+    printed = lines(capsys)
+    assert "queue: job fix-1 (fix) running" in printed
+    assert "  fix: moxi launcher queue show fix-1" in printed
 
     launcher.jobs = [{**fixing, "state": "done", "ended_at": _stamp(3600)}]
     verify = _of(_data(capsys), "verify-build")
@@ -1164,6 +1212,7 @@ def test_next_with_queue_jobs_writes_nothing(web_build, capsys, monkeypatch, tmp
     work = web_build(CHECKED)
     work.commit("tool.py", "print('a tool')")
     _open_finding(tmp_path, work)
+    work.commit("tool.py", "print('a fixed tool')")
     stand_in(monkeypatch, Launcher([
         queue_job("fix-1", "running", name=ROUND, step="fix"),
         queue_job("new-1", "failed", name=ROUND, step="verify-build",
@@ -1216,11 +1265,33 @@ def test_an_unread_queue_needs_the_lead_and_is_said_at_the_end(web_build, capsys
                              "be read: the launch log is busy)")
 
 
+@pytest.mark.parametrize("config", [CHECKED, ""], ids=["checked", "no-check"])
+@pytest.mark.parametrize("goes, state", [("fix", "ready"), ("design", "waiting")])
+def test_a_fix_an_open_job_carries_needs_nobody(web_build, capsys, monkeypatch, tmp_path,
+                                                config, goes, state):
+    # With no check, the stage's first group is the re-check's, which lists the job too.
+    work = web_build(config)
+    work.commit("tool.py", "print('a tool')")
+    _open_finding(tmp_path, work, goes=goes)
+    launcher = stand_in(monkeypatch)
+
+    found = next_step.next_line(ROUND, "B1")
+    assert found["needs"] == "lead"
+    if goes == "fix":
+        assert found["line"] == "next: B1 fix ready"
+
+    launcher.jobs = [queue_job("fix-1", "running", name=ROUND, step="fix")]
+    assert next_step.next_line(ROUND, "B1") == {
+        "line": f"next: B1 fix {state}: job fix-1 running", "step": "fix",
+        "state": state, "needs": "none", "driver": False}
+
+
 def test_a_re_check_held_back_by_a_fix_job_is_said_with_its_wait(
         web_build, capsys, monkeypatch, tmp_path):
     work = web_build(CHECKED)
     work.commit("tool.py", "print('a tool')")
     _open_finding(tmp_path, work)
+    work.commit("tool.py", "print('a fixed tool')")
     stand_in(monkeypatch, Launcher([queue_job("fix-1", "running", name=ROUND,
                                               step="fix")]))
 

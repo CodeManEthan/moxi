@@ -2,6 +2,72 @@
 
 ## Unreleased
 
+- The snapshot-read guard covers Grok and Antigravity: every call of either is read in a
+  seat, a tool it doesn't name by its input. Their file tools aren't read for a loopback
+  address, and Antigravity's `write_file` and `edit_file` are refused under the snapshot
+  outside the run's `work/`. Grok's write tools aren't known by name, so a Grok write in
+  the snapshot isn't refused as a write; one that names a live place still is. An
+  Antigravity `read_file` with no `Path` is refused in a seat.
+- memory indexes the copies of cloud sessions that sessions pulls, read from sessions'
+  store as one more Claude Code folder, in every tier and redacted as the rest. The
+  session table records `is_cloud` for such a session (state schema 7), which gets no
+  project label, so no start list or export takes it. A hit from one carries `is_cloud`
+  true in `moxi memory search --json` and `search_memory`, and `cloud` beside the harness
+  in the text. A pull that stores lines starts a catch-up walk through
+  `moxi_memory.start:stored`, as an upload does. A line a cloud session
+  teleported by hand shares with its pulled copy stays one row, under the session read
+  first. A removed copy's rows stay until `moxi memory reindex`.
+- A seat on a snapshot can run its shell commands in an optional OS sandbox, off by
+  default, on Linux and macOS only, which the launcher puts in place. Memory's part:
+  `make_snapshot_run(..., sandboxed=True)` gives the run a canary, the Claude Code settings
+  folders in its clone and a sandbox record, and is refused on Windows, where the
+  snapshot-read guard and the after-run check stand alone; `sandbox_rules(run_dir)` says
+  what a sandboxed command may reach; `probe_sandbox` and the new `moxi memory snapshot
+  probe` try the canary and the run's `state/` and write a line to
+  `sandbox-signs.jsonl`; `record_sandbox_launch` notes the harness version the launch
+  read. These join interface 5. A new session variable, `MOXI_MEMORY_SNAPSHOT_SANDBOXED`:
+  every memory command started with it probes first and refuses, exit 3, when it can read
+  the canary. In a sandboxed seat the guard refuses a Write or Edit of a Claude Code
+  settings file in the run's clone or in Claude Code's own folder, and `snapshot check`
+  flags a sandboxed run's shell calls with no sign of the sandbox, a probe that read the
+  canary, and a shell call that set `dangerouslyDisableSandbox` and ran, and
+  lists the shell calls, the harness versions, protected places made after launch and
+  settings files changed since it.
+- The launch probe of a sandboxed seat, `moxi memory snapshot probe`, no longer reads the
+  run's `protected.json`, which Claude Code's sandbox hides, so a sandboxed launch is no
+  longer refused for it. It tells the seat's clone from the run folder
+  `MOXI_MEMORY_SNAPSHOT` names and the folder it was started in, reads no file for it,
+  and records it in the `launch` line as `work`. Where it can't tell the clone (a working
+  folder in no run's `work/` or inside another run's clone, or a variable that names no
+  run folder) it tries nothing else, prints a sentence that starts "the seat's clone
+  can't be told" and names the value at fault, writes it as the line's `refused` where
+  the run can be written, and exits 1; the public `probe_sandbox` raises `ValueError`
+  for a run folder that is no run folder. A settings file that is empty or no regular
+  file counts as absent, as Claude Code's sandbox on Linux binds an empty file over a
+  missing one. `snapshot check` lists each `launch` line whose clone isn't the run's own
+  and each that told none, and compares the settings files only when the first line's
+  clone is the run's. A new test runs the probe in a real sandbox (bubblewrap on Linux,
+  Seatbelt on macOS) and skips with what is missing where neither works, except under
+  `MOXI_TEST_BUBBLEWRAP=1`, which the repository's Linux check jobs set.
+- memory's guards file names, beside `GUARDS`, the setting the snapshot-read guard's
+  verdict depends on (`SETTING_KEYS`): `guard.snapshot_read`. turns reads it to carry the
+  guard to a Claude Code cloud session; a turns that knows no `SETTING_KEYS` loads the
+  file as before.
+- `moxi memory export` and `moxi memory import` run on Windows too; they no longer
+  refuse there.
+- On Windows an archive folder that lists nothing is no longer taken as answering when
+  memory read sources from it: the count of sources read from under a folder now goes by
+  Windows' separator, where before it found none.
+- `moxi memory snapshot remove` and the end of `snapshot add` refuse, exit 3, when the
+  system doesn't let a snapshot's folder be moved, and leave the snapshot whole and listed.
+  On Windows that is so for `remove --force` while a run holds its lock, and the refusal
+  names the runs. A snapshot whose replacement can't be put in place is put back.
+- `moxi memory snapshot add NEW --like NAME` warns of each repo and notes folder read
+  from git that gives another commit for the moment than the one NAME recorded, or that
+  is in no git work tree now; a commit made after the moment gives no warning.
+- A seat on a snapshot protects the harness history files (Claude Code's `history.jsonl`
+  and `file-history/`, Codex's `history.jsonl`) in the folder of every account the core
+  `accounts` setting lists, beside the harness's own folder.
 - The snapshot-read guard covers Copilot and Muse. It reads Copilot's `Bash`, `Read`,
   `Grep`, `Glob`, `Write` and `Edit` by Copilot's fields, and Muse's `bash`,
   `bash_input`, `monitor`, `powershell`, `powershell_input`, `read_file`, `search`,
@@ -50,7 +116,7 @@
   when sessions stores uploaded sessions, memory starts one catch-up walk, which reads
   the upload store as it reads every root, its rows marked `uploaded`.
 - A seat on a snapshot (interface 5): `snapshot_plan` reads a snapshot and gives the
-  variables a seat runs with, making nothing; `make_snapshot_run` makes the run folder in
+  variables a seat runs with and the snapshot's cut list, making nothing; `make_snapshot_run` makes the run folder in
   the snapshot (the session table and recall log copied in, the run's lock, the run's
   clone of the frozen repo the working folder lies in under `work/`, and the
   run's protected paths: live notes folders, every installed module's folders but the

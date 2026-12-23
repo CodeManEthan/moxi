@@ -2,6 +2,106 @@
 
 ## Unreleased
 
+- A module or program may mark one message it sends under a send-only name as taking
+  replies until a time (`api.send_as`, `send_under` and `tell` take `replies_until`; API
+  interface 13). A reply to it from the operator's own lane, or from a name it was sent
+  to, is kept with it, delivered to nobody and read by `api.replies_to`, which now gives
+  each reply's `person` mark. `api.end_replies` takes the mark off sooner, and
+  `api.keeps_marked_replies` says whether the running daemon keeps such replies.
+  `SendResult.replies_until` and a told send's `replies_until` say that the mark was
+  kept; None on a message that posted means it takes no replies. Every
+  other reply to a send-only name is refused as before. The store moves to schema 12.
+- `moxi comms acp` takes `--model`, `--effort`, `--add-dir` (repeatable) and
+  `--off-posture`, and hands them to turns' ACP host as given; `--dry-run` prints them.
+  Each `--agent-arg` reaches the host as one word, `--agent-arg=WORD`, so a word that
+  starts with a dash reaches the agent. An Antigravity launch in `auto` mode that carries
+  comms' tools is stamped `MOXI_COMMS_SHELL_REACH=off` and taught the tools only. comms
+  offers API interface 12 now: interfaces 10 and 11 and `api.ACP_WRAPPER_FLAGS`, the
+  options the wrapper hands to the host.
+- A send to a session in its own terminal whose terminal host says it holds more than one
+  session open (Grok after `/clear`, `/new` or a `/resume` back) adds `It may be in the
+  session the person left.` to its handed-over words, in `send`, `send --check`, a reply,
+  the message tools and `Recipient.reason`. The send asks each such recipient's host
+  once, all at once, with one 1.5 s deadline for them all, through turns' interface 14
+  (`sending.LEFT_SESSION`, `SESSIONS_WAIT_S`); with no answer, an error or an older turns
+  the words are as before. `moxi comms terminal` takes `--harness muse` once turns'
+  terminal host knows Muse.
+- `moxi comms terminal --harness grok --name NAME [options] -- grok [WORDS...]` (also
+  `moxi-comms-terminal`) starts a tool in the person's own terminal under a comms name,
+  through turns' terminal host, which needs turns' interface 12. Its adapter binds with
+  `asks`, asks the daemon before each step and puts one message at a time into the
+  conversation (`put_in`), reporting what the host saw (`shown`). A send to such a session
+  says it is handed over when its terminal is free, never "delivered", with delivery
+  `waiting`. A message sent again says so in its frame line. `moxi comms agents` shows why
+  such a session's mail waits, while some does, and `explain` and `agents` read that
+  reason for mail pushed to it too; a sighting clears it. The daemon's `session` answer
+  carries `asks`. comms offers API interface 10 now: interface 9 and
+  `api.TERMINAL_WRAPPER`. `DaemonClient.bind` takes `asks`.
+- A chat is rung at most once every ten seconds, where it was once a minute, so an answer
+  that comes soon after the last ring wakes the chat in seconds. A ring still running
+  holds the next until it ends, and one ring still carries all the mail that waits. The
+  backoff after a refused ring keeps its minute's base (2, 4, 8 and 16 minutes, then
+  every 30), and the ringer still waits a minute before it looks again after a look that
+  failed, an alert it couldn't post, or a `claude` that couldn't be started. `ring` adds
+  `RING_BACKOFF_S`.
+- With the launcher installed, the daemon refuses a seat preset's name to a session the
+  launcher started as something else. Each adapter sends its session's launch id
+  (`MOXI_LAUNCHER_REQUEST`) with `bind` as `launch`, read once at its first bind: "" when
+  the variable isn't set, and nothing when the launcher's API can't be loaded. Before it
+  binds a name, the daemon asks the launcher's `seat_name` (interface 10). A session
+  launched under another name, or with no comms name, is refused `name-reserved` with
+  the seat's command. A session started outside the launcher binds with a mark, and so
+  does one whose wrapper sent no launch, or whose launch the log doesn't have or can't
+  read. `agents`' `seat_mark`, `api.Agent.seat_mark`, `api.RosterRow.seat_mark` and
+  `--json` carry the mark. `moxi comms agents` prints `not launched as seat NAME: REASON`
+  after the adapter, and `moxi doctor comms` warns once for each marked binding. A bind of
+  kind `connector` and an auto-named one aren't asked. With no launcher, an older one, or
+  presets that can't be read, the bind goes on as before.
+- A message whose turn you stopped in a Claude Code session no longer goes in again by itself: it waits for the session's next turn end.
+- The connector's `startup` line counts each of the name's unread messages once, from
+  the daemon's `unread` read, mail held back or in an open digest included, instead of
+  at most the 64 pushed to the connector, and a second line counts its late replies and
+  urgent messages. The count is bounded to a second; when it fails, the line counts the
+  pushed mail as `N or more`. `Link.unread` takes an optional `timeout`.
+- A daemon restart, or a dropped connection, in the middle of a turn no longer puts that
+  turn's mail into the session a second time. The adapter keeps what it put in as the
+  launch's, takes the copy the new binding is handed into a digest of its own, and acks it
+  by that turn's end; a turn that did not answer still gets the mail again. Sessions
+  already running when this is installed repeat as before until launched again.
+- A session with a comms name loads comms' wire module in its turns process at its
+  `start`, so a later change to that file makes the session read as running old code. A
+  session with no comms name loads none of it.
+- While the connector module is installed, only a binding of adapter kind `connector`
+  binds the names `[connector] identity` and `identities` list: the daemon refuses
+  another kind `name-reserved`, reading the names at each bind, and mail for such a name
+  waits until the connector binds it. `identity_state` answers `reserved`, module
+  `connector`, for one that is not bound.
+- A message on the operator's lane can carry the person mark. `moxi comms send` and
+  `reply` there run Moxi's person test (`moxi.terminal.person()`) and mark the message
+  when it holds; the Comms page marks a send when its request carries ui's person mark.
+  The send goes through either way. The daemon keeps the mark for the operator's lane
+  alone (`send`'s `person`; beside any other name it is refused) and lists the
+  capability `person-mark`; `attributed_message` gives `person`. comms.db's step 11
+  adds `messages.person`, so older messages carry no mark. A caller of the API sends
+  none. Comms API interface 11 adds `attributed`'s `person` and
+  `api.keeps_person_mark()`; this version doesn't offer interface 10. The mark is as
+  strong as the operator's credential and no stronger (`docs/security.md`).
+- The connector's `send` tool and a session's comms `send` and `reply` tools take the
+  operator's words as `words` (1 to 8 quotes, each exactly as heard) and `asked` (the
+  question as it was put), which go on the message's `::words` line after its text and
+  questions. `api.send` and `api.check` take them as keywords, and the page's send box
+  sends its text as the operator's words, one quote per line, unless it is over 8 lines
+  or 1,800 characters. `moxi comms send` and `reply` take none. Words that can't go on
+  the line, `asked` without `words` among them, are refused (`words-shape`).
+- The retired standalone OpenCode server and window are gone. The OpenCode home check
+  starts its own bare server, while hosted sessions and their cross-platform console
+  handling live in turns.
+- A session whose harness takes messages into its own terminal binds with `asks: true`
+  and asks the daemon before each step (`hand_next`, `hand_report`). comms.db's step 10
+  adds `hands`, which holds a message sent into a terminal until it shows: it is never
+  sent again by itself, its sender and the connector are told once after 5 minutes, and
+  `moxi comms unseen` lists such messages and sends one again or lets it go. `remove`,
+  `explain`, `agents`, the tools' history and the Comms page read them too.
 - The `send` block reads the address's queue again after a send when the read is refused,
   gets no answer, can't be read, or comes before comms has queued the message: a second
   apart and three times more at most, as the Comms page reads a 503 again. A held
@@ -16,6 +116,12 @@
   nothing; the ring row, `ring_chat`'s answer and the doctor's new `ring account` row say
   why. comms' config refuses an id that isn't written as one (`ring.ring_env` makes the
   listing check each time a ring reads the list).
+- On a connector with provider interface 6, comms' `mail` section of `startup` is keyed
+  on the chat's Moxi identifier and shows the line of the name the identifier picks, and
+  `startup` records the chat's session id as that name's chat address, which that
+  name's mail rings. An identifier that names no listed name, as a tool call's does,
+  picks `[connector] identity`. The README's "Several names" says how a chat picks its
+  name, and `docs/security.md` that the identifier is a selector, not a lock.
 - Home's Comms row sends the count of messages waiting as its figure `waiting`, in the
   shape ui's `docs/home.md` sets out, and no items.
 - `moxi comms acp` (also `moxi-comms-acp`) starts an ACP session with a comms name,
@@ -89,7 +195,7 @@
   connector's names (`connector.identity` and `connector.identities`) and the names in the
   new setting `words.from` (empty by default), each
   only for a message it sent while bound as a standing identity, and from the operator's
-  own message. No command, tool or page writes the line in this version.
+  own message.
 - A send whose text ends in a `::words` line is refused (`words-line`), and nothing is
   sent.
 - Comms API interface 9 adds `replies_to(identity, reply_to, author)`: the replies one

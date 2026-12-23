@@ -2,7 +2,9 @@
 (`moxi_memory.api`). Interface 3 is interface 2 and `export`. Interface 4 is interface 3
 and `weigh`, `note` and `Weighing`. Interface 5 is interface 4 and a seat on a memory
 snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
-`SnapshotRefused` and `SNAPSHOT_ENV`.
+`SnapshotRefused` and `SNAPSHOT_ENV`, with the seat's optional OS sandbox:
+`sandbox_rules`, `probe_sandbox`, `record_sandbox_launch`, `SandboxRules`,
+`SandboxProbe` and `SNAPSHOT_SANDBOXED_ENV`.
 
 * `search(query, *, project=None, since=None, harness=None, results=False,
   subagents=False, scratch=False, forks=False, limit=10) -> Result`: search past
@@ -43,6 +45,30 @@ snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
   snapshot a seat can't run on, and for a `work_dir` in no git repository or in a work
   tree the snapshot holds no clone of.
 * `SNAPSHOT_ENV`: the variable that names a seat's run folder.
+* `make_snapshot_run(..., sandboxed=True)` makes a run whose shell commands the launcher
+  puts in an OS sandbox, on Linux and macOS only (`moxi_memory.snapshot_sandbox`): the
+  run also gets its canary, the harness settings folders in its clone, and its sandbox
+  record. On Windows it raises `SnapshotRefused`; there the snapshot-read guard and the
+  after-run check stand alone.
+* `sandbox_rules(run_dir) -> SandboxRules`: what a sandboxed command of the run can
+  reach, read from its protected paths, each path as written and real: `hidden`,
+  `read_only` (opened back inside a hidden folder), `read_write`, `transcripts` (read-only,
+  not hidden), `settings_dirs` (kept from writes) and `missing` (hidden entries that don't
+  exist). Raises `SnapshotRefused` for a run that isn't sandboxed.
+* `probe_sandbox(run_dir, *, kind, env=None, cwd=None) -> SandboxProbe`: run inside the
+  seat, it tries the run's canary and a write and read in the run's `state/`, and appends
+  its line, kind `launch` or `seat`, to the run's `state/sandbox-signs.jsonl`;
+  `SandboxProbe.ok` says the canary was refused and the run written and read. A `launch`
+  probe first tells the seat's clone from `run_dir` and the working folder `cwd`, and
+  its line holds it as `work`; where it can't tell the clone, the line holds only the
+  sentence that says why, as `refused`, and `ok` is False. A `launch` probe whose
+  `run_dir` is no run folder writes no line and raises `ValueError`, its message the
+  sentence. `moxi memory snapshot probe` runs it, kind `launch`.
+* `record_sandbox_launch(run_dir, *, harness, version)`: note the harness version the
+  launch read, which the after-run check sets beside the transcripts'.
+* `SNAPSHOT_SANDBOXED_ENV`: the variable a launch sets to `1` in a sandboxed seat; every
+  memory command started with it probes first, kind `seat`, and refuses when it can read
+  the canary.
 
 Reading a session is sessions' (`moxi sessions read`), not memory's: a hit names its
 harness, session and time for that.
@@ -54,6 +80,8 @@ from .export import Exported, export
 from .index import IndexMissing, IndexUnreadable, StateUnreadable
 from .search import Filling, Hit, Result, cut, search
 from .snapshot import Refused as SnapshotRefused
+from .snapshot_sandbox import (SNAPSHOT_SANDBOXED_ENV, SandboxProbe, SandboxRules,
+                               probe_sandbox, record_sandbox_launch, sandbox_rules)
 from .snapshot_seat import (SNAPSHOT_ENV, SnapshotPlan, SnapshotRun, make_snapshot_run,
                             snapshot_plan)
 from .status import Status, status
@@ -62,4 +90,6 @@ from .weigh import Weighing, note, weigh
 __all__ = ["search", "Result", "Hit", "Filling", "status", "Status", "IndexMissing",
            "IndexUnreadable", "StateUnreadable", "cut", "export", "Exported", "weigh",
            "Weighing", "note", "snapshot_plan", "make_snapshot_run", "SnapshotPlan",
-           "SnapshotRun", "SnapshotRefused", "SNAPSHOT_ENV"]
+           "SnapshotRun", "SnapshotRefused", "SNAPSHOT_ENV", "sandbox_rules",
+           "probe_sandbox", "record_sandbox_launch", "SandboxRules", "SandboxProbe",
+           "SNAPSHOT_SANDBOXED_ENV"]

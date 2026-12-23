@@ -42,7 +42,8 @@ the `moxi` command.
   under turns, and a pulled Codex limits reading needs `codex` on PATH. The token index,
   the reports, the prices and the stored limits need no harness running.
 - `moxi usage prices update` fetches LiteLLM's price file from GitHub; nothing else in
-  usage fetches from the web unless turns pulls a Codex reading (see Commands).
+  usage fetches from the web unless turns pulls a Codex reading, or `prices.fetch_unknown`
+  is on (see Commands).
 
 ## Where its files live
 
@@ -199,7 +200,8 @@ so a counter cleared before its reset shows its new number. Codex's takes the ne
 reading. When a window has three or more
 readings of its current period in the last `limits.projection_minutes` (60), a straight
 line through them says when it reaches 100%, given only when that comes after now and
-before the reset. Of what else a reading says, the line prints only a spend limit's
+before the reset. The line names that basis: `full by 7:40 PM on a straight line over the
+last 60 minutes`. Of what else a reading says, the line prints only a spend limit's
 dollars; `--json` keeps all of it.
 
 After a window resets, it reads `not reported` when a newer reading of the same harness
@@ -277,6 +279,51 @@ plan harness with no reader or a main window that reader does not give. It reads
 `rule(rule)` reads the same shape and raises `RuleError` at the first problem. `room()`
 checks a rule the same way whether it gets a mapping or a `Rule`.
 
+### A floor of usage points
+
+A rule may also set `min_usage_points_left`, the usage points of a window's 100 that
+must be left after the job, and `when_usage_points_unknown` (`wait`, the default, or
+`go`):
+
+```toml
+marks = [{ window = "5h", percent = 90 }]
+min_usage_points_left = 5
+when_usage_points_unknown = "wait"
+```
+
+`room(harness, rule, work=LABEL)` checks the floor on every plan window of the account.
+The job's predicted share is the high size of the work label's profile for that harness
+(never another harness's), at the window's conservative rate. The job fits a window when
+the usage points left, less that share, stay at or above the floor. A window it doesn't
+fit refuses the entry (`usage-points`), and so does a mark that is over; marks still read
+the window as it stands and add no share. The answer keeps every window as
+`floor_windows` and the deciding one as `floor_window`: points left, predicted share,
+what is left after, their labels, and the rate's age when it is the last known one.
+
+An entry with a floor waits while one of these holds on a window the floor applies to,
+unless it sets `when_usage_points_unknown = "go"` (reason `usage-points-unknown`; the
+marks' `when_unknown` never admits it):
+
+- The account's reading is stale or missing. The next reading of the account clears it.
+  A Claude account is read only through a live session there, so an idle one waits until
+  a session runs on it, even when its rate is known.
+- The harness has no profile for the work label: it ended no such job in the last 30
+  days. One ended job clears it, from an entry with no floor or with `go`.
+- The profile holds a job on a model with no price. The model's price clears it at once,
+  from the model table or a `[[model]]` row.
+- The profile holds a job with no recorded tokens. It clears when the last such job is
+  more than 30 days old; the answer gives the day.
+
+A missing rate holds nothing back. A window whose last two days of readings give no rate
+is checked at its last known rate, worked out again from the readings kept
+(`limits.history_days`) inside the current plan epoch, and the answer says how old it is.
+A window with no rate ever known takes no part in the floor, whatever its reading or the
+profile says, and the answer says so; with no other window and no marks the reason is
+`no-rate`, with room. That is every Antigravity window, every OpenCode and Pi entry (no
+usage reader), any account whose plan is incomplete (for Muse and Grok, until a
+`[[usage_account]]` row gives the plan), and every window after a plan change until the
+new plan's first rate. Its percentage marks still hold the entry.
+
 `moxi usage room` prints the answer. See Commands.
 
 ## Notices
@@ -308,6 +355,20 @@ row has no `percent`: its first check records the time and fires nothing, then i
 for the newest period whose reset passed since the previous check, provided the period
 was used and its readings establish when it opened. That leaves out unused windows and
 Codex's moving zero-percent reset.
+
+An `unscheduled-reset` row tells a window that reset ahead of schedule: two consecutive
+readings of one account's window, both filed under it, the earlier at 5% used or more and
+the later at 1% or less, seen before the earlier one's reset time. The readings store
+records each such reset when the later reading is stored (readings already stored are
+never checked), and `moxi usage limits`, its `--json` and the page show the reset of a
+window's current period: when it was seen, the percent before and the reset it came ahead
+of. The row takes no `percent` and an optional `usage_account` (without it, every account
+of the harness); its `text` may use `{account}`, `{window}`, `{percent}` (used before the
+reset), `{seen}` and `{reset}`. It fires once for each reset seen after the row's first
+check, as long as it was seen within the eight days a firing is kept. Before telling, the
+timer reads at once the sign-in of an account with a reset seen since its last read, so a
+reading filed under the wrong account, which can look like a reset, is taken off it with
+its reset and nobody is told. With no such row nobody is told.
 
 `to` names comms recipients. `tell_live_agents` adds every live agent holding a session,
 `tell_directors` adds comms' policy directors, and `tell_queue_owner` adds comms' queue
@@ -358,6 +419,64 @@ not used and never rejects job measurements; differing windows still may. Usage'
 interface 15 exports read-only `signin_state`, `signin_states` and `SigninResult`, and
 `/api/limits` carries `signin_state` on each window row.
 
+Usage also notes who each account's folder is signed in to, where the sign-in command's
+answer names the account (Claude's `email`): it keeps only a SHA-256 digest of that name,
+never the name, and shows neither. The first signed-in read that names someone sets the
+digest. A later read that names another account opens a changed span, from the last read
+that matched to the next read that matches. A limits reading observed inside the span, or
+an indexed session file whose first request falls inside it, belongs to no account: no
+rate, profile, plan epoch or reset record uses it, and nothing moves to another account.
+A file is filed whole, so one begun before the span keeps its account, a session resumed
+after the change included. A read that names nobody (signed out, failed, or a harness
+with no sign-in command) opens and ends no span, and a changed sign-in never supplies a
+tier, a provider plan id or a plan epoch. This has three limits. A span is as wide as the
+reads around it, so right readings lose their account too: those from up to one read
+interval (an hour) before the folder changed, and those from after it was put right until
+the next read. They are kept without an account, and rates and resets see a gap there.
+And the digest is of whoever the first read names, so a folder already signed in to
+another account by then is not seen as changed; when two accounts of one harness have the
+same digest, both are named as signed in to one account, which opens no span. And the
+name is the email alone, so a change between two organizations that share one email is
+never seen.
+Readings from before the change was seen are not repaired.
+
+`moxi usage accounts`, `moxi usage limits` and `moxi doctor usage` (as a warning) say a
+change, what follows from it, and the ways out with what to type:
+
+- It was a mistake: sign the folder back in with the harness's own command
+  (`claude auth login` for Claude, with `CLAUDE_CONFIG_DIR` as that account has it), then
+  run `moxi usage accounts`, which reads it at once.
+- It is meant to stay: give the folder an account of its own, with an id no account has
+  had. While no list has a row for the harness, one command does it, printed with the id
+  and name filled in:
+
+      moxi config set moxi accounts --add "{id = 'claude-2', harness = 'claude', name = 'Claude Code 2', home = 'default'}"
+
+  Where the account is listed, change the `id` of its row by hand, in the file
+  `moxi config moxi path` names (`moxi config usage path` for a `[[usage_account]]` row
+  that is the account), then in its `[[usage_account]]` plan row and in each queue entry whose
+  `usage_account` is the old id. Don't add a second row for the same folder: two accounts
+  of one harness may not share one, and the whole list is refused.
+
+  The next pass files the folder's older session files under the new id too, those from
+  before the change included, so that account's burn can read high until
+  `points.burn_hours` have passed. No rate counts them: a rate reads only between the new
+  account's own limits readings.
+
+With no row for the harness, the account's folder is the one the harness's own variable
+names where the command runs (`CLAUDE_CONFIG_DIR` for Claude), else the default one. The
+sign-in is read there, and the printed ways out name that folder. If your shells set that
+variable and the timer doesn't, the two read different folders. When those are signed in to
+different accounts, each switch reads as a change of account and the figures lose readings
+to it, so give both folders a row in the core `accounts` list.
+
+What follows depends on the list. A listed account keeps only its own readings, so a
+queue entry with limit marks finds its last one too old after `limits.max_age_s` and has
+no room (unless its rule says `when_unknown = "go"`) until that window's reset time, when
+the window counts as 0% used again. With no row for the harness, limits and the room
+check also read the readings that have no account, so they show and go by the other
+sign-in's figures.
+
 Before the core list has a row for a harness, usage keeps reading its old account rows
 in full. Such a row gives a stable `id`, display `name`, `harness`, and `home`.
 `home = "default"` means the harness's normal home; another absolute or home-relative
@@ -375,49 +494,109 @@ responses, credentials, environment values, or configured home paths. Repeating 
 call is safe. `moxi doctor usage` prints the canonical usage store and warns if the
 launcher last observed another one.
 
-### Comparable usage points
+A queued run whose launch selects no account (its harness has no row in the core
+accounts list, or its preset names a home no account holds) is bracketed too, under the
+account whose configured source root is the one its launch's own environment gives
+(`observed_account`); when that root is no one account's, the run is not observed. This
+only watches: the launch's environment, account and stamps are what they would be
+without usage, and a fault in usage's begin or finish call is kept on the run as
+`usage_error`. A run whose session the launcher learns is joined to it. A run that learns
+none (a headless Grok or Muse run, an Antigravity slot run) is logged with its rotation
+entry, work label and outcome and its session unknown, and its tokens stay in the row
+usage makes for that unqueued source session.
 
-`moxi usage points` measures work in one fixed unit across every harness and account.
-Bundle v1 is 1,000 fresh-input tokens, 10,000 cache-read tokens, 800 cache-write tokens,
-and 200 output tokens. Each class is one quarter of a point at that quantity, so one
-whole four-class bundle is one usage point. The bundle is shipped code, not a setting;
-models and accounts never change it. Its version and SHA-256 fingerprint accompany
-every conversion.
+### Usage points
 
-A source class it did not report stays absent. The converter adds only reported classes
-and labels the result `estimate`; a complete four-class row is `measured`. Account-wide
-intervals, burn, capacity and work profiles are `local-only` because the index can miss
-work done on another machine or app. Calibrated values also carry `estimate`, and values
-that predict future work carry `model-blind`.
+`moxi usage points` counts each usage account's plan windows in usage points. A usage
+point is one percent of one account's window, so every window of every account holds 100.
+A usage account is a `[[usage_account]]` row, a row of the core accounts list, or the one
+implicit account of a harness with neither.
 
-For each account, usage pairs a provider window's climbs with all attributed indexed
-requests in the same half-open intervals. A rate starts after five class-consistent
-intervals and at least three percentage points of movement. It fits token classes
-separately when their mix identifies them, and otherwise publishes a `single-rate`
-fallback. A class fit publishes each class's percent-per-token and tokens-per-percent
-rate. Plan changes never share a rate. Each window publishes conservative, typical and
-optimistic capacity and remaining-point values. A climb with no local requests counts in
-the conservative value through the rate over all climbs, so work on another machine
-lowers it without making it zero. When no climb has a local request, the window stays
-collecting, because nothing says what a point costs. The account shorthand takes the least
-conservative remaining value across every window, even when `--window` narrows the rows
-shown. Capacity and remaining points stay unknown while evidence is collecting, the plan
-is incomplete, or configured and detected plan facts disagree.
-Muse chooses its shorter window's length and can leave it out. Such a window can't be
-valued: the shorthand is unknown then, and a note says so. A limit that isn't a usage
-window, such as Claude's spend limit, doesn't count here.
+A window's used points are the provider's used percent, and its left points are 100 less
+that, never below 0. Both come from a fresh reading only (state `fresh`, no older than
+`limits.max_age_s`); with a stale or missing reading both are unknown. They need no rate,
+so they show while a rate still collects, and they are `measured`.
 
-An account without a percentage window still has numeric local burn. Its plan may set a
-window allowance in `usage_point`; then usage can also show capacity and remaining
-points once the plan gives a reset anchor. Without that anchor, capacity is known but
-used flow and remaining points stay unknown. Provider-native allowances stay unknown;
-no current harness exposes a qualifying documented counter. Unsupported provider fields
-remain absent.
+What a job costs on a window is its weighted size times the window's percent per size.
+The weighted size of a group of requests is what the cost tracker prices it at
+(`moxi usage terms`): fresh input, cache reads, 5-minute and 1-hour cache writes and
+output at the exact model's own prices, tiers included. It is worked out at each read and
+never stored, so a price update or a `[[model]]` row reweighs old and new requests alike
+without starting a new plan epoch. No size, rate or dollar figure is ever shown.
 
-`moxi usage points jobs` profiles completed queued jobs with numeric points by work
-label. A profile is past work, not a prediction; it shows the median, low and high job
-cost and keeps the union of every contributing row's absent classes. JSON also keeps
-every matching job and source observation, including its exact model audit fields.
+For each account, plan epoch and window, usage sets each climb of the provider's percent
+against the account's whole indexed flow over the same half-open interval, queued work
+and not. Only a complete interval counts: none of its requests left a token count out,
+and every group of them was priced. A rate needs five complete intervals and three
+percentage points of movement, and percentages never cross a plan epoch. The typical rate
+is all complete movement over all complete size; the conservative one is the highest
+(the largest cost and burn, the earliest fill) and the optimistic one the lowest, each
+widened by the reading's quantum. A climb with no local flow shows that something
+elsewhere spent the plan, and counts only in the pooled rate. When no complete climb has
+local flow, the window keeps collecting. When the newest three complete intervals don't
+overlap the earlier ones, the window is `changed`: its costs, burn and fill are unknown
+while its used and left points stay. A climb with no local flow among those three counts
+as above any rate. An incomplete plan or one whose configured and detected facts
+disagree has no rate either.
+
+Unknown is never 0. A request that left a token class out makes its group partial: its
+reported classes are weighed, and the result is an `estimate` that names the absent
+classes. A job none of whose requests reported any class has no recorded tokens, and its
+cost is unknown. Where a provider bills a cache write as input, an unknown write count is
+priced as the tracker prices it, the rule is named, and the request is not partial.
+Tokens of a model the table can't price have an unknown size: a job's cost, a work profile holding
+such a job, an interval (left out and counted) and an account's burn are unknown, and the
+text names the model once, with the fix: its published price goes into the model table
+(`moxi usage prices update`, or a `[[model]]` row in usage's config).
+
+An account whose harness has no usage reader (OpenCode and Pi) has no used or left points,
+burn, fill or cost: each is unknown, with the reason `no usage reader`. A window its plan
+lacks has no share and decides nothing; its table names the account with `no such window`.
+A window that counts only some of its account's models gets a rate only when its source
+names them. Antigravity's groups (`gemini`, `3p`) don't, so each shows its used and left
+points from its own reading, and its costs, burn and fill are unknown.
+
+Burn is the account's whole indexed flow over the last `points.burn_hours` hours, per hour,
+in each window's points, with the three bounds. Fill extends the typical burn to where the
+left points run out; a reset before that shows as `resets first`, and a burn that isn't
+positive or isn't known gives no fill time, with its reason. The provider's own pace in
+percent per hour stays beside it.
+
+The account's one figure, `usage_points_left`, is the least conservative left points of its
+windows, with the deciding window named, even when `--window` narrows the rows shown; it
+is unknown while any window's left is unknown. Muse chooses its shorter window's length
+and can leave it out. Such a window can't be valued: the figure is unknown then, and a
+note says so. A limit that isn't a usage window, such as Claude's spend limit, doesn't
+count here.
+
+A plan window's `allowance` may name only a documented provider counter's unit. No harness
+documents one, so usage refuses its config while a plan window has an `allowance`, naming
+the account row and the window, until you remove it.
+
+Every derived number carries its provenance labels: `configured` when a price row of
+usage's config priced one of its requests, `estimate` when it is fitted, partial or a
+projection (fill time is the only projection), `local-only` when it is what this machine's
+index sees of an account or a label (rates, burn and profiles), and `measured`, alone, when
+none of those applies. A job's own size is `measured` when complete; in a window's points it
+takes the rate's labels too, so every cost and burn is at least `estimate` and `local-only`.
+
+`moxi usage points jobs` gives a work profile per work label and harness: the ended runs of
+that label as that harness ran them, on any of its accounts, in the last 30 days, with the
+costs of the typical (median), low and high job on every window of every account. The
+figures stand only when every job has a size. A job on a model with no price makes them
+unknown until a price is added; a job with no recorded tokens makes them unknown until the
+last such job is more than 30 days old, and the line gives that date. A run that started no
+turn spent nothing and is no job: the stored `outcome` `launch-failed` or `synthetic-error`
+leaves it out, unless a model's tokens were recorded for it. A run with no end recorded is
+counted beside the figures. JSON keeps every run read, those left out included, with its
+token rows by class and exact model, as an audit log.
+
+A run marked `launch-failed` may have begun a turn, and then its spend is missing from the
+profile.
+`--since` changes the profile and the clearing date that are printed, and never a room
+check.
+A run cut off in its last prompt can read a little low, since that prompt's tokens may
+never have been written.
 
 Every request every harness wrote is kept in one SQLite file, `STATE/usage/index.db`, so a
 report never reads the harnesses' files itself. A pass brings it up to date: it lists each
@@ -586,7 +765,8 @@ model table can't price the model (it doesn't know it, or has no input price or 
 cache-read price of the row's own), when no call names a model or states its cache read
 (a harness that never says it may not cache at all), or when the numbers give no restart
 point. A model with an input price of 0 is priced: OpenCode's free models never get a
-warn-at mark, since restarting a free session saves nothing.
+`1x`, `1.5x` or `2x` warn-at mark, since restarting a free session saves nothing (a
+percent mark, which rests on the window alone, still fires on them; see The warn-at mark).
 
 A model the table can't price still gets marks to fire on, estimated from its reader's own
 S, P and g. The ratios r and w come from the model's own row looked up with the request's
@@ -602,8 +782,9 @@ mark says so, what it rests on and how the real numbers get in:
 `estimated from standing ratios; ...`. When the fetched price table is from today or
 yesterday and still lacks the model, the second half names the `[[model]]` row to add
 (`id`, `input`, `output`, `cache_read` and `window`) and the config file to add it to.
-Once a row for the model is in the table, the next reading gives its exact mark and says
-nothing more. An estimate needs calls that state their cache read; with none, there is
+With `prices.fetch_unknown` on and the launcher installed, both halves add `; Moxi also
+fetches the price table once a day`. Once a row for the model is in the table, the next
+reading gives its exact mark and says nothing more. An estimate needs calls that state their cache read; with none, there is
 no mark.
 
 `moxi usage restart-point SESSION` prints a session's restart point, or with `--agent ID`
@@ -619,8 +800,9 @@ nothing is written.
 With turns installed, usage's after-tool listener tells the model when a context passes
 its mark: `context 120k: past the 1x mark for <model>` (the context in thousands,
 halves up). The
-mark is the launch's `MOXI_USAGE_WARN_AT` (`1x`, `1.5x`, `2x`, `off`); a session with no
-stamp gets no notice, and no config setting stands in for one. The launcher stamps its
+mark is the launch's `MOXI_USAGE_WARN_AT` (`1x`, `1.5x`, `2x`, a percent such as `30%`,
+or `off`); a session with no stamp gets no notice, and no config setting stands in for
+one, and a stamp that names no mark (`3x`, `95%`) is off too. The launcher stamps its
 `warn_at` row, `2x` unless the launch sets another; a seat launch or a Codex launch is
 stamped only with a mark it sets, so set `warn_at` on such a launch, its preset or
 `[defaults]` to be warned. The main session and each of its agents are measured against
@@ -630,6 +812,46 @@ call. Each threshold is capped at 90% of the context window the session reports,
 model table's window when the session reports none. If the calls do not give a restart
 point yet, a hard mark uses that window bound while the warn mark stays unavailable. A
 reader with neither a restart point (nor an estimate) nor a known window has no mark.
+
+A percent mark, `<n>%` with n a whole number from 1 to 90 written plainly (`30%`, never
+`030%`, `30.0%` or `30 %`), sits at that share of the context window `moxi usage
+context` measures the session against, so `30%` fires once that command's percent
+reaches 30: `context 300k: past the 30% mark for <model>`. The window is the one the
+harness reported, else the model table's row for the model id as the request names it, so
+a `[1m]` id goes by its 1,000,000-token window, while the restart-point marks keep the
+base id's window for their cap. It needs no price and no restart point, so it also fires
+on a free model and on calls that state no cache read, and no 90% cap applies to it. A
+percent mark holds for the main session only, as notice and as crossing; an agent of a
+session stamped with a percent notice is warned at its own `2x` instead, and the session's
+marks still show the percent. When neither the harness nor the model's own row gives a
+window, the percent goes by the window of the model's previous version, else by an
+assumed 200,000 tokens, and the line says it is an estimate: `(estimated from
+claude-opus-5-5; for the real numbers run moxi usage prices update)`, or `(estimated from
+an assumed 200,000-token window; ...)`. `moxi usage marks SESSION` shows the same words.
+A percent mark brings no early line of its own (below); the notice's words say it.
+
+The safety limit on context is one machine setting, `marks.safety_limit_percent`, a whole
+percent from 1 to 80, 0 (the default) for no limit; `moxi config set` and `moxi config
+check` refuse any other value. The listener doesn't read the setting itself but the stamp
+`MOXI_USAGE_SAFETY_AT=<n>%` in the session's environment, so a session without the stamp
+gets nothing and a change reaches a running session at its next relaunch. The launcher
+stamps it on every launch, of any harness and whatever its `warn_at`, and its watch
+tells whoever leads the session 10 points later (the launcher's README, "The watch").
+Past n% of its
+window, measured as a percent mark is, a stamped main session is told once per rise:
+`context 121k (60% of 200,000): past this machine's safety limit of 60%.` and what to do,
+by the launch's own stamps: a queued run
+writes its hand-off file and ends, a launch that may relaunch itself writes its handoff
+and relaunches, any other writes a handoff and ends. A borrowed or assumed window's words
+follow in brackets. The launch's own notice and the safety speak once between them when
+their thresholds are less than 10 points of the window apart: whichever comes first gives
+the one line, with the hand-off sentence (`context 110k: past the 55% mark for <model>,
+near this machine's safety limit of 60%. ...`), and they arm again together, below the
+lower of the two. Both reached on one reading give the safety's line. The session's marks
+file keeps `safety_armed_at`, the UTC time the safety was last armed, from the session's
+first tool call on: a compaction below the threshold, however shallow, starts a new rise.
+A subagent is never counted. `session_safety` reads the same file from outside the session
+and writes nothing. The limit only warns: nothing is stopped, cleared or compacted.
 
 On a model the table can't price, the notice, the crossing and an agent's notice fire at
 the estimated mark (see "Context and the restart point"), and the line says so:
@@ -647,21 +869,68 @@ lowest armed mark, which a run of skipped calls can't bring the mark under until
 nearly stopped growing; it is 0 (every call runs the listener) while the session is
 catching up on a long file, before its cycle's fourth call, and from a compaction or a
 clear until the next read after it. The mark reads Claude Code,
-Codex and OpenCode sessions alike, and a Codex or OpenCode subagent's own record; on
-OpenCode, turns hears tool calls but has no way to hand the model a line, so there the
-notice reaches only turns' log.
+Codex and OpenCode sessions alike, and a Codex or OpenCode subagent's own record. On
+OpenCode, turns' plugin adds the after-tool text to the tool's output on OpenCode 1 runs
+of turns' OpenCode host, so the model reads the line there; OpenCode 2 has the plugin
+register only its before-call hook, so there no after-tool text reaches the model.
+
+A session whose marks are estimated is told so early, in one line, at the first tool call
+the listener reads it at (a call that catches up on a long record leaves it to the next):
+`context marks for claude-opus-5-6 are estimated from claude-opus-5-5; for the real
+numbers run moxi usage prices update. They are capped at 90% of its 1,000,000-token
+window.` With no window known it says `of an assumed 200,000-token window, the stop mark
+aside`, and with a fetched price table of today or yesterday the `[[model]]` row to add,
+as the notice does. It comes once per session and model (by its base id, so a dated or
+`[1m]` id is the same model): a second model gets a line of its own, and a model whose
+marks are exact gets none. An agent's model is told to the main session, at its next
+tool call or prompt, and only where the launch stamped a notice mark, since an agent is
+read only then; the main session is told under any of the notice, crossing or stop
+stamps. The line waits with the other waiting lines, so it comes after a notice that
+fires on the same call, and the waiting lines' cap and deadline hold for it. An endpoint
+that starts again within the session says nothing again, since the session's marks file
+keeps the models told; a session resumed after its endpoint ended (which deletes that
+file) is told once more.
 
 A launcher that recycles at a limit stamps `MOXI_USAGE_CROSSING_AT`; each rise of the
 main session past that mark calls every handler registered on the entry-point group
 `moxi.usage.crossings` with a `Crossing(harness, session_id, mark, tokens, threshold,
-model, at)`. Handlers run one after another, each waited on for at most
-`marks.handler_wait_ms` (200). A line a handler returns on the call that also fired the
+model, at, *, is_reminder=False)`. Handlers run one after another, each waited on for at
+most `marks.handler_wait_ms` (200). A line a handler returns on the call that also fired the
 notice is appended to it after `. `, so the model sees one line; on a call with no notice
 it is a line of its own. Each rise fires the crossing again: a reading below its mark arms
 it once more, so a launch told at its mark is told again at every rise. usage itself
 does nothing on a crossing. The wait is per handler, and turns bounds the whole listener
 call by its own `after_tool.wait_ms` (300). A handler should return at once and start any
 slow work on its own.
+
+A main session told to hand off while its subagents run waits for them, and can forget
+once they are done. So while the crossing stands, each end of one of the main session's
+subagents asks the handlers again with a reminder: a `Crossing` with `is_reminder` true
+(keyword-only, false on the first ask) and every other field the crossing's own, its
+`mark` and `at` included. A handler that knows nothing of reminders sees a crossing it
+already answered; one that gives its line once for each rise, as the launcher's does,
+answers nothing. usage gives no line of its own. A reminder is asked unless a line of the
+crossing already went out and nothing since shows that the main session made a new
+request: a tool call, a turn's end (a `turn` row, whatever the outcome), a prompt that
+opens a turn, or a request in the record stamped after the line. When usage can't tell,
+it asks: a doubled line is harmless, a lost one is not. An end is a background subagent's
+task notice, read from the prompt Claude Code submits, or the end of a foreground `Agent`
+(or `Task`) call, also one that failed. A background shell, a background start, a
+subagent's own events and a helper a plugin started (marked `pluginSteered` and started
+by a `toolu_plugin_` call) bring none; when the main session's subagents can't be listed,
+an end counts. Two ends in one step mid-turn bring one ask; two prompts that each open a
+turn bring one each, also when they were queued before one turn. An end on the call that
+fired the crossing, or while its first line is still owed, brings none: that line serves
+it. A prompt that tells an end reads the record first, so a crossing the turn's last
+request passed is seen there and its first line is asked there. A reminder is asked as a
+later try is: after a compaction it waits for a reading, and is dropped if the session is
+then under the mark. It is kept in the session's marks file while it is owed, as the
+first ask is; a marks file without one is as before, and `as_dict()` names
+`is_reminder` only when it is true. When the last line went out is kept in memory only,
+so a replaced endpoint asks at the next end. To see the ends, usage's after-tool row names
+the tools `Agent` and `Task` (turns' `tools` option): turns then sends usage the input and
+result of every `Agent` and `Task` call, up to 4 MiB, in every Claude Code session, which
+changes no mark and no stop.
 
 A handler's line comes once for each rise, also when the first ask goes wrong. One that
 answers after its wait has its line kept, and the next tool call gives it. One that raises
@@ -808,6 +1077,23 @@ launcher handoff dir` nor `moxi launcher relaunch --self`; the queue already sup
 the exact hand-off file and owns the way out. The self-relaunch mode and its configurable
 words are unchanged.
 
+When the stop can't check a call, its judge raises, and turns runs the call. The session
+reads nothing about it: usage's guards file names the stop in `LOG_ONLY_BREAKS`, so the
+reason goes to turns' log and to `moxi doctor turns`, which clears it once the stop checks
+a call again. (A turns older than this tells the model in one line.) A check that turns'
+plugin in Claude Code can't send, or gets no answer to in time, is only in Claude Code's
+debug log. The judge raises when the
+session's record isn't found or doesn't read, when a mark can't be worked out (no price
+and no estimate, a price row that gives none, a request that doesn't say its input
+tokens), when a latch that is there can't be read, and on any other fault; the log says
+so once per kind and process. A fault that lasts lasts all session, so every call runs
+unchecked. A latch
+already written keeps refusing with the record gone or usage's config unreadable (in its
+shipped words), and a session that passed its mark is refused even when its latch can't
+be written. A session whose launch set no stop mark, one not past its mark, a record
+with no request yet and the wrap-up calls are let through as before, and the commit
+switch, which compares `HEAD` with an earlier call's, doesn't act in a new process.
+
 ## The worker ceiling
 
 With turns installed, usage offers turns a guard, `usage.ceiling`, that stops a subagent
@@ -857,7 +1143,14 @@ Markers live in `STATE/usage/ceiling/<session>/<agent>/`; `moxi usage marks` lis
 agents past the ceiling. The guard covers Claude and Codex subagents, but a Codex child's
 own prompt is encrypted, so it cannot match a scope and falls under the default fixed-token
 rule. On OpenCode the guard runs through turns' plugin for each call of a child session,
-and reads OpenCode's own tools as the stop does (below).
+and reads OpenCode's own tools as the stop does (below). On Antigravity it covers each
+call of a subagent, the child conversation sessions lists for it, and reads
+`run_command` as the shell tool (its `command`, else its `CommandLine`) and `write_file`
+and `edit_file` as the hand-off writes (their `file_path`, else their `Path`); a call whose
+two fields differ is refused. Antigravity's `read_file` is not read as a hand-off read, so a
+latched Antigravity agent can't read its hand-off file back. The ceiling doesn't cover
+Grok: sessions lists no Grok subagents, so the ceiling couldn't read a Grok subagent's
+context and every one of its calls would run unchecked.
 
 On Codex the same rules hold for its shell tool, and its file tool, `apply_patch`, is
 allowed when the patch only adds or updates `.md` files under `ceiling.handoff_roots`; a
@@ -874,12 +1167,39 @@ repository outside its working directory and `ceiling.work_roots`. It still can'
 push or run another command that way. If a later Codex passes the directory, the guard
 holds it to the same rule.
 
+When the ceiling can't check a subagent's call, its judge raises, and turns runs the call.
+The agent reads nothing about it: usage's guards file names the ceiling in
+`LOG_ONLY_BREAKS`, so the reason goes to turns' log and to `moxi doctor turns`. (A turns
+older than this tells the model in one line.) As with the stop, a check that turns' plugin
+in Claude Code can't send, or gets no answer to in time, is only in Claude Code's debug
+log. The judge raises when usage's
+config doesn't read, when the session's or the agent's record can't be found or read,
+when a scope's mark can't be worked out (no price and no estimate, a price row that gives
+none or doesn't read), when a hard marker that is there can't be read, and on any other
+fault; the log says so once per kind and process. A fault that lasts lasts all session,
+so every one of the agent's calls runs unchecked. An agent already refused stays
+refused when its record can't be read: this process's memory shows it, or the marker of
+`ceiling.hard_tokens` on disk. A scope's marker is named by a mark that only the record
+gives, so a new process refuses by it once the record reads. An agent the record shows past
+its hard mark is refused even when its marker can't be read or written. The ceiling off,
+both marks at 0, a return tool, the main session's own calls, an agent below its marks
+and a new agent whose record isn't written yet are let through as before: on Claude Code
+an agent counts as not written yet when the session's list of subagents reads whole, the
+agent isn't on it, this process hasn't read the agent before and no marker of it is on
+disk.
+
+The guard waits up to 2 seconds for a check. With `ceiling.scopes` a new process reads the
+agent's whole record, which takes about that long at 80 MB; past the limit the call runs
+unchecked, with the reason in turns' log. Without scopes only the end of the record is read, whatever its
+size.
+
 ## Settings
 
 | Key | Default | What reads it |
 |---|---:|---|
 | `limits.max_age_s` | `900` | How long a reading stays current for room, and for a notice row without `max_age_s` |
 | `notices.enabled` | `false` | Whether the core installs and runs the five-minute `notice` timer |
+| `prices.fetch_unknown` | `false` | Whether the launcher's watch has usage fetch the price table for a model it lacks, at most once a day per model |
 | `notice` | `[]` | The `[[notice]]` rows described above, and the notices doctor row |
 
 ## Skill loads
@@ -980,7 +1300,9 @@ until it has.
         [--no-pull] [--no-pass] [--json]
     moxi usage points jobs [--work LABEL] [--since WHEN] [--json]
     moxi usage room HARNESS [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
-        [--wrap WINDOW=PERCENT]... [--when-unknown wait|go] [--no-pull] [--json]
+        [--wrap WINDOW=PERCENT]... [--when-unknown wait|go]
+        [--min-usage-points-left POINTS] [--when-usage-points-unknown wait|go]
+        [--work LABEL] [--no-pull] [--json]
     moxi usage context SESSION [--harness H] [--agent ID] [--json]
     moxi usage restart-point [SESSION [--agent ID] [--harness H]] [--json]
     moxi usage marks [SESSION] [--harness H] [--json]
@@ -998,14 +1320,25 @@ The age counts from the last report of that reading's figures.
 `accounts` reads every declared sign-in on demand and prints the state, tier, provider
 plan id, a pending tier confirmation, and a configured-tier mismatch. Its JSON answer
 also carries the confirmed tier, the pending candidate, and the last tier-change time.
+Where an account's folder is signed in to another account, or to the same account as
+another account's, it says so with the ways out, and the JSON carries `changed_since` (the
+start of the open changed span, in epoch seconds) and `same_as` (the id of the other
+account); both are null otherwise.
 
-`points` prints one row per account window: provider percent and pace, reading age,
-reset, conservative, typical and optimistic common-point capacity and headroom, recent
-burn, fill time and its reason, and calibration state. It never turns unknown into zero.
-`jobs` prints recent work-label profiles. `--no-pass` reads the index as it is;
-`--no-pull` does not run a provider usage command. JSON keeps provenance labels,
-uncertainty, absent classes, source observations, exact model audit fields, bundle
-version and fingerprint as fields.
+`points` prints one table per window length, `5h` then `7d`, each with every account, and
+then a table for any other length with the accounts that have it. Its columns are the
+account, harness and plan, used and left points, burn per hour, fill time and the
+evidence: the reading's age, reset and provider pace, and the rate's state, intervals and
+movement with its reasons. Every number shows one decimal and its labels, and a share
+above zero that rounds to 0.0 shows as `under 0.1` (JSON keeps the full figure); a figure a rate
+isn't ready for shows the rate's state, and an unknown one `?` with why. `jobs` prints a
+line per work label and harness: its typical job's cost and the low-to-high range on every
+window of every account (`Work 7d typical 4.3 of 100 (range 2.1-7.0)`), or `?` with why,
+and the runs with no end recorded. `--since` looks back to that time instead of 30 days.
+`--no-pass` reads the index as it is; `--no-pull` does not run a provider usage command.
+JSON keeps every figure at full precision with its three bounds, provenance labels,
+uncertainty and absent classes, and the runs read as an audit log; it never carries a
+weighted size, a rate or a dollar figure.
 
 `room HARNESS` prints whether that harness has room under the marks you give, and `wrap`
 on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there is
@@ -1015,8 +1348,8 @@ answer as one object and exits the same way. `--no-pull` answers from the store 
 is. The rule's fields are under Room.
 
 `prices` with a model prints its facts and where each came from; without one, it prints the
-layers in effect. `prices update` is the only thing in usage that fetches from the web, and
-only when you run it. (With turns installed, `limits` and the API's `limits()` may also ask
+layers in effect. `prices update` fetches from the web only when you run it, and nothing
+else in usage does unless `prices.fetch_unknown` is on. (With turns installed, `limits` and the API's `limits()` may also ask
 Codex for a new limits reading through its app-server, which asks OpenAI; `--no-pull` stops
 that.) `prices update` fetches LiteLLM's file from `prices.url`, converts it, refuses a
 result with under half the shipped table's rows, prints which models were added or repriced,
@@ -1026,6 +1359,17 @@ it left out because its model is gone from LiteLLM, and which of the models in y
 index it reprices, prices for the first time or leaves unpriced, and writes the snapshot
 layer. `--dry-run` prints and writes nothing. `--revert` removes the snapshot layer, so the
 shipped table rules again. A fetch that fails exits 75.
+
+With `prices.fetch_unknown` on (it ships off), the launcher's five-minute watch has usage
+make the same update for the models its live launches' sessions were told have estimated
+marks (`fetch_unknown_prices`, interface 22), at most once a day per model: each try is
+written to `STATE/usage/price-fetches.json`, under a lock, before the fetch, so two passes
+or a crash never try a model twice in a day, and one fetch counts for every model asked
+about. The fetch and its conversion end after 60 seconds in all and write nothing past it,
+and it leaves out the token index's models. A failed or refused fetch changes nothing and
+tells nobody; the next try is a day later. The fetch brings the whole price table, so other
+models' costs can change too. Where the launcher or its watch timer isn't installed, nothing
+is fetched.
 
 `index` runs a pass, prints what it did in one line, then the index's status: each lane's
 state, its files, the requests it holds and how many are copies counted once, the rollouts
@@ -1106,7 +1450,9 @@ limits' own pieces.
 - The head names the leading window, `38% left of Claude's week`, then `Resets today at
   11:00 PM, in 16 h 51 m. Fills at 6:20 PM at the last hour's pace. Read today 6:06 AM from
   <session>.` (the fill clause only when its row has a fill time before the reset; `Read`
-  is when those figures were last reported), and
+  is when those figures were last reported; before it, in a period that began with an
+  unscheduled reset, `Reset early Fri 10:01 PM from 88% used, ahead of Tue 12:52 AM.`,
+  which another window's line says too), and
   `how this is worked out`, which opens the window's working under it: its start and
   reset, its readings and the session the last one came from, why it has no fill time,
   and, on a harness's main limit, this machine's sessions that used it (the ten dearest,
@@ -1374,9 +1720,10 @@ the harness made up, as a session's name; a decimal on a percent; a line for a h
 whose folder was never on the machine; and the `daily`, `terms` and `session/<id>`
 addresses of the page before it.
 
-Two blocks go on the shell's modules view: the limits, one meter per window, and the cost
-of today and the last 7 days, with how old the index behind it is, flagged once its last
-pass is over 10 minutes old. Without the extra, nothing of usage changes.
+Two blocks go under usage's Components on the shell's Modules page: the limits, one
+meter per window (with its reset ahead of schedule, when its period began with one), and
+the cost of today and the last 7 days, with how old the index behind it is, flagged once
+its last pass is over 10 minutes old. Without the extra, nothing of usage changes.
 
 **On the Projects page.** With projects' page in the shell too, usage places a
 `project-facts` component on the Projects page. A project's closed row says what it cost
@@ -1604,7 +1951,8 @@ write and readable only by you: the token index `STATE/usage/index.db` and the l
 `STATE/usage/index.lock`, the limits readings and passive job observations in
 `STATE/usage/readings.db` (raw limits kept 8 days and ended job observations 90 days), the model
 snapshot `DATA/usage/models-snapshot.json`, and the fired warn-at marks
-`STATE/usage/marks/`, the worker ceiling's markers `STATE/usage/ceiling/`, and notice
+`STATE/usage/marks/` (each session's file also keeps its waiting lines and the models it
+was told have estimated marks), the worker ceiling's markers `STATE/usage/ceiling/`, and notice
 firings `STATE/usage/notices.json` (kept 8 days).
 `moxi paths usage` lists them all. An older usage kept a measure of past sessions in
 `STATE/usage/restart-point.json`; nothing reads or writes it now, you may delete it, and
@@ -1616,14 +1964,23 @@ firings `STATE/usage/notices.json` (kept 8 days).
   observed the same one.
 - `models.snapshot`: the model table in effect is older than `prices.max_age_days` (120),
   or a snapshot on disk can't be read; the fix is `moxi usage prices update`.
-- `models.unpriced`: each model the index saw in the last 30 days with no price or no window.
+- `models.unpriced`: each model the index saw in the last 30 days with no price, no
+  cache-read price of its row's own or no window, looked up with its provider. A model
+  whose marks would be estimates says what they would go by (`marks estimated from
+  claude-opus-5-5`, or `from standing ratios`); the row says what each lack does to a
+  cost, and once how the real numbers get in, with `moxi usage prices update` as its fix,
+  or `moxi config usage` when the fetched table is of today or yesterday and the words
+  name the `[[model]]` row to add. A model with an input price of 0 is priced, and left
+  out.
 - `index`: the last pass and the counts; a warning for an offline archive lane, held rows
   (each lane's reasons) or a last pass more than 7 days old.
 - `codex.imports`: a warning when the last pass couldn't read Codex's imports file, or
   counted rollouts whose only import mark is the desktop app's originator.
-- `marks`: deletes fired-mark files older than `marks.max_age_days` (7) and the worker
-  ceiling's agent markers older than `ceiling.max_age_days` (7), and counts them; a
-  warning when the worker ceiling is on but a threshold is 0, so it allows every call.
+- `marks`: deletes marks files older than `marks.max_age_days` (7) and the worker
+  ceiling's agent markers older than `ceiling.max_age_days` (7), and counts them; of the
+  kept files, counts the sessions with a safety limit stamped, those whose size can't be
+  read and those on an assumed window; a warning when the worker ceiling is on but a
+  threshold is 0, so it allows every call.
 - `turns`: off when turns is not installed, since Claude limits, Codex limits from the
   app-server, the warn-at mark and the worker ceiling need it; else the events usage
   registers with turns, and its worker-ceiling guard.
@@ -1635,9 +1992,8 @@ firings `STATE/usage/notices.json` (kept 8 days).
   yet, since a harness you don't run or a window your account never reports is no
   fault. A warning only when the config or the store cannot be read. It does not create
   the store.
-- `points`: bundle v1's fingerprint, complete account plans, and the attributed token
-  and window evidence available for passive calibration. Collecting evidence is not a
-  fault.
+- `points`: how many accounts have complete plans and a usage reader, and the attributed
+  token and window evidence each window's rate has. Collecting evidence is not a fault.
 
 ## From Python
 
@@ -1729,16 +2085,30 @@ api.room("claude", rule, usage_account=account.usage_account_id)
 # interface 13: modules.load("usage", interface=13)
 api.STOP_AT_COMMIT_ENV                         # "MOXI_USAGE_STOP_AT_COMMIT"
 
-# interface 14: modules.load("usage", interface=14)
-vector = api.NormalizedTokenVector(fresh_input=1000, cache_read=10000,
-                                   cache_write=800, output=200)
-api.job_usage_points(tokens=vector)            # one point, with bundle provenance
-api.usage_points(fresh=False, pull=False)       # account capacities and headroom
-api.usage_point_jobs(work="check")             # past job-cost profiles
-api.BUNDLE_VERSION, api.BUNDLE_FINGERPRINT
+# interface 17: modules.load("usage", interface=17)
+child_env = {**os.environ, "CODEX_HOME": str(Path.home() / ".codex-spare")}
+api.observed_account("codex", launch_env=child_env)  # AccountHome, or None
+
+# interface 18: modules.load("usage", interface=18)
+for told in api.session_estimates(session_id):   # harness="claude"
+    told.model, told.row, told.provider, told.at, told.words
+
+# interface 19: modules.load("usage", interface=19)
+api.usage_points(fresh=False, pull=False)      # used and left points, burn, fill
+api.job_usage_points(rows=[{"model": "example-model", "input": 12000,
+                            "cache_read": 10000, "cache_write": 800,
+                            "cache_write_1h": 0, "output": 200}])  # its cost per window
+api.usage_point_jobs(work="check")             # work profiles by label and harness
+
+# interface 20: modules.load("usage", interface=20)
+api.is_mark("30%"), api.is_mark("2x")          # True, True
+api.is_mark("95%"), api.is_mark("3x")          # False, False
+
+# interface 22: modules.load("usage", interface=22)
+api.fetch_unknown_prices(["claude-opus-5-9"])  # PriceFetch: state, tried, priced, lacking
 ```
 
-usage offers interfaces 1 to 15. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 15 and 17 to 22. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1763,10 +2133,33 @@ Interface 12 adds the passive job-observation protocol and the launcher account 
 `begin_job`, `finish_job`, `JobStart`, `JobResult`, `account_home`, `state_home`,
 `AccountHome`, `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`.
 Interface 13 adds `STOP_AT_COMMIT_ENV`, the stamp of the commit switch (see The stop).
-Interface 14 adds the fixed usage-point bundle, converter, account planner tables and
-recent job profiles: `job_usage_points`, `usage_points`, `usage_point_jobs`, their
-result types, and the bundle version, quantities and fingerprint.
+Interface 14 adds usage points: `usage_points`, `job_usage_points`, `usage_point_jobs`
+and their result types.
 Interface 15 adds the sign-in reads: `signin_state`, `signin_states` and `SigninResult`.
+This version doesn't offer interface 16.
+Interface 17 is interface 15 plus `observed_account`, the account a launch's own
+sessions root belongs to (see Accounts and queued jobs).
+Interface 18 adds `session_estimates`, the models a session was told have estimated
+marks, oldest first, from its marks file, each a `SessionEstimate` (see The warn-at mark);
+a model the table prices now is left out.
+Interface 19 gives usage points their present shape (see Usage points): a point is one
+percent of one account's window and a job's cost its priced requests times the window's
+rate. `job_usage_points` takes a job's request `rows` (token classes by the index's names,
+exact model, provider, tier and speed); the results carry used and left points, burn,
+fill, `PointBounds` costs per window (`WindowCost`, `ProfileCost`) and the rate's
+`Calibration`. Interface 14's fixed token bundle, its constants, its class rates and
+`NormalizedTokenVector` are retired: what 14 added has 19's shape under 14 and 15 too,
+and nothing outside usage loaded them.
+Interface 20 adds `is_mark`, the one test of a warning mark: one of `MARKS` or a percent
+mark `<n>%` of the context window (see The warn-at mark). `MARKS` stays the three named
+marks.
+Interface 21 adds the safety limit on context: `SAFETY_AT_ENV`, the name of the launcher's
+stamp, `safety_limit_percent` and `session_safety` with its `SessionSafety` (see The
+warn-at mark).
+Interface 22 adds `fetch_unknown_prices` and its `PriceFetch`: with `prices.fetch_unknown`
+on, the price table fetched for models it lacks, at most once a day per model (see
+Commands). Its `state` is `off`, `nothing`, `not-due`, `busy`, `fetched`, `failed` or
+`refused`; `text()` says it in one line.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module

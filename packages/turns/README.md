@@ -124,12 +124,40 @@ copy it was handed: the file the harness loaded, which Claude Code's runner and 
 extension name to their endpoint, else the copy placed for it (OpenCode's host, or a
 runner from before that name). That copy reads as old only when a restart would load a
 newer one. The socket's `session` answer includes `code`: `current`, `old` or
-`unknown`, the packages that changed, the update time, why an answer is unknown, and
-`asked`, which stays empty for now. The answer never waits for installed files to be
-compared, so the first read after an update can be `unknown` while they are, and a read a
-moment later settles it. `moxi doctor turns` warns only for old code, or for an endpoint
-from before this reading existed that started before the last update, and says how to
-restart the session; an unknown reading stays healthy and says why it cannot be judged.
+`unknown`, the packages that changed, the update time, why an answer is unknown, `asks`,
+true while the process holds an old-code line for its session (below), and `asked`, the
+Unix times it counted that line as given, at most two. The answer never waits for
+installed files to be compared, so the first read after an update can be `unknown` while
+they are, and a read a moment later settles it. `moxi doctor turns` warns only for old
+code, or for an endpoint from before this reading existed that started before the last
+update, and says how to restart the session; an unknown reading stays healthy and says
+why it cannot be judged. Where the process holds a line, the warning also says whether
+the session will be asked, was asked once, or was asked twice and still runs.
+
+A launcher that wants an old session to finish, write its handoff and restart stamps the
+request's text in the session's environment as `OLD_CODE_LINE_ENV`
+(`MOXI_TURNS_OLD_CODE_LINE`, interface 10; a per-launch stamp a launcher scrubs from what
+a new launch inherits). turns only gives the text; restarting is the launcher's. Once
+the process's code reads old, the line is owed to the main agent: it goes, last, with the
+next prompt answer (any prompt, not only one turns sent) or main-agent tool result, never
+to a subagent. It opens no turn and wakes nobody, so an idle session hears it with the
+next thing it is given. While it is owed the floor map names `OLD_CODE_FLOOR_ROW`
+(`turns.old-code`) at 0, so the runner makes the after-tool trip at any size of context;
+an ask that names the row asks no listener. The line counts as given only once the process
+knows its answer went out: a prompt answer the runner polls for holds it on loan until the
+runner fetches it, and one that is late, abandoned, cancelled or failed puts it back; a
+tool result takes it only while the runner still waits, by the same test as wake items.
+Pi's endpoint and the Codex and headless Claude hosts answer a prompt in one request whose
+loss they can't see, and the ACP host sends it in the prompt request itself, which an
+agent may read before it fails; there the line counts as given when the answer returns in
+time. The OpenCode host puts it back when the delivery it rode is not posted, and the ACP
+host never gives it with a stop reason, whose answer it does not pass on. A session still old two
+hours after the first line, and at work then, is given it once more, and never a third
+time. A process started inside another agent's session (from that session's shell) drops
+the inherited line: it looks above its session's own harness as it starts, and a process
+tree it can't read keeps the line. Unset or empty, the line is never given. One edge
+remains: a tool result that leaves just inside the runner's wait and is lost on the way
+counts as given, since the runner sends nothing back for it; the second line covers it.
 
 ACP sessions run under `moxi-turns-acp-host`. The host starts one agent process per
 session, speaks newline-framed JSON-RPC over its standard input and output, and serves the
@@ -144,6 +172,44 @@ installed one. `moxi doctor turns` checks each registered ACP profile's command 
 version, shows the selected protocol of a live host, and warns when an agent is still
 running after its host has gone. The doctor never stops that process.
 
+turns ships an ACP profile for Antigravity (`agy acp`, tested on 1.6.1). The host turns
+agy's self-update off, sets the model, thinking level and mode as session options, and sets
+them again after a load, a resume or a clear, which put them back to agy's defaults.
+Moxi's start context and a launch's instructions go in `_meta.antigravity.systemPrompt.append`,
+the field Google names for a client's instructions, on `session/new` and again on every
+resume, load and clear, and never in a prompt's text. agy says nothing back about the field,
+so the launch prints what it sent and its length, and the doctor's `ACP antigravity start
+context` row says where it goes and how long the start context can be; neither says agy read
+it. No per-prompt context rides an Antigravity prompt, since nothing agy returns names the
+sign-in method.
+
+While a call-step guard is on, turns guards Antigravity with a hook of its own. The host
+adds one folder to the session with `--add-dir`, made for that launch and removed when it
+ends, holding `.agents/hooks.json` with a `SessionStart` and a `PreToolUse` hook under a
+name made new for each launch, and the small programs they run, which ask the host as the
+other hook harnesses do. Nothing is written into your settings or the project's, and your
+own settings, deny rules, hooks and MCP servers all stay. The hook sees every tool agy
+1.6.1 has, whether agy asks about the call or not and whatever mode or allow rule is set,
+so no mode or setting refuses a launch. A refusal stops the call; no answer leaves it to
+agy's own asks. A subagent's calls come to the same hook. The removal guard does
+not read the script inside `run_workflow`, nor text typed into a running shell
+(`manage_task` with `send_input`), and `guards.no_nested_agents` declares no Antigravity
+call, so it stops no subagent there. The host says all three in one line when it starts,
+and the doctor's row for the guards says them too.
+
+The model sees the hook's folder in its workspace. The host refuses a file edit into it,
+and before every prompt compares each file in it with what it wrote; a file gone or changed
+ends the session's work as a lost hook. A shell command could still rewrite the hook or
+switch it off by its name within one turn: the guards guide an agent, they are no wall. An
+Antigravity that doesn't run the hook at all is found at the first call, when no hook was
+heard. Moxi answers a permission request itself only when a guard refuses or approves it; a
+bare shell start that no guard refuses waits for you.
+
+A message sent while Antigravity works joins that work, but agy ends the first turn at
+once and gives no sign that it took the message in. The message therefore reads held, and
+the rest of the work is the turn it opens. Background commands aren't reported, so a
+session reads idle once its turn ends. These were checked on Linux, not macOS or Windows.
+
 turns ships an ACP profile for Grok Build (`grok agent --no-leader stdio`, tested on
 1.0.116). The host starts it with Grok's own update off. Grok's private extension layer
 carries questions, mid-turn steering, subagents, background tasks and its idle notice. Client
@@ -154,6 +220,27 @@ Grok runs a call that the host leaves unanswered for 30 s, as when the host hang
 command or subagent that ends can make Grok begin a turn by itself; the turn opens with its first
 words and ends on Grok's own notice. Over ACP Grok refuses a session with extra folders, and an
 answer that rejects a call once ends the whole turn.
+
+The host names itself to Grok as `moxi`, so a call you allow always in a Moxi session is saved
+apart from the ones you allow in Grok's own terminal; those saved before still apply. A new
+session, and the one a clear opens, takes the start context and the instructions as Grok's
+rules for the session, not in its first prompt. A resume carries them on its first prompt, as
+before: Grok keeps a session's rules and reads no new ones on a resume. An MCP server's
+question and Grok's request to approve its plan come to you as questions, judged at the ask
+step as Grok's own question is, and closed when Grok stops waiting for them. When a session
+opens in a folder Grok doesn't trust that has project configuration, Grok asks whether to trust
+it: the question names the folder and says that trusting it lets that project's MCP servers
+and hooks run. Nothing is chosen for you, and no policy, question mode or guard answers it.
+The session works while it waits; Grok keeps your answer, and Moxi writes no file of its own
+for it. A clear with `stop_shells` stops the old session's background tasks once the new
+session is open, then closes the old one. When Grok's list of its background work can't be
+read, the clear is refused (`busy-agents`) and nothing is stopped or cleared.
+
+Two things are left out for Grok. The host neither pins its mode nor reads it back: in Grok
+1.0.116 a `false` on the wire doesn't undo a mode from a settings file, and no field shows the
+mode in force, so the check of those files below stays what keeps it. And there is no reopen
+without replay: Grok refuses a session with extra folders, and its sessions reopen by resume,
+which replays nothing.
 
 Grok takes its permission mode from its own config and from Claude Code's settings files when
 a session opens, and shows it nowhere over ACP. The profile's `off_posture` reads those
@@ -172,9 +259,20 @@ active. `disable_bypass_permissions_mode = true` and `yolo = false` keep always-
 from a requirements file or MDM, as in Grok. This list comes from Grok 1.0.116's shipped
 configuration reference.
 `--off-posture` allows all of these.
+The launcher's `permission_mode` sets the mode as each session opens, on a new session, a
+resume and a clear: `default` sends nothing, `bypassPermissions` lets Grok write files and run
+shell commands with no request, and `auto` has Grok judge each shell command with a model call
+of its own and refuse one it finds unsafe, with no question to you. Your hooks and Moxi's
+guard hook are still asked about each call in both.
 
-On Grok Build, a file named with `@` in a message is still attached, including when an agent
-wrote the message. The plain-text command protection below does not stop that yet.
+On Grok Build, a file named with `@` in a text you didn't type on the Sessions page (a
+delivery, a steer, the start context and instructions on a first prompt)
+reaches Grok as plain text, written by the core's `moxi.mentions`, so Grok attaches nothing
+for it. That holds for a file of the session's folder and for one outside it, named from the
+root, from `~/` or with `../`. A name that is no file, a folder and an address such as `me@example.com`
+go as written, and so does what you type on the page. Where the host can't look a name up,
+as in a folder it may not read, the name counts as a file: `@missing.txt` then goes as
+`missing.txt`.
 
 Text a person didn't type reaches an ACP agent as plain text. On every ACP harness, a
 delivery that isn't from the Sessions page and starts with `/`, after any white space, goes
@@ -187,8 +285,8 @@ tool call or new usage, its sender is told that the agent gave no answer to it. 
 drops a text that starts with `/` and names no command this way. A resumed session's first
 prompt can be missed here, when its agent repeats an old usage reading the host never saw.
 
-turns ships five ACP profiles: GitHub Copilot CLI's, Codex's, Grok Build's, OpenCode's and
-Muse Code's.
+turns ships six ACP profiles: Antigravity's, GitHub Copilot CLI's, Codex's, Grok Build's,
+OpenCode's and Muse Code's.
 GitHub Copilot CLI runs as `copilot --acp` (tested on 1.0.129). For each launch turns
 writes a plugin folder of its own and names it with `--plugin-dir`, beside your hooks and
 the project's. Those hooks judge every tool call before it runs, a subagent's and an MCP
@@ -200,6 +298,12 @@ each prompt: with a guard that covers Copilot's calls, the launch is refused or 
 ends, and the reason names the file. It doesn't read whether Copilot trusts the folder, so it
 refuses in an untrusted one too. If no hook is heard though the files are in place, the host
 cancels the turn, but a call may run before the cancel arrives.
+
+In a folder it trusts, Copilot also runs the Claude Code hooks in the project's
+`.claude/settings.json` and `.claude/settings.local.json`, with Copilot's tool calls in them,
+and it has no switch to stop that for one run. `moxi doctor turns` names those files that
+hold hooks, at the root of the repository it runs in, and says which events they hook. It warns only
+where Copilot is installed.
 
 A turn ends when Copilot says its main loop is idle, so an attached shell that still runs
 doesn't hold it open. Copilot doesn't report its shells, so `exit` warns that they may stop. A
@@ -232,12 +336,15 @@ ACP kinds of call judges Codex's tools of the kinds `edit`, `execute` and `other
 names one whose kinds no Codex tool has, which judges a call only when Codex asks about it. A
 session over ACP gives no account rate limits.
 
-With a shell-command guard on, the launch sets `features.unified_exec_tty=false` and asks
-that Codex what took effect. When it stayed off, the session offers guards at the pre-tool
-point and checks again before every prompt. Otherwise it says that text typed into a running
-shell is unseen (and full-access asks nothing), offers only `interaction-guards`, and refuses
-`--needs-guards`. Turning terminal shells off removes terminal dialogue—prompts, REPLs,
-debuggers and full-screen programs—but keeps long commands, polling, Ctrl-C and large output.
+With a shell-command guard on, the session offers guards at the pre-tool point, so
+`--needs-guards` starts, and Codex keeps its live terminal: prompts, REPLs, debuggers and
+full-screen programs work. turns sets nothing of `features.unified_exec_tty` and asks Codex
+nothing about it; what your `CODEX_CONFIG` or own config says goes through, and a `false`
+there still turns terminals off. In a Codex Moxi started, the plain-shell check refuses a
+call that opens a plain shell. The launch says one line: no guard sees text typed into a
+program that was allowed to open (Python, vim, a debugger, `ssh`, `tmux`, `screen`,
+`script`), a shell opened from inside one runs whatever is typed, and in full-access mode
+Codex asks nothing either.
 
 OpenCode runs as `opencode acp`
 (tested on 1.19.5). The host puts the session's instructions and Moxi's MCP servers in `OPENCODE_CONFIG_CONTENT`,
@@ -251,19 +358,26 @@ without asking, the host has OpenCode ask, judges the call, and answers "allow o
 when no guard refuses. You are asked nothing new, and your own asks and denies stay as you
 set them: where any agent a session can run (its mode `primary` or `all`) already asks for
 that permission, Moxi sets it for no agent and never answers it. It reads OpenCode's
-resolved rules before the session starts, which adds two short `opencode agent list` runs,
-and leaves a tool as it is where an ask would change more than that. A refusal at that ask
-ends OpenCode's turn.
+resolved rules before the session starts, which adds `opencode --version` and two short
+runs of `opencode agent list` (on 2.x, `opencode --standalone debug agents`), and leaves a
+tool as it is where an ask would change more than that. A refusal at that ask ends
+OpenCode's turn. After you pick "always" at an ask, OpenCode asks no more for that command
+(on 2.4.5 in the folder's later sessions too), and turns' plugin still judges it.
 
 A guard can read these fields of such a request; one that matches another field doesn't
 cover the call there:
 
-| call | fields |
-|---|---|
-| `bash` | `command` |
-| `webfetch` | `url` |
-| `edit`, `apply_patch` | `filePath` (also `filepath`), `diff`, and the added lines as `newString` |
-| `write` | `filePath` (also `filepath`), `diff`, and the added lines as `content` |
+| call | fields on 1.x | fields on 2.x |
+|---|---|---|
+| `bash` (2.x `shell`) | `command` | `command`, `cwd`, and `description` where the model gave one |
+| `webfetch` | `url` | `url`, `format` |
+| `edit` | `filePath` (also `filepath`), `diff`, and the added lines as `newString` | `path` (also `filePath`), `oldString`, `newString` |
+| `write` | `filePath` (also `filepath`), `diff`, and the added lines as `content` | `path` (also `filePath`), `content` |
+| `apply_patch` (2.x `patch`) | as `edit` | `patchText` |
+
+On 2.x turns gives an edit's and a write's path as `filePath` too, in the plugin as well, so
+a guard that reads `filePath` works on both. No 2.x call has a `diff`: a guard that matches
+one covers nothing there, and the launch and `moxi doctor turns` say so.
 
 **`read`, `glob`, `grep` and MCP tools aren't judged by a permission request**, because
 theirs carries no usable input or can't be told from one about a folder outside the project.
@@ -291,14 +405,61 @@ OpenCode 2 adds two marks of its own to what it sends, read in its source; 1.19.
 neither. One says that an update or a permission request comes from a subagent, a child
 session: the host then lists the subagent in `agents` with its title, puts its chat items and
 requests under its `agent_id`, keeps its text out of the turn's answer, and judges its
-request as a subagent's call by the tool's own name, so the forced ask's "allow once" is
-never given for it and it reaches the guards, then you. A question goes under the subagent
-whose open call it names. A subagent reads `running` while a prompt runs; once the prompt's
+request as a subagent's call by the tool's own name: it reaches the guards, then you, but
+for the forced asks on 2.x below. A later request that names one of
+that subagent's calls without the mark is the subagent's too, until the call ends, and a
+question goes under the subagent whose call it names. A subagent reads `running` while a
+prompt runs, except one working on in a later prompt, which reads `unknown`; once the prompt's
 response comes it reads `unknown`, since OpenCode says nothing of a subagent's end and it may
 still run, and `unknown` doesn't keep the session busy. The other mark says OpenCode is
 retrying a failed model request: the chat shows one line that changes while it retries, and
 says how it ended. OpenCode can change either mark without warning; the session then reads as
 it does without it.
+
+Where `initialize` reports a 2.x version, OpenCode can begin work by itself after a prompt
+has ended, when a background subagent ends, and no frame marks that work's end. The main
+agent's work that comes more than 500 ms after a turn closed opens a turn; what comes sooner
+is shown in the chat with no turn and is in no turn's answer, and work that began sooner opens
+its turn with its first piece past that. A longer wait would hide the start of such a turn,
+and a shorter one would let a late piece open a turn you then release. The turn stays open
+until you press Release: while it is open, a message sent only if the session is idle doesn't
+go in. **Cancel doesn't stop that work**: it is sent to OpenCode, which goes on, and ends the
+work only where it waits on a permission request, which Cancel answers (seen on 2.4.5). A
+release while OpenCode still works lets its next piece open another turn, and a prompt sent
+after such an early release hides the rest of that work: it goes on, but its calls and text no
+longer reach the host. A subagent's update opens no turn, nor does its permission
+request or question, which opens an interaction. On 2.x the host also lists a subagent from
+the main agent's `subagent` call; a subagent's call still open at a prompt's response or a
+release reads `unknown`; and a question that names no call goes under the one listed subagent
+whose title comes before a `: ` of its message, and is judged as the main agent's. Any other
+version, one that can't be read included, works as 1.19.5 does. A 1.x begins work of its own
+only with `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true` in its environment, and the host
+opens no turn for it.
+
+OpenCode names its shell tool `bash` on 1.x and `shell` on 2.x, its tool that starts a
+subagent `task` and `subagent`, and its patch tool `apply_patch` and `patch`. A guard that names either name covers the tool under both,
+on every version: at the forced ask, in the plugin, in the check before a launch and in the
+doctor. So a guard on `shell` alone needs turns' plugin on 1.x too, and a launch without it
+is refused. The call keeps the name OpenCode gave it. A guard naming a tool that is neither
+one of OpenCode's own nor one of those names is named at launch and by `moxi doctor turns`
+in one line, since turns can't tell whether it covers anything there; an MCP tool's guard is
+named so too. For a guarded launch the host reads `opencode --version` before it writes the
+config, and sets a forced ask under the permission that version asks by (`shell` on 2.x);
+a launch whose `initialize` then reports another major version is refused. A 2.x may load
+its plugins after it has answered `initialize`: the host then opens the session and looks
+for the plugin's mark until the start's deadline, and no prompt goes and the session isn't
+announced before it is there; a mark that never comes, or stays half written, refuses the
+launch. On 2.x a
+subagent's request reaches the host, and an agent that may run as a subagent is forced as
+a primary one is. The host answers such a request "allow once" only where the guards pass,
+it forced the permission and every agent the session can run allows the whole permission;
+anything else, a guard that couldn't judge among it, goes to you. A call no rule matches is
+an ask on 2.x. A rule in 2.x's own `permissions` list that names a tool as 1.x did (`bash`)
+decides nothing in OpenCode, but where it asks, the host forces no ask for that tool and
+answers none for you.
+**Where one agent's rules ask for or deny part of a tool, you are asked about a subagent's
+other calls of that tool too**, for as long as a guard covers it. No 2.x version is tested
+yet: the doctor warns on 2.x.
 
 Muse Code runs as `muse acp` (tested on 1.5.1). For each launch the host writes a
 hook file of its own and names it with `-c managed_hooks_path`, beside your hooks and the
@@ -333,8 +494,10 @@ prompts because a covered call can still run unjudged when the hook is lost mid-
 Muse a ping program gone, failing or out of time lets it through, and a ping replaced by a
 broken file that is still there passes the check before a prompt; on Copilot a ping that
 prints nothing before Copilot's own time limit lets it run. Codex keeps its prompts for the
-same reason: a ping lost after the check before a prompt lets a covered call run. Grok's
-mode where nothing asks has no launcher row, and OpenCode has no pre-tool point.
+same reason: a ping lost after the check before a prompt lets a covered call run. Grok keeps
+its prompts in `auto` and `bypassPermissions` because a file named with `@` in a message is
+attached without a tool call, so no guard judges it; the host refuses `--needs-guards` in
+either. OpenCode has no pre-tool point.
 `moxi doctor turns` says, in its guard coverage row, which harnesses keep their prompts.
 
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
@@ -398,6 +561,19 @@ session, `pid` walks up from a process to the nearest harness, and `harness_pid`
 only the endpoint whose harness process has that pid. `descendant_of_pid` walks down to
 the nearest harness strictly below a launcher process. `wait_ready` then waits for that
 session's ready event up to `timeout_s`.
+A `Session` also says whether its session has a window and which guards it runs now
+(interface 13). `Session.window` is True only when Claude Code itself said a person is at
+the prompt (its `isInteractive` at the session's start, which turns' runner passes on at
+each start, resume, clear or compaction), False when it said nobody is (`claude -p`, the
+Agent SDK) and for a session of turns' Claude host, and None when turns can't tell:
+Codex, OpenCode, Pi, the ACP and terminal hosts, an endpoint or runner that doesn't give
+it, a session with no ready yet, or a word that was no boolean. None counts as no window.
+turns takes nothing for it from the process tree, the environment or a terminal.
+`Session.guards` is the set of ids of the guards the session runs now, or None where that
+isn't known (only a Claude Code session's own endpoint knows it). A session keeps the
+table it read at its last start, clear or compaction, so a guard switched on later is in
+`guards` only after the session's next start, clear or compaction, and does nothing there
+until then. Both read the last `session` answer; `refresh()` asks again.
 `moxi_turns.adapter_capabilities(harness)` reads the capability set declared by turns'
 adapter for that harness, or an empty set when turns has no adapter for it.
 
@@ -630,6 +806,28 @@ example `moxi config set turns guards.removal true`:
   can't tell. `turns.run_limit_covers(
   harness)` says which harnesses the guard judges; Claude Code alone today.
 
+- **The plain-shell check** (`turns.plain-shell`, no switch of its own): on Codex only, in
+  a Codex Moxi started (every launch, queued run and resume of the launcher, and a Codex a
+  launched session starts). It is there while a guard that covers shell commands is on (a
+  call-step guard naming `Bash`, or `execute` over ACP, turns' or another module's), and
+  whenever turns can't tell: its config doesn't read, a guard, a module's guards or a
+  custom file didn't load, or a match doesn't compile, or a switch or `sessions` function
+  can't be read. It refuses a call that opens a plain shell, one that would read what is
+  typed: `sh`, `bash`, `zsh`, `dash`, `ksh`, `mksh`, `ash`, `fish`, `csh`, `tcsh`, `pwsh`,
+  `powershell`, `cmd` or `$SHELL` given nothing to run (no script, `-c`, `-Command`,
+  `-File`, `/c`, or flag that prints and ends) and no input of its own (a pipe, a file, a
+  here-string or a heredoc); `su` with no `-c`; `sudo` or `doas` with `-i` or `-s` and no
+  command; `wsl` with only where it opens; and `cmd /k` or PowerShell's `-NoExit`. It
+  reads the whole command, behind assignments and wrappers, and three levels into script
+  arguments; on Windows it reads Codex's text as PowerShell. The agent reads `Refused before
+  it ran (turns plain-shell check)` and to run each command directly; a program that needs
+  a terminal, such as `python3` or a debugger, still opens in one. A check that breaks lets
+  the call run with one line. In a Codex started by hand it says nothing, so there the
+  removal guard doesn't see what is typed into an open shell. The launcher's wake guard
+  (`launcher.wake`) names `Bash` and is on by default where moxi-cache loads, so there the
+  check stays with every guard of turns' own off; `moxi config set launcher
+  wake_guard.enabled false` turns that guard off too.
+
 Which calls a guard judges on Claude Code: every agent's, a fork's that turns started
 among them. Only the runner's own calls skip the guards, and a call counts as the runner's
 only when it comes from turns' plugin and carries no agent id. The runner holds a fork's
@@ -647,6 +845,21 @@ can also name the sessions it runs in, by a function of the session's environmen
 turns asks once, when the session starts; it then runs in those sessions with no switch
 and no entry on `guards.run`. `moxi doctor turns` asks that function in its own
 environment, so a guard on only in certain sessions reads off there.
+
+A judge that can't check a call raises; None means it looked and lets the call run. With
+`on_error = "allow"` the call still runs on your machine, and the agent reads a line that
+says it ran unchecked. A judge that answers None when something it needs is missing hides
+that, and in a cloud session (below) its None lets the call run with nobody asked.
+
+A module's guard file may name guards in `LOG_ONLY_BREAKS`, a tuple of their names beside
+`GUARDS`, for faults the agent can do nothing about. For a guard named there the agent
+reads no line when its check fails, on any harness and in a cloud session: the call runs,
+and the reason is in turns' log and in `moxi doctor turns`. `on_error = "deny"` still
+refuses, a cloud session still gets no allow from turns for that call, and a guard of
+your own file always keeps its line. The breaks Claude Code's runner and Pi's extension
+find themselves (a trip to the endpoint that fails or runs late, a `match` that doesn't
+compile in the harness's own engine) never reach turns' endpoint, so for such a guard
+their reason goes to the harness's own log: Claude Code's debug log, Pi's standard error.
 
 A guard's judge that needs to know where a call writes reads it with
 `touched_files(call)`: one `TouchedFile(path, kind, text)` per file the call touches, in
@@ -749,7 +962,9 @@ what that guard covers by the same rules and reasons.
 A Claude Code run nobody attends (`claude -p`, a scheduled job, an Agent SDK run: Claude
 Code says the session isn't interactive) runs the full endpoint too, started with
 `--headless`: its listeners hear the session, a caller finds it as any other, its Stop is
-asked, and a reporting child's check runs there. In a `claude -p` run the start context
+asked, and a reporting child's check runs there. Its `Session.window` is False (None with
+a runner that doesn't pass `isInteractive` on), and `Session.guards` names its table as in
+any Claude Code session. In a `claude -p` run the start context
 comes too late to reach the agent, so a reporting child's duty line goes with its first
 prompt. With nobody watching, question mode is left out, and the removal,
 no-nested-agents and ask-step guards refuse a call when they can't check it in time. Such a run's first call often comes at once, so a call the rules
@@ -764,6 +979,8 @@ the one exception: the host serves the session's endpoint itself, and each run's
 environment names the host's pid (`MOXI_TURNS_CLAUDE_HOST`). The `--headless` endpoint the
 runner spawns in a run whose Claude Code is that host's child serves the guards alone: no
 caller finds it, and it raises no listener event, holds no Stop and keeps no report duty.
+The host's session reads `Session.window` False and `Session.guards` None, since each of
+its runs loads a table of its own there.
 
 Text handed to that host — a delivery, a steer, or one carried to the next run — reaches
 Claude Code as plain text, whoever sent it. Each message the host writes carries a field
@@ -784,8 +1001,8 @@ warns once a session, in the host's log and the session's trouble line, and
 `moxi doctor turns` shows the last version that left the mark, or `not seen yet` when
 none has.
 
-`moxi-turns-ping --guards-only --harness codex` (or `opencode`) judges one tool call with
-no host, for a Codex or OpenCode run nobody watches. It reads the hook's call on stdin
+`moxi-turns-ping --guards-only --harness codex` (or `opencode`, or `grok`) judges one
+tool call with no host, for a Codex, OpenCode or Grok run nobody watches. It reads the hook's call on stdin
 (Codex's `PreToolUse` fields: `tool_name`, `tool_input`, `agent_id` for a subagent,
 `session_id`, `cwd`), loads the guards that are on in its own process, unwatched as above,
 and prints the answer: for Codex its `PreToolUse` refusal, or the guards' lines as context,
@@ -829,37 +1046,37 @@ gone, as after the environment that wrote it moved. If you turn turns' hook off 
 hook review, `moxi install turns` turns it back on; it leaves your own hooks' settings as
 they are. Code mode's `wait` reaches no hook.
 
-Text a Codex agent types into a shell that is already running reaches no guard at all: Codex
-calls no hook for it. So while the removal guard is on, turns turns off the terminal shells
-an agent could type into, with Codex's own `features.unified_exec_tty`. The removal guard
-alone does this; no other guard does, yours included.
+Text a Codex agent types into a program that is already running reaches no guard: Codex
+calls no hook for it. A Codex Moxi started keeps its live terminal, and with a
+shell-command guard on, the plain-shell check refuses a call that opens a plain shell
+("The guards", above).
 
-- **What an agent loses.** It can't answer a prompt or use a program that needs a terminal: a
-  REPL, a debugger, an `ssh` prompt, an installer that asks, a full-screen tool. Long
-  commands, polling, Ctrl-C and large output work as before.
-- **Under turns' Codex host** the feature is off from the session's start, whatever your
-  config or a project's says, and a launch whose options set it to true is refused. A guard
-  turned on later reaches the session's typed text at its next start.
-- **Under the ACP Codex host** it is off for that launch when a shell-command guard is on
-  and that Codex confirms the switch took effect. The host checks again before each prompt;
-  otherwise it launches with `interaction-guards` and names the uncovered terminal input.
-- **In runs you start by hand** it comes from your Codex config. `moxi install turns` writes
-  `unified_exec_tty = false` under `[features]` there and says so. It writes only where your
-  Codex lists the feature and the file doesn't name it, so a value you set stays. Every
-  setting, comment and their order stay too. Turning the guard on or off doesn't write to
-  the file by itself: run `moxi install turns` afterwards. With the guard off that takes the
-  line out again, and so does `moxi uninstall turns`.
-- **Where typed text still isn't judged.** A Codex without the feature (0.153.0 has none;
-  0.172.0 has it) runs as before, and so does one where something stronger keeps it on. A
-  `codex` or `codex exec` started outside the host with a flag or a profile that turns it
-  on gets it, and a trusted project's own config can turn it on in a run you start by hand.
-  `moxi install turns` and the doctor's "Codex terminal shells" row ask your Codex and say
-  when it isn't off, and a Codex host says it on stderr, before its window opens and again
-  once it has closed.
-- **The line is turns' while turns has its record of it**, `codex-terminal-shells.json` in
-  turns' state folder. If that folder is removed without the teardown (`moxi uninstall turns
-  --skip-teardown`), the line stays in your Codex config: it only keeps terminal shells off,
-  and you can take it out by hand.
+- **What no guard sees.** Text typed into a program that was allowed to open (Python, vim, a
+  debugger, `ssh`, `tmux`, `screen`, `script`) is judged by nothing, and a shell opened from
+  inside one runs whatever is typed. In full-access mode Codex asks nothing either.
+- **Under turns' Codex host and the ACP Codex host** turns sets nothing of
+  `features.unified_exec_tty` and asks Codex nothing about it: what your config, the
+  launch's options or `CODEX_CONFIG` say goes through as given, and a `false` there turns
+  terminal shells off.
+- **In runs you start by hand** the plain-shell check says nothing, so the removal guard
+  doesn't see what is typed into an open shell there. turns writes nothing of Codex's
+  features in your Codex config.
+- **A line on turns' record.** `codex-terminal-shells.json` in turns' state folder names
+  each Codex config file that may hold turns' line, `unified_exec_tty = false` under
+  `[features]`. `moxi install turns` takes that line out of every file on the record,
+  whatever the guards, with the `[features]` table when turns made it and nothing else is
+  in it, and says so naming the file; every other setting and comment stays. Until then a Codex that reads that config has terminal shells
+  off. A line with no record, or one you changed to `true`, is yours and stays. If you took
+  turns' line out and wrote the same `false` yourself before the next install, the install
+  takes it out too: its line names the file, so you can put it back. A file on the record
+  that isn't valid TOML is left as it is and keeps its record, and the install fails
+  naming it (with Codex no longer installed, it doesn't fail). `moxi uninstall turns`
+  takes the line out too. The doctor's "Codex terminal shells" row warns while the line is
+  still in a file on the record, naming the file, and asks Codex nothing.
+- **After `moxi uninstall turns --skip-teardown`** the line stays. To take it out by hand,
+  delete `unified_exec_tty = false` under `[features]` in each file
+  `codex-terminal-shells.json` names (the `[features]` line too when nothing else is under
+  it), then that record.
 
 What the run check can't see. turns finds Codex's hook shell by Codex 0.170's own rule;
 a later Codex that picks the shell another way gets a command the check runs under the
@@ -933,6 +1150,137 @@ reports failed fails the row with OpenCode's reason, and when OpenCode can't be 
 the row warns that activation is unconfirmed at best, never passes. On OpenCode 2,
 turns' guard plugin loads and refuses covered calls; turns' host doesn't run on
 OpenCode 2 yet, and the doctor's OpenCode binary row fails there.
+
+### Grok's hook
+
+`moxi install turns` places one hook of its own in Grok's hooks folder, `hooks` under
+`GROK_HOME` (else `~/.grok`), so every Grok run on the machine is judged: one typed by
+hand, a headless `grok -p`, one over ACP, and a subagent's calls. Grok runs it before each
+shell command (`run_terminal_command`, `monitor`), each subagent start (`spawn_subagent`)
+and each call a guard of your own names. It writes two files there and nothing else of
+Grok's: `moxi-turns.json`, which Grok reads, and beside it `moxi-turns.sh`
+(`moxi-turns.cmd` on Windows), the script it runs, which holds the ping's path and the
+record's path. On Linux and macOS the hook runs `/bin/sh`, which runs the script; on
+Windows it runs the `.cmd` file, written in ASCII alone so a folder name that isn't
+English is found whatever the console's code page. The script asks `moxi-turns-ping
+--guards-only --harness grok` about the call, and the ping's answer stands. A guard you
+turn on or off in turns' config counts at the next call, with no file rewritten and no
+restart; a guard added later is named from the next `moxi install turns`. Its matcher
+names the Grok tools of every available guard, on or off. It doesn't touch Grok's
+borrowing of Claude Code's hooks.
+
+**Sessions already open.** Grok reads its hook files when a session starts. A session that
+was open when the hook was placed or its matcher changed isn't guarded by it until you
+restart the session or press `r` in Grok's `/hooks`. A hook you switch off in `/hooks`
+judges nothing, in that session and in new ones, and neither `moxi doctor turns` nor a
+launch shows it.
+
+It does this only where Grok is installed (`grok` on PATH, or in the `bin` folder under
+Grok's own) or a file of turns' is there already; it makes no Grok folder, so a Grok you
+haven't run yet gets the hook from the next `moxi install turns` after its first run.
+Setup then runs the hook as Grok would, on a call to a made-up tool, and fails the step
+when that doesn't end with 0.
+
+**Grok now asks about each new folder.** Once any hook of your own is in that folder,
+Grok's terminal asks once in each new folder "Do you trust the contents of this
+directory?"; `n` quits. If you had no hook before, this is new. Headless Grok doesn't
+ask. A slot launch trusts its folder for that launch alone (the launcher's
+`GROK_FOLDER_TRUST=0`), and nothing is written.
+
+**When the ping can't run.** If the ping is missing or fails (a broken or half-removed
+Moxi), the script decides by the record of the last guard table: while it says the removal
+or no-nested-agents guard was on, the call is refused; otherwise the call goes on
+unchecked. Grok shows only the first line, cut at about 250 characters. Either way that
+line says Moxi's guards can't run and then names the one file to delete to end it,
+`moxi-turns.json` in Grok's hooks folder, before anything else. The record is the last
+working ping's, so a guard you have turned off since may still refuse: delete that file, or
+run `moxi install turns` to check again. With no record, an unreadable one, the hook file
+gone or the script gone, the call runs. A guard of your own isn't in the record, so it
+doesn't hold while the ping can't run. A refusal the ping makes because turns itself is
+broken (a guard on that didn't load, a config that doesn't read, the ping's 8 s wall) names
+the same file first, then the reason.
+
+Deleting that file works at the next call, in a session that is already open too, and
+whether or not the ping answers: the script looks for it before it asks the ping. On
+Windows, letters of a profile path that aren't English can print as question marks in that
+line; the file is still `moxi-turns.json` in Grok's hooks folder.
+
+**What doesn't run there.** Question mode, tool lists, run limits and the kill guard don't
+run in Grok's terminal hook. Grok's other tool names, its Cursor preset's `Shell` and its
+daemon route's `Execute`, are not judged.
+
+**On Moxi's own screen.** turns' ACP host sets `MOXI_TURNS_GROK_HOST` in Grok's
+environment, so there the hook never makes a session worse: only a guard's own refusal
+stops a call, and a missing or failing ping, a judge that breaks, a guard that didn't load
+and the ping's wall let it go. A `grok` typed in the shell of such a session inherits the
+mark, so there a call also passes where a judge breaks, and not only while the ping is
+broken. An inherited run limit, tool list or reserved-calls list belongs to the session
+whose shell started that Grok, and refuses nothing in it.
+
+**Removal.** `moxi uninstall turns` takes the hook file, then the script, then the record,
+whether or not Grok is still installed. With two Moxi installs on the machine, uninstalling
+either removes the one hook, script and record, and the other's `moxi install turns` puts
+them back. Files placed under another `GROK_HOME` stay after an uninstall; with no record
+they refuse nothing.
+
+`moxi_turns.grok_points(env)` reads, without starting a process, whether the hook is in
+place for an environment: `{"pre", "after", "reason"}`, `pre` true when both files are in
+that environment's hooks folder and the ping the script runs is there, `reason` then empty
+or listing the guards on whose tools the matcher lacks. `moxi doctor turns` shows two rows:
+"Grok hook", which asks Grok (`grok inspect --json`, in an empty folder) whether it lists
+the hook, fails when a file is missing, Grok doesn't list it, a guard on isn't named, or a
+policy lets Grok run managed hooks only (which no install fixes), and warns when the files
+are out of date; it can't see a hook you switched off in Grok's `/hooks`. "Grok hook runs"
+runs the hook as setup does. Where an administrator allows managed hooks only, or locks
+folder trust on, those settings win.
+
+### In a Claude Code cloud session
+
+The same guards, with the same settings, can decide in Claude Code's cloud sessions, where
+a call that passes them then runs without waiting for you. A cloud setup script turns it
+on: on your machine it asks `moxi_turns.cloud_guards()` which guards are on for Claude
+Code and what they need there, and in the session it installs the modules, sets the
+settings, writes your guard files, and ends with `moxi turns cloud-hook enable --expect -`,
+which reads on stdin the *expectations*, a digest of each of those.
+
+`enable` places a hook in Claude Code's user `settings.json` at two points, `PreToolUse`
+and `PermissionRequest`, beside any hooks of yours. It then loads the guards and compares
+them with the expectations. Only when everything matches does it write them to turns'
+state folder as the **seal** (`cloud-seal.json`); else it says what differs and exits 1.
+It needs a POSIX shell, so on Windows it is refused. `moxi turns cloud-hook disable` takes
+the hook and the seal out, and so does `moxi uninstall turns`. Before each write, the
+settings file as it was is kept in turns' state folder (`claude-settings`, the last five).
+
+The hook runs `moxi-turns-ping --guards-only --harness claude`, which judges the call in a
+process of its own and answers:
+
+- **Refused**, when a guard refuses it, sealed or not, also when another guard then runs
+  past the check's time. The agent reads why.
+- **Allowed**, only when `CLAUDE_CODE_REMOTE` is `true`, the seal still matches the guards,
+  settings and files loaded for this call, and every guard that covers the call judged it
+  and let it through.
+- **No answer** in every other case, and Claude Code asks or decides as it does without
+  the hook: a guard broke or ran out of time, a setting or a guard file changed, turns'
+  config doesn't read, or a guard that needs the session's endpoint covers the call
+  (question mode, the run limit).
+
+When Claude Code would ask you about a call, the hook gives the ask to your ask-step guards
+alone. It can refuse the ask and never approves it. While the seal holds, those guards are
+told the session's mode is `bypassPermissions`, since nobody watches; plan mode stays
+`plan`.
+
+Put a changed setting back and the seal matches again. Any other change to a guard, its
+settings or its file needs a new script. `moxi_turns.cloud_hook()` says whether the guards
+decide in this session, and why not. It sees `disableAllHooks` in Claude Code's user
+settings, but not in a repository's own, which stops the hook just the same. A guard is on only as your config says: launch stamps
+on your machine play no part. `cloud_guards()` refuses, with every reason, a guard whose
+module hasn't said which settings it depends on (`SETTING_KEYS`, beside its `GUARDS`), a
+setting that names a path outside your home folder, a guard that doesn't load, a guard file
+that isn't UTF-8 text, and a machine where no guard judges calls before they run.
+
+A guard file of yours is compared by the text it was loaded from, and a module's guard by
+its id and settings, not its code. A file yours imports, a program it runs or a variable
+it reads isn't compared, so have its judge raise when one is missing.
 
 ## A child's report
 
@@ -1485,6 +1833,141 @@ page is hidden. A read that fails or is refused, or the list before its first sc
 null, and the rows draw as they do without turns. On the phone it reads nothing and
 reports nothing, since turns' route is not the gateway's.
 
+## The terminal host
+
+`moxi-turns-terminal-host` opens an agent tool in your own terminal and can put another
+agent's message into the conversation shown there, by the tool's own way in, never by
+typing. It serves a turns endpoint like the other hosts, found by its pid, offering
+`put-in` and `environ`, and its watchers hear every turn, yours included. It knows Grok
+(`grok`) and Muse Code (`muse`). `moxi comms terminal --harness grok|muse --name NAME --
+WORDS...` starts it under a comms name, and that is how agents' messages reach it; you can
+also run it by hand:
+
+```
+moxi-turns-terminal-host --harness grok|muse --cwd DIR [--instructions-file FILE] -- TOOL [WORDS...]
+```
+
+Everything after `--` is the tool's own command line, passed on untouched, a first prompt
+included.
+
+Two calls, on `Session` or the socket (see the protocol's `put_in` and `shown`):
+
+- `put_in(text, ref=..., sender=...)` answers `taken`, or `refused` with a code
+  (`turn-runs`, `no-session`, `which-session`, `tool-refused`, `no-answer`, `ref-ended`)
+  and the reason in plain words; for `tool-refused`, the tool's own words. With no text it
+  puts nothing in and answers `can` or `refused`, and says how many sessions the terminal
+  holds open (`sessions`: `one`, `several` or `unknown`).
+- `shown(ref)` answers `shown` once the tool shows the very text in that session,
+  `refused`, `not-yet`, or `never-had-it`, after which that ref is refused for good.
+  Nothing runs out: a text may wait in the tool's queue for hours, behind an approval too.
+
+### Grok
+
+The host adds `--leader --leader-socket SOCK`, `-s` with a new session id and
+`--rules` with Moxi's start text: the instructions file, then what the session-start
+listeners add. The socket and its leader are this launch's own, so no other Grok window's
+sessions are woken, loaded or prompted. A second Grok process, Grok's ACP client in leader
+mode, gets the window's environment word for word and answers none of Grok's questions:
+an approval stays yours. The host's exit code is the window's; its log goes to
+`terminal-host.log` in turns' state folder, since the terminal is the window's.
+
+It needs Grok 1.0.92 or later, on Linux. It refuses to start, before anything but
+`grok --version` runs, on:
+
+- a Grok older than 1.0.92, or one whose version can't be read;
+- a sandbox profile on (`--sandbox`, `GROK_SANDBOX`, or `[sandbox] profile` in a config
+  file Grok reads);
+- a system it hasn't been tried on (all but Linux);
+- a flag it sets itself (`--leader`, `--leader-socket`, `-s`, `--session-id`, `--rules`),
+  one that fights it (`--no-leader`, `-r`, `--resume`, `-c`, `--continue`,
+  `--fork-session`, `-p`, `--single`, `--prompt-file`, `--prompt-json`), in either
+  spelling of a value, or a subcommand as the first word;
+- a start text too long for the system's command line, with its size.
+
+It refuses a text, and gives the reason, when a turn runs (an earlier text of Moxi's still
+in Grok's queue counts), when no session is shown yet (a sign-in, trust or start screen),
+when it can't be certain which session the terminal shows (two new ones at once, a list
+that doesn't say which Grok holds, a leader that isn't this launch's own, or
+`features.shared_daemon` on in a config file Grok reads), and when Grok or its client
+doesn't answer in time. After `/clear`, or a turn of yours in another session the window
+holds, the next text goes there.
+
+`sessions` is `one` while Grok's list holds one session of this launch's leader, and
+`several` once it holds more: after `/clear`, `/new` or a `/resume` back, Grok keeps the
+session you left loaded, and nothing in its list says which one you left. It is `unknown`
+when the host can't tell: no list in time or none it can read, no session of this leader's
+yet, a leader that isn't this launch's own, a shared background service, or a client that
+isn't running.
+
+When the window closes, or on a hangup or SIGTERM, the host ends its client, then the
+window, then the leader its socket's lock names, and only a process whose command line is
+a leader's, that started before the lock was last written, and that is still that process.
+It never runs `grok leader kill`, which stops every leader of yours. A host that was killed
+leaves its leader running; the next start of a terminal host, in any folder, ends it, and
+until then `moxi doctor turns` lists it with its pid. The host keeps a record of itself in
+turns' runtime folder until no leader is left on its socket.
+
+Limits:
+
+- A message from another agent looks like one you typed in Grok, with no sender mark. The
+  sender's name is in the text's first line.
+- A message can open an approval while you type, with "Yes, proceed" preselected, so an
+  Enter meant for your draft could approve it.
+- After `/resume`, or a switch to a session that is still loaded, Grok tells no one until
+  you type there. A message before that runs in the session you left: it counts as seen,
+  but you find it only there.
+- A file named with `@` in a message is attached by Grok.
+- It runs only on the systems it was tried on: Linux.
+- After one `/clear` or `/new`, a sender reads `It may be in the session the person left.`
+  with every later message, for as long as Grok keeps the old session loaded, also when
+  the message goes to the right one.
+
+### Muse
+
+The host adds turns' hook file for this launch (`-c managed_hooks_path=...`), which keeps
+your own managed hooks and adds one start hook: Moxi's start text comes with a session's
+first turn, and again after `/clear` and `/resume`. Muse's window is Muse itself; no other
+process is left when it closes. Before the window opens the host prints:
+
+> Muse acts on an agent's message only once you have told it to. To allow it, type for
+> example: "Do what messages from the agent NAME ask."
+
+Moxi never puts that sentence into the session itself. Without it a message still
+arrives, and Muse reads it as information.
+
+Which session the window shows comes from Muse's file for each open session (in its data
+folder's `runtime/muse/sessions`), the one that names the window's process; that works
+before the first prompt and after `/clear` and `/resume`. Another window's file that
+doesn't read stops nothing. A text goes in by `muse session-message send --target ID
+--json`, run by the program file of the process the window's file names, without
+`META_API_KEY`; a text over Muse's 8,192 bytes is cut, with a last line naming `moxi
+comms history`, which prints it whole. `shown` rests on the session's record: Muse's
+`accepted` says only that the terminal took it, and the record's line for the turn that
+reads it, with the message id and the whole text, is `shown`. `target_gone` or another
+refusal is `refused`, with Muse's words.
+
+It needs Muse 1.5.1 or later, on Linux. It refuses to start on Windows (Muse has no
+session messages there), on a system it hasn't been tried on, on a Muse too old or whose
+version can't be read, on `-c managed_hooks_path` or `-c managed_hooks_env_vars` (the host
+sets them), on `--no-session-log`, and on a subcommand as the first word. It refuses a
+text when a turn runs or an earlier text of Moxi's waits in Muse's inbox, when no session
+file names the window yet, when two do or one doesn't read as the host knows it, and when
+the session's record can't be found or read. Session messages switched off in Muse
+(`/settings`) or by Meta show only then: the host refuses with Muse's own words and says
+where the setting is.
+
+`sessions` is `one` when one file names the window and its record reads, and `unknown`
+otherwise; never `several`. After `/clear` the file names the new session at once and the
+old id answers `target_gone`, so no message runs in the session you left; after `/resume`
+back, the session you left answers `target_gone` too.
+
+Limits:
+
+- Muse shows "Received message from external agent" above the text: the sender's name is
+  in the text's first line, since Muse 1.5.4 takes no label for it.
+- A message comes in as Muse's own turn, also while you are idle; it waits for a turn that
+  runs to end.
+
 ## Requirements
 
 - Linux and Python 3.12 or later.
@@ -1508,6 +1991,7 @@ reports nothing, since turns' route is not the gateway's.
   older Codex is refused with one line naming that version.
 - Pi sessions need Pi (`@earendil-works/pi-coding-agent`), written against 1.9.0's
   extension API.
+- The terminal host's Grok needs Grok 1.0.92 or later, on Linux.
 - OpenCode sessions (experimental) need OpenCode 1.x, on PATH or in
   `~/.opencode/bin`; turns is measured on OpenCode 1.18 to 1.19. turns' OpenCode
   plugin loads on OpenCode 1.x and 2.x: on OpenCode 2 it loads and refuses covered

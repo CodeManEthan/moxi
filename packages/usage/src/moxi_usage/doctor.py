@@ -8,12 +8,18 @@ at what usage's answers rest on:
   names the directory.
 * `accounts`: `ok` naming each configured account usage counts, and each usage row's
   `harness`, `home`, `default` or `name` that is ignored because the core list has a row
-  of its harness, as removable; `warn` when the config can't be read.
+  of its harness, as removable; `warn` when the config can't be read, or when an
+  account's folder is signed in to another account, or to the same account as another
+  account's, with the ways out (`signin.fix`) as its fix.
 * `models.snapshot`: `warn` when the model table in effect (the snapshot `moxi usage
   prices update` wrote, else the shipped table) is older than `prices.max_age_days`, or
   when a snapshot is on disk but cannot be read, so the shipped table rules.
 * `models.unpriced`: `warn` naming each model the token index saw in the last 30 days
-  that the table cannot price or gives no window for.
+  that the table gives no price, no cache-read price of its row's own or no window for,
+  each with what its marks would be estimated from where they would be estimates
+  (`moxi_usage.estimates`), what that does to its cost, and once for the row how the real
+  numbers get in (`moxi_usage.estimates.remedy`). A model with an input price of 0 is
+  priced, and left out.
 * `index`: `ok` with the last pass and the index's counts; `warn` when an archive lane was
   offline on the last pass, when rows are held (naming each lane's reasons), or when the
   last pass is older than 7 days. No index yet is `ok`: the first pass builds it.
@@ -21,9 +27,9 @@ at what usage's answers rest on:
   `warn` when the last pass could not read it, so a rollout imported from elsewhere may
   be counted twice, or when rollouts carrying only the desktop app's `originator` mark
   were counted, naming how many.
-* `points`: bundle v1's fingerprint, how many configured accounts have complete plans,
-  and how much account-attributed token and window evidence is available for passive
-  calibration. Missing evidence is collecting, not a fault.
+* `points`: how many accounts have complete plans and a usage reader, and how much
+  account-attributed token and window evidence there is for each window's rate. Missing
+  evidence is collecting, not a fault.
 * `marks`: deletes the warn-at mark's fired-mark files and the stop's latches older than
   `marks.max_age_days` and the worker ceiling's agent markers older than `ceiling.max_age_days`, and says how
   many it deleted and kept; `warn` when one could not be deleted, or when the worker
@@ -134,18 +140,27 @@ def accounts_row(*, env: Mapping[str, str] | None = None) -> Row:
     detail = (f"configured: {listed}" if listed
               else "no configured accounts: each harness reads its own folder")
     by_id = {result.usage_account_id: result for result in statuses}
-    signins = [signin.words(by_id.get(account.id), name=f"{account.name} ({account.id})")
+    signins = [signin.words(by_id[account.id], name=f"{account.name} ({account.id})",
+                            with_fix=False, env=env)
                for account in found if account.id in by_id]
     if signins:
-        detail += ". " + "; ".join(signins)
+        detail += ". " + "; ".join(line.removesuffix(".") for line in signins)
+    changed = [account for account in found if account.id in by_id
+               and (by_id[account.id].changed_since is not None
+                    or by_id[account.id].same_as is not None)]
+    ways = " ".join((f"{account.name} ({account.id}): " if len(changed) > 1 else "")
+                    + signin.fix(by_id[account.id], env=env) for account in changed)
     if not unused:
+        if changed:
+            return Row(MODULE, "accounts", "warn", detail, ways)
         return Row(MODULE, "accounts", "ok", detail)
     rows = "; ".join(f"row {number} ({ident}): {', '.join(keys)}"
                      for number, ident, keys in unused)
-    return Row(MODULE, "accounts", "ok",
+    remove = f"remove those keys from [[usage_account]] in {_CONFIG}"
+    return Row(MODULE, "accounts", "warn" if changed else "ok",
                f"{detail}. Ignored, as the core accounts list gives them, and "
                f"removable: {rows}",
-               f"remove those keys from [[usage_account]] in {_CONFIG}")
+               f"{ways} Also {remove}" if changed else remove)
 
 
 # --- the model table --------------------------------------------------------------------
@@ -162,7 +177,8 @@ def model_rows(found: IndexOpen, *, now: float,
         why = f"usage's config cannot be read, so the model table is unknown: {exc}"
         return [Row(MODULE, "models.snapshot", "warn", why, _CONFIG),
                 Row(MODULE, "models.unpriced", "warn", why, _CONFIG)]
-    return [snapshot_row(table, max_age, now=now), unpriced_row(table, found, now=now)]
+    return [snapshot_row(table, max_age, now=now),
+            unpriced_row(table, found, now=now, env=env)]
 
 
 def snapshot_row(table: Any, max_age_days: int, *, now: float) -> Row:
@@ -190,10 +206,19 @@ def snapshot_row(table: Any, max_age_days: int, *, now: float) -> Row:
                f"{said} (a warning past {max_age_days} days)")
 
 
-def unpriced_row(table: Any, found: IndexOpen, *, now: float) -> Row:
-    """`warn` naming each model seen in the last `SEEN_DAYS` days that has no price or
-    no window."""
+def unpriced_row(table: Any, found: IndexOpen, *, now: float,
+                 env: Mapping[str, str] | None = None) -> Row:
+    """`warn` naming each model seen in the last `SEEN_DAYS` days that has no price, no
+    cache-read price of its row's own (`thresholds.unpriced` of a priced answer) or no
+    window, each looked up with its request's provider at the time it was last seen. A
+    model whose marks would be estimates says what they would go by
+    (`estimates.choice`), and the row says once how the real numbers get in
+    (`estimates.remedy`, whose config row, when it names one, is the row's `fix`). A
+    model with an input price of 0 is left out. `env` places the config file the words
+    may name."""
     from moxi_sessions.api import UNKNOWN
+
+    from .thresholds import unpriced
 
     if found.conn is None:
         if found.problem is not None:
@@ -213,26 +238,65 @@ def unpriced_row(table: Any, found: IndexOpen, *, now: float) -> Row:
     except sqlite3.Error as exc:
         return Row(MODULE, "models.unpriced", "warn",
                    f"the models in use cannot be read from the token index: {exc}", _INDEX)
-    lacking: dict[str, list[str]] = {}
+    lacking: dict[str, tuple[list[str], Any, Any]] = {}
     names = set()
     for name, provider, last in seen:
         names.add(name)
         facts = table.lookup(name, provider=provider, at=last)
-        missing = [what for what, gone in (("no price", not facts.priced),
-                                           ("no window", facts.window is UNKNOWN)) if gone]
+        if facts.input is not UNKNOWN and not facts.input > 0:
+            continue                         # an input price of 0 is a price
+        missing = []
+        if not facts.priced:
+            missing.append(_NO_PRICE)
+        elif unpriced(facts):
+            missing.append(_NO_READ_FILLED if facts.cache_read is not UNKNOWN
+                           else _NO_READ)
+        if facts.window is UNKNOWN:
+            missing.append("no window")
         if missing and name not in lacking:
-            lacking[name] = missing
+            lacking[name] = (missing, facts, (provider, last))
     if not lacking:
         return Row(MODULE, "models.unpriced", "ok",
                    f"every model seen in the last {SEEN_DAYS} days ({len(names)}) has a "
-                   "price and a window")
-    shown = [f"{name} ({', '.join(why)})" for name, why in sorted(lacking.items())]
+                   "price, a cache-read price and a window")
+    from . import estimates
+
+    shown = []
+    for name, (missing, facts, (provider, last)) in sorted(lacking.items()):
+        said = ", ".join(_READ_SHOWN if why in (_NO_READ, _NO_READ_FILLED) else why
+                         for why in missing)
+        if unpriced(facts):
+            kind, row = estimates.choice(name, table=table, provider=provider, at=last)
+            if kind == estimates.BORROWED:
+                said += f"; marks {estimates.words(name, row, basis_only=True)}"
+        shown.append(f"{name} ({said})")
     more = len(shown) - MODELS_SHOWN
     text = ", ".join(shown[:MODELS_SHOWN]) + (f" and {more} more" if more > 0 else "")
+    every = [why for missing, _facts, _seen in lacking.values() for why in missing]
+    costs = [said for why, said in ((_NO_PRICE, _NO_PRICE_COST),
+                                    (_NO_READ_FILLED, _NO_READ_FILLED_COST),
+                                    (_NO_READ, _NO_READ_COST)) if why in every]
+    remedy = estimates.remedy(table, env=env, now=now, count=len(lacking))
+    fix = _CONFIG if estimates.names_config(remedy) else _PRICES_UPDATE
     return Row(MODULE, "models.unpriced", "warn",
                f"{len(lacking)} of the models seen in the last {SEEN_DAYS} days lack a "
-               f"fact: {text}; their tokens are counted as unpriced. A [[model]] row in "
-               "usage's config gives one", _PRICES_UPDATE)
+               f"fact: {text}." + "".join(f" {said}." for said in costs)
+               + f" {remedy[:1].upper()}{remedy[1:]}.", fix)
+
+
+#: What `unpriced_row` finds a model lacks: a price; a cache-read price of its row's own,
+#: with or without one its provider's default gives; and how it shows the latter two.
+_NO_PRICE = "no price"
+_NO_READ = "no cache-read price at all"
+_NO_READ_FILLED = "a cache-read price from its provider's default"
+_READ_SHOWN = "no cache-read price"
+#: What each does to a cost (`moxi_usage.cost`).
+_NO_PRICE_COST = ("Those with no price have an unknown cost: their tokens are counted as "
+                  "unpriced")
+_NO_READ_FILLED_COST = ("Those whose cache-read price is their provider's default have "
+                        "their cache reads priced at it")
+_NO_READ_COST = ("Those with no cache-read price at all are counted as unpriced in any "
+                 "cost that holds their cache reads")
 
 
 # --- the token index --------------------------------------------------------------------
@@ -385,12 +449,12 @@ def imports_row(found: IndexOpen) -> Row:
 
 
 def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row:
-    """Bundle provenance and the passive calibration evidence available now."""
+    """The accounts' plans and readers, and the evidence each window's rate has now."""
     import sqlite3
 
     import moxi.store
 
-    from . import accounts, points, readings, settings
+    from . import accounts, harnesses, points, readings, settings
 
     try:
         configured = accounts.all_accounts(settings.current(env), env=env)
@@ -399,6 +463,7 @@ def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row
                    f"usage's accounts cannot be read: {exc}", _CONFIG)
     complete = sum(account.plan is not None and account.plan.complete
                    for account in configured)
+    no_reader = sum(account.harness not in harnesses.LIMITS for account in configured)
     requests = 0
     if found.conn is not None:
         try:
@@ -431,17 +496,19 @@ def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row
                        f"the passive calibration evidence cannot be read: {exc}")
     return Row(
         MODULE, "points", "ok",
-        f"bundle v{points.BUNDLE_VERSION} {points.BUNDLE_FINGERPRINT[:12]}; "
-        f"{complete} of {len(configured)} accounts have complete plans; "
-        f"{requests} attributed requests and {windows} attributed window readings "
-        f"available (each rate collects until {points.MIN_INTERVALS} qualifying intervals)")
+        f"{complete} of {len(configured)} accounts have complete plans, {no_reader} "
+        f"{'has' if no_reader == 1 else 'have'} no usage reader; {requests} attributed "
+        f"requests and {windows} attributed window readings (a window's rate collects "
+        f"until {points.MIN_INTERVALS} complete intervals and {points.MIN_QUANTA:g} "
+        "percentage points of movement)")
 
 
 # --- marks ------------------------------------------------------------------------------
 
 def marks_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
-    """Sweep the fired-mark files, the stop latches and the ceiling's markers past their
-    ages, and count."""
+    """Sweep the marks files, the stop latches and the ceiling's markers past their ages,
+    and count; of the kept marks files, count the sessions with a safety limit stamped,
+    those whose size can't be read and those on an assumed window."""
     from . import marks
     from .settings import current
 
@@ -453,10 +520,17 @@ def marks_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
         return Row(MODULE, "marks", "warn", f"usage's config cannot be read, so nothing "
                    f"was swept: {exc}", _CONFIG)
     swept = marks.sweep(now=now, marks_days=marks_days, ceiling_days=ceiling_days, env=env)
-    detail = (f"{_n(swept.kept, 'session')} with fired marks kept; deleted "
-              f"{_n(swept.marks, 'fired-mark file')} and {_n(swept.stops, 'stop latch', 'stop latches')} "
+    detail = (f"{_n(swept.kept, 'session')} with marks files kept; deleted "
+              f"{_n(swept.marks, 'marks file')} and {_n(swept.stops, 'stop latch', 'stop latches')} "
               f"older than {_days(int(marks_days))} and the ceiling markers of {_n(swept.ceiling, 'agent')} older than "
               f"{_days(int(ceiling_days))}")
+    from .safety import stamped_sessions
+
+    stamped = stamped_sessions(env)
+    if stamped.sessions:
+        detail += (f"; {_n(stamped.sessions, 'session')} with a safety limit, "
+                   f"{stamped.unreadable} whose size can't be read and "
+                   f"{stamped.assumed} on an assumed window")
     if swept.problems:
         shown = "; ".join(swept.problems[:REASONS_SHOWN])
         return Row(MODULE, "marks", "warn", f"{detail}; could not delete: {shown}")
@@ -524,6 +598,7 @@ def ceiling_on_in_turns(env: Mapping[str, str] | None = None) -> str | None:
 TURNS_EVENTS = {
     "after-tool": "the warn-at mark, with its floor",
     "prompt": "the lines still waiting for the session",
+    "turn": "a turn's end, for the crossing's reminder",
     "gone": "forgetting a session's fired marks",
     "usage": "Claude limits",
     "codex_limits": "Codex limits from the app-server",

@@ -12,10 +12,10 @@ import type { TemplateResult } from "lit";
 import { Directive, directive, PartType } from "lit/directive.js";
 import type { ElementPart, PartInfo } from "lit/directive.js";
 
-import type { Cell, Column, Line, Round } from "./feed.ts";
+import type { Cell, Column, Line, Round, Usual } from "./feed.ts";
 import {
   foldKey, foldsOf, headingWorker, lineAge, lineBreak, linesShown, markAttributes, markKey, moreLabel, partCode,
-  phraseParts, sessionRoute, stageOf, stateTimes,
+  phraseParts, sessionRoute, stageOf, stateTimes, usualWords,
 } from "./model.ts";
 import type { Duration, Lengths, Motion, SessionLink } from "./model.ts";
 import type { PhrasePart } from "./feed.ts";
@@ -72,6 +72,8 @@ export interface LineHost {
   now: number | null;
   /** ui's `duration`, which words every length the lines show. */
   duration: Duration;
+  /** Each repo's usual building time, as the board gives it. */
+  usual: Readonly<Record<string, Usual>>;
 }
 
 /** A rail of small marks, quiet, one per cell, each named by its state and, with
@@ -141,14 +143,17 @@ export function labelsRow(columns: readonly Column[]): TemplateResult {
 
 /** A round's lines: the round line, each other line shown, and the folds, each fold's
  * lines drawn under its own line, so the fold still shows, opened; all in one box, so
- * the round's extent reads at a glance. */
+ * the round's extent reads at a glance. Under a line with an open build go its words
+ * (`usualWords`), plain text in reading order, from the stage column to the box's edge. */
 export function roundLines(round: Round, columns: readonly Column[], host: LineHost): TemplateResult {
   const shown = linesShown(round, host.unfolded);
   const folds = foldsOf(round, columns);
   const drawn = (line: Line): TemplateResult => {
     const at = round.lines.indexOf(line);
     const first = at === 0;
-    const age = lineAge(round, line, columns, { now: host.now, duration: host.duration });
+    const lengths = { now: host.now, duration: host.duration };
+    const age = lineAge(round, line, columns, lengths);
+    const usual = usualWords(line, host.usual, columns, lengths);
     const lead = first ? host.roundSession(round) : null;
     return html`<div class="line ${host.isOpenLine(round, line) ? "open" : ""}">
       <span class="name">${first ? html`${lead ? html`<a class="link" href=${`/m/sessions/${lead.route}`}
@@ -161,7 +166,8 @@ export function roundLines(round: Round, columns: readonly Column[], host: LineH
           @click=${() => host.onCard(round)}>${phraseView(round.phrase)}</button>`
         : phraseView(line.phrase, { roundLine: false })}</span>
       <span class="age" title=${age.title || nothing}>${age.text}</span>
-    </div>`;
+    </div>${usual ? html`<div class="usual"><span class="usualin" data-usual=${line.stage ?? ""}
+      title=${usual.title || nothing}>${usual.text}</span></div>` : nothing}`;
   };
   const folded = new Set(folds.map((fold) => fold.fold));
   return html`<div class="box" data-box=${round.name}>${shown.filter((line) => line.fold === null || !folded.has(line.fold))
@@ -296,6 +302,11 @@ export const LINE_STYLES = css`
   .more { background: none; border: 0; padding: 0 2px; cursor: pointer; color: var(--moxi-text-dim); }
   .w-yours { font-weight: 600; }
   .w-bad { font-weight: 600; color: var(--moxi-state-failed); }
+  /* An open build's words, a small dim row under its line from the stage column on: it sizes no
+     column, so the board gets no wider, and it wraps. */
+  .usual { display: grid; grid-template-columns: subgrid; background: var(--moxi-bg); }
+  .usualin { grid-column: 2 / -1; contain: inline-size; padding: 0 4px 4px; font-size: 12px;
+             line-height: 16px; color: var(--moxi-text-dim); }
   .fold { height: 26px; }
   /* A fold's button and rail start in the stage column; it sizes no column. */
   .foldin { grid-column: 2 / -1; contain: inline-size; display: flex; align-items: center; gap: 8px; }

@@ -50,7 +50,7 @@ def test_the_description_is_one_plain_line_a_harness_reads_without_quoting():
 
 def test_the_skill_stays_short():
     _, body = front_and_body(skill_text())
-    assert 800 <= len(body.split()) <= 1650
+    assert 800 <= len(body.split()) <= 1700
 
 
 def section(body: str, heading: str) -> str:
@@ -114,3 +114,12 @@ def test_the_skill_names_no_tier_or_model_of_its_own():
     for word in ("first", "second", "third"):
         assert f"`{word}`" not in body
     assert not re.search(r"\b(opus|sonnet|haiku|gpt)\b", body, re.I)
+
+
+def test_a_checker_is_told_how_to_choose_where_each_open_finding_goes():
+    _, body = front_and_body(skill_text())
+    recheck = section(body, "What a re-check reads")
+    assert "`goes`" in recheck
+    for word in ("`fix`", "`design`", "`question`", "`later`"):
+        assert word in recheck, word
+    assert "never a blocker or" in recheck

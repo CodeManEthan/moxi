@@ -57,6 +57,31 @@ def test_the_check_takes_good_values():
                    'loadout_repo = "acme/loadout"\nenv = { A_1 = "x" }\ncli_wait_s = 5\n')
 
 
+#: The fix line every refusal of a `tasks` row ends with.
+TASK_FIX = ("copy the Fire URL of the task's API trigger on claude.ai/code/routines: "
+            "https://.../fire")
+
+
+@pytest.mark.parametrize(("url", "why"), [
+    (31415926, "is no text"),
+    ("https://example.invalid/v1/routines/r1 /fire", "holds a space"),
+    ("http://example.invalid/v1/routines/r1/fire", "is no https:// URL"),
+    ("https://[example.invalid/v1/routines/r1/fire", "is no https:// URL"),
+    ("https:///v1/routines/r1/fire", "is no https:// URL"),
+    ("https://example.invalid/v1/routines/r1/fire?run=1", "does not end in /fire"),
+    ("https://example.invalid/v1/routines/r1", "does not end in /fire"),
+])
+def test_a_task_s_refusal_names_the_task_and_the_reason_and_not_the_url(url, why):
+    parsed = config.check_text("cloud", settings.schema(), "")
+    given = config.Settings(parsed.module, parsed.file, parsed.schema,
+                            {**parsed.values, "tasks": {"nightly": url}}, parsed.sources)
+    found = settings.problem(given)
+    assert settings.fire_url_problem(url) == why
+    assert str(found) == (f"config: key 'tasks': gives the task 'nightly' a Fire URL "
+                          f"that {why}; fix: {TASK_FIX}")
+    assert str(url) not in str(found) and "example.invalid" not in str(found)
+
+
 @pytest.mark.parametrize(("url", "repo"), [
     ("https://github.com/acme/api.git", "acme/api"),
     ("https://user@github.com/acme/api", "acme/api"),
@@ -93,3 +118,44 @@ def test_a_bad_row_is_refused(row, value):
     with pytest.raises(ConfigError):
         config.change_table("cloud", f"repos.{row}", "set", value, by="test")
     assert repos.rows() == []
+
+
+# -- the switch that carries your guards into cloud sessions ------------------------------------
+
+#: What the switch turns on, as the settings page asks it and the README holds it whole.
+SESSION_GUARDS_TEXT = (
+    "In cloud sessions your guards will decide, and what they don't refuse runs without "
+    "asking you. That includes pushes to any branch of the attached repos, writes through "
+    "your connectors (mail, calendar, chat), and everything in scheduled runs, where "
+    "Claude's own safety check can be skipped. Two things differ from your computer. "
+    "Writes to folders like .claude, .git and .vscode still ask, or are refused if you have "
+    "a guard that refuses such questions. And a guard file of yours that needs a program "
+    "the session doesn't have may let calls through, unless it is written to stop with an "
+    "error. Change a guard later, and cloud sessions keep the old one until you print and "
+    "paste the script again.")
+
+
+def test_the_session_guards_switch_is_off_by_default_and_reads():
+    assert settings.read().session_guards is False
+    write_config("[session_guards]\nenabled = true\n")
+    assert settings.read().session_guards is True
+    settings.check("[session_guards]\nenabled = false\n")
+    with pytest.raises(ConfigError):
+        settings.check('[session_guards]\nenabled = "yes"\n')
+
+
+def test_the_switch_says_what_it_turns_on():
+    import pathlib
+
+    key = settings.schema().keys[settings.SESSION_GUARDS_SWITCH]
+    assert (key.type, key.default, key.read) == ("bool", False, "use")
+    assert key.hurts == {"when": "on", "says": key.hurts["says"],
+                         "confirm": SESSION_GUARDS_TEXT, "stays": True}
+    for fact in ("pushes to any branch of the attached repos", "mail, calendar, chat",
+                 "scheduled runs", "safety check can be skipped", ".claude, .git and .vscode",
+                 "still ask", "refused by a guard of yours", "needs a program the session",
+                 "stops with an error", "print and paste", "keep the old"):
+        assert fact in key.doc, fact
+    assert "print and paste" in key.line and "without asking" in key.line
+    readme = pathlib.Path(__file__).parents[1] / "README.md"
+    assert SESSION_GUARDS_TEXT in " ".join(readme.read_text(encoding="utf-8").split())

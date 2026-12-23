@@ -24,7 +24,8 @@ import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
 from launcher_rooted import rooted
 from moxi_dev.testing import toml_string
-from moxi_launcher import api, catalog, cli, first, handoffs, presets, slots, store, targets
+from moxi_launcher import (api, catalog, cli, first, handoffs, presets, scratch, slots, store,
+                           targets)
 from moxi_launcher.compose import common
 
 BRIEF = "Read the design and start the build."
@@ -164,6 +165,8 @@ def test_each_verb_parses(argv, expected):
 def test_every_verb_has_a_handler():
     assert set(cli.VERBS) == {
         # keep-sorted start
+        "allow",
+        "answer",
         "catalog",
         "child",
         "clear-expired",
@@ -249,9 +252,21 @@ def test_run_help_says_where_a_slot_launch_goes(capsys):
     assert "park's reservation among them, is refused" in said
 
 
+def test_the_help_says_a_run_past_the_safety_limit_is_told_of_whatever_notify_on(capsys):
+    with pytest.raises(SystemExit) as done:
+        cli.main(["queue", "add", "--help"])
+    assert done.value.code == 0
+    said = " ".join(capsys.readouterr().out.split())
+    assert "A run past the context safety limit is told of all the same" in said
+    with pytest.raises(SystemExit):
+        cli.main(["watch", "--help"])
+    said = " ".join(capsys.readouterr().out.split())
+    assert "10 points past this machine's safety limit on context" in said
+
+
 def test_no_verb_says_it_is_not_built(capsys):
     """Every verb is wired: none prints the skeleton's placeholder any more."""
-    source = Path(cli.__file__).read_text()
+    source = Path(cli.__file__).read_text(encoding="utf-8")
     assert "not built yet" not in source
 
 
@@ -476,7 +491,7 @@ def test_preview_json_is_one_object_with_argv_and_env(work, capsys):
     assert (shown["harness"], shown["mode"], shown["target"]) == ("codex", "exec",
                                                                   "headless")
     assert shown["argv"][:2] == ["codex", "exec"]
-    assert set(shown["env"]) == {common.REQUEST_ENV}
+    assert set(shown["env"]) == {common.REQUEST_ENV, scratch.SCRATCH_ENV}
     assert shown["first_turn"] is None and shown["values"]["scratch"] is True
     assert rows() == [] and not common.scratch_dir(shown["values"]["name"]).exists()
 
@@ -1030,7 +1045,8 @@ def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
     out = capsys.readouterr().out.splitlines()
     left = out[out.index("grok") + 1]
     assert left.startswith(
-        "  grok launches leave out the launcher rows inbox, usage_state_home, identity, scope, ")
+        "  grok launches leave out the launcher rows inbox, usage_state_home, memory_snapshot, "
+        "memory_snapshot_sandboxed, memory_snapshot_session, identity, scope, ")
     assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
     assert not any("leave out" in line for line in out[:out.index("antigravity")])
 

@@ -18,18 +18,27 @@ the call run) or turns' `Deny(reason)`, whose reason names `moxi sessions read <
   Pi can't open, or a `~` with no home to put it in) is refused, since where it points
   can't be told. Pi's tool names are lower case and Claude Code's capitalised; each
   harness's tools are judged by the call's harness, so a `Read` under Pi, or a `read`
-  under Claude Code, is not judged.
+  under Claude Code, is not judged, nor is one harness's tool name under another, Grok's
+  and Antigravity's included.
   A call a script of Pi's codemode tool makes is judged as a call of its own; the
   codemode call itself is not judged.
 - Copilot's, whose hooks give Claude Code's tool names with Copilot's own inputs: `Read`
   by its `path`, and `Grep` and `Glob` as Claude Code's.
 - Muse's `read_file` by its `path`, and `search` by each of its `paths` (or a `path`), or
   the call's working directory when it names none.
+- Grok's `read_file` by its `target_file`; `grep` by its `path` and `list_dir` by its
+  `target_directory`, or the call's working directory when they name none (a `grep`'s
+  `glob` filters names and is not joined).
+- Antigravity's `read_file` by its `Path`. One with no `Path` that can be read (missing,
+  empty or no string) can't be checked, so the judge raises (below).
 - A shell command (Claude Code's `Bash`, Codex's shell tool, which Codex's hooks also
   name `Bash`, Copilot's `Bash`, Muse's `bash`, `monitor` and the text `bash_input` types,
-  and Pi's `bash`, read as `sh`, and Pi's and Muse's `powershell` and the text Muse's
-  `powershell_input` types, read in turns' PowerShell dialect; Copilot's `Bash` is read in
-  both on Windows, and Muse's in the folder their `workdir` names), by the paths turns'
+  Grok's `run_terminal_command` and `monitor`, Antigravity's `run_command` (its `command`,
+  which turns adds, else its `CommandLine`) and Pi's `bash`, read as `sh`, and Pi's and
+  Muse's `powershell` and the text Muse's `powershell_input` types, read in turns'
+  PowerShell dialect; Copilot's `Bash`, Grok's and Antigravity's shell tools are read in
+  both on Windows, since their names don't say which shell runs them, and Muse's in the
+  folder their `workdir` names), by the paths turns'
   shell-path reader (`shell_paths`) finds in its words, redirects, substitutions and the
   scripts it hands a shell. A command is refused
   for a path as its word writes it, and for one its text settles: a variable assigned in
@@ -48,8 +57,9 @@ a program is named with or without its `.exe`.
 
 The roots are each harness's roots in `source.roots()` over the launch's environment
 (`transcript_roots`) but its archive folders and Cowork roots: the reading process's live
-root, every configured account in the core `accounts` list, and any other root that is not one of
-those, compared by path text and by real path. Each archive folder
+root, every configured account in the core `accounts` list, the store of pulled cloud
+Claude Code sessions (`cloud.store_root()`, whether or not it exists yet), and any other
+root that is not one of those, compared by path text and by real path. Each archive folder
 sessions' config names (`claude.archives`, `codex.archives`) is a transcript root too. An
 archive folder is compared by its path as written (normalized by its text alone, as
 `archives.archive_dirs` gives it), never resolved, and a path under it is
@@ -91,23 +101,30 @@ so is the text after each one, up to the next, when that starts with `/`, `~`, `
 **The roots a call reaches (`named_under`).** The same reader, opened to other guards: it
 gives the roots of a list that a call's paths, as they are written, are at or under, less
 any folder the caller names as an exception of a root. A shell command's globs, variables
-and `cd` are not followed for it. Beside the guard's own
-calls it reads every file a write call touches as turns' `touched_files` reads them
+and `cd` are not followed for it; an Antigravity `read_file` with no `Path` reaches nothing
+there. Beside the guard's own calls it reads every file a write call touches as turns' `touched_files` reads them
 (Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`, OpenCode's and Pi's
 `write` and `edit`, and each file of a Codex `apply_patch`, both ends of a move), which
 the transcript-read guard does not judge. With `reach` it also gives each root at or under
-a path the call searches below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, and
-every shell word), and a shell command searches its working folder too. Paths and roots
+a path the call searches below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, Muse's
+`search`, Grok's `grep` and `list_dir`, and every shell word), and a shell command searches its working folder too. Paths and roots
 are compared as written and by their real paths, and on Windows and macOS in any case. A
 shell command passes as an escape only for the verbs its caller names, never by this
 guard's setting. With `strict` it reads a call for a guard that must fail closed
 (`moxi_sessions.strictread`). The transcript-read guard does not call it, so what it
 refuses is unchanged.
 
-**Fail open.** Every error is logged once per kind and the call is allowed; the guard's
-`on_error` is `allow` as well, so one fault never refuses every read everywhere. sessions'
-doctor shows the fault instead. A cut list that can't be read is the one fault that
-refuses (above).
+**What raises.** A judge that can't check a call raises, and None means it looked. The
+judge raises what `decide` raises: sessions' config that can't be read, a list of accounts
+in the core's config that can't be read (it would leave those accounts' roots out), a turns
+that can't be loaded or offers no shell interface, an Antigravity `read_file` with no `Path`
+it can read (a ValueError naming the tool and the field), and any other error of its own;
+and it raises when turns can't be reached for the refusal. A call of a tool it doesn't
+cover, or with no other input it can read, is no fault: it isn't the guard's. Each fault is logged
+once per kind and process. The guard's `on_error` is `allow`, so where someone is asked
+turns lets the call run with one line that says it was not checked, and one fault never
+refuses every read everywhere; sessions' doctor shows the fault too. A cut list that
+can't be read refuses (above), as it lets nothing through it would refuse.
 
 Importing this module imports only the standard library; the core and sessions' own
 modules load at the first call that needs them.
@@ -129,8 +146,10 @@ NAME = "transcript-read"
 GUARD_ID = f"sessions.{NAME}"
 SWITCH = "guard.transcript_read"
 #: The tools it covers, per harness.
-CALLS = {"claude": ("Read", "Grep", "Glob", "Bash"), "codex": ("Bash",),
+CALLS = {"antigravity": ("read_file", "run_command"),
+         "claude": ("Read", "Grep", "Glob", "Bash"), "codex": ("Bash",),
          "copilot": ("Bash", "Glob", "Grep", "Read"),
+         "grok": ("grep", "list_dir", "monitor", "read_file", "run_terminal_command"),
          "muse": ("bash", "bash_input", "monitor", "powershell", "powershell_input",
                   "read_file", "search"),
          "pi": ("read", "grep", "find", "ls", "bash", "powershell")}
@@ -144,10 +163,16 @@ ESCAPES = frozenset({"sessions"})
 DEPTH = 3
 #: The tools of `CALLS` that run a shell command, per harness, each with the dialect its
 #: `command` is read in (`_shell_dialects` adds one on Windows).
-SHELLS = {"claude": {"Bash": "sh"}, "codex": {"Bash": "sh"}, "copilot": {"Bash": "sh"},
+SHELLS = {"antigravity": {"run_command": "sh"},
+          "claude": {"Bash": "sh"}, "codex": {"Bash": "sh"}, "copilot": {"Bash": "sh"},
+          "grok": {"monitor": "sh", "run_terminal_command": "sh"},
           "muse": {"bash": "sh", "bash_input": "sh", "monitor": "sh",
                    "powershell": "powershell", "powershell_input": "powershell"},
           "pi": {"bash": "sh", "powershell": "powershell"}}
+#: The shell tools whose name doesn't say which shell runs them on Windows, so their
+#: command is read in PowerShell's dialect there too, by this guard and the strict reading.
+_EITHER_SHELL = frozenset({("antigravity", "run_command"), ("copilot", "Bash"),
+                          ("grok", "monitor"), ("grok", "run_terminal_command")})
 #: The turns interface whose `shell_paths` and `glob_links` read a shell command.
 SHELL_INTERFACE = 9
 
@@ -207,27 +232,28 @@ def reset() -> None:
 # --- the judge --------------------------------------------------------------------------
 
 def judge(call):
-    """turns' judge for `sessions.transcript-read`: None, or turns' `Deny(reason)`."""
+    """turns' judge for `sessions.transcript-read`: None, or turns' `Deny(reason)`. Raises
+    what `decide` raises, and LookupError when turns can't be reached for the refusal,
+    each logged once per kind."""
     try:
         reason = decide(call)
-    except Exception:  # noqa: BLE001 - fail open
-        _fail("judge", "the transcript-read guard could not judge a call; it was allowed")
-        return None
+    except Exception:
+        _fail("judge", "the transcript-read guard could not check a call")
+        raise
     if reason is None:
         return None
     try:
         return _turns().Deny(reason)
-    except Exception:  # noqa: BLE001 - fail open
-        _fail("turns", "the transcript-read guard could not reach turns; the call was "
-                       "allowed")
-        return None
+    except Exception:
+        _fail("turns", "the transcript-read guard could not reach turns for its refusal")
+        raise
 
 
 def decide(call, *, roots: Iterable[tuple] | None = None,
            archives: Iterable[tuple[str, str]] | None = None,
            cowork_roots: Iterable[tuple[str, str] | str] | None = None) -> str | None:
-    """The refusal for `call`, or None to let it run, as `judge` gives it but letting
-    errors out. `roots` is `(harness, root)` or `(harness, root, held_in)` tuples,
+    """The refusal for `call`, or None to let it run, as `judge` gives it. Raises when it
+    can't check the call (the module's "What raises"). `roots` is `(harness, root)` or `(harness, root, held_in)` tuples,
     `transcript_roots(env)` when None; `archives` is `(harness, folder)` pairs compared as
     written, `archive_roots()` when None; `cowork_roots` is Cowork roots compared by path
     text alone without opening any Desktop folder, `guard_cowork_roots(env)` when None.
@@ -246,6 +272,7 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
     fault = _cut_fault() if roots is None or archives is None else None
     if roots is None:
         roots = transcript_roots(env)
+        _accounts_read(env)
     if archives is None:
         archives = archive_roots()
     if cowork_roots is None:
@@ -285,6 +312,8 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
                  [found for shell in shells for found in _shell_named(shell, home)])
     except _Unplaced as exc:
         return UNPLACED.format(what=exc.what, value=exc.value, reason=exc.reason)
+    except _NoPath as exc:
+        raise ValueError(str(exc)) from None
     if fault is not None and named:
         what, path, _ = named[0]
         return CUT_FAULT.format(what=what, path=path, cut_list=fault[0], reason=fault[1])
@@ -360,6 +389,8 @@ def named_under(call, roots: Iterable[str | os.PathLike], *, reach: bool = False
                 _named(harness, tool, tool_input, cwd, home, env=env) if shells is None
                 else (found for shell in shells
                       for found in _shell_named(shell, home, frozenset(escapes)))))
+        except _NoPath:
+            pass                          # it names no path, as a read with none
         except _Unplaced as exc:
             raise ValueError(f"{exc.what} {exc.value!r}, a path Pi's reader can't place "
                              f"({exc.reason})") from None
@@ -473,6 +504,10 @@ def _named(harness: str, tool: str, tool_input: Mapping, cwd: str | None,
         yield from _pi_named(tool, tool_input, cwd, os.environ if env is None else env)
     elif harness == "muse":
         yield from _muse_named(tool, tool_input, cwd, home)
+    elif harness == "grok":
+        yield from _grok_named(tool, tool_input, cwd, home)
+    elif harness == "antigravity":
+        yield from _antigravity_named(tool, tool_input, cwd, home)
     elif tool == "Read":
         path = _path(tool_input.get("path" if harness == "copilot" else "file_path"), cwd,
                      home)
@@ -511,6 +546,48 @@ def _muse_named(tool: str, tool_input: Mapping, cwd: str | None, home: str | Non
         paths = [p for p in (_path(v, cwd, home) for v in values) if p is not None]
         for path in paths or ([cwd] if cwd is not None else []):
             yield "this search searches", path, True
+
+
+def _grok_named(tool: str, tool_input: Mapping, cwd: str | None, home: str | None
+                ) -> Iterator[tuple[str, str, bool]]:
+    """What a Grok call of a tool that is no shell names: `read_file` its `target_file`;
+    `grep` its `path` and `list_dir` its `target_directory`, or the working directory when
+    they name none. A `grep`'s `glob` filters names and is not joined."""
+    if tool == "read_file":
+        path = _path(tool_input.get("target_file"), cwd, home)
+        if path is not None:
+            yield "this read_file names", path, False
+    elif tool in _GROK_SEARCHES:
+        key, what = _GROK_SEARCHES[tool]
+        given = tool_input.get(key)
+        path = _path(given, cwd, home) if given else cwd
+        if path is not None:
+            yield what, path, True
+
+
+#: Grok's tools that reach below the path they name: the key of that path and what a
+#: refusal calls the call.
+_GROK_SEARCHES = {"grep": ("path", "this grep searches"),
+                  "list_dir": ("target_directory", "this list_dir lists")}
+
+
+class _NoPath(ValueError):
+    """A call of a file tool whose path field is missing, empty or no string, so where it
+    reads can't be told."""
+
+
+def _antigravity_named(tool: str, tool_input: Mapping, cwd: str | None, home: str | None
+                       ) -> Iterator[tuple[str, str, bool]]:
+    """What an Antigravity call of a tool that is no shell names: `read_file` its `Path`.
+    Raises `_NoPath` when that is missing, empty or no string, naming the tool and the
+    field only."""
+    if tool == "read_file":
+        given = tool_input.get("Path")
+        if not isinstance(given, str) or not given:
+            raise _NoPath("Antigravity's read_file call has no Path the guard can read")
+        path = _path(given, cwd, home)
+        if path is not None:
+            yield "this read_file names", path, False
 
 
 #: What a refusal calls each of Pi's path tools' call.
@@ -567,12 +644,13 @@ def _pi_named(tool: str, tool_input: Mapping, cwd: str | None,
 
 def _shell_dialects(harness: str, tool: str) -> tuple[str, ...]:
     """The dialects a shell tool's command is read in, none for any other tool: the one
-    `SHELLS` gives, and for Copilot's `Bash` on Windows PowerShell's too, since its name
-    doesn't say which shell runs it there."""
+    `SHELLS` gives, and on Windows PowerShell's too for Copilot's `Bash`, Grok's
+    `run_terminal_command` and `monitor` and Antigravity's `run_command`
+    (`_EITHER_SHELL`), since their names don't say which shell runs them there."""
     dialect = SHELLS.get(harness, {}).get(tool)
     if dialect is None:
         return ()
-    if harness == "copilot" and _WINDOWS:
+    if (harness, tool) in _EITHER_SHELL and _WINDOWS:
         return (dialect, "powershell")
     return (dialect,)
 
@@ -583,15 +661,24 @@ def _shells(harness: str, tool: str, tool_input: Mapping, cwd: str | None,
     is read in, each `~` in it placed in `home`, the guard's shared home, since a shell
     expands its own; None for any other tool. A Muse command is read in the folder its
     `workdir` names, else the working directory (`bash_input` and `powershell_input` text
-    reaches the guard as `command`)."""
+    reaches the guard as `command`). An Antigravity `run_command` that comes without the
+    `command` turns adds is read by its own `CommandLine`."""
     dialects = _shell_dialects(harness, tool)
     if not dialects:
         return None
     if harness == "muse":
         cwd = _path(tool_input.get("workdir"), cwd, home) or cwd
     shell_paths = _turns(SHELL_INTERFACE).shell_paths
-    return tuple(shell_paths(tool_input.get("command"), dialect=dialect, cwd=cwd, home=home,
-                             windows=_WINDOWS) for dialect in dialects)
+    return tuple(shell_paths(_shell_command(harness, tool_input), dialect=dialect, cwd=cwd,
+                             home=home, windows=_WINDOWS) for dialect in dialects)
+
+
+def _shell_command(harness: object, tool_input: Mapping) -> object:
+    """A shell call's command: its `command`, or for Antigravity, when it has none, its
+    `CommandLine`."""
+    if harness == "antigravity" and "command" not in tool_input:
+        return tool_input.get("CommandLine")
+    return tool_input.get("command")
 
 
 def _shell_passed(paths, home: str | None, verbs: frozenset[str] | None) -> Iterator[tuple]:
@@ -653,9 +740,10 @@ def _matched(name: str, path, tops: list[str]) -> Iterator[tuple[str, str, bool]
 def transcript_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str, str], ...]:
     """Each harness's whole-folder non-archive transcript roots as `(harness, root)`:
     configured roots, every `live`, `cloud` or `uploaded` root from `source.roots()` over
-    `env` (this process's environment when None), and each folder of the configured cut
-    list not listed from an archive folder (a list that can't be read adds none). Raises
-    `moxi.config.ConfigError` when the config file cannot be read."""
+    `env` (this process's environment when None), the cloud store whether or not it
+    exists, and each folder of the configured cut list not listed from an archive folder
+    (a list that can't be read adds none). Raises `moxi.config.ConfigError` when the
+    config file cannot be read."""
     from .shape import HARNESSES
     from .source import ARCHIVE, COWORK, _roots_of
 
@@ -667,6 +755,15 @@ def transcript_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str, s
             if ARCHIVE not in (hr.held_in, hr.cut_from) and hr.held_in != COWORK:
                 out.append((harness, str(hr.path)))
     return tuple(dict.fromkeys(out))
+
+
+def _accounts_read(env: Mapping[str, str]) -> None:
+    """Raise `moxi.config.ConfigError` when the core's list of accounts can't be read:
+    `transcript_roots` then leaves out the roots of every account but the reading
+    process's own, which would let through a read the guard refuses."""
+    from moxi import accounts
+
+    accounts.configured(dict(env))
 
 
 def guard_cowork_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str, str], ...]:

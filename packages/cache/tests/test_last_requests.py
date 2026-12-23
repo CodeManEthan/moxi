@@ -1,7 +1,8 @@
-"""`api.last_requests`: the times of a Claude session's newest requests, its main
-conversation's and each subagent's, and every way the read ends `unknown`.
+"""`api.last_requests`: the times of a Claude, OpenCode or Codex session's newest
+requests, its main conversation's and each subagent's, and every way the read ends
+`unknown`.
 
-Every read here is against tmp paths, through sessions' own transcript builder.
+Every read here is against tmp paths, through sessions' own builders.
 """
 
 from __future__ import annotations
@@ -145,8 +146,8 @@ def test_a_request_stamped_in_the_future_is_unknown(tmp_path):
     assert (got.kind, got.code) == ("unknown", "future-stamp")
 
 
-@pytest.mark.parametrize("harness", ["codex", "pi", "", "nope"])
-def test_only_claude_and_opencode_sessions_are_read(harness):
+@pytest.mark.parametrize("harness", ["pi", "", "nope"])
+def test_only_claude_codex_and_opencode_sessions_are_read(harness):
     got = api.last_requests(harness, SESS)
     assert (got.kind, got.code) == ("unknown", "unknown-harness")
 
@@ -299,3 +300,342 @@ def test_an_opencode_read_that_cannot_rule_a_request_out_is_unknown(tmp_path, ca
     got = api.last_requests("opencode", sid, now=NOW,
                             cache_source=None if case == "no-source" else path)
     assert (got.kind, got.code) == ("unknown", code)
+
+
+# --- Codex ----------------------------------------------------------------------------------
+#
+# Rollouts in Codex 0.153.0's shapes, through the clock tests' `Rollout`. A spawned thread's
+# `token_usage_record` carries its own id at `thread_id` and its parent's at `session_id`,
+# as Codex writes it; `Rollout.record(session=...)` writes that line.
+
+CX_CHILD = "0190c000-0000-7000-8000-0000000c0de9"
+CX_CHILD_B = "0190c000-0000-7000-8000-0000000c0dea"
+CX_GRANDCHILD = "0190c000-0000-7000-8000-0000000c0deb"
+
+
+def cx_main(age=600, model="gpt-5.6-sol"):
+    """A thread the user started, its one request `age` seconds before the clock tests'
+    NOW."""
+    from test_codex_clock import NOW as CX_NOW
+    from test_codex_clock import Rollout
+
+    return Rollout().turn("t1", CX_NOW - age - 5, model=model)
+
+
+def cx_spawn(parent, tid, t, *, depth=1, forked=False):
+    """Spawn `tid` from `parent` at `t`: the spawn items in the parent's rollout, and the
+    child's own `Rollout`, its line 1 naming the parent. A forked child's rollout holds
+    the parent's lines from before the spawn after line 1, its `session_meta` first, as
+    Codex copies them; none of them is a request."""
+    from moxi_sessions.api import testing as sessions_testing
+    from test_codex_clock import Rollout
+
+    earlier = list(parent.b.lines)
+    parent.at(t).spawn(tid, "explore")
+    meta = sessions_testing.spawn_meta(parent.tid, depth=depth, agent_path="/root/explore")
+    if not forked:
+        meta["forked_from_id"] = None
+    child = Rollout(tid, **meta)
+    if forked:
+        child.b.lines[1:1] = [text for text in earlier
+                              if json.loads(text).get("type") != "token_usage_record"]
+    return child
+
+
+def cx_request(child, parent, turn, t, model="gpt-5.6-sol"):
+    """One request of a spawned thread at `t`: its record names the parent's id at
+    `session_id`."""
+    child.start(turn, t - 2).context(turn, t - 1.99, model)
+    child.at(t - 1).user("look")
+    child.record(turn, t, session=parent.tid)
+    return child
+
+
+def cx_read(root, tid=None, **kw):
+    from test_codex_clock import NOW as CX_NOW
+    from test_codex_clock import TID
+
+    return api.last_requests("codex", TID if tid is None else tid, now=CX_NOW,
+                             cache_source=None if root is None else str(root), **kw)
+
+
+@pytest.fixture
+def cx_root(tmp_path):
+    from test_codex_clock import sessions_root
+
+    return sessions_root(tmp_path)
+
+
+def test_a_codex_thread_with_no_subagents_reads_its_clock_request(cx_root):
+    main = cx_main(600)
+    main.write(cx_root)
+    got = cx_read(cx_root)
+    assert (got.kind, got.code, got.subagents) == ("read", None, ())
+    assert got.main_at == main.end() and got.newest_at == main.end()
+
+
+def test_a_codex_thread_and_one_subagent_whose_records_name_the_parent(cx_root):
+    from test_codex_clock import NOW as CX_NOW
+
+    main = cx_main(600)
+    child = cx_spawn(main, CX_CHILD, CX_NOW - 500)
+    cx_request(child, main, "c1", CX_NOW - 300)
+    main.write(cx_root)
+    child.write(cx_root)
+    assert json.loads(child.b.lines[-1])["payload"]["session_id"] == main.tid
+    got = cx_read(cx_root)
+    assert got.kind == "read" and got.main_at == main.end()
+    assert got.subagents == (api.SubagentRequest(CX_CHILD, child.end()),)
+    assert got.newest_at == child.end() > got.main_at, "the subagent's is the newest"
+    clock_ = api.read("codex", main.tid, cache_source=str(cx_root), now=CX_NOW)
+    assert clock_.code == "no-drift-record", "the clock needs a store; the times do not"
+
+
+def test_a_codex_thread_with_two_and_nested_subagents_reads_each_once(cx_root):
+    from test_codex_clock import NOW as CX_NOW
+
+    main = cx_main(900)
+    first = cx_spawn(main, CX_CHILD, CX_NOW - 800)
+    second = cx_spawn(main, CX_CHILD_B, CX_NOW - 790)
+    cx_request(first, main, "c1", CX_NOW - 700)
+    grand = cx_spawn(first, CX_GRANDCHILD, CX_NOW - 650, depth=2)
+    cx_request(grand, first, "g1", CX_NOW - 100)
+    cx_request(second, main, "c2", CX_NOW - 400)
+    for each in (main, first, second, grand):
+        each.write(cx_root)
+    got = cx_read(cx_root)
+    assert got.kind == "read" and got.main_at == main.end()
+    found = {each.agent_id: each.at for each in got.subagents}
+    assert len(got.subagents) == 3
+    assert found == {CX_CHILD: first.end(), CX_CHILD_B: second.end(),
+                     CX_GRANDCHILD: grand.end()}
+    assert got.newest_at == grand.end()
+
+
+def test_a_forked_codex_subagent_carrying_the_parents_lines(cx_root):
+    from test_codex_clock import NOW as CX_NOW
+
+    main = cx_main(600)
+    child = cx_spawn(main, CX_CHILD, CX_NOW - 500, forked=True)
+    lines = [json.loads(text) for text in child.b.lines]
+    assert lines[1]["type"] == "session_meta" and lines[1]["payload"]["id"] == main.tid
+    assert lines[0]["payload"]["forked_from_id"] == main.tid
+    main.write(cx_root)
+    child.write(cx_root)
+    got = cx_read(cx_root)
+    assert got.subagents == (api.SubagentRequest(CX_CHILD, None),), "no copied request"
+    cx_request(child, main, "c1", CX_NOW - 200).write(cx_root)
+    assert cx_read(cx_root).subagents == (api.SubagentRequest(CX_CHILD, child.end()),)
+
+
+def test_a_codex_subagent_with_no_request_and_a_main_with_none(cx_root):
+    from test_codex_clock import NOW as CX_NOW
+    from test_codex_clock import Rollout
+
+    main = Rollout().start("t1", CX_NOW - 600).context("t1", CX_NOW - 599)
+    child = cx_spawn(main, CX_CHILD, CX_NOW - 500)
+    child.start("c1", CX_NOW - 400).context("c1", CX_NOW - 399)
+    main.write(cx_root)
+    child.write(cx_root)
+    got = cx_read(cx_root)
+    assert (got.kind, got.main_at, got.newest_at) == ("read", None, None)
+    assert got.subagents == (api.SubagentRequest(CX_CHILD, None),)
+
+
+def test_a_codex_model_with_no_row_still_gives_its_times(cx_root):
+    from test_codex_clock import NOW as CX_NOW
+
+    main = cx_main(600, model="codex-model-x")
+    child = cx_spawn(main, CX_CHILD, CX_NOW - 500)
+    cx_request(child, main, "c1", CX_NOW - 300, model="codex-model-x")
+    main.write(cx_root)
+    child.write(cx_root)
+    assert api.read("codex", main.tid, cache_source=str(cx_root), now=CX_NOW).code == "no-row"
+    got = cx_read(cx_root)
+    assert (got.kind, got.main_at) == ("read", main.end())
+    assert got.subagents == (api.SubagentRequest(CX_CHILD, child.end()),)
+
+
+def test_a_codex_last_line_being_written_is_skipped(cx_root):
+    from test_codex_clock import NOW as CX_NOW
+
+    main = cx_main(600)
+    child = cx_spawn(main, CX_CHILD, CX_NOW - 500)
+    cx_request(child, main, "c1", CX_NOW - 300)
+    main.write(cx_root, tail='{"timestamp": "2026-10-05T20:55:2')
+    child.write(cx_root, tail='{"timestamp": "2026-10-05T20:55:2')
+    got = cx_read(cx_root)
+    assert (got.kind, got.main_at) == ("read", main.end())
+    assert got.subagents == (api.SubagentRequest(CX_CHILD, child.end()),)
+
+
+@pytest.mark.parametrize("tid, root, code", [
+    ("", "here", "no-session-yet"), ("../x", "here", "bad-id"), (None, None, "no-source"),
+    (None, "missing", "source-unreadable"), (None, "empty", "no-record")])
+def test_a_codex_thread_that_cannot_be_looked_up_is_unknown(tmp_path, cx_root, tid, root,
+                                                            code):
+    where = {"here": cx_root, None: None, "missing": tmp_path / "nowhere",
+             "empty": cx_root}[root]
+    if root == "here":
+        cx_main().write(cx_root)
+    got = cx_read(where, tid)
+    assert (got.kind, got.code) == ("unknown", code)
+    assert (got.main_at, got.subagents) == (None, ())
+
+
+def test_a_split_or_compressed_codex_rollout_is_unknown(tmp_path):
+    from test_codex_clock import sessions_root
+
+    root = sessions_root(tmp_path / "split")
+    cx_main().write(root)
+    cx_main().write(root, suffix="_0190c000-1111-7000-8000-00000000000a", day="2026/10/06")
+    assert cx_read(root).code == "split"
+    root = sessions_root(tmp_path / "zst")
+    cx_main().write(root, zst=True)
+    got = cx_read(root)
+    assert (got.kind, got.code) == ("unknown", "compressed")
+
+
+def test_a_split_or_compressed_codex_subagent_is_unknown(tmp_path):
+    from test_codex_clock import NOW as CX_NOW
+    from test_codex_clock import sessions_root
+
+    for case in ("split", "compressed"):
+        root = sessions_root(tmp_path / case)
+        main = cx_main()
+        child = cx_spawn(main, CX_CHILD, CX_NOW - 500)
+        cx_request(child, main, "c1", CX_NOW - 300)
+        main.write(root)
+        if case == "split":
+            child.write(root)
+            child.write(root, suffix="_0190c000-1111-7000-8000-00000000000b",
+                        day="2026/10/06")
+        else:
+            child.write(root, zst=True)
+        got = cx_read(root)
+        assert (got.kind, got.code) == ("unknown", case), case
+        assert CX_CHILD in got.reason
+
+
+def test_an_unreadable_codex_rollout_is_unknown(cx_root, monkeypatch):
+    from test_codex_clock import NOW as CX_NOW
+
+    main = cx_main()
+    child = cx_spawn(main, CX_CHILD, CX_NOW - 500)
+    cx_request(child, main, "c1", CX_NOW - 300)
+    main_path, child_path = main.write(cx_root), child.write(cx_root)
+    with monkeypatch.context() as fake:
+        deny_reading(fake, main_path)
+        got = cx_read(cx_root)
+        assert (got.kind, got.code) == ("unknown", "unreadable")
+    deny_reading(monkeypatch, child_path)
+    got = cx_read(cx_root)
+    assert got.kind == "unknown" and got.code in ("unreadable", "subagents-unreadable")
+    assert CX_CHILD in got.reason
+
+
+def test_a_codex_scan_that_reaches_the_limit_is_unknown(tmp_path, monkeypatch):
+    from test_codex_clock import NOW as CX_NOW
+    from test_codex_clock import Rollout, sessions_root
+
+    root = sessions_root(tmp_path / "main")
+    main = Rollout().start("t1", CX_NOW - 100)
+    for _n in range(300):
+        main.item("reasoning", CX_NOW - 99, summary=["y" * 200])
+    main.write(root)
+    with monkeypatch.context() as fake:
+        fake.setattr(clock, "CLOCK_SCAN_LIMIT", 4096)
+        got = cx_read(root)
+    assert (got.kind, got.code) == ("unknown", "scan-limit")
+    root = sessions_root(tmp_path / "child")
+    main = cx_main()
+    child = cx_spawn(main, CX_CHILD, CX_NOW - 500)
+    cx_request(child, main, "c1", CX_NOW - 300)
+    for _n in range(300):
+        child.item("reasoning", CX_NOW - 299, summary=["y" * 200])
+    main.write(root)
+    child.write(root)
+    monkeypatch.setattr(clock, "CLOCK_SCAN_LIMIT", 8192)
+    assert main.b.path.stat().st_size < 8192
+    got = cx_read(root)
+    assert (got.kind, got.code) == ("unknown", "scan-limit")
+    assert CX_CHILD in got.reason
+
+
+@pytest.mark.parametrize("whose", ["main", "subagent"])
+def test_a_codex_request_with_no_time_or_a_future_one_is_unknown(cx_root, whose):
+    from test_codex_clock import NOW as CX_NOW
+
+    for stamp, code in (("not a time", "no-stamp"), (None, "future-stamp")):
+        main = cx_main()
+        child = cx_spawn(main, CX_CHILD, CX_NOW - 500)
+        cx_request(child, main, "c1", CX_NOW - 300 if whose == "main" or stamp else
+                   CX_NOW + 3600)
+        target = main if whose == "main" else child
+        if stamp is not None:
+            target.edit_last("token_usage_record", timestamp=stamp)
+        elif whose == "main":
+            main.record("t9", CX_NOW + 3600)
+        main.write(cx_root)
+        child.write(cx_root)
+        got = cx_read(cx_root)
+        assert (got.kind, got.code) == ("unknown", code), (whose, code)
+
+
+@pytest.mark.parametrize("whose", ["main", "subagent"])
+def test_a_codex_line_the_reader_does_not_recognise_is_unknown(cx_root, whose):
+    from test_codex_clock import NOW as CX_NOW
+
+    main = cx_main()
+    child = cx_spawn(main, CX_CHILD, CX_NOW - 500)
+    cx_request(child, main, "c1", CX_NOW - 300)
+    target = main if whose == "main" else child
+    target.add("brand_new_kind", CX_NOW - 100, {"what": "is this"})
+    main.write(cx_root)
+    child.write(cx_root)
+    got = cx_read(cx_root)
+    assert (got.kind, got.code) == ("unknown", "unrecognised")
+
+
+def test_a_codex_main_that_is_not_its_whole_history_or_has_no_own_request(tmp_path):
+    from test_codex_clock import NOW as CX_NOW
+    from test_codex_clock import OTHER, Rollout, sessions_root
+
+    root = sessions_root(tmp_path / "forked")
+    Rollout(forked_from_id=OTHER).turn("t1", CX_NOW - 600).write(root)
+    assert cx_read(root).code == "not-whole"
+    root = sessions_root(tmp_path / "other-key")
+    main = Rollout().start("t1", CX_NOW - 600).context("t1", CX_NOW - 599)
+    main.record("t1", CX_NOW - 500, session=OTHER).write(root)
+    assert cx_read(root).code == "not-own"
+    root = sessions_root(tmp_path / "older")
+    old = Rollout(cli_version="0.146.0").start("t1", CX_NOW - 600)
+    old.at(CX_NOW - 500).request()
+    old.write(root)
+    assert cx_read(root).code == "older-harness"
+
+
+def test_a_codex_spawn_sessions_does_not_read_is_unknown(cx_root):
+    from test_codex_clock import NOW as CX_NOW
+
+    main = cx_main()
+    main.at(CX_NOW - 500).item("function_call", id="fc_1", name="spawn_agent",
+                               namespace="collaboration", call_id="call_1",
+                               arguments=json.dumps({"task_name": "explore"}))
+    main.write(cx_root)
+    got = cx_read(cx_root)
+    assert (got.kind, got.code) == ("unknown", "subagents-unreadable")
+
+
+def test_a_codex_subagent_that_is_not_found_is_unknown(cx_root):
+    from test_codex_clock import NOW as CX_NOW
+
+    main = cx_main()
+    child = cx_spawn(main, CX_CHILD, CX_NOW - 500)
+    cx_spawn(main, CX_CHILD_B, CX_NOW - 490)          # its rollout is never written
+    cx_request(child, main, "c1", CX_NOW - 300)
+    main.write(cx_root)
+    child.write(cx_root)
+    got = cx_read(cx_root)
+    assert (got.kind, got.code) == ("unknown", "subagents-unreadable")
+    assert CX_CHILD_B in got.reason

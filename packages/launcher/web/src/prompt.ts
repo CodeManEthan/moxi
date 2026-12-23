@@ -538,6 +538,7 @@ import {
   SLOTS_UNREAD,
   STARTING,
   TARGETS_FRESH_MS,
+  acpOffered,
   afterNoAnswer,
   aroundLaunches,
   buttonWords,
@@ -1487,6 +1488,9 @@ export class LauncherPrompt extends LitElement {
   #nameAsked = 0;
   /** The query the latest read of the name was for; null to read it again at the next update. */
   #nameKey: string | null = null;
+  /** The editor was opened before the name was read: it opens on the template once the read
+   * answers. */
+  #draftWaits = false;
   #recentsAsked = 0;
   #cardAsked = 0;
   /** A click on a recent is reading what it runs. */
@@ -1544,6 +1548,8 @@ export class LauncherPrompt extends LitElement {
   #formIn = false;
   /** The comms name the latest `/api/form` read was asked under; "" for none. */
   #identityAsked = "";
+  /** The launch target the rows were last built for (`#refill`); null before they are. */
+  #rowsFor: string | null = null;
   /** The address this piece was opened through; null on Home itself. Read once, when it connects. */
   #address: BoxAddress | null = null;
   /** The past session a resume address names, once that read has answered; null when it names none. */
@@ -1658,11 +1664,14 @@ export class LauncherPrompt extends LitElement {
     }
   }
 
-  /** Lets go of each value set on a row the panel no longer draws, once the place the
-   * button launches in, or the form, is another, and of `Send it too` once another preset
-   * is applied. */
+  /** Builds the rows again once the launch target of the place the button launches in is
+   * another than they were built for, before any row is read. Then lets go of each value
+   * set on a row the panel no longer draws, once that place, or the form, is another, and
+   * of `Send it too` once another preset is applied. */
   protected willUpdate(changed: Map<string, unknown>): void {
     if (changed.has("preset")) this.sendFor = sendForAt(this.sendFor, this.preset);
+    // The rows answer for the place the button launches in: built again once it is another.
+    if (this.#form !== null && this.#rowsFor !== this.#target) this.#refill();
     const query = lastQuery(this.preset, this.pick);
     if (query !== this.#lastQuery) {
       this.#readLast(query);
@@ -1699,6 +1708,7 @@ export class LauncherPrompt extends LitElement {
       if (query !== this.#nameKey) this.#readName(query);
     } else {
       this.#nameKey = null;
+      this.#draftWaits = false;
     }
     // The names line follows the project and the name the sheet holds now, saved or not.
     const namesAt = this.sheet !== null && this.#withProjects ? namesPath(this.sheet) : null;
@@ -1963,12 +1973,18 @@ export class LauncherPrompt extends LitElement {
     if (!this.#presetsRead) void this.#readPresets();
   }
 
+  /** Builds the rows, `fields` and `baseFields`, from the catalog and the form, as the
+   * catalog answers for the harness and the launch target the button has now; for every
+   * target some row is taken on while that target is not read yet. */
   #refill(): void {
     if (this.#form === null) return;
     if (this.#catalog !== null && this.#catalog.state === "up") this.unread = "";
-    this.fields = filledFields(fieldsFor(this.#catalog, this.#form.harness), this.#form, this.#formChoice);
+    const target = this.#target;
+    this.#rowsFor = target;
+    const on = target === "" ? undefined : target;
+    this.fields = filledFields(fieldsFor(this.#catalog, this.#form.harness, on), this.#form, this.#formChoice);
     this.baseFields = this.#base === null ? this.fields
-      : filledFields(fieldsFor(this.#catalog, this.#base.harness), this.#base, NO_PRESET);
+      : filledFields(fieldsFor(this.#catalog, this.#base.harness, on), this.#base, NO_PRESET);
     this.#settle();
   }
 
@@ -4013,6 +4029,10 @@ export class LauncherPrompt extends LitElement {
       if (asked !== this.#nameAsked) return;
       const why = answer.status === 0 ? "no answer from the shell" : `the launcher's page server answered ${answer.status}`;
       this.named = parseName(answer.status === 200 ? answer.data : null, why);
+      if (this.#draftWaits) {
+        this.#draftWaits = false;
+        this.draft = draftOf(this.named, this.#nameContext.project);
+      }
     });
   }
 
@@ -4022,11 +4042,19 @@ export class LauncherPrompt extends LitElement {
   }
 
   /** Opens the editor on the template the name is rendered from, kept for the project the answer
-   * names, else the line's; or closes it. */
+   * names, else the line's; or closes it. Pressed before the name is read, it opens once the
+   * read answers, so the editor never starts from an empty template. */
   #toggleEditor(): void {
     this.nameSaid = "";
-    if (this.draft !== null) {
+    if (this.draft !== null || this.#draftWaits) {
       this.draft = null;
+      this.#draftWaits = false;
+      this.requestUpdate();
+      return;
+    }
+    if (this.named === null) {
+      this.#draftWaits = true;
+      this.requestUpdate();
       return;
     }
     this.draft = draftOf(this.named, this.#nameContext.project);
@@ -4071,13 +4099,14 @@ export class LauncherPrompt extends LitElement {
     const typed = typeof value === "string" ? value : "";
     const named = this.named;
     const open = this.draft !== null;
+    const expanded = open || this.#draftWaits;
     return html`<div class="prow" data-row=${row.name}>
       ${where === "" ? nothing : html`<div class="at"><span>${where}</span></div>`}
       <div class="lab" aria-hidden="true">${row.label}</div>
       <div class=${open ? "nfield on" : "nfield"}><input type="text" data-control=${row.name} aria-label=${row.label}
         autocomplete="off" spellcheck="false" .value=${typed} placeholder=${named?.name ?? ""}
         @input=${(event: Event) => this.#typeName(field, (event.target as HTMLInputElement).value)}><button
-        type="button" aria-label="Edit the name template" aria-expanded=${open ? "true" : "false"}
+        type="button" aria-label="Edit the name template" aria-expanded=${expanded ? "true" : "false"}
         @click=${this.#toggleEditor}><span aria-hidden="true">▾</span></button></div>
       ${open ? this.#editor(this.draft as Draft) : this.#nameNote(typed, named)}
     </div>`;
@@ -4619,7 +4648,7 @@ export class LauncherPrompt extends LitElement {
   }
 
   #runMenu(targets: Targets, run: Run) {
-    const menu = runMenu(targets, run, times, this.#cloudWhy);
+    const menu = runMenu(targets, run, times, this.#cloudWhy, this.#form !== null && acpOffered(this.#form.modes));
     return html`<div class="menu run" data-menu="run">
       ${menu.slots.map((row) => this.#runRow(row))}
       ${menu.slots.length > 0 ? html`<hr>` : nothing}

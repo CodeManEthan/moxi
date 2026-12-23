@@ -74,8 +74,7 @@ def test_alternate_home_and_plan_are_checked_and_fingerprinted(tmp_path):
             f'home = {toml_path(tmp_path / "max")}\n'
             'plan = {tier = "Max 10x", source = "configured", windows = ['
             '{id = "plan", name = "5h", minutes = 300}, '
-            '{id = "plan", name = "7d", minutes = 10080, allowance = 10, unit = "x", '
-            'period = "7d"}] }\n')
+            '{id = "plan", name = "7d", minutes = 10080}] }\n')
     (account,) = parsed(text, home_env())
     assert account.source_root == accounts.normalize(tmp_path / "max" / "projects")
     assert account.plan is not None and account.plan.complete
@@ -115,10 +114,41 @@ def test_a_relative_alternate_expands_under_home_and_a_sole_row_is_default():
      "minutes"),
     ('[[usage_account]]\nid = "a"\nname = "A"\nharness = "claude"\nhome = "/x"\n'
      'plan = {tier = "Max", windows = [{id = "plan", name = "5h", minutes = 300, '
-     'allowance = 10, unit = "credit"}]}\n', "provider unit without a period"),
+     'allowance = 10, unit = "credit"}]}\n', "remove allowance and unit"),
 ])
 def test_bad_rows_are_refused(text, problem):
     with pytest.raises(ConfigError, match=problem):
+        settings.check(text)
+
+
+@pytest.mark.parametrize("unit", ["usage_point", "credit", "x"])
+def test_an_allowance_in_an_undocumented_unit_is_refused_naming_the_row_window_and_fix(unit):
+    text = ('[[usage_account]]\nid = "first"\nname = "First"\nharness = "codex"\n'
+            'home = "/x"\n'
+            '[[usage_account]]\nid = "work"\nname = "Work"\nharness = "claude"\n'
+            'home = "/y"\nplan = {tier = "Max", windows = ['
+            '{id = "plan", name = "5h", minutes = 300}, '
+            f'{{id = "plan", name = "7d", minutes = 10080, allowance = 900, unit = "{unit}", '
+            'period = "7d", reset_anchor = 1000}]}\n')
+    assert accounts.DOCUMENTED_COUNTERS == {}
+    with pytest.raises(ConfigError) as caught:
+        settings.check(text)
+    message = str(caught.value)
+    assert "row 2" in message and "'work'" in message
+    assert "plan window 2 ('7d')" in message and repr(unit) in message
+    assert "remove allowance and unit from plan window 2" in message
+
+
+def test_an_allowance_is_refused_on_a_row_the_core_list_decides(monkeypatch):
+    from moxi import accounts as core
+
+    listed = [type("Listed", (), {"id": "work", "harness": "claude", "name": "Work",
+                                  "home": "default", "default": True})()]
+    monkeypatch.setattr(core, "configured", lambda env=None: listed)
+    text = ('[[usage_account]]\nid = "work"\nplan = {tier = "Max", windows = ['
+            '{id = "plan", name = "7d", minutes = 10080, allowance = 9, '
+            'unit = "usage_point"}]}\n')
+    with pytest.raises(ConfigError, match="remove allowance and unit"):
         settings.check(text)
 
 
@@ -377,3 +407,162 @@ def test_a_legacy_row_may_spell_the_harness_default_home():
     (account,) = parsed('[[usage_account]]\nid = "c"\nname = "C"\nharness = "claude"\n'
                         'home = "~/.claude"\n', env)
     assert account.source_root == accounts.normalize(home_dir / ".claude" / "projects", env)
+
+
+# --- the account a launch is observed under ----------------------------------------------
+
+def observing_env(tmp_path):
+    """A process environment with no harness home set, its data root in the test's tmp,
+    and Windows' profile at the same home."""
+    env = home_env()
+    env["USERPROFILE"] = str(moxi.paths.home(env))
+    env["XDG_DATA_HOME"] = str(tmp_path / "data")
+    env.pop(client.ACCOUNT_ENV, None)
+    return env
+
+
+def two_codex_rows(tmp_path, *, default=True):
+    write_config(
+        f'[[usage_account]]\nid = "one"\nname = "One"\nharness = "codex"\n'
+        f'home = {toml_path(tmp_path / "one")}\n'
+        + ("default = true\n" if default else "")
+        + f'[[usage_account]]\nid = "two"\nname = "Two"\nharness = "codex"\n'
+        f'home = {toml_path(tmp_path / "two")}\n')
+
+
+@pytest.mark.parametrize("harness", accounts.harnesses.SESSIONS)
+def test_an_observed_launch_with_no_rows_is_the_implicit_account(tmp_path, harness):
+    from moxi_sessions import api as sessions
+
+    env = observing_env(tmp_path)
+    found = client.observed_account(harness, env=env)
+    held = accounts.resolve(harness, sessions.root(harness, env), env=env)
+    assert held is not None and held.id == harness
+    assert found == client.AccountHome(harness, harness, None, None, held.source_root)
+
+
+def test_an_observed_launch_is_the_account_its_home_names_not_the_default(tmp_path):
+    env = observing_env(tmp_path)
+    two_codex_rows(tmp_path)
+    launch = {**env, "CODEX_HOME": str(tmp_path / "two")}
+    found = client.observed_account("codex", env=env, launch_env=launch)
+    assert found is not None
+    assert (found.usage_account_id, found.variable, found.value) == ("two", None, None)
+    assert found.source_root == accounts.normalize(tmp_path / "two" / "sessions", env)
+
+
+def test_an_observed_launch_needs_no_default_where_account_home_refuses(tmp_path):
+    env = observing_env(tmp_path)
+    two_codex_rows(tmp_path, default=False)
+    with pytest.raises(accounts.AmbiguousAccount):
+        client.account_home("codex", env=env)
+    launch = {**env, "CODEX_HOME": str(tmp_path / "one")}
+    found = client.observed_account("codex", env=env, launch_env=launch)
+    assert found is not None and found.usage_account_id == "one"
+
+
+def test_a_launch_home_no_row_names_is_observed_under_no_account(tmp_path):
+    env = observing_env(tmp_path)
+    two_codex_rows(tmp_path)
+    launch = {**env, "CODEX_HOME": str(tmp_path / "three")}
+    assert client.observed_account("codex", env=env, launch_env=launch) is None
+
+
+def test_a_launch_into_another_home_is_never_the_implicit_account(tmp_path):
+    env = observing_env(tmp_path)
+    launch = {**env, "CODEX_HOME": str(tmp_path / "elsewhere")}
+    assert client.observed_account("codex", env=env) is not None
+    assert client.observed_account("codex", env=env, launch_env=launch) is None
+
+
+def test_a_launch_stamp_that_names_another_account_leaves_none(tmp_path):
+    env = observing_env(tmp_path)
+    two_codex_rows(tmp_path)
+    launch = {**env, "CODEX_HOME": str(tmp_path / "two")}
+    other = {**launch, client.ACCOUNT_ENV: "one"}
+    agreeing = {**launch, client.ACCOUNT_ENV: "two"}
+    assert client.observed_account("codex", env=env, launch_env=other) is None
+    assert (client.observed_account("codex", env=env, launch_env=agreeing)
+            == client.observed_account("codex", env=env, launch_env=launch))
+
+
+def test_a_stamp_in_the_process_env_is_not_read(tmp_path, monkeypatch):
+    for facts in moxi.harnesses.built_in().values():
+        if facts.own_dir_env:
+            monkeypatch.delenv(facts.own_dir_env, raising=False)
+    monkeypatch.setenv(client.ACCOUNT_ENV, "someone-else")
+    found = client.observed_account("codex")
+    assert found is not None and found.usage_account_id == "codex"
+
+
+def test_a_harness_usage_reads_no_sessions_of_is_never_observed(tmp_path, monkeypatch):
+    from moxi_sessions import api as sessions
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("sessions was asked")
+
+    monkeypatch.setattr(sessions, "root", refuse)
+    assert client.observed_account("copilot", env=observing_env(tmp_path)) is None
+
+
+def test_a_root_set_in_sessions_config_is_followed_without_a_launch_env(
+        tmp_path, monkeypatch):
+    import moxi.config
+
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    configured_root = tmp_path / "kept" / "sessions"
+    moxi.config.set_value("sessions", "codex.sessions", str(configured_root), by="test")
+    found = client.observed_account("codex")
+    assert found is not None and found.usage_account_id == "codex"
+    assert found.source_root == accounts.normalize(configured_root)
+
+
+def test_a_root_set_in_sessions_config_holds_for_a_launch_env_that_moves_no_root(
+        tmp_path, monkeypatch):
+    import moxi.config
+
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    configured_root = tmp_path / "kept" / "sessions"
+    moxi.config.set_value("sessions", "codex.sessions", str(configured_root), by="test")
+    launch = {**os.environ, client.STATE_HOME_ENV: str(tmp_path / "state")}
+    found = client.observed_account("codex", launch_env=launch)
+    assert found is not None and found.usage_account_id == "codex"
+    assert found.source_root == accounts.normalize(configured_root)
+    moved = {**launch, "CODEX_HOME": str(tmp_path / "elsewhere")}
+    assert client.observed_account("codex", launch_env=moved) is None
+
+
+def test_with_core_rows_the_launch_is_the_account_whose_home_holds_its_root(
+        core_list, tmp_path):
+    write_config("")
+    env = observing_env(tmp_path)
+    spare = client.observed_account(
+        "claude", env=env, launch_env={**env, "CLAUDE_CONFIG_DIR": str(core_list)})
+    assert spare is not None and spare.usage_account_id == "spare"
+    assert (spare.variable, spare.value) == (None, None)
+    main = client.observed_account("claude", env=env)
+    assert main is not None and main.usage_account_id == "main"
+    outside = {**env, "CLAUDE_CONFIG_DIR": str(tmp_path / "outside")}
+    assert client.observed_account("claude", env=env, launch_env=outside) is None
+
+
+def test_observing_a_launch_opens_no_store_and_changes_no_env(
+        tmp_path, monkeypatch):
+    import sqlite3
+
+    from moxi.paths import Layout
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a store was opened")
+
+    monkeypatch.setattr(sqlite3, "connect", refuse)
+    two_codex_rows(tmp_path)
+    env = observing_env(tmp_path)
+    launch = {**env, "CODEX_HOME": str(tmp_path / "two")}
+    given_env, given_launch, process = dict(env), dict(launch), dict(os.environ)
+    state_dir = Layout("usage").state_dir()
+    before = state_dir.exists() and sorted(state_dir.iterdir())
+    assert client.observed_account("codex", env=env, launch_env=launch) is not None
+    assert client.observed_account("codex", env=env) is None
+    assert (env, launch, dict(os.environ)) == (given_env, given_launch, process)
+    assert (state_dir.exists() and sorted(state_dir.iterdir())) == before

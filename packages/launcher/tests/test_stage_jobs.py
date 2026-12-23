@@ -1,4 +1,5 @@
-"""The public read of open and lately ended queue jobs."""
+"""The public read of open and lately ended queue jobs, each with the level the queue's
+walk takes it at."""
 
 from __future__ import annotations
 
@@ -6,7 +7,8 @@ import pytest
 
 from moxi import store as core_store
 
-from moxi_launcher import api, queue_store, store
+from moxi_launcher import api, levels_read, queue_store, store
+from test_queue_levels import LevelRounds, NoRound, at_level
 
 BEFORE = "2026-12-01T10:00:00.000000Z"
 SINCE = "2026-12-01T11:00:00.000000Z"
@@ -14,12 +16,15 @@ AFTER = "2026-12-01T12:00:00.000000Z"
 
 
 def add(job_id: str, *, state: str = "waiting", step: bool = False,
-        ended_at: str | None = None) -> None:
+        ended_at: str | None = None, stage: str = "B3", round_name: str = "moxi/example",
+        level: str | None = None) -> None:
     conn = store.connect()
     try:
-        settings = ({"round_step": {"round": "moxi/example", "stage": "B3",
+        settings = ({"round_step": {"round": round_name, "stage": stage,
                                      "step": "build", "role": "builder"}}
                     if step else {})
+        if level is not None:
+            settings[levels_read.LEVEL] = level
         job = queue_store.add(
             conn, job_id=job_id, by="queue", work="build", harness="codex",
             chain=job_id, notify="lead", cwd=f"/work/{job_id}", brief="Build it.",
@@ -43,14 +48,16 @@ def test_stage_jobs_gives_plain_rows_for_open_held_and_recently_ended_jobs():
 
     assert rows == (
         {"job_id": "waiting", "state": "waiting", "work_dir": "/work/waiting",
-         "round": "moxi/example", "stage": "B3", "step": "build", "ended_at": None},
+         "round": "moxi/example", "stage": "B3", "step": "build", "ended_at": None,
+         "level": None},
         {"job_id": "held", "state": "held", "work_dir": "/work/held", "round": None,
-         "stage": None, "step": None, "ended_at": None},
+         "stage": None, "step": None, "ended_at": None, "level": None},
         {"job_id": "running", "state": "running", "work_dir": "/work/running",
-         "round": "moxi/example", "stage": "B3", "step": "build", "ended_at": None},
+         "round": "moxi/example", "stage": "B3", "step": "build", "ended_at": None,
+         "level": None},
         {"job_id": "recent", "state": "failed", "work_dir": "/work/recent",
          "round": "moxi/example", "stage": "B3", "step": "build",
-         "ended_at": AFTER},
+         "ended_at": AFTER, "level": None},
     )
     assert all(type(row) is dict for row in rows)
     assert all(value is None or isinstance(value, str)
@@ -105,3 +112,72 @@ def test_stage_jobs_does_not_migrate_a_launch_log_from_before_the_queue():
         ).fetchone() is None
     finally:
         conn.close()
+
+
+# -- the level of each row ---------------------------------------------------------------
+
+
+@pytest.fixture
+def rounds(monkeypatch, tmp_path):
+    found = LevelRounds(tmp_path)
+    monkeypatch.setattr(levels_read, "installed_api", lambda: found)
+    return found
+
+
+def levels_by_id() -> dict[str, str | None]:
+    return {row["job_id"]: row["level"] for row in api.stage_jobs(SINCE)}
+
+
+def test_each_row_carries_the_level_the_walk_takes_its_job_at(rounds):
+    add("plain-build", step=True, stage="B1")
+    add("priority-build", step=True, stage="B2")
+    add("parked-build", step=True, stage="B4")
+    add("running-build", state="running", step=True, stage="B2")
+    add("own", level="low")
+    add("gone-own", level="hotfix")
+    add("none")
+    add("ended", state="done", step=True, stage="B2", ended_at=AFTER)
+    rounds.answers.update({("moxi/example", "B2"): at_level("priority", 2),
+                           ("moxi/example", "B4"): at_level("parked")})
+
+    assert levels_by_id() == {
+        "plain-build": "normal", "priority-build": "priority", "parked-build": "parked",
+        "running-build": "priority", "own": "low", "gone-own": "normal", "none": None,
+        "ended": None}
+    assert rounds.level_calls() == [("build_levels", (("moxi/example", "B1"),
+                                                      ("moxi/example", "B2"),
+                                                      ("moxi/example", "B4")))]
+
+
+def test_a_round_that_cant_be_read_gives_none_for_its_rows_alone(rounds):
+    add("lost", step=True, round_name="moxi/lost")
+    add("found", step=True)
+    add("own", level="priority")
+    rounds.broken["moxi/lost"] = NoRound("no such round")
+
+    assert levels_by_id() == {"lost": None, "found": "normal", "own": "priority"}
+
+
+@pytest.mark.parametrize("failure", ["levels", "loading", "older"])
+def test_levels_that_cant_be_read_give_none_and_no_error(rounds, monkeypatch, failure):
+    add("tied", step=True)
+    add("own", level="priority")
+    if failure == "levels":
+        rounds.levels_error = RuntimeError("the config can't be read")
+    elif failure == "loading":
+        def broken():
+            raise RuntimeError("rounds can't be loaded")
+        monkeypatch.setattr(levels_read, "installed_api", broken)
+    else:
+        monkeypatch.setattr(levels_read, "installed_api", lambda: None)
+
+    assert levels_by_id() == {"tied": None, "own": None}
+
+
+def test_a_read_from_inside_rounds_own_read_block_reads_rounds_again_safely():
+    rounds_api = levels_read.installed_api()
+    assert rounds_api is not None
+    add("tied", step=True)
+    add("own")
+    with rounds_api.reading():
+        assert levels_by_id() == {"tied": None, "own": None}

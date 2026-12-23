@@ -50,15 +50,22 @@ a local branch of the same name. A push the publishing scan refuses ejects each 
 whose joined tip or changed path the refusal names, and the batch ends to be rebuilt
 without them. A refusal that names none (the scan's own, the network, a ruleset) is
 tried again at the next pass, and a second pauses the queue with it as the reason. Then
-`ci.local` runs at the candidate, holding a place of the machine's check lock like a
-check's run, its ticket ahead of every check's in line (`queue_ci.QueueCi.local`); a
-failure there counts as a red job `local`. A batch
-pushed with no local run recorded (a lander killed during it) has it run at the next
-pass, before its CI is read, so nothing lands without it. A repo with no `ci` setting
-has no CI to read a candidate by: the queue pauses, saying so.
+the batch's local check starts (`start_local_check`): `ci.local` at the candidate, beside
+the passes in a thread of the lander (`queue_ci.QueueCi.start_local`), in a worktree of
+its own (`LOCAL_PLACE`) under a quiet ticket of its own, holding a place of the machine's
+check lock like a check's run, its ticket ahead of every check's in line; its start is
+recorded (`local check`). The first step of every pass, short ones too
+(`resolve_local_check`), records its end: its result (`local`), a stalled line (`local
+wait`), or `local check ended` with `why` for one that was stopped, gave way, could not
+run, or ran at `M`; a failure counts as a red job `local`. A batch owes its check
+(`owes_local`) while it has no result, or exactly one and that one red, and nothing lands
+while it owes one; one lost with its lander, to an update or to a stalled line starts
+anew at a later pass, and a lander that finds a check an ended lander left ends it first
+(`sweep_local`). While it waits or runs, every step of the other batches goes on. A
+repo with no `ci` setting has no CI to read a candidate by: the queue pauses, saying so.
 
 **Read** CI each pass until it reads `green`, `red`, `cancelled`, or `absent` for
-`ABSENT_S` after the push. A pending gating job or matrix keeps the read pending, and
+`ABSENT_S` after the push. Each `read` event carries the pass's clock as `at_s`. A pending gating job or matrix keeps the read pending, and
 its `read` event names the gates still waited for. Once every gate has ended, green
 stands at once while jobs that gate nothing still go. If a gate is red or cancelled,
 the lander records a cancel of every run in the read that still goes, waits for those
@@ -66,7 +73,8 @@ runs to read completed, and only on a later pass reruns their failed and cancell
 An accepted cancel is asked again only after its recorded command bound; a refusal is
 asked again on the next pass. A cancellation the lander recorded does not turn a gate
 cancelled, while a gating job cancelled elsewhere does. A second red after the one rerun
-takes the focused-retest path, after the same cancel and wait. An absent read ends the
+takes the focused-retest path, after the same cancel and wait, once no red job is owed
+its try (**Red**). An absent read ends the
 batch, so the next pass pushes it again under the next batch number; a second absent in
 a row pauses the queue. Rounds sets no limit on a pending gate; the CI's own job limits
 end one. A read that fails
@@ -77,7 +85,9 @@ doubled at each further one up to `SERVER_WAIT_MAX_S`, until the project's
 `ci_server_error_minutes` have passed since the first of them; the next one then pauses
 the queue, saying the CI host kept answering with a server error. A read that goes, at
 any word but `red`, ends a run of failed reads. A finish lock another holds is tried
-again at the next pass.
+again at the next pass. A batch that owes its local check has its CI read and recorded,
+and a red read its one rerun asked, then waits: nothing else of its red path runs until
+its check's result is in, since that path judges both together.
 
 **Green: land** (`_land`), under the repo's finish lock, taken as `queue/<repo>` and
 the batch's id. Read again: the target is still at `M`; each member is still in this
@@ -134,7 +144,9 @@ The check of the merge (`check_plan`) starts at the carry's own step (`start_car
 the rest of that pass is short, as below, so nothing that pass builds stands on the `H`
 the carry is about to move. It runs in the background (`queue_ci.QueueCi.start_check`) in
 a worktree of its own, `CARRY_PLACE`, reset at `K` (`checkout --force --detach`, `git
-clean -fdq`), the run's tag in that worktree's git folder. One check runs per repo. The
+clean -fdq`), the run's tag in that worktree's git folder. One check runs per repo, and
+it enters the check line only when nothing else of this lander is in it (`clear_line`):
+a newer batch's local check gives way to it. The
 first step of every later pass (`resolve_carry`), before the message retries, reads it,
 and the check's quiet ticket stands until then (a lander an install update holds back
 reads it with `read_carry`, which lands nothing):
@@ -146,8 +158,8 @@ pass is short: it reads CI, takes the red path's steps that need no local run, b
 push or ranking, with a rerun, a failure log and a ref's removal bounded by
 `ci.status_timeout_s` (`remote_bound`; a failure log that runs out is read again at the
 next pass, not counted), tells, and reads the target with no push. It builds, merges,
-stacks, takes, pushes, runs `ci.local`, retests, ranks and lands nothing, and takes no
-place of the check lock; the first pass after the check's end takes every step it put
+stacks, takes, pushes, starts no local check, retests, ranks and lands nothing, and
+takes no place of the check lock; the first pass after the check's end takes every step it put
 off up to the next carry's start, if one starts, and the rest at the first pass that starts
 none. A `carry check` run records the start: `onto`, `commit`, `base`, `check_kind`,
 `argv`, `place` and `tag`. The check holds a place of the machine's check lock first in
@@ -184,7 +196,11 @@ said once and named in that record (`left`): the batch waits, no check starts, a
 pass is not short.
 
 **Red** (`red`): a candidate whose CI reads red, or whose `ci.local` failed, has its
-failed jobs rerun once (`ci.local` run again for `local`); green then lands. Still red,
+failed jobs rerun once (for `local`, its local check started again at once, beside the
+pass); green then lands. Still red once its local check is known and green, while every
+red gating job ended cancelled in its attempt before (it gave no verdict there), each is
+rerun alone by job, one at a time, at most `UNTRIED_RERUNS_MAX` times, and the run read
+again (`rerun_untried_jobs`); the target's full run does the same. Still red,
 its failures are listed (`failures.of_run`, the local job as `local`). When the project
 declares `ci.retest`, every named test from an accepted job runs twice at the batch's
 base before the lander ranks or asks for a full run. A test that fails there is
@@ -213,7 +229,9 @@ finished as its role says.
 
 For one member, or when the target's full run at `M` is already read (green or red), or
 main is known red, the failures are compared with the target's full run at `M`
-(`target_failures`) and, for a local failure, one `ci.local` run at `M`. An ordinary
+(`target_failures`) and, for a local failure, one local check at `M`, beside the pass,
+its result recorded on the target's head and the batch's comparison going on in the pass
+that reads it. An ordinary
 candidate requests that comparison only after its rerun stays red. Once requested, it
 remains wanted even if the target moves, unless every push of `M` was refused and its
 run reads absent: then the batch is rebuilt on the tip. A comparison records each
@@ -245,15 +263,30 @@ a candidate's run of the full workflows) is read and starts or ends a red spell.
 run read is recorded `green` or `red` with the landings it covers, which with sparse
 reads can be several; the owner of a spell is the lead of the earliest covered landing
 with a lead, a likely owner, told every covered landing and its lead.
+While the critical hold is on, a head is neither pushed nor rerun, and no run of it is
+cancelled or moved, unless it is the base or the comparison of the running alone batch
+(`head_put_off`): a green or pending read of it is recorded, any other is left with
+nothing written, and a head left owed is read again once the hold lifts.
 
 **Several batches** may run as a stack, up to the project's `batches_at_once`, as
 source groups from an ended batch, or as one batch beside a hunt. A pass advances them
 in the landing order (`queue_file.Trees.order`), and a batch lands only when no batch
 ahead of it in that order still runs. With no beside batch that order is oldest first.
-A waiting member is stacked eagerly when the newest batch has been pushed and has no
-red, cancelled or absent reading. Source groups do not count against the cap and run
-alone: nothing stacks while one runs or remains unbuilt, except the stack beside a hunt
-below.
+One run of the lander is in the machine's check line at a time (`clear_line`), from its
+start until it is gone and its end is on record (`_IN_LINE`): a newer batch's local
+check, waiting or begun, gives way to an older batch's local check, check at `M`,
+carry's check or focused retest (ended, recorded `local check ended` and started again
+from the beginning at a later pass), and an older batch's check makes a newer batch's
+check or retest wait for a later pass, with no wait recorded.
+A waiting member is stacked eagerly when the newest batch has been pushed, its newest
+local run did not fail, and it has no red, cancelled or absent reading, or has one and
+its one rerun has started with no job open but those that were red or cancelled before
+it (`rerun_on_red_jobs`). If that batch ends without landing, after its rerun read red
+too or for any other cause, the batch on it ends as well (`cascade`) and its members
+wait again at their places. Source groups are built whatever the cap and run alone:
+nothing stacks while one runs or remains unbuilt, except on a survivors group outside a
+hunt (what is left of a batch a member left), which takes a stack as any batch does and
+then counts against the cap, and the stack beside a hunt below.
 
 **Beside a hunt** (`build_beside`). A tree of batches that holds one ended `halved`
 and still has one running is a hunt (`queue_file.Trees`). In a pass
@@ -295,6 +328,32 @@ itself, alone, only in a pass that started with no batch running. A group goes b
 the first waiting member outside every group only when it holds a member at that
 member's level order or before it.
 
+**The critical hold** (`critical_hold`). A pass whose start finds an alone member in
+the queue file (`queue_file.Queue.critical_hold`: a running batch built alone, else the
+first member at a level that runs alone waiting in line or in an unbuilt source group,
+else one in a running batch; a member a presence hold set aside does not count) holds
+for that pass, and a `critical hold` event `on` records its start once (`mark_hold`);
+the first pass whose start finds none records it `off`, as does the pass whose alone
+batch lands. While it holds, no batched batch is built (no take, stack, beside batch,
+stack beside or source group of batched members); the alone member is built alone on
+the target's head once no other batch runs, and nothing stacks on it. Each other running
+batch is decided once per hold, oldest first in the landing order, and the decision
+recorded as a `run` event of kind `held` (`DECIDED`) naming the hold by its `on` event's
+line. A batch is let finish (`finish`) only while its pushed run is pending with no red
+read, or its one red rerun runs, and the CI it has left is under the project's
+`let_finish_minutes`: the estimate is the median push-to-green time of the repo's newest
+five batches that read green with no rerun, less the time since its newest push (or its
+rerun). It records `left_s` and `until`; green, it lands; anything else, or still
+running at `until`, ends it. A green batch with no CI left is landed (`land`), once any
+lower batch lands. Every other batch is ended at once (`end`): built and not pushed, no
+estimate, too long, red past its rerun, or waiting on a comparison, a full run, a
+ranking, a confirmation or the local check, which is stopped with it; one that ended
+since the pass began is read first and counts. An end (`end_for_hold`) is `end_batch` with
+the why `CRITICAL_WHY`, its source groups kept with their roles, so its members wait at
+their own join lines; nothing is ejected or left, and its unfinished runs are cancelled
+as any ended batch's are. While the hold is on a held batch's read neither moves,
+cancels nor reruns jobs, and its red path is not taken.
+
 When a batch ends, its ref is removed from the remote, its local branch deleted,
 and the carry's branch `<branch>-carry` with it,
 and each member still in it, back to waiting in its place, gets `queue.requeued` in its
@@ -322,6 +381,9 @@ director set" is recorded where none is. Each message is recorded per recipient 
 excused for a test that failed only one of the two focused runs records the test as
 flaky at main and names it in the landing notice. Its second excuse in seven days lists
 it and tells the director once; seven quiet days remove it from the computed list.
+The critical hold's start and
+its lift go to the queue owner and the director once each, and each member of a batch
+it ended goes to its round's lead and builder once, saying it keeps its place.
 Once a landed
 member's finish is on record, its Landed line (`landed`) goes to each `landed_to` name
 the notice of its end did not reach. A resumed landing sends it again, under the same
@@ -337,14 +399,15 @@ import json
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 
 from moxi import times
 
-from . import (bookkeeping, builds, check_line, check_wait, checking, ci, claiming, drift,
-               finish_gates, finish_lock, finishing, folders, landed, leads, log, places,
-               queue_ci, queue_file, queue_log, quiet, rebuilding, removal, retesting,
+from . import (bookkeeping, builds, check_line, check_wait, checking, ci, claiming,
+               critical_hold, drift, finish_gates, finish_lock, finishing, folders, landed,
+               leads, log, places, queue_ci, queue_file, queue_log, quiet, rebuilding,
+               removal, retesting,
                step_workers, telling, workers, write)
 from . import failures as failing
 from . import settings as own
@@ -358,6 +421,9 @@ LANDER = "rounds"
 QUEUE_PLACE = ".queue"
 #: The folder name, in `<worktree_dir>/<repo>`, of the worktree a carry's check runs in.
 CARRY_PLACE = ".queue-carry"
+#: The folder name, in `<worktree_dir>/<repo>`, of the worktree a batch's local check
+#: runs in, beside the passes.
+LOCAL_PLACE = ".queue-local"
 #: The start of a candidate's local branch name.
 BRANCH_PREFIX = queue_file.BRANCH_PREFIX
 #: How long after its push a candidate's run may read absent before it is pushed again.
@@ -380,6 +446,10 @@ DIAGNOSING_WHY = "diagnosing"
 HALVED_WHY = queue_file.HALVED
 CONFIRM_WHY = "confirm"
 HELD_WHY = "held"
+#: Why the critical hold ended a batch built of others, whatever the level's name.
+CRITICAL_WHY = "held for a critical build"
+#: The kind of the `run` event that records the critical hold's decision on a batch.
+DECIDED = critical_hold.DECIDED
 #: Roles of source groups created by the red path. `each-alone` is read only: the red
 #: path makes no such group, and one already recorded keeps its comparison and restart.
 REST, SUSPECT, HALF, EACH_ALONE, CONFIRMATION, SURVIVORS = (
@@ -397,6 +467,19 @@ MOVE_RERUN_REFUSALS_MAX = 2
 #: A check of whether a failed-jobs rerun left a cancelled job carried from its old
 #: attempt, or one job-specific fallback rerun it owed.
 RERUN_CANCELLED = "rerun cancelled"
+#: Why a `rerun` reran one job of a run still red after its one rerun: the job ended
+#: cancelled in its attempt before, so it had not had its try (`rerun_untried_jobs`).
+#: How many such reruns one job of a run may have, and how many of its asks the host
+#: may refuse before the red path goes on.
+UNTRIED_WHY = "untried"
+UNTRIED_RERUNS_MAX = 2
+UNTRIED_REFUSALS_MAX = 2
+#: The readings of a batch's CI that stop a stack on it until its one rerun goes on
+#: the jobs that were red or cancelled before it (`_Pass.rerun_on_red_jobs`).
+_STOPPED = frozenset({ci.ABSENT, ci.RED, queue_ci.CANCELLED})
+#: A job's conclusions, before the rerun, that gave no red or cancelled verdict: a job
+#: of one of them still open in the rerun keeps a stack off its batch.
+_NO_RED_VERDICT = frozenset({None, "", "neutral", "skipped", "success"})
 #: One attempt to carry a batch onto a moved target, and a carry's check that ended for
 #: the machine, which leaves the batch for the next pass.
 CARRY, CARRY_WAIT = "carry", "carry wait"
@@ -411,7 +494,7 @@ LANDER_ENDED_WHY = "the lander that started it ended"
 CARRY_WAIT_S = 900.0
 CARRY_WAITS_MAX = 2
 #: The exit code a check gives to say the machine failed it, not the tree: EX_TEMPFAIL.
-MACHINE_EXIT = 75
+MACHINE_EXIT = checking.TRY_AGAIN_EXIT
 #: The kinds of a carry's check: the repo's scoped check, `ci.local` at a tree CI read
 #: green, or nothing, at such a tree in a repo with no `ci.local`.
 SCOPED_CHECK, LOCAL_CHECK, NO_CHECK = "scoped", "local", "none"
@@ -420,6 +503,16 @@ LINE_END = "line"
 PUSH_FAILED, READ_FAILED = "push failed", "read failed"
 #: A local check that kept its batch in place because the check line stalled.
 LOCAL_WAIT = "local wait"
+#: A batch's local check started beside the passes, and one that ended with no result:
+#: stopped, given way, unable to start, at `M` with its result on the target's head,
+#: ended by an install update, or left by a lander that ended.
+LOCAL_STARTED, LOCAL_ENDED = "local check", "local check ended"
+#: The local records of a batch, which a run of failed reads passes over.
+LOCAL_KINDS = (LOCAL, LOCAL_WAIT, LOCAL_STARTED, LOCAL_ENDED)
+#: Why a `local check ended` ended: its result at `M` went to the target's head, and an
+#: install update held the lander back.
+AT_HEAD_WHY = "its result at the batch's base went to the target's head"
+UPDATE_WHY = "an install update ended it"
 FAILURES, EXCUSED, EVIDENCE, COMPARISON, RETEST = (
     "failures", "excused", "evidence", "comparison", "retest")
 #: A target's head given up: no longer pushed, nor owed a read.
@@ -462,9 +555,13 @@ def server_wait_s(served: int) -> float:
 
 
 def _failed_reads(runs: list[dict]) -> list[dict]:
-    """The `read failed` events at the end of a batch's `runs`, oldest first."""
+    """The `read failed` events at the end of a batch's `runs`, oldest first; a local
+    record between them (`LOCAL_KINDS`), written as a local check ends, and the critical
+    hold's decision (`DECIDED`) are passed over."""
     found: list[dict] = []
     for one in reversed(runs):
+        if one.get("kind") in LOCAL_KINDS or one.get("kind") == DECIDED:
+            continue
         if one.get("kind") != READ_FAILED:
             break
         found.append(one)
@@ -633,6 +730,76 @@ def read_carry(repo: str, *, wait_s: float, settings=None, env=None,
     return True
 
 
+@dataclasses.dataclass(frozen=True)
+class _LocalCheck:
+    """A batch's local check this process runs beside its passes: its repo, its batch's
+    id, the commit it checks (the candidate, or the batch's base with `head`), its handle
+    and its quiet ticket."""
+
+    repo: str
+    batch: str
+    commit: str
+    head: bool
+    handle: queue_ci.Background
+    ticket: _CarryTicket
+
+
+@dataclasses.dataclass
+class _InLine:
+    """A run this process started in the background (a local check, or the carry's check
+    `carry`), held to be in the machine's check line until it is gone and its end is
+    on record (`_Pass.clear_line`): its handle, repo and batch; once it was told to end,
+    why (`told`), and whether that end is on record (`recorded`)."""
+
+    handle: queue_ci.Background
+    repo: str
+    batch: str
+    carry: _Carrying | None = None
+    told: str | None = None
+    recorded: bool = False
+
+
+#: The local checks running in this process, by their worktree's path.
+_LOCAL_CHECKS: dict[str, _LocalCheck] = {}
+#: Every background run this process started, a carry's check too, by its tag, from its
+#: start until it is gone and its end is on record. The line holds no second run of one
+#: process: a waiting run takes each place's lock for a moment, and `moxi.files.lock`
+#: refuses a second thread of the process that holds it.
+_IN_LINE: dict[str, _InLine] = {}
+
+
+def owes_local(batch: queue_file.Batch, *, has_local: bool) -> bool:
+    """Whether `batch` owes a local check, read from its records: with `ci.local`
+    declared (`has_local`), while it has no `local` result, or exactly one and that one
+    is red, which gets one second run. A local check that gave way, was lost or could
+    not start is none of its results."""
+    if not has_local:
+        return False
+    results = [one for one in batch.runs if one.get("kind") == LOCAL]
+    return not results or (len(results) == 1 and results[0].get("exit_code") != 0)
+
+
+def release_local(repo: str, *, settings=None, env=None,
+                  say: Callable[[str], None] = print,
+                  clock: Callable[[], float] = time.time) -> None:
+    """For a lander an install update holds back, while it holds the lander lock: a local
+    check of `repo` this process runs that has ended is read, so its result is on record
+    for the successor; one still in the line is ended and its end recorded (`local check
+    ended`, `UPDATE_WHY`). Its quiet ticket goes with its end, so the update waits for
+    that end only. An error is said, and never keeps the lander from stopping."""
+    if not any(one.repo == repo for one in _LOCAL_CHECKS.values()):
+        return
+    try:
+        settings = own.load() if settings is None else settings
+        _Pass(repo, settings=settings, candidate_ci=None, env=env, comms=None, say=say,
+              clock=clock).end_local_check(UPDATE_WHY)
+    except UnfencedTest:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- the lander stops whatever this raises
+        say(f"lander of {repo}: the local check could not be ended for the install "
+            f"update: {exc}")
+
+
 def take(queue: queue_file.Queue) -> list[queue_file.Member]:
     """The members the next batch takes: the first member at a level that runs alone,
     by itself, while no batch runs (none while one does); else `take_batched`. Members
@@ -760,6 +927,9 @@ class _MemberWait(Exception):
 class _Pass:
     #: The newest round-lock wait event of each member and action, read once a pass.
     _lock_waits: dict[tuple[str, str, str, str], dict] | None = None
+    #: Whether a process of a local check an ended lander left can't be ended this pass:
+    #: it counts as a run in the check line, so no run of this pass enters it.
+    local_held = False
 
     def __init__(self, repo: str, *, settings, candidate_ci, env, comms, say, clock,
                  lock_wait_s: float = write.WAIT_S):
@@ -769,6 +939,7 @@ class _Pass:
         _key, self.root = folders.root(repo)
         self.place = place_of(settings, repo)
         self.carry_place = carry_place_of(settings, repo)
+        self.local_place = places.worktree_dir(settings) / repo / LOCAL_PLACE
         #: Whether a carry's check runs through this pass, or from its carry's step on,
         #: which then takes only its short-bounded steps; and the batches whose carry
         #: ended for the machine in this pass.
@@ -790,6 +961,11 @@ class _Pass:
         self.batches_at_once = own.build_setting(settings, repo, "batches_at_once")
         self.server_error_s = 60.0 * own.build_setting(settings, repo,
                                                        "ci_server_error_minutes")
+        self.let_finish_s = 60.0 * own.build_setting(settings, repo, "let_finish_minutes")
+        #: The critical hold as this pass found it at its start (`Queue.critical_hold`),
+        #: None while it is off; and the line of its `on` event in the queue file.
+        self.critical: queue_file.CriticalHold | None = None
+        self.hold_line: int | None = None
 
     # -- the pass ------------------------------------------------------------------------
 
@@ -804,6 +980,7 @@ class _Pass:
         self.retry_owed_round_writes()
         if self.ci is not None:
             self.retry_owed_cancels()
+        self.resolve_local_check()
         self.resolve_carry()
         retried = self.teller.retry(reread=self.reread_owner)
         handled: set[str] = set()
@@ -823,10 +1000,13 @@ class _Pass:
                 self.pause(f"{self.repo} has no ci setting, so a candidate has no CI to "
                            "be read by", queue.running())
             return
+        self.critical = queue.critical_hold()
+        self.mark_hold()
         try:
             self.holds()
             self.batches(queue)
         finally:
+            self.lift_after_landing()
             self.main_afterwards()
 
     def remote_bound(self) -> float | None:
@@ -1102,9 +1282,17 @@ class _Pass:
                  f"for {max(0.0, ended_s - started_s):g} s"
                  + ("" if unroute.code == 0 else f"; unroute failed: {unroute.said}"))
 
-    def read_cancel_records(self, *, batch: str | None = None,
-                            head: str | None = None) -> list[dict]:
-        """The recorded cancels of one running batch or target read since its rerun."""
+    def read_cancel_records(self, *, batch: str | None = None, head: str | None = None,
+                            read: queue_ci.Read | None = None) -> list[dict]:
+        """The recorded cancels of one running batch or target read since its rerun.
+        Given the `read`, a run it finds at a later attempt than the attempt a record
+        cancelled was run again by hand since, so it is left out of that record, and a
+        record left with no run is left out (`_rerun_by_hand`)."""
+        return self._read_cancels(batch=batch, head=head, read=read)[0]
+
+    def _read_cancels(self, *, batch: str | None, head: str | None,
+                      read: queue_ci.Read | None) -> tuple[list[dict], set[str]]:
+        """`read_cancel_records`, and the runs it left out as run again by hand."""
         found: list[dict] = []
         for event in queue_file.read(self.repo, self.env).events:
             same = (event.get("event") == queue_file.CANCEL
@@ -1118,12 +1306,27 @@ class _Pass:
                      and event.get("batch") == batch and event.get("head") == head)
             if rerun:
                 found.clear()
-        return found
+        if read is None:
+            return found, set()
+        kept: list[dict] = []
+        by_hand: set[str] = set()
+        for event in found:
+            later = _rerun_by_hand(event, read)
+            if not later:
+                kept.append(event)
+                continue
+            by_hand |= later
+            runs = [run for run in event.get("runs") or () if str(run) not in later]
+            if runs:
+                kept.append({**event, "runs": runs})
+        return kept, by_hand
 
     def guard_read_cancel(self, read: queue_ci.Read, *, batch: str | None = None,
                           head: str | None = None) -> queue_ci.Read:
-        """Leave a lander-cancelled gating job out of the read that caused its cancel."""
-        records = self.read_cancel_records(batch=batch, head=head)
+        """Leave a lander-cancelled gating job out of the read that caused its cancel. A
+        run read at a later attempt than its cancel's was run again by hand, and is read
+        as itself."""
+        records = self.read_cancel_records(batch=batch, head=head, read=read)
         accepted = {
             str(run)
             for event in records
@@ -1150,19 +1353,23 @@ class _Pass:
 
         A successful ask is made again only when its recorded bound has passed. A
         refusal is tried again on the next pass. Once the runs have ended, the cancel
-        is recorded done and the caller may rerun or read their failures.
+        is recorded done and the caller may rerun or read their failures. Each record
+        keeps the attempt of each run it names, where the read gives one; a run read at
+        a later attempt was run again by hand, and is cancelled only as `start` would
+        cancel any run, its own attempt recorded then.
         """
-        records = self.read_cancel_records(batch=batch, head=head)
+        records, by_hand = self._read_cancels(batch=batch, head=head, read=read)
         if not records and not start:
             return False
         if not read.going:
             asked = [event for event in records if event.get("state") == "asked"]
             if asked and (not records or records[-1].get("state") != "done"):
+                runs = sorted({str(run) for event in asked
+                               for run in event.get("runs") or ()})
                 queue_file.append(self.repo, {
                     "event": queue_file.CANCEL, "state": "done", "purpose": READ,
-                    "batch": batch, "head": head,
-                    "runs": sorted({str(run) for event in asked
-                                    for run in event.get("runs") or ()})}, self.env)
+                    "batch": batch, "head": head, "runs": runs,
+                    **_attempts_field(_recorded_attempts(asked), runs)}, self.env)
                 return True
             return False
 
@@ -1173,6 +1380,8 @@ class _Pass:
         now = self.clock()
         due: list[str] = []
         for run in read.going:
+            if run in by_hand and not start:
+                continue
             event = latest.get(run)
             if event is None or event.get("state") != "asked":
                 due.append(run)
@@ -1190,7 +1399,8 @@ class _Pass:
             "event": queue_file.CANCEL, "state": state, "purpose": READ,
             "batch": batch, "head": head, "runs": due, "asked_s": now,
             "bound_s": bound_s, "code": cancelled.code, "said": cancelled.said,
-            "preserve_cancelled": read.word == queue_ci.CANCELLED},
+            "preserve_cancelled": read.word == queue_ci.CANCELLED,
+            **_attempts_field({run: read.attempt_of(run) for run in due}, due)},
             self.env)
         what = f"batch {batch}" if batch is not None else f"the target at {str(head)[:12]}"
         if cancelled.code != 0:
@@ -1256,22 +1466,35 @@ class _Pass:
     def batches(self, queue: queue_file.Queue) -> None:
         """Advance each running batch in the landing order, cascade a batch whose lower
         batch did not land, build each waiting group, and build a beside batch, a stack
-        beside a hunt, a stack, or take waiting members."""
+        beside a hunt, a stack, or take waiting members. While the critical hold is on,
+        each batch built of others is decided first (`held_step`), and only the member
+        the hold is for is built (`build_alone`)."""
         running = queue.trees().landing_order()
         held = carrying(self.carry_place)
         for batch in running:
             if self.short and held is not None and batch.id == held.batch:
+                if self.critical is not None and not batch.alone:
+                    self.held_carry_step(batch)
                 continue
             now = queue_file.read(self.repo, self.env)
             found = now.batch(batch.id)
             if found is not None and not found.ended:
                 try:
+                    if self.critical is not None and not found.alone:
+                        if self.held_step(now, found):
+                            continue
+                        # The decision may have read its CI and its local check.
+                        now = queue_file.read(self.repo, self.env)
+                        found = now.batch(batch.id) or found
                     if self.cascade(now, found):
                         continue
                     self.advance(now, found)
                 except _MemberWait:
                     continue
         if self.short:
+            return
+        if self.critical is not None:
+            self.build_alone(running)
             return
         built = False
         now = queue_file.read(self.repo, self.env)
@@ -1432,14 +1655,23 @@ class _Pass:
         below = queue.batch(batch.on)
         if below is None or not below.ended or below.why == LANDED_WHY:
             return False
+        if below.why == CRITICAL_WHY:
+            self.end_for_hold(batch)
+            return True
         why = f"the batch below, {below.id}, ended: {below.why}"
         self.end_batch(batch, why)
         return True
 
     def stack(self, queue: queue_file.Queue, running: list[queue_file.Batch]) -> None:
-        """Build one batch on the newest running candidate when the cap and the
-        running batches allow it."""
-        if len(running) >= self.batches_at_once or any(one.source for one in running):
+        """Build one batch on the newest running candidate when fewer than
+        `batches_at_once` batches run, a survivors group among them counting, no other
+        source group runs, and that candidate may take a stack (`stackable`). A
+        survivors group of a hunt's tree runs alone like the hunt's other groups."""
+        if len(running) >= self.batches_at_once:
+            return
+        trees = queue.trees()
+        if any(one.source is not None
+               and (one.role != SURVIVORS or trees.hunting(one)) for one in running):
             return
         below = running[-1]
         if not self.stackable(below):
@@ -1450,17 +1682,300 @@ class _Pass:
                        on=below.id)
 
     def stackable(self, batch: queue_file.Batch) -> bool:
-        """Whether a new batch may be built on `batch` now."""
-        if batch.candidate is None or batch.target is None:
+        """Whether a new batch may be built on `batch` now: never on one built alone,
+        one not pushed or one whose newest local run failed. One with a red, cancelled
+        or absent reading takes one only while its one rerun goes on the jobs that were
+        red or cancelled before it (`rerun_on_red_jobs`)."""
+        if batch.alone or batch.candidate is None or batch.target is None:
             return False
         if not any(one.get("kind") == PUSHED for one in batch.runs):
             return False
-        stopped = {ci.RED, queue_ci.CANCELLED, ci.ABSENT}
-        if any(one.get("kind") == READ and one.get("reading") in stopped
-               for one in batch.runs):
-            return False
         local = _newest(batch.runs, LOCAL)
-        return local is None or local.get("exit_code") in (None, 0)
+        if local is not None and local.get("exit_code") not in (None, 0):
+            return False
+        if not any(one.get("kind") == READ and one.get("reading") in _STOPPED
+                   for one in batch.runs):
+            return True
+        return self.rerun_on_red_jobs(batch)
+
+    def rerun_on_red_jobs(self, batch: queue_file.Batch) -> bool:
+        """Whether `batch`'s one rerun of its red run has started and every job still
+        open is one that was red or cancelled before it. The rerun must have been asked
+        of CI runs and taken, and no reading after it be red, cancelled or absent; a
+        reading after it must show the run going again or green, and the latest jobs of
+        its runs must show a job the jobs before it (its `before_jobs`) did not hold, so
+        the new attempt is the one read. A job still open that was green, skipped,
+        neutral or not yet ended before, or that the jobs before it did not list, keeps
+        the stack off, as does a rerun with no jobs recorded before it (one an older
+        lander wrote) or a failed read of the jobs. The log and CI's jobs are all it
+        reads, so a restarted lander decides the same."""
+        rerun = _newest(batch.runs, RERUN, why=RED_WHY)
+        if (rerun is None or not rerun.get("runs") or rerun.get("code") not in (None, 0)
+                or rerun.get("local")):
+            return False
+        after = batch.runs[next(index for index, one in enumerate(batch.runs)
+                                if one is rerun) + 1:]
+        reads = [one.get("reading") for one in after if one.get("kind") == READ]
+        if not reads or any(one in _STOPPED for one in reads):
+            return False
+        before = [one for one in rerun.get("before_jobs") or ()
+                  if isinstance(one, Mapping)]
+        if not before:
+            return False
+        try:
+            latest = self.ci.latest_jobs(
+                self.place, str(batch.candidate),
+                tuple(str(one) for one in rerun.get("runs") or ()))
+        except ci.ReadFailed:
+            return False
+        before_ids = {(str(one.get("run")), str(one.get("job"))) for one in before}
+        if all((str(one.get("run")), str(one.get("job"))) in before_ids for one in latest):
+            return False
+        had = {(str(one.get("run")), str(one.get("name"))): one for one in before}
+        for job in latest:
+            if job.get("status") == "completed":
+                continue
+            was = had.get((str(job.get("run")), str(job.get("name"))))
+            if (was is None or was.get("status") != "completed"
+                    or was.get("conclusion") in _NO_RED_VERDICT):
+                return False
+        return True
+
+    # -- the critical hold ---------------------------------------------------------------
+
+    def mark_hold(self) -> None:
+        """Keep the critical hold's place in the queue file as this pass found it: a
+        `critical hold` event `on` when it is on and the file leaves none open, `off`
+        when it is off and the file leaves one open. Then tell its start and lift, and
+        the members of each batch it ended, what is not yet told."""
+        with queue_file.appending(self.repo, self.env) as (queue, add):
+            found = critical_hold.newest(queue)
+            is_open = found is not None and found[1].get("state") == critical_hold.ON
+            if self.critical is not None and not is_open:
+                member = self.critical.member
+                add({"event": queue_file.CRITICAL_HOLD, "state": critical_hold.ON,
+                     write.ROUND: member.name, "stage": member.stage,
+                     "at_s": self.clock()})
+                self.say(f"lander of {self.repo}: critical hold for {member.name} "
+                         f"{member.stage}: other batches wait")
+            elif self.critical is None and is_open:
+                add({"event": queue_file.CRITICAL_HOLD, "state": critical_hold.OFF,
+                     "at_s": self.clock()})
+                self.say(f"lander of {self.repo}: critical hold lifted")
+            self.hold_line = critical_hold.open_hold(queue)
+        self.tell_hold()
+
+    def tell_hold(self) -> None:
+        """Tell the queue owner and the director (`tell_director`) of the newest hold's
+        start and of its lift, each once under a key named by its event's line, and
+        each member of a batch it ended (`tell_ended_for_hold`) not yet told."""
+        queue = queue_file.read(self.repo, self.env)
+        start = next((line for line in range(len(queue.events), 0, -1)
+                      if queue.events[line - 1].get("event") == queue_file.CRITICAL_HOLD
+                      and queue.events[line - 1].get("state") == critical_hold.ON), None)
+        if start is None:
+            return
+        began = queue.events[start - 1]
+        key = f"critical hold:{critical_hold.ON}:{start}"
+        if not telling.sends_of(queue, key):
+            self.tell_director(
+                "critical hold", key,
+                f"{self.repo}'s queue holds its other batches for the critical build "
+                f"{began.get(write.ROUND)} {began.get('stage')}: no other batch runs CI "
+                "until it lands, is ejected, leaves, is lowered or is set aside. A "
+                "running batch whose CI ends within let_finish_minutes may finish; the "
+                "others are ended, and their members keep their places.")
+        lifted = next((line for line in range(len(queue.events), start, -1)
+                       if queue.events[line - 1].get("event") == queue_file.CRITICAL_HOLD
+                       and queue.events[line - 1].get("state") == critical_hold.OFF),
+                      None)
+        if lifted is not None:
+            key = f"critical hold:{critical_hold.OFF}:{lifted}"
+            if not telling.sends_of(queue_file.read(self.repo, self.env), key):
+                self.tell_director(
+                    "critical hold", key,
+                    f"{self.repo}'s queue lifted its critical hold: the waiting builds "
+                    "go on in level order.")
+        for event in queue.events[start:]:
+            if (event.get("event") == queue_file.BATCH
+                    and event.get("state") == queue_file.ENDED
+                    and event.get("why") == CRITICAL_WHY):
+                self.tell_ended_for_hold(str(event.get("id")),
+                                         list(event.get("critical") or ("", "")))
+
+    def lift_after_landing(self) -> None:
+        """Before the target's full runs are read at the pass's end: when the queue file
+        shows no critical hold any more, the hold is over for the rest of the pass, so a
+        landing that ends a red spell is pushed for its full run now, and the lift is
+        recorded and told."""
+        if self.critical is None:
+            return
+        if queue_file.read(self.repo, self.env).critical_hold() is not None:
+            return
+        self.critical = None
+        self.mark_hold()
+
+    def critical_names(self) -> list[str]:
+        """The round and stage of the build the hold is for, as this pass found it, else
+        as the open hold's `on` event names it."""
+        if self.critical is not None:
+            return [self.critical.member.name, self.critical.member.stage]
+        queue = queue_file.read(self.repo, self.env)
+        line = critical_hold.open_hold(queue)
+        began = {} if line is None else queue.events[line - 1]
+        return [str(began.get(write.ROUND) or ""), str(began.get("stage") or "")]
+
+    def held_step(self, queue: queue_file.Queue, batch: queue_file.Batch) -> bool:
+        """The critical hold's step for a running batch built of others: decide it once
+        for this hold (`decide_held`), end it at once when so decided, and end it at its
+        `until` when it has not landed by then, after one more step that may land it,
+        and end it with the batch below it when that one ended (`cascade`); whether the
+        pass's own step for it is done. A batch whose landing commit is on
+        the target already is left to that step, which finishes it as landed."""
+        record = critical_hold.decision(batch, self.hold_line)
+        if record is None:
+            record = self.decide_held(queue, batch)
+            if record is None:
+                return True
+            batch = queue_file.read(self.repo, self.env).batch(batch.id) or batch
+        if record.get("decision") == critical_hold.END:
+            if self.landed_already(batch):
+                return False
+            self.end_for_hold(batch)
+            return True
+        if self.cascade(queue_file.read(self.repo, self.env), batch):
+            return True
+        if self.clock() < float(record.get("until") or 0):
+            return False
+        try:
+            self.advance(queue_file.read(self.repo, self.env), batch)
+        except _MemberWait:
+            pass
+        found = queue_file.read(self.repo, self.env).batch(batch.id)
+        if found is not None and not found.ended and not self.landed_already(found):
+            self.end_for_hold(found)
+        return True
+
+    def held_carry_step(self, batch: queue_file.Batch) -> None:
+        """In a short pass, for the batch whose carry's check runs in the background:
+        decide it once for this hold, and end it when so decided or once its `until`
+        has passed; `resolve_carry` then ends its check at the next pass."""
+        record = critical_hold.decision(batch, self.hold_line)
+        if record is None:
+            record = self.decide_held(queue_file.read(self.repo, self.env), batch)
+            if record is None:
+                return
+        if (record.get("decision") == critical_hold.END
+                or self.clock() >= float(record.get("until") or 0)):
+            found = queue_file.read(self.repo, self.env).batch(batch.id)
+            if found is not None and not found.ended and not self.landed_already(found):
+                self.end_for_hold(found)
+
+    def decide_held(self, queue: queue_file.Queue, batch: queue_file.Batch) -> dict | None:
+        """Decide `batch` for this hold on a fresh read of its CI (one that fails is
+        recorded as any is) and of its local check, when that has ended since the pass
+        began, so a result in hand counts; and record the decision
+        (`critical_hold.decide`) as its `held` run. The record, None when the read ended
+        the batch."""
+        if (batch.candidate is not None and not self.waiting_out(batch)
+                and any(one.get("kind") == PUSHED for one in batch.runs)):
+            try:
+                self.record_read(batch, self.ci.read(self.place, batch.candidate))
+            except ci.ReadFailed as exc:
+                self.read_failed(batch, exc)
+        check = _LOCAL_CHECKS.get(str(self.local_place))
+        if check is not None and check.batch == batch.id:
+            self.resolve_local_check()
+        queue = queue_file.read(self.repo, self.env)
+        found = queue.batch(batch.id)
+        if found is None or found.ended:
+            return None
+        ended = {one.id for one in queue.batches if one.ended and one.why == CRITICAL_WHY}
+        ended |= {one.id for one in queue.running_batches()
+                  if (critical_hold.decision(one, self.hold_line) or {}).get("decision")
+                  == critical_hold.END}
+        now_s = self.clock()
+        fields = critical_hold.decide(queue, found, now_s=now_s,
+                                      let_finish_s=self.let_finish_s,
+                                      has_local=self.has_local, ended=ended)
+        self.run_event(found, DECIDED, **fields, at_s=now_s, hold=self.hold_line)
+        left = fields.get("left_s")
+        self.say(f"lander of {self.repo}: batch {found.id} under the critical hold: "
+                 f"{fields['decision']}"
+                 + ("" if left is None else f", about {left / 60:.0f} min of CI left"))
+        return critical_hold.decision(found, self.hold_line) or fields
+
+    def landed_already(self, batch: queue_file.Batch) -> bool:
+        """Whether a landing commit of `batch` is on its target already (`on_target`),
+        so it is finished as landed and never ended; false while its target can't be
+        read."""
+        try:
+            target = self.batch_target(batch)
+        except _MemberWait:
+            return False
+        head = None if target is None else QueueGit(self.root).branch(target)
+        return (head is not None and head != batch.main
+                and self.on_target(batch, head) is not None)
+
+    def end_for_hold(self, batch: queue_file.Batch) -> None:
+        """End `batch` for the critical hold, as a pause ends a batch (a half,
+        confirmation or each-alone group keeps its role), each member waiting again in
+        its place; and tell each member's lead and builder."""
+        critical = self.critical_names()
+        self.end_batch(batch, CRITICAL_WHY, groups=self.restart_groups(batch),
+                       extra={"critical": critical})
+        self.say(f"lander of {self.repo}: batch {batch.id} ended: {CRITICAL_WHY}")
+        self.tell_ended_for_hold(batch.id, critical)
+
+    def tell_ended_for_hold(self, batch_id: str, critical: list[str]) -> None:
+        """Tell each member of `batch_id`, ended for the critical build `critical`, once
+        (`tell_member`) that it keeps its place."""
+        queue = queue_file.read(self.repo, self.env)
+        batch = queue.batch(batch_id)
+        if batch is None:
+            return
+        for name, stage, tip in batch.members:
+            member = queue.member(name, stage)
+            key = f"critical hold:{batch_id}:{name} {stage}"
+            if member is None or member.tip != tip or telling.sends_of(queue, key):
+                continue
+            self.tell_member(
+                member, "critical hold", key,
+                f"batch {batch_id} was ended for the critical build {' '.join(critical)}; "
+                f"{name} {stage} keeps its place; nothing to do.")
+
+    def build_alone(self, running: list[queue_file.Batch]) -> None:
+        """While the critical hold is on, build the member it is for, alone on the
+        target's head, in a pass that started with no batch running and when none runs
+        now: as its source group when it waits in one, else as `take` gives it. Nothing
+        else is built."""
+        queue = queue_file.read(self.repo, self.env)
+        if running or queue.running_batches():
+            return
+        found = queue.critical_hold()
+        if found is None or found.batch is not None:
+            return
+        member = found.member
+        for source, members in queue.regrouped():
+            if member.key in {one.key for one in members}:
+                members, alone = _grouped(members, paused=queue.paused is not None,
+                                          started_idle=True)
+                if members and alone:
+                    fields = queue.group_fields(source)
+                    self.build(queue, members, source=source, role=fields.get("role"),
+                               group_id=fields.get("group_id"), alone=True)
+                return
+        if member.key in {one.key for one in _takeable(queue)}:
+            self.build(queue, [member], alone=True)
+
+    def head_put_off(self, head: str) -> bool:
+        """Whether the critical hold puts off a run on the target at `head`: it is on,
+        and `head` is neither the base nor the comparison of a running batch built
+        alone."""
+        if self.critical is None:
+            return False
+        return not any(one.alone and head in (one.main, one.comparison)
+                       for one in queue_file.read(self.repo, self.env).running_batches())
 
     def read_member(self, member: queue_file.Member) -> tuple[write.Where, builds.Build]:
         """The member's round's place and its build; raises `_MemberGone` when the
@@ -1920,47 +2435,308 @@ class _Pass:
                 self.run_event(batch, PUSH_FAILED, said=pushed.said)
             return
         self.run_event(batch, PUSHED, ref=ref, pushed_s=self.clock())
-        self.run_local(batch, str(batch.candidate))
+        self.start_local_check(batch, str(batch.candidate))
 
-    def run_local(self, batch: queue_file.Batch, commit: str, *,
-                  head: bool = False) -> dict | None:
-        """Run `ci.local` at `commit` in the lander's worktree, holding a place of the
-        machine's check lock first in line, and record it with the place it held: as the
-        batch's, or, with `head`, as the target's at `commit`. The event; None when
-        there is no local run, or in a short pass, which runs none."""
-        if self.short:
-            return None
+    def start_local_check(self, batch: queue_file.Batch, commit: str, *,
+                          head: bool = False) -> None:
+        """Start `ci.local` at `commit` for `batch` beside the passes
+        (`queue_ci.QueueCi.start_local`): the batch's own check at its candidate, or, with
+        `head`, its check at its base `M`. The run waits for its place in the machine's
+        check line first in line, with no limit of its own, in the worktree
+        `LOCAL_PLACE` reset at `commit`, under a quiet ticket of its own, and its start is
+        recorded on the batch (`local check`: `commit`, `argv`, `place`, `tag`, and `head`
+        for one at `M`). Nothing starts with no `ci.local`, while the line is not clear
+        for the batch (`clear_line`), or when the worktree can't be reset or the run
+        can't start, which is said: the batch still owes the check, and a later pass
+        starts it."""
+        if not self.has_local or self.ci is None:
+            return
         try:
             target = self.batch_target(batch) or ""
         except _MemberWait:
-            return None
-        if QueueGit(self.place).head() != commit:
-            QueueGit(self.place).run_git("checkout", "--quiet", "--force", "--detach", commit)
+            return
+        if not self.clear_line(batch, "local check"):
+            return
         values = {"round": f"queue/{self.repo}", "stage": batch.id, "repo": self.repo,
                   "root": str(self.root), "branch": target if head else batch.branch,
                   "tip": commit, "into": target, "base": batch.main}
-        local = self.attempt_local(batch, values)
-        if local is None:
-            return None
-        fields = {"kind": LOCAL, "argv": list(local.argv), "exit_code": local.exit_code,
-                  "duration_s": local.duration_s, "output": local.output, **local.held}
-        if head:
-            return queue_file.append(self.repo, {"event": queue_file.RUN, "head": commit,
-                                                 **fields}, self.env)
-        self.run_event(batch, LOCAL, **{key: value for key, value in fields.items()
-                                        if key != "kind"})
-        return batch.run
-
-    def attempt_local(self, batch: queue_file.Batch, values: dict) -> queue_ci.Local | None:
-        """Run local CI, or record a stalled check-line refusal and leave the batch for
-        the next lander pass."""
         try:
-            return self.ci.local(self.place, values)
+            if not self.ready_check_place(self.local_place, commit, "an earlier local check"):
+                return
+        except (GitError, OSError) as exc:
+            self.say(f"lander of {self.repo}: batch {batch.id}: the local check's worktree "
+                     f"could not be reset at {commit[:12]}: {exc}; it starts at a later pass")
+            return
+        ticket = quiet.write_ticket("local check", repo=self.repo, kind="local",
+                                    env=self.env)
+        held_ticket = _CarryTicket(ticket)
+        try:
+            handle = self.ci.start_local(
+                self.local_place, values, command_env={quiet.TICKET_ENV: str(ticket.path)},
+                on_done=held_ticket.on_done)
+        except (OSError, GitError, ValueError) as exc:
+            quiet.remove(ticket.path)
+            self.say(f"lander of {self.repo}: batch {batch.id}: the local check at "
+                     f"{commit[:12]} could not start: {exc}; it starts at a later pass")
+            return
+        place = str(self.local_place)
+        _LOCAL_CHECKS[place] = _LocalCheck(self.repo, batch.id, commit, head, handle,
+                                           held_ticket)
+        _IN_LINE[handle.tag] = _InLine(handle, self.repo, batch.id)
+        _KNOWN_TAGS.add(handle.tag)
+        self.run_event(batch, LOCAL_STARTED, commit=commit, argv=list(handle.argv),
+                       place=place, tag=handle.tag, **({"head": commit} if head else {}))
+        self.say(f"lander of {self.repo}: batch {batch.id}: the local check at "
+                 f"{commit[:12]}" + (" (its base)" if head else "")
+                 + " waits for its place or runs beside the passes")
+
+    def resolve_local_check(self) -> None:
+        """The first step of every pass, before the carry's (`resolve_carry`), short
+        passes too: look once whether each run of this repo told to end is gone; read the
+        local check this process runs when it has ended by itself (`read_local_check`),
+        or end it when its batch ended; with none, end what a lander that ended left of
+        one (`sweep_local`)."""
+        for tag, one in list(_IN_LINE.items()):
+            if one.repo == self.repo and one.told is not None:
+                self.look_told(tag, one)
+        held = _LOCAL_CHECKS.get(str(self.local_place))
+        if held is None:
+            self.sweep_local()
+            return
+        one = _IN_LINE.get(held.handle.tag)
+        if one is not None and one.told is not None:
+            return
+        batch = queue_file.read(self.repo, self.env).batch(held.batch)
+        if batch is None or batch.ended:
+            self.end_local_check("its batch ended")
+        elif held.handle.ended():
+            self.read_local_check(held)
+
+    def read_local_check(self, held: _LocalCheck) -> None:
+        """Record how the local check `held`, ended by itself, ended, then let its handle
+        and its quiet ticket go: its `local` on its batch, or, at `M`, on the target's
+        head with a `local check ended` on the batch; a stalled line (`check_line.NotFree`)
+        as a `local wait`; an error that kept it from starting, said and as a `local check
+        ended`, so the batch still owes it. Anything else that ended its thread is recorded
+        so too and raised. A record that can't be written keeps the handle for the next
+        pass."""
+        batch = queue_file.read(self.repo, self.env).batch(held.batch)
+        tag = held.handle.tag
+        head = {"head": held.commit} if held.head else {}
+        what = f"batch {held.batch}: the local check at {held.commit[:12]}"
+        try:
+            ran = held.handle.result()
         except check_line.NotFree as exc:
-            self.run_event(batch, LOCAL_WAIT, commit=values.get("tip"), reason=exc.words)
-            self.say(f"lander of {self.repo}: batch {batch.id}: local CI {exc.words}; "
-                     "trying again at the next pass")
-            return None
+            if batch is not None:
+                self.run_event(batch, LOCAL_WAIT, commit=held.commit, reason=exc.words)
+            self.say(f"lander of {self.repo}: {what}: local CI {exc.words}; trying again "
+                     "at the next pass")
+        except queue_ci.RUN_RAISES as exc:
+            if batch is not None:
+                self.run_event(batch, LOCAL_ENDED, commit=held.commit, tag=tag,
+                               why=f"it could not run: {exc}", **head)
+            self.say(f"lander of {self.repo}: {what} could not run: {exc}; it starts "
+                     "again")
+        except UnfencedTest:
+            raise
+        except BaseException as exc:
+            try:
+                if batch is not None:
+                    self.run_event(batch, LOCAL_ENDED, commit=held.commit, tag=tag,
+                                   why=f"it ended with an error: {exc!r}", **head)
+            finally:
+                self.drop_local(held)
+            raise
+        else:
+            fields = {"argv": list(ran.argv), "exit_code": ran.exit_code,
+                      "duration_s": ran.duration_s, "output": ran.output, **ran.held}
+            if held.head:
+                queue_file.append(self.repo, {"event": queue_file.RUN, "head": held.commit,
+                                              "kind": LOCAL, **fields}, self.env)
+                if batch is not None:
+                    self.run_event(batch, LOCAL_ENDED, commit=held.commit, tag=tag,
+                                   why=AT_HEAD_WHY, **head)
+            elif batch is not None:
+                self.run_event(batch, LOCAL, **fields)
+        self.drop_local(held)
+
+    def drop_local(self, held: _LocalCheck) -> None:
+        """Let go of the local check `held`, whose end is on record and which is gone: its
+        handle leaves `_LOCAL_CHECKS` and `_IN_LINE`, and its quiet ticket goes with its
+        run's end."""
+        place = str(self.local_place)
+        if _LOCAL_CHECKS.get(place) is held:
+            del _LOCAL_CHECKS[place]
+        _IN_LINE.pop(held.handle.tag, None)
+        held.ticket.release()
+
+    def end_local_check(self, why: str, *, of: str | None = None) -> bool:
+        """Stop the local check this process runs (only `of`'s, when given), every way it
+        is stopped: its batch ended, it gives way, an install update. One that had ended
+        already is read (`read_local_check`), so a result in hand counts. Any other is told
+        to end first (`queue_ci.Background.end`): it leaves the line at its next poll, or
+        its processes are ended, and whatever it gives after that is dropped, exit 0
+        too. Its end is recorded (`local check ended`, with `why`, and `left`, the pids
+        that could not be ended) and its quiet ticket goes with its run's end. Whether it
+        is gone, so nothing of it is in the line; one that isn't stays held
+        (`look_told`) and is not told again."""
+        held = _LOCAL_CHECKS.get(str(self.local_place))
+        if held is None or (of is not None and held.batch != of):
+            return True
+        tag = held.handle.tag
+        one = _IN_LINE.setdefault(tag, _InLine(held.handle, held.repo, held.batch))
+        if one.told is not None:
+            return False
+        if held.handle.ended():
+            self.read_local_check(held)
+            return True
+        one.told = why
+        left = held.handle.end()
+        gone = held.handle.ended() and not left
+        held.ticket.release()
+        self.record_told(one, held.commit, head=held.head, left=left)
+        self.say(f"lander of {self.repo}: batch {held.batch}: ended the local check at "
+                 f"{held.commit[:12]}: {why}"
+                 + ("" if gone else
+                    f"; {', '.join(map(str, left)) or 'its run'} could not be ended, and "
+                    "nothing of this lander enters the check line until it has"))
+        if gone:
+            self.drop_local(held)
+        return gone
+
+    def record_told(self, one: _InLine, commit: str, *, head: bool,
+                    left: list[int]) -> None:
+        """Record the end of the local check `one`, told to end (`local check ended`), on
+        its batch, once."""
+        batch = queue_file.read(self.repo, self.env).batch(one.batch)
+        if batch is not None:
+            self.run_event(batch, LOCAL_ENDED, commit=commit, tag=one.handle.tag,
+                           why=one.told, **({"head": commit} if head else {}),
+                           **({"left": left} if left else {}))
+        one.recorded = True
+
+    def look_told(self, tag: str, one: _InLine) -> None:
+        """Look once whether the run `one`, told to end, is gone: its thread has ended and
+        no process carries its tag (`rebuilding.end_tagged`). An end not yet on record is
+        written first. Once gone and on record, its handle leaves
+        `_IN_LINE` and `_LOCAL_CHECKS`."""
+        held = _LOCAL_CHECKS.get(str(self.local_place))
+        mine = held if held is not None and held.handle is one.handle else None
+        if not one.recorded and mine is not None:
+            self.record_told(one, mine.commit, head=mine.head, left=[])
+        if not one.recorded and one.carry is not None:
+            self.record_carry_end(one.carry, str(one.told))
+            one.recorded = True
+        if not one.handle.ended() or rebuilding.end_tagged(tag):
+            return
+        if not one.recorded:
+            return
+        _IN_LINE.pop(tag, None)
+        if mine is not None:
+            del _LOCAL_CHECKS[str(self.local_place)]
+            mine.ticket.release()
+        self.say(f"lander of {self.repo}: batch {one.batch}: the "
+                 + ("carry's" if one.carry else "local") + " check told to end has ended")
+
+    def clear_line(self, batch: queue_file.Batch, what: str) -> bool:
+        """Whether a run for `batch` (its `what`: its local check, its carry's check or
+        its focused retest) may enter the machine's check line now. A run is in the line
+        from its start until it is gone and its end is on record (`_IN_LINE`), and
+        nothing of this process starts while one is: the line can't hold two runs of one
+        process. Not in a short pass, nor while a process an ended lander's local check
+        left can't be ended (`local_held`), a carry's check runs, a run told to end isn't
+        gone, or a run of another repo or of `batch` itself is in it. A local check of a
+        batch after `batch` in the landing order (`queue_file.Trees.order`) gives way:
+        ended (`end_local_check`), naming whom it made way for, and the answer is yes once
+        it is gone; one that had ended by itself is read first and counts. One of a batch
+        before it, or of `batch` itself, waits: the next pass reads it, or starts this
+        one."""
+        if self.short or self.local_held:
+            return False
+        queue = None
+        for one in list(_IN_LINE.values()):
+            if one.told is not None or one.carry or one.repo != self.repo:
+                return False
+            held = _LOCAL_CHECKS.get(str(self.local_place))
+            if held is None or held.handle is not one.handle or one.batch == batch.id:
+                return False
+            queue = queue or queue_file.read(self.repo, self.env)
+            other = queue.batch(one.batch)
+            if other is None or other.ended:
+                if not self.end_local_check("its batch ended"):
+                    return False
+                continue
+            trees = queue.trees()
+            if trees.order(batch) >= trees.order(other):
+                return False
+            if one.handle.ended():
+                self.read_local_check(held)
+                continue
+            if not self.end_local_check(f"it made way for batch {batch.id}'s {what}"):
+                return False
+        return True
+
+    def sweep_local(self) -> None:
+        """With no local check of its own, end what a lander that ended left of one: for
+        each running batch whose newest local record, with a tag this process neither
+        started nor swept, is a `local check`, or a `local check ended` naming processes
+        it could not end (`left`), every process carrying that tag, and the tag file in
+        `LOCAL_PLACE`; then whatever a tag file left there names, which a lander killed
+        between a start and its record leaves (`rebuilding.end_leftovers`). Its end is
+        recorded once (`local check ended`, `LANDER_ENDED_WHY`) and said once, and the
+        batch owes its check, which starts anew. A process that can't be ended is named
+        in that record and said once, and holds the line for the pass (`local_held`)."""
+        queue = queue_file.read(self.repo, self.env)
+        tree = places.worktree_git_dir(self.local_place) is not None
+        for batch in queue.running_batches():
+            newest = next((one for one in reversed(batch.runs)
+                           if one.get("kind") in LOCAL_KINDS), None)
+            tag = None if newest is None else newest.get("tag")
+            if newest is None or not isinstance(tag, str):
+                continue
+            held = newest.get("kind") == LOCAL_ENDED and bool(newest.get("left"))
+            if tag in _KNOWN_TAGS or not held and newest.get("kind") != LOCAL_STARTED:
+                continue
+            left = rebuilding.end_tagged(tag)
+            if not left and tree:
+                left = rebuilding.end_leftovers(self.local_place)
+            commit = str(newest.get("commit") or "")
+            fields = {"commit": commit, "tag": tag, "why": LANDER_ENDED_WHY,
+                      **({"head": newest["head"]} if newest.get("head") else {})}
+            if left:
+                self.local_held = True
+                if not held:
+                    self.run_event(batch, LOCAL_ENDED, left=left, **fields)
+                    self.say(f"lander of {self.repo}: batch {batch.id}: a process of the "
+                             f"local check at {commit[:12]} a lander before this one "
+                             f"started still runs and could not be ended (pid "
+                             f"{', '.join(map(str, left))}); no check starts until it ends")
+                continue
+            _KNOWN_TAGS.add(tag)
+            self.run_event(batch, LOCAL_ENDED, **fields)
+            self.say(f"lander of {self.repo}: batch {batch.id}: "
+                     + ("the last process of the local check at " if held
+                        else "the local check at ")
+                     + f"{commit[:12]} a lander before this one started "
+                     + ("has ended" if held else
+                        "has no end recorded; ended what was left of it")
+                     + ", and the check starts anew")
+        if self.local_held or not tree:
+            return
+        tag_file = rebuilding.git_dir(self.local_place) / rebuilding.TAG_FILE
+        try:
+            tag = tag_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            return
+        left = rebuilding.end_leftovers(self.local_place)
+        if left:
+            self.local_held = True
+            if tag not in _KNOWN_TAGS:
+                _KNOWN_TAGS.add(tag)
+                self.say(f"lander of {self.repo}: a process of a local check a lander "
+                         f"before this one started still runs in {self.local_place} and "
+                         f"could not be ended (pid {', '.join(map(str, left))}); no check "
+                         "starts until it ends")
 
     def names(self, said: str, member: tuple[str, str, str],
               batch: queue_file.Batch) -> bool:
@@ -1996,9 +2772,8 @@ class _Pass:
         if not any(one.get("kind") == PUSHED for one in batch.runs):
             self.check(batch)
             return
-        if self.has_local and _newest(batch.runs, LOCAL) is None:
-            if self.run_local(batch, str(batch.candidate)) is None:
-                return
+        if owes_local(batch, has_local=self.has_local):
+            self.start_local_check(batch, str(batch.candidate))
         if self.waiting_out(batch):
             return
         try:
@@ -2006,26 +2781,26 @@ class _Pass:
         except ci.ReadFailed as exc:
             self.read_failed(batch, exc)
             return
-        if self.move_read(read, str(batch.candidate), batch=batch.id):
+        held = self.critical is not None and not batch.alone
+        if not held and self.move_read(read, str(batch.candidate), batch=batch.id):
             return
-        read = self.guard_read_cancel(read, batch=batch.id)
-        last = next((one for one in reversed(batch.runs) if one.get("kind") == READ), None)
-        if _read_differs(last, read) or (_failed_reads(batch.runs)
-                                         and read.word != ci.RED):
-            self.run_event(batch, READ, reading=read.word, runs=list(read.runs),
-                           workflows=[dict(one) for one in read.workflows],
-                           status_argv=list(read.status_argv),
-                           ids_argv=list(read.ids_argv), **_running(read))
-            self.say_running(f"batch {batch.id}", last, read)
+        read = self.record_read(batch, read)
         local = next((one for one in reversed(batch.runs) if one.get("kind") == LOCAL),
                      None)
         word = read.word
-        if self.cancel_running_read(
+        local_red = local is not None and local.get("exit_code") != 0
+        if held and (word != ci.GREEN or local_red):
+            # Under the critical hold a batch built of others reruns nothing and takes
+            # no red path: it lands on green, waits while pending, and ends otherwise.
+            if word != ci.PENDING:
+                self.end_for_hold(batch)
+            return
+        if not held and self.cancel_running_read(
                 read, batch=batch.id,
                 start=word in (ci.RED, queue_ci.CANCELLED) and bool(read.going)):
             return
         rerun = _newest(batch.runs, RERUN, why=RED_WHY)
-        if (rerun is not None and self.rerun_cancelled_jobs(
+        if (not held and rerun is not None and self.rerun_cancelled_jobs(
                 batch.runs, rerun, read, commit=str(batch.candidate), batch=batch)):
             return
         if word == ci.PENDING:
@@ -2040,10 +2815,10 @@ class _Pass:
                 return
             self.end_batch(batch, ABSENT_WHY, groups=self.restart_groups(batch))
             return
-        local_red = local is not None and local.get("exit_code") != 0
         if target is None:
             return
-        if word == ci.GREEN and not local_red:
+        if word == ci.GREEN and not local_red and not owes_local(
+                batch, has_local=self.has_local):
             if self.behind(batch):
                 return
             if head is None or head == batch.main or self.declared is None:
@@ -2051,6 +2826,9 @@ class _Pass:
                 return
             if batch.id not in self.waited:
                 self.carry_and_land(batch, str(target), head)
+            return
+        if owes_local(batch, has_local=self.has_local) and not (
+                word in (ci.RED, queue_ci.CANCELLED) and rerun is None):
             return
         try:
             self.red(batch, read, target=target, local_red=local_red)
@@ -2062,6 +2840,23 @@ class _Pass:
                      "at the next pass")
         except ci.ReadFailed as exc:
             self.read_failed(batch, exc)
+
+    def record_read(self, batch: queue_file.Batch, read: queue_ci.Read) -> queue_ci.Read:
+        """Record `read` of the batch's CI, with the clock's time (`at_s`), when it
+        differs from the newest read recorded or ends a run of failed reads, and say what
+        it still waits for; the read, with a cancellation the lander recorded taken out
+        (`guard_read_cancel`)."""
+        read = self.guard_read_cancel(read, batch=batch.id)
+        last = next((one for one in reversed(batch.runs) if one.get("kind") == READ), None)
+        if _read_differs(last, read) or (_failed_reads(batch.runs)
+                                         and read.word != ci.RED):
+            self.run_event(batch, READ, reading=read.word, runs=list(read.runs),
+                           workflows=[dict(one) for one in read.workflows],
+                           status_argv=list(read.status_argv),
+                           ids_argv=list(read.ids_argv), at_s=self.clock(),
+                           **_running(read))
+            self.say_running(f"batch {batch.id}", last, read)
+        return read
 
     def departed(self, batch: queue_file.Batch) -> bool:
         """End `batch` before any other step when one of its members has gone."""
@@ -2205,8 +3000,6 @@ class _Pass:
         ci_red = read.word in (ci.RED, queue_ci.CANCELLED)
         rerun = _newest(batch.runs, RERUN, why=RED_WHY)
         if rerun is None:
-            if local_red and self.short:
-                return
             before_jobs = None
             if ci_red:
                 try:
@@ -2218,9 +3011,6 @@ class _Pass:
                     return
             said = (self.ci.rerun(self.place, read.runs, failed=True,
                                   timeout_s=self.remote_bound()) if ci_red else None)
-            if local_red:
-                if self.run_local(batch, str(batch.candidate)) is None:
-                    return
             self.run_event(batch, RERUN, why=RED_WHY, runs=list(read.runs) if ci_red else [],
                            before_jobs=before_jobs or [],
                            local=local_red, at_s=self.clock(),
@@ -2228,6 +3018,9 @@ class _Pass:
                            said=None if said is None else said.said)
             return
         if not self.rerun_over(batch.runs, rerun, batch=batch.id):
+            return
+        if self.rerun_untried_jobs(batch.runs, rerun, read, commit=str(batch.candidate),
+                                   batch=batch, local_red=local_red):
             return
         found = _newest(batch.runs, FAILURES)
         if found is None:
@@ -2506,6 +3299,8 @@ class _Pass:
         over = spent.held_out(self.clock())
         if over is not None:
             return None, {}, over, False
+        if not self.clear_line(batch, "retest"):
+            return None, {}, None, True
         problem = self.ready_retest_place(commit)
         if problem is not None:
             return None, {}, problem, False
@@ -2816,12 +3611,15 @@ class _Pass:
                    head: str | None = None) -> bool:
         """Whether the rerun `rerun` has been read past: it reran nothing, it was
         refused, a read after it found the run going again, that run's later
-        cancellation finished, or `ABSENT_S` passed."""
+        cancellation finished, an untried job was rerun after it, or `ABSENT_S`
+        passed."""
         if not rerun.get("runs") or rerun.get("code") not in (None, 0):
             return True
         after = runs[next(index for index, one in enumerate(runs) if one is rerun) + 1:]
         if any(one.get("kind") == READ and one.get("reading") == ci.PENDING
                for one in after):
+            return True
+        if _newest(after, RERUN, why=UNTRIED_WHY) is not None:
             return True
         if any(one.get("state") == "done"
                for one in self.read_cancel_records(batch=batch, head=head)):
@@ -2946,14 +3744,124 @@ class _Pass:
                      f"{due.get('name')} failed: {said.said}")
         return True
 
+    def rerun_untried_jobs(self, runs: list[dict], rerun: dict, read: queue_ci.Read, *,
+                           commit: str, batch: queue_file.Batch | None = None,
+                           head: str | None = None, local_red: bool = False) -> bool:
+        """Rerun a red job that has not had its try, alone; whether to wait.
+
+        Called once a red read is past its one rerun `rerun`. A job ended cancelled
+        has given no verdict, so a gating job (picked as `queue_ci.QueueCi.failures`
+        picks them) that is red now and ended cancelled in its attempt before is rerun
+        by job (`queue_ci.QueueCi.rerun_job`), one at a time and only while no run
+        goes, at most `UNTRIED_RERUNS_MAX` times. Each ask is a `rerun` record with
+        `why` `UNTRIED_WHY` naming the job's attempt it follows, so its next attempt is
+        told by its start time; until that shows, for `ABSENT_S` at most, the lander
+        waits. Nothing is rerun, and the red path goes on, when any red gating job
+        failed in its attempt before, has no attempt before it, has had its reruns or
+        has had `UNTRIED_REFUSALS_MAX` asks refused; and when `ci.local` is red, the one
+        rerun was refused or the failures are listed already. A refused ask is asked
+        again on the next pass; a failed read of the jobs waits for it.
+        """
+        if local_red or read.word not in (ci.RED, queue_ci.CANCELLED):
+            return False
+        if not rerun.get("runs") or rerun.get("code") not in (None, 0):
+            return False
+        before = {(str(one.get("run")), str(one.get("name"))): one
+                  for one in rerun.get("before_jobs") or ()}
+        if not any(one.get("conclusion") == ci.CANCELLED for one in before.values()):
+            return False
+        after = runs[next(index for index, one in enumerate(runs) if one is rerun) + 1:]
+        if any(one.get("kind") == FAILURES for one in after):
+            return False
+        records = [one for one in after
+                   if one.get("kind") == RERUN and one.get("why") == UNTRIED_WHY]
+        what = (f"batch {batch.id}" if batch is not None
+                else f"the target at {str(head)[:12]}")
+        try:
+            latest = self.ci.latest_jobs(
+                self.place, commit, tuple(str(one) for one in rerun.get("runs") or ()))
+        except ci.ReadFailed as exc:
+            self.say(f"lander of {self.repo}: {what}: its jobs could not be read for an "
+                     f"untried job's rerun: {exc}")
+            return True
+        asked = [one for one in records if one.get("state") == "asked"]
+        if asked:
+            newest = asked[-1]
+            now_job = next((one for one in latest
+                            if str(one.get("run")) == str(newest.get("run"))
+                            and str(one.get("name")) == str(newest.get("name"))), None)
+            if now_job is None or now_job.get("started_at") == newest.get("started_at"):
+                if self.clock() - float(newest.get("at_s") or 0) < ABSENT_S:
+                    return True
+                self.say(f"lander of {self.repo}: {what}: the rerun of untried job "
+                         f"{newest.get('name')} showed no new attempt in "
+                         f"{int(ABSENT_S)} s: the run is read red")
+                return False
+        names = None
+        if read.workflows and all("jobs" in one for one in read.workflows):
+            names = {str(job.get("name")) for one in read.workflows for job in one["jobs"]}
+        due = None
+        for job in latest:
+            key = (str(job.get("run")), str(job.get("name")))
+            if ((names is not None and key[1] not in names)
+                    or job.get("status") != "completed"
+                    or job.get("conclusion") in ("success", "skipped", "neutral")):
+                continue
+            mine = [one for one in records
+                    if (str(one.get("run")), str(one.get("name"))) == key]
+            tries = [one for one in mine if one.get("state") == "asked"]
+            refusals = [one for one in mine if one.get("state") == "refused"]
+            if (len(tries) >= UNTRIED_RERUNS_MAX
+                    or len(refusals) >= UNTRIED_REFUSALS_MAX):
+                return False
+            first = before.get(key)
+            if tries:
+                earlier = tries[-1].get("conclusion")
+            elif first is None or first.get("started_at") == job.get("started_at"):
+                return False
+            else:
+                earlier = first.get("conclusion")
+            if earlier != ci.CANCELLED:
+                return False
+            due = due or job
+        if due is None:
+            return False
+        if read.going:
+            return True
+        said = self.ci.rerun_job(self.place, str(due.get("run")), str(due.get("job")),
+                                 timeout_s=self.remote_bound())
+        state = "asked" if said.code == 0 else "refused"
+        fields = {"why": UNTRIED_WHY, "state": state, "runs": [str(due.get("run"))],
+                  "run": str(due.get("run")), "job": str(due.get("job")),
+                  "name": str(due.get("name")), "started_at": due.get("started_at"),
+                  "conclusion": due.get("conclusion"), "at_s": self.clock(),
+                  "code": said.code, "said": said.said}
+        if batch is not None:
+            self.run_event(batch, RERUN, **fields)
+        else:
+            queue_file.append(self.repo, {"event": queue_file.RUN, "head": head,
+                                          "kind": RERUN, **fields}, self.env)
+        if said.code == 0:
+            count = 1 + sum(1 for one in asked
+                            if str(one.get("run")) == fields["run"]
+                            and str(one.get("name")) == fields["name"])
+            self.say(f"lander of {self.repo}: {what}: rerunning job {fields['name']} by "
+                     f"job, {count} of {UNTRIED_RERUNS_MAX}: it ended cancelled in its "
+                     "attempt before, so it has not had its try")
+        else:
+            self.say(f"lander of {self.repo}: {what}: rerun of untried job "
+                     f"{fields['name']} failed: {said.said}")
+        return True
+
     def target_failures(self, batch: queue_file.Batch, *, local: bool,
                         push: bool) -> tuple[list[dict] | None, bool, bool]:
         """The target's failures at the batch's `M`: those of its full run there
         (`head_state`, which, with `push`, pushes `M` when it has no run), and, with
         `local`, `local` when `ci.local` fails at `M`. The failures (None until the
-        full run is known), whether the local check stalled waiting for the check
-        line and recorded `local wait` for the next pass, and whether this pass's read
-        of `M` found its full run still going."""
+        full run is known), whether the local check at `M` is still owed (started beside
+        the pass, `start_local_check`, when none is on record: the pass that reads its
+        result goes on), and whether this pass's read of `M` found its full run still
+        going."""
         head = batch.main
         known, going = self.head_state(head, push=push)
         if known is None:
@@ -2963,8 +3871,7 @@ class _Pass:
             ran = _newest([one for one in queue_file.read(self.repo, self.env).head_runs
                            if one.get("head") == head], LOCAL)
             if ran is None:
-                ran = self.run_local(batch, head, head=True)
-            if ran is None:
+                self.start_local_check(batch, head, head=True)
                 return None, True, False
             if ran.get("exit_code") != 0:
                 own.append({"job": LOCAL_JOB, "test": None})
@@ -2986,7 +3893,8 @@ class _Pass:
     def read_head(self, head: str, *, push: bool = False) -> dict | None:
         """The target's full run at `head` as read: its `green` or `red` event, read once
         green, or once every gate has ended and, when red, after unfinished runs are
-        cancelled and one rerun of its failed jobs. None until then. Only the full run's
+        cancelled and one rerun of its failed jobs, and of each job owed its try
+        (`rerun_untried_jobs`). None until then. Only the full run's
         workflows are read (`read_full`), so
         a candidate's scoped run at the same commit never stands in for it, while a
         candidate's run of the full workflows there is that run. A head given up is
@@ -2998,13 +3906,18 @@ class _Pass:
     def head_state(self, head: str, *, push: bool = False) -> tuple[dict | None, bool]:
         """`read_head`'s reading of `head`, and whether its full run still goes: read
         pending, or red and not yet read past its one rerun, which a push to the same
-        ref would cancel."""
+        ref would cancel. While the critical hold puts off runs at `head`
+        (`head_put_off`), it is read with no move, cancel, rerun or push: a pending or
+        green reading is recorded as any is, and any other is left with nothing written,
+        its run still going only while one there is unfinished."""
         queue = queue_file.read(self.repo, self.env)
         known = queue.main_at(head)
         if known is not None:
             return known, False
         runs = [one for one in queue.head_runs if one.get("head") == head]
         read = self.ci.read_full(self.place, head)
+        if self.head_put_off(head):
+            return self.head_state_put_off(head, runs, read)
         if self.move_read(read, head, head=head):
             return None, True
         read = self.guard_read_cancel(read, head=head)
@@ -3020,7 +3933,7 @@ class _Pass:
                 read, head=head,
                 start=read.word in (ci.RED, queue_ci.CANCELLED) and bool(read.going)):
             return None, True
-        rerun = _newest(runs, RERUN)
+        rerun = _newest(runs, RERUN, why=None)
         if (rerun is not None and self.rerun_cancelled_jobs(
                 runs, rerun, read, commit=head, head=head)):
             return None, True
@@ -3043,12 +3956,32 @@ class _Pass:
                 return None, True
             if not self.rerun_over(runs, rerun, head=head):
                 return None, True
+            if self.rerun_untried_jobs(runs, rerun, read, commit=head, head=head):
+                return None, True
             return self.main_read(queue_file.RED, head, read,
                                   self.ci.failures(self.place, head, read,
                                                    timeout_s=self.remote_bound())), False
         if read.word == ci.ABSENT:
             self.no_run(head, runs, push=push)
         return None, read.word == ci.PENDING
+
+    def head_state_put_off(self, head: str, runs: list[dict], read: queue_ci.Read
+                           ) -> tuple[dict | None, bool]:
+        """`head_state` for a head whose runs the critical hold puts off."""
+        read = self.guard_read_cancel(read, head=head)
+        if read.word not in (ci.GREEN, ci.PENDING):
+            return None, bool(read.going)
+        last = _newest(runs, READ)
+        if _read_differs(last, read):
+            queue_file.append(self.repo, {
+                "event": queue_file.RUN, "head": head, "kind": READ,
+                "reading": read.word, "runs": list(read.runs), "at_s": self.clock(),
+                **_running(read)}, self.env)
+            self.say_running(f"{self.target_name() or 'the target'}'s full run at "
+                             f"{head[:12]}", last, read)
+        if read.word == ci.GREEN:
+            return self.main_read(queue_file.GREEN, head, read, []), False
+        return None, True
 
     def no_run(self, head: str, runs: list[dict], *, push: bool) -> None:
         """What a head whose full run shows none gets. A head given up after its pushes
@@ -3057,7 +3990,10 @@ class _Pass:
         owed head (`owed_heads`) waits `ABSENT_S` after its push; then it is pushed
         again once while its run is still wanted (`needed`), else given up quietly
         (`UNNEEDED_WHY`, no notice); after a second push it is given up and the
-        director told."""
+        director told. Nothing at all while the critical hold puts off runs at `head`
+        (`head_put_off`)."""
+        if self.head_put_off(head):
+            return
         given_up = _newest(runs, GAVE_UP)
         if _given_up(runs):
             return
@@ -3134,7 +4070,10 @@ class _Pass:
         a head. Nothing is pushed while an older owed head's run still goes
         (`head_state`), since a newer push to the ref would cancel it; one with no run
         going does not hold it up. With no ref to push to, give `head` up once it has
-        read absent for `ABSENT_S`. A push owed to a focused retest records why."""
+        read absent for `ABSENT_S`. A push owed to a focused retest records why. Nothing
+        is pushed while the critical hold puts off runs at `head` (`head_put_off`)."""
+        if self.head_put_off(head):
+            return
         target = self.target_name()
         if target is None:
             return
@@ -3649,6 +4588,7 @@ class _Pass:
         its quiet ticket go. The merge when it carries, else None."""
         _CARRYING.pop(str(self.carry_place), None)
         try:
+            _IN_LINE.pop(held.handle.tag, None)
             try:
                 ran = held.handle.result()
             except check_line.NotFree as exc:
@@ -3712,14 +4652,20 @@ class _Pass:
         """End the carry's check `held` (`queue_ci.Background.end`), record its end
         (`carry check ended`, with `why`) on its batch, say so once, and do `then`. The
         check's quiet ticket goes last: a lander that an install update holds back has no
-        other, and the update may run once it is gone."""
+        other, and the update may run once it is gone. Its run leaves the check line's
+        record of this process (`_IN_LINE`) once it is gone and that end is on record; any
+        other stays there, told to end, and the passes look at it (`look_told`)."""
         _CARRYING.pop(str(self.carry_place), None)
+        one = None if held.handle is None else _IN_LINE.get(held.handle.tag)
         try:
+            if one is not None:
+                one.told = why
             left = [] if held.handle is None else held.handle.end()
-            batch = queue_file.read(self.repo, self.env).batch(held.batch)
-            if batch is not None:
-                self.run_event(batch, CARRY_CHECK_ENDED, onto=held.onto, commit=held.commit,
-                               tag=None if held.handle is None else held.handle.tag, why=why)
+            self.record_carry_end(held, why)
+            if one is not None:
+                one.recorded = True
+                if held.handle.ended() and not left:
+                    _IN_LINE.pop(held.handle.tag, None)
             self.say(f"lander of {self.repo}: batch {held.batch}: ended the check at "
                      f"{held.commit[:12]}: {why}"
                      + ("" if not left else
@@ -3728,6 +4674,13 @@ class _Pass:
                 then()
         finally:
             held.release()
+
+    def record_carry_end(self, held: _Carrying, why: str) -> None:
+        """Record the end of the carry's check `held` (`carry check ended`) on its batch."""
+        batch = queue_file.read(self.repo, self.env).batch(held.batch)
+        if batch is not None:
+            self.run_event(batch, CARRY_CHECK_ENDED, onto=held.onto, commit=held.commit,
+                           tag=None if held.handle is None else held.handle.tag, why=why)
 
     def member_gone(self, batch: queue_file.Batch) -> bool | None:
         """Whether a member has gone; None when its round lock is busy."""
@@ -3755,6 +4708,8 @@ class _Pass:
             return
         if not self.ready_carry_place(pending.commit):
             return
+        if not self.clear_line(batch, "carry's check"):
+            return
         plan = pending.plan
         values = {**plan.values}
         ticket = quiet.write_ticket("carry check", repo=self.repo, kind="carry",
@@ -3776,8 +4731,9 @@ class _Pass:
             self.say(f"lander of {self.repo}: batch {batch.id}: the check at "
                      f"{pending.commit[:12]} could not start: {exc}")
             return
-        _CARRYING[str(self.carry_place)] = dataclasses.replace(
-            pending, handle=handle, ticket=held_ticket)
+        started = dataclasses.replace(pending, handle=handle, ticket=held_ticket)
+        _CARRYING[str(self.carry_place)] = started
+        _IN_LINE[handle.tag] = _InLine(handle, self.repo, batch.id, carry=started)
         _KNOWN_TAGS.add(handle.tag)
         self.run_event(batch, CARRY_CHECK, onto=pending.onto, commit=pending.commit,
                        base=batch.main, check_kind=plan.kind, argv=list(handle.argv),
@@ -3787,22 +4743,25 @@ class _Pass:
         self.short = True
 
     def ready_carry_place(self, commit: str) -> bool:
-        """The carry worktree, made when missing, detached at `commit` with nothing git
-        doesn't ignore; False, said, while a process a check left there can't be
-        ended."""
-        if places.worktree_git_dir(self.carry_place) is None:
+        """The carry worktree, ready at `commit` (`ready_check_place`)."""
+        return self.ready_check_place(self.carry_place, commit, "an earlier carry's check")
+
+    def ready_check_place(self, place: Path, commit: str, what: str) -> bool:
+        """The worktree at `place` (the carry's, or the local check's), made when missing,
+        detached at `commit` with nothing git doesn't ignore; False, said, while a process
+        `what` left there can't be ended."""
+        if places.worktree_git_dir(place) is None:
             git = QueueGit(self.root)
             git.run_git("worktree", "prune")
-            self.carry_place.parent.mkdir(parents=True, exist_ok=True)
-            git.run_git("worktree", "add", "--quiet", "--detach", str(self.carry_place),
-                        commit)
-        left = rebuilding.end_leftovers(self.carry_place)
+            place.parent.mkdir(parents=True, exist_ok=True)
+            git.run_git("worktree", "add", "--quiet", "--detach", str(place), commit)
+        left = rebuilding.end_leftovers(place)
         if left:
-            self.say(f"lander of {self.repo}: a process of an earlier carry's check "
-                     f"still runs in {self.carry_place} and could not be ended (pid "
-                     f"{', '.join(map(str, left))}); the check starts at a later pass")
+            self.say(f"lander of {self.repo}: a process of {what} still runs in {place} "
+                     f"and could not be ended (pid {', '.join(map(str, left))}); the check "
+                     "starts at a later pass")
             return False
-        there = QueueGit(self.carry_place)
+        there = QueueGit(place)
         there.run_git("checkout", "--quiet", "--force", "--detach", commit)
         there.run_git("clean", "-fdq")
         return True
@@ -4263,7 +5222,8 @@ class _Pass:
         entries = [write.Entry(ci.READ, recorded)]
         if local is not None:
             entries.append(write.Entry(checking.RAN, {
-                **same, "step": ci.LOCAL, "argv": checking.recorded_argv(local["argv"]),
+                **same, "step": ci.LOCAL, "place": checking.HERE,
+                "argv": checking.recorded_argv(local["argv"]),
                 "exit_code": local.get("exit_code"),
                 "duration_s": local.get("duration_s"),
                 "output": places.contract_home(str(local.get("output") or "")),
@@ -4407,7 +5367,9 @@ class _Pass:
                   extra: dict | None = None) -> None:
         """End the batch, naming the groups of its members to build as batches of their
         own (`regroups`), and remove its ref and branch. Each member still in it waits
-        again, and its round's log says so."""
+        again, and its round's log says so. Its local check, when one runs here, is
+        stopped first (`end_local_check`), while the batch still runs."""
+        self.end_local_check(f"its batch ended: {why}", of=batch.id)
         queue = queue_file.read(self.repo, self.env)
         back = [one for one in queue.members.values()
                 if one.state == queue_file.IN_BATCH and one.batch == batch.id]
@@ -4791,6 +5753,35 @@ def _read_differs(last: dict | None, read: queue_ci.Read) -> bool:
             or list(last.get("running") or ()) != list(read.running)
             or list(last.get("waiting") or ()) != list(read.waiting)
             or list(last.get("cancelling") or ()) != list(read.cancelling))
+
+
+def _recorded_attempts(events: Iterable[dict]) -> dict[str, int]:
+    """The attempt each run of the cancel `events` was cancelled at, the last naming it
+    winning."""
+    found: dict[str, int] = {}
+    for event in events:
+        attempts = event.get("attempts")
+        if isinstance(attempts, Mapping):
+            found.update({str(run): attempt for run, attempt in attempts.items()
+                          if queue_ci.is_attempt(attempt)})
+    return found
+
+
+def _attempts_field(attempts: Mapping[str, int | None], runs: Iterable[str]) -> dict:
+    """A cancel's `attempts`, each of `runs` with the attempt it was cancelled at; no
+    field where none is known. A reader that knows no attempts reads past it."""
+    known = {str(run): attempts[str(run)] for run in runs
+             if queue_ci.is_attempt(attempts.get(str(run)))}
+    return {"attempts": known} if known else {}
+
+
+def _rerun_by_hand(event: dict, read: queue_ci.Read) -> set[str]:
+    """The runs of the cancel `event` that `read` finds at a later attempt than the one
+    the event recorded; none where either side gives no attempt."""
+    recorded = _recorded_attempts([event])
+    return {str(run) for run in event.get("runs") or ()
+            if str(run) in recorded and queue_ci.is_attempt(read.attempt_of(str(run)))
+            and read.attempt_of(str(run)) > recorded[str(run)]}
 
 
 def _running(read: queue_ci.Read) -> dict:

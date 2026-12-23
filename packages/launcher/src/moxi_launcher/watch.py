@@ -1,6 +1,7 @@
 """The launcher's watch: a pass every five minutes, apart from the queue's tick, that tells
-when the queue stops, when a round's lead goes cold with work out, and when keep-warm
-can't read a session's cache.
+when the queue stops, when a round's lead goes cold with work out, when keep-warm can't
+read a session's cache, when a launch's session runs on a model usage can't price, and
+when a launch's session is 10 points past this machine's safety limit on context.
 
     declared()          the watch's timer, as the run-time declaration `UNITS_FROM` names
     run(dry_run=...)    one pass (`moxi-launcher-watch`, `moxi launcher watch`)
@@ -18,7 +19,7 @@ this one. Each pass reads its settings itself:
 - with the config unreadable (it won't parse, can't be read, or holds a value of the
   wrong type), it acts on the settings it copied at its last good read. With none, or
   with both the watch and stuck-session restart off, it still checks unread keep-warm
-  caches and does none of the settings-driven work.
+  caches, unknown models and safety limits, and does none of the settings-driven work.
 
 **The queue stop.** The watch never takes the queue's lock. It reads the gate's run lines
 of `launcher/queue` (`moxi.units.last_runs`) and the stamp a tick that took the lock
@@ -76,9 +77,53 @@ launch keep-warm is on for. An unknown read, or cache's API not loading, opens a
 the unread spell that `keepwarm.unread` keeps in the launch log. A successful read closes
 the spell. A Codex session is read with a read-only drift store, as the keep-warm ask
 reads it, so a model on a measured row reads warm or cold here too. A plain harness and a
-launch keep-warm is off for are not read. comms is
-looked up at its operator interface when a fault is to be told, whatever the watch's
-settings. A dry run says the tells the fault would make (`keepwarm.unread_tells`).
+launch keep-warm is off for are not read. A dry run says the tells the fault would make
+(`keepwarm.unread_tells`).
+
+**An unknown model.** Every pass also asks usage (interface 18, `session_estimates`)
+which models each live launch's newest session was told have estimated marks, read under
+the launch's own environment (`api.launch_env`) and its harness, whether keep-warm is on
+for it or not. Each such model is told once per launch and model, under
+`("unknown-model", <request id>, <model>)`, to the launch's directors, the policy's
+(never the launch itself) and `relaunch.fallback` (`keepwarm.unread_recipients`); with
+none of them, to the operator's comms copy without a ring (interface 7; with an older
+comms, to nobody). A model the table prices by the time of the pass is not told, and nor
+is a session usage records no estimate for. Each pass that isn't a dry run first retries
+the kept `unknown-model` tells (`retry_told`), whatever the settings; one whose model
+usage no longer lists for the session it names is ended unsent and never told, and one
+usage can't be asked about is sent. Without comms a pass tells and keeps nothing, so the
+tell goes out once comms is there; without usage at interface 18 nothing is read. A launch
+that can't be read is one line of the pass's output; it changes neither the exit nor the
+record. A dry run says each tell comms' teller doesn't already hold.
+
+**The real numbers.** Once a pass that isn't a dry run has let its lock go, it hands the
+models it found with estimated marks to usage's `fetch_unknown_prices` (interface 22),
+which, with usage's `prices.fetch_unknown` on, fetches the price table for them at most
+once a day per model, outside every hook, session and the watch's lock, so a slow fetch
+holds up no other pass. The pass's output has one line when usage fetched, failed or
+refused the table, and none when it had nothing to do. Without usage at interface 22, or
+with no model found, nothing is fetched. A dry run fetches nothing.
+
+**A context safety limit.** Every pass also asks usage (interface 21, `session_safety`)
+how full each live launch's newest session is against the safety limit its launch
+stamped (`MOXI_USAGE_SAFETY_AT`, which the launcher stamps on every launch while the
+limit is on), read as the unknown model is, whether keep-warm is on for it or not. A
+session at or past the limit plus 10 (usage's `LEAD_POINTS`) is told once per launch,
+session and rise, under `("context-safety", <request id>, <session id>, <rise>)`, the rise being
+usage's: the time the session's safety was last armed, else its fold's cycle. It goes to
+whoever leads the launch (`safety_recipients`): for a queued run, found by its request
+id among its job's runs (`queue_store.of_request`), the name its job notifies alone;
+for any other launch, a run its job's runs don't hold (one that relaunched itself inside
+a queued run), and a job whose notify name is empty, names the run itself or is no comms
+name, keep-warm's recipients; with none, the operator's comms copy without a ring. The
+text says whether the session itself was told in this rise. Each pass that isn't a dry
+run first retries the kept `context-safety` tells; one usage reads under the mark again
+or on another rise is ended unsent, and one it can't read is sent. A launch whose
+session can't be sized is one line of the pass's output, and nothing is kept. Without
+usage at interface 21 nothing is read.
+
+comms is looked up once a pass, at the newest of its interfaces 7 through 4, whatever the
+watch's settings, and handed to each check.
 
 **The record.** `watch.json` beside the launch log: the settings copied, `queue_seen_on`,
 the open stop and the open cold spells, each with its key and whether it was told. It is
@@ -126,6 +171,12 @@ HEADS_UP_INTERFACE = 6
 OPERATOR_INTERFACE = 7
 #: rounds' interface with `rounds()`.
 ROUNDS_INTERFACE = 1
+#: usage's interface with `session_estimates`.
+USAGE_INTERFACE = 18
+#: usage's interface with `fetch_unknown_prices`.
+FETCH_USAGE_INTERFACE = 22
+#: What usage's fetch answers when there is nothing to say of it.
+QUIET_FETCHES = ("off", "nothing", "not-due")
 
 #: Each setting the watch reads, with its bounds and default; `enabled` and
 #: `queue_stop_to` besides.
@@ -142,6 +193,10 @@ RUN_LINES = 240
 STOP_KEY = "queue-stop"
 RUNS_KEY = "queue-runs"
 COLD_KEY = "cold-lead"
+UNKNOWN_KEY = "unknown-model"
+SAFETY_KEY = "context-safety"
+#: The rise a tell is keyed on when usage gives the session past the limit none.
+UNREAD_RISE = "unread"
 #: The readings, in the order they are read.
 NO_TICK, FAILING, LOCK_HELD, SWITCHED_OFF = "no-tick", "failing", "lock-held", "switched-off"
 #: A `no-tick` or `lock-held` reading while the lock's holder is alive and using CPU.
@@ -178,7 +233,8 @@ def declared() -> dict[str, dict[str, dict[str, object]]]:
     return {"timers": {
         TIMER: {"command": COMMAND, "every": EVERY,
                 "doc": "tell when the queue stops, a round's lead goes cold with work "
-                       "out, or keep-warm can't read a session's cache"},
+                       "out, keep-warm can't read a session's cache, or a launch runs on "
+                       "a model usage can't price"},
         **scratch.declared()["timers"],
     }}
 
@@ -860,10 +916,12 @@ def tell(comms: Comms | None, key: tuple[str, ...], text: str, *, to: Sequence[s
 class Watched:
     """What a pass found: whether it acted (`enabled`), where its settings came from
     (`config`, `copied`, or None when it had none), the stop reading now (None for
-    none), the open stop and cold spells after the pass, what it told of them (in a dry
-    run, what it would tell, unread keep-warm caches included; a live pass's unread
-    spells are in the launch log), and why its cold-lead half failed (`cold_failed`, None
-    when it didn't), which makes the pass exit non-zero."""
+    none), the open stop and cold spells after the pass, what it told of them and of
+    unknown models (in a dry run, what it would tell, unread keep-warm caches included;
+    a live pass's unread spells are in the launch log), why its cold-lead half
+    failed (`cold_failed`, None when it didn't), which makes the pass exit non-zero, the
+    models it found with estimated marks (`estimated`) and what usage's price fetch for
+    them did (`fetched`, its answer's `as_dict`; None when none ran)."""
 
     enabled: bool
     source: str | None
@@ -872,6 +930,8 @@ class Watched:
     cold: tuple[Spell, ...] = ()
     told: tuple[Told, ...] = ()
     cold_failed: str | None = None
+    estimated: tuple[str, ...] = ()
+    fetched: Mapping[str, Any] | None = None
 
     @property
     def exit_code(self) -> int:
@@ -886,34 +946,63 @@ class Watched:
         return {"enabled": self.enabled, "settings": self.source, "queue": queue,
                 "cold": [{"lead": s.lead, "session": s.session_id, "since": s.since,
                           "told": s.told} for s in self.cold],
-                "tells": [t.as_dict() for t in self.told], "cold_failed": self.cold_failed}
+                "tells": [t.as_dict() for t in self.told], "cold_failed": self.cold_failed,
+                "estimated": list(self.estimated),
+                "fetched": None if self.fetched is None else dict(self.fetched)}
 
 
 def run(*, dry_run: bool = False, now: float | None = None,
         env: Mapping[str, str] | None = None, comms: Any = LOOK, rounds_api: Any = LOOK,
-        cache: Any = LOOK, turns: Any = LOOK, directing: Any = LOOK,
+        cache: Any = LOOK, turns: Any = LOOK, directing: Any = LOOK, usage: Any = LOOK,
         running: Callable[[], Sequence[Any]] | None = None,
         say: Callable[[str], None] = print) -> Watched:
     """One pass. A dry run reads what a pass reads and says what it would tell; it
     writes, sends and locks nothing. Raises `WatchBusy` when another pass holds the
-    lock. `comms` is a `Comms` (None: none); `rounds_api`, `cache` and `turns` are those
-    modules' APIs (None: none); `directing` is comms' API for the directed join, as
-    keep-warm reads it; `running` lists the launches running now. Each is found as
-    installed when left out."""
+    lock. `comms` is a `Comms` (None: none; a bare API is comms at interface 7);
+    `rounds_api`, `cache`, `turns` and `usage` are those modules' APIs (None: none);
+    `directing` is comms' API for the directed join, as keep-warm reads it; `running`
+    lists the launches running now. Each is found as installed when left out. Once the
+    lock is let go, a pass that isn't a dry run has usage fetch the prices of the models
+    it found with estimated marks (`fetch_unknown`)."""
     options = {"now": now, "env": env, "comms": comms, "rounds_api": rounds_api,
-               "cache": cache, "turns": turns, "directing": directing,
+               "cache": cache, "turns": turns, "directing": directing, "usage": usage,
                "running": running, "say": say}
     if dry_run:
         return _pass(dry_run=True, **options)
     try:
         with files.lock(lock_path(env), timeout_s=0):
-            return _pass(dry_run=False, **options)
+            found = _pass(dry_run=False, **options)
     except files.LockTimeout as exc:
         raise WatchBusy(exc.holder) from None
+    fetched = fetch_unknown(found.estimated, usage=usage, env=env, say=say)
+    return found if fetched is None else replace(found, fetched=fetched)
+
+
+def fetch_unknown(models: Sequence[str], *, usage: Any = LOOK,
+                  env: Mapping[str, str] | None = None,
+                  say: Callable[[str], None] = print) -> Mapping[str, Any] | None:
+    """Have usage fetch the price table for `models` (`fetch_unknown_prices`, interface
+    22; `usage` is its API, None for none). Says one line when usage fetched, failed or
+    refused, and gives its answer's `as_dict`; None when nothing was asked: no model, or
+    no usage at interface 22. Raises nothing."""
+    if not models:
+        return None
+    try:
+        found = _optional("usage", FETCH_USAGE_INTERFACE) if usage is LOOK else usage
+        call = getattr(found, "fetch_unknown_prices", None)
+        if call is None:
+            return None
+        answer = call(list(models), env=env)
+    except Exception as exc:  # noqa: BLE001 -- the next pass asks again
+        say(f"launcher watch: usage's price fetch failed ({_words(exc)})")
+        return {"state": "failed", "reason": _words(exc)}
+    if str(getattr(answer, "state", "")) not in QUIET_FETCHES:
+        say(f"launcher watch: {answer.text()}")
+    return dict(answer.as_dict())
 
 
 def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, comms: Any,
-          rounds_api: Any, cache: Any, turns: Any, directing: Any,
+          rounds_api: Any, cache: Any, turns: Any, directing: Any, usage: Any,
           running: Callable[[], Sequence[Any]] | None,
           say: Callable[[str], None]) -> Watched:
     from moxi.config import ConfigError
@@ -941,22 +1030,38 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
             current, source = record.settings, "copied"
     if source == "config":
         record = replace(record, settings=current)
-    needs_comms = current.enabled or current.relaunch_stuck == "restart"
-    found_comms = comms_of() if comms is LOOK and needs_comms else comms
+    found_comms = comms_of() if comms is LOOK else comms
+    if found_comms is not None and not isinstance(found_comms, Comms):
+        found_comms = Comms(found_comms, OPERATOR_INTERFACE)
     if current.relaunch_stuck == "restart" and not dry_run:
         _run_outside(current, now=now, env=env, comms=found_comms, cache=cache, say=say)
     notice_comms = found_comms.api if isinstance(found_comms, Comms) else found_comms
     told: list[Told] = []
     _keep_warm(current, now=now, env=env, comms=notice_comms, cache=cache,
                dry_run=dry_run, told=told, say=say)
+    reads = _Reads(usage, env)
+    if found_comms is not None and not dry_run:
+        for prefix, recheck in ((UNKNOWN_KEY, _numbers_came_in), (SAFETY_KEY, _back_under)):
+            try:
+                found_comms.api.retry_told(
+                    MODULE, prefix=(prefix,),
+                    recheck=lambda kept, _fields, recheck=recheck: recheck(reads, kept))
+            except Exception:  # noqa: BLE001 -- the teller's record unread: next pass
+                pass
+    estimated: list[str] = []
+    _unknown_models(current, comms=found_comms, estimates=reads, dry_run=dry_run,
+                    told=told, estimated=estimated, say=say)
+    found_models = tuple(dict.fromkeys(estimated))
+    _safety_limits(current, comms=found_comms, reads=reads, dry_run=dry_run, told=told,
+                   say=say)
     if not settings_driven:
         return Watched(enabled=False, source=None, stop=record.stop, cold=record.cold,
-                       told=tuple(told))
+                       told=tuple(told), estimated=found_models)
     if not current.enabled:
         if not dry_run:
             _write_record(record, env)
         return Watched(enabled=False, source=source, stop=record.stop, cold=record.cold,
-                       told=tuple(told))
+                       told=tuple(told), estimated=found_models)
     if found_comms is not None and not dry_run:
         for prefix in (STOP_KEY, RUNS_KEY, COLD_KEY):
             try:
@@ -978,7 +1083,8 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
     if not dry_run:
         _write_record(record, env)
     return Watched(enabled=True, source=source, reading=reading, stop=record.stop,
-                   cold=record.cold, told=tuple(told), cold_failed=cold_failed)
+                   cold=record.cold, told=tuple(told), cold_failed=cold_failed,
+                   estimated=found_models)
 
 
 def _keep_warm(current: Settings, *, now: float, env: Mapping[str, str] | None,
@@ -1040,6 +1146,361 @@ def _would_tell(each: Any, say: Callable[[str], None]) -> Told:
     say(f"would tell {who}{lacks}: {each.text}")
     return Told(each.key, each.to, owner=False, text=each.text,
                 state="would-tell" if each.sendable else "not-sent")
+
+
+def unknown_text(row: Any, session_id: str, model: str, words: str) -> str:
+    """The tell of a launch whose session runs on a model usage's price table lacks;
+    `words` are usage's own for what its marks go by and how the real numbers get in."""
+    slot = f" in slot {row.slot}" if row.slot else ""
+    return (f"Moxi launcher: launch {row.request_id}{slot} (session {session_id}) runs on "
+            f"{model}, which usage's price table lacks. Its context marks are {words}.")
+
+
+class _Reads:
+    """The live launches, and what usage says of each one's newest session, as one pass
+    reads them: the models it gives estimated marks for and its context against the
+    safety limit. Each on its first use, a launch's at most once, a read that failed
+    included."""
+
+    def __init__(self, usage: Any, env: Mapping[str, str] | None) -> None:
+        self._usage, self._env = usage, env
+        self._safety: Any = LOOK if usage is LOOK else (
+            usage if usage is not None and hasattr(usage, "session_safety") else None)
+        self._rows: list[Any] | None = None
+        self._read: dict[str, tuple[list[Any], Exception | None]] = {}
+        self._safe: dict[str, tuple[Any, Exception | None]] = {}
+
+    def usage(self) -> Any | None:
+        """usage's API at the interface with `session_estimates`, or None without it."""
+        if self._usage is LOOK:
+            self._usage = _optional("usage", USAGE_INTERFACE)
+        return self._usage
+
+    def rows(self) -> list[Any]:
+        """The live launches, none without a launch log. Raises when they can't be read."""
+        from . import live, store
+
+        if self._rows is None:
+            try:
+                conn = store.connect(create=False, env=self._env)
+            except store.NoLaunchLog:
+                self._rows = []
+                return self._rows
+            try:
+                self._rows = live.live(conn)
+            finally:
+                conn.close()
+        return self._rows
+
+    def of(self, row: Any) -> list[Any]:
+        """usage's estimates for `row`'s newest session, read under the launch's own
+        environment and harness. Raises what the read raised."""
+        from . import api
+
+        if row.request_id not in self._read:
+            try:
+                self._read[row.request_id] = (list(self.usage().session_estimates(
+                    row.newest_session_id, harness=row.harness,
+                    env=api.launch_env(row))), None)
+            except Exception as exc:  # noqa: BLE001 -- kept, and raised to each caller
+                self._read[row.request_id] = ([], exc)
+        found, failed = self._read[row.request_id]
+        if failed is not None:
+            raise failed
+        return found
+
+    def safety_usage(self) -> Any | None:
+        """usage's API at the interface with `session_safety`, or None without it."""
+        if self._safety is LOOK:
+            from . import catalog
+
+            self._safety = _optional("usage", catalog.SAFETY_USAGE_INTERFACE)
+        return self._safety
+
+    def safety_of(self, row: Any) -> Any | None:
+        """usage's `session_safety` of `row`'s newest session, read under the launch's
+        own environment, whose stamp names the limit, and its harness; None when the
+        launch has no safety stamp. Raises what the read raised."""
+        from . import api
+
+        if row.request_id not in self._safe:
+            try:
+                self._safe[row.request_id] = (self.safety_usage().session_safety(
+                    row.newest_session_id, harness=row.harness,
+                    env=api.launch_env(row)), None)
+            except Exception as exc:  # noqa: BLE001 -- kept, and raised to each caller
+                self._safe[row.request_id] = (None, exc)
+        found, failed = self._safe[row.request_id]
+        if failed is not None:
+            raise failed
+        return found
+
+    def job_of(self, row: Any) -> Any | None:
+        """The queued job whose current or any earlier run `row` is, else None, as it is
+        when the launch log can't be read."""
+        from . import queue_store, store
+
+        try:
+            conn = store.connect(create=False, env=self._env)
+        except Exception:  # noqa: BLE001 -- a job log that can't be read: no job found
+            return None
+        try:
+            return queue_store.of_request(conn, row.request_id)
+        except Exception:  # noqa: BLE001 -- as above
+            return None
+        finally:
+            conn.close()
+
+
+def _numbers_came_in(estimates: _Reads, kept: Any) -> str | None:
+    """comms' recheck of a kept unknown-model tell: why it is no longer owed when usage no
+    longer lists its model for the session it names, else None, which sends it. What
+    can't be known sends it too: no usage, a launch not live or on another session now,
+    a read that raises. Raises nothing, so the other kept tells are tried."""
+    try:
+        _head, request_id, model = kept.key
+        if estimates.usage() is None:
+            return None
+        row = next((r for r in estimates.rows() if r.request_id == request_id), None)
+        if (row is None or not row.newest_session_id
+                or f"(session {row.newest_session_id})" not in kept.text
+                or any(str(each.model) == model for each in estimates.of(row))):
+            return None
+    except Exception:  # noqa: BLE001 -- not known: a late tell is better than none
+        return None
+    return f"usage no longer estimates the marks of {model}"
+
+
+def _unknown_models(current: Settings, *, comms: Comms | None, estimates: _Reads,
+                    dry_run: bool, told: list[Told], estimated: list[str],
+                    say: Callable[[str], None]) -> None:
+    """Tell, once per launch and model, the models with estimated marks that usage told
+    each live launch's newest session of: to keep-warm's recipients of the launch, else
+    the operator's comms copy without a ring. Without comms a live pass tells and keeps
+    nothing. A dry run says each tell comms' teller doesn't hold and adds it to `told`.
+    Every such model, told now or before, is added to `estimated`."""
+    if estimates.usage() is None:
+        return
+    try:
+        from . import keepwarm
+
+        rows = estimates.rows()
+    except Exception as exc:  # noqa: BLE001 -- the pass's other checks still run
+        say(f"launcher watch: the launches' estimated models can't be read ({_words(exc)})")
+        return
+    settings = {"relaunch.fallback": current.relaunch_fallback}
+    notice_api = None if comms is None else comms.api
+    for row in rows:
+        session_id = row.newest_session_id
+        if not session_id:
+            continue
+        try:
+            found = estimates.of(row)
+            recipients = tuple(keepwarm.unread_recipients(row, notice_api, settings)) \
+                if found else ()
+        except Exception as exc:  # noqa: BLE001 -- one unread launch leaves the rest
+            say(f"launcher watch: launch {row.request_id}'s estimated models can't be "
+                f"read ({_words(exc)})")
+            continue
+        for estimate in found:
+            model = str(estimate.model)
+            estimated.append(model)
+            key = (UNKNOWN_KEY, row.request_id, model)
+            if comms is not None and _held(comms, key):
+                continue
+            body = unknown_text(row, session_id, model, str(estimate.words))
+            line = (f"Moxi launcher: launch {row.request_id} runs on {model}, which "
+                    "usage's price table lacks; details in comms")
+            done = _tell_lead(comms, key, body, recipients, operator_line=line,
+                              dry_run=dry_run, say=say)
+            if done is not None:
+                told.append(done)
+
+
+def _held(comms: Comms, key: tuple[str, ...]) -> bool:
+    """Whether comms' teller holds `key`; a record that can't be read holds nothing."""
+    try:
+        return bool(comms.api.told_records(MODULE, key=key))
+    except Exception:  # noqa: BLE001 -- an unread record: the tell is tried
+        return False
+
+
+def _tell_lead(comms: Comms | None, key: tuple[str, ...], body: str,
+               recipients: tuple[str, ...], *, operator_line: str, dry_run: bool,
+               say: Callable[[str], None]) -> Told | None:
+    """One tell of a launch to whoever leads it (an unknown model, a context past its
+    safety limit): to `recipients`, else the operator's copy, unrung, with
+    `operator_line` as its ring line (cut to 120 characters). None when nothing was sent
+    or kept."""
+    who = ", ".join(recipients) or "the operator"
+    copies = comms is not None and comms.level >= OPERATOR_INTERFACE
+    if dry_run:
+        if comms is None:
+            say(f"would tell {who}, but comms is not available: {body}")
+            return Told(key, recipients, owner=False, text=body, state="not-sent")
+        if not recipients and not copies:
+            say(f"nobody to tell (no director, and comms offers no operator copy): {body}")
+            return Told(key, recipients, owner=False, text=body, state="nobody")
+        say(f"would tell {who}: {body}")
+        return Told(key, recipients, owner=False, text=body, state="would-tell")
+    if comms is None:
+        return None
+    if not recipients and not copies:
+        return Told(key, recipients, owner=False, text=body, state="nobody")
+    try:
+        if recipients:
+            sent = comms.api.tell(MODULE, SENDER, key, list(recipients), body, split=True,
+                                  retry_reserved=True)
+            state = str(getattr(sent, "state", "") or "sent")
+        else:
+            line = " ".join(operator_line.split())
+            sent = comms.api.tell_operator(MODULE, SENDER, key, body, line[:120],
+                                           ring=False)
+            state = str(getattr(sent, "copy_state", None) or "sent")
+    except Exception as exc:  # noqa: BLE001 -- nothing kept: the next pass tells it
+        say(f"comms could not take the tell to {who}: {_words(exc)}")
+        return None
+    if recipients:
+        for said in getattr(sent, "lines", lambda: ())():
+            say(said)
+    return Told(key, recipients, owner=False, text=body, state=state)
+
+
+def safety_text(row: Any, session_id: str, found: Any) -> str:
+    """The tell of a launch whose session is past its safety limit plus 10, from usage's
+    reading of it (`session_safety`): how full it is, on which window (with
+    usage's words for a borrowed or assumed one), and whether the session itself was told in
+    this rise."""
+    slot = f" in slot {row.slot}" if row.slot else ""
+    words = f" ({found.words})" if found.words else ""
+    if found.told is True:
+        told_percent = found.told_percent
+        last = ("The session itself was told." if told_percent is None
+                else f"The session itself was told at {told_percent}%.")
+    elif found.told is False:
+        last = "The session itself has not been told yet."
+    else:
+        last = "Whether the session was told can't be read."
+    return (f"Moxi launcher: launch {row.request_id}{slot} (session {session_id}) is at "
+            f"{int(found.percent)}% of its {found.window:,}-token context window{words}, "
+            f"past this machine's safety limit of {found.limit_percent}% plus "
+            f"{found.lead_percent - found.limit_percent}. {last}")
+
+
+def _comms_name(api: Any, name: str) -> bool:
+    """Whether `name` is of comms' form (`split_tag`, `NAME_RE`); any name is, where
+    comms gives no form."""
+    split, pattern = getattr(api, "split_tag", None), getattr(api, "NAME_RE", None)
+    if split is None or pattern is None:
+        return True
+    try:
+        bare, scope = split(name)
+        return bool(pattern.match(bare)) and (scope is None or bool(pattern.match(scope)))
+    except Exception:  # noqa: BLE001 -- a form that can't be read: the name as given
+        return True
+
+
+def safety_recipients(row: Any, job: Any | None, api: Any | None,
+                      settings: Mapping[str, Any],
+                      say: Callable[[str], None]) -> tuple[str, ...]:
+    """Who leads a launch past its safety limit: for a queued run (`job`, the job whose
+    run it is), the name its job notifies alone; for any other launch, and for a job
+    whose name is empty, the run itself or no comms name (one line said), keep-warm's
+    recipients (`keepwarm.unread_recipients`): its directors, the policy's, then
+    `relaunch.fallback`."""
+    from . import keepwarm, notices
+
+    name = str(getattr(job, "notify", None) or "").strip() if job is not None else ""
+    if name:
+        kept = notices.without_identity(api, [name], row.identity, row.scope) \
+            if row.identity else [name]
+        if not kept:
+            say(f"launcher watch: launch {row.request_id}'s job {job.job_id} notifies the "
+                "run itself; its directors are told of its context")
+        elif not _comms_name(api, name):
+            say(f"launcher watch: launch {row.request_id}'s job {job.job_id} notifies "
+                f"{name!r}, which is no comms name; its directors are told of its context")
+        else:
+            return (name,)
+    return tuple(keepwarm.unread_recipients(row, api, settings))
+
+
+def _back_under(reads: _Reads, kept: Any) -> str | None:
+    """comms' recheck of a kept context-safety tell: why it is no longer owed when usage
+    reads the session it names under the limit plus 10 again, or on another
+    rise, else None, which sends it. What can't be read sends it too: no usage at the
+    safety's interface, a launch not live or on another session now, a read that raises
+    or can't size the session. Raises nothing, so the other kept tells are tried."""
+    try:
+        _head, request_id, session_id, rise = kept.key
+        if reads.safety_usage() is None:
+            return None
+        row = next((r for r in reads.rows() if r.request_id == request_id), None)
+        if row is None or row.newest_session_id != session_id:
+            return None
+        found = reads.safety_of(row)
+        if found is None:
+            return None
+        if not found.is_past_lead:
+            if found.reason is not None:
+                return None
+            return f"session {session_id} is under {found.lead_percent}% again"
+        if (found.rise or UNREAD_RISE) != rise:
+            return f"session {session_id} is on another rise"
+    except Exception:  # noqa: BLE001 -- not known: a late tell is better than none
+        return None
+    return None
+
+
+def _safety_limits(current: Settings, *, comms: Comms | None, reads: _Reads,
+                   dry_run: bool, told: list[Told], say: Callable[[str], None]) -> None:
+    """Tell, once per launch, session and rise, whoever leads each live launch whose
+    newest session usage reads at or past its safety limit plus 10
+    (`safety_recipients`), else the operator's comms copy without a ring. A launch with
+    no safety stamp is not told; one usage can't read is one line said, and nothing is
+    kept. Without comms a live pass tells and keeps nothing. A dry run says each tell
+    comms' teller doesn't hold and adds it to `told`."""
+    if reads.safety_usage() is None:
+        return
+    try:
+        rows = reads.rows()
+    except Exception as exc:  # noqa: BLE001 -- the pass's other checks still run
+        say(f"launcher watch: the launches' context can't be read ({_words(exc)})")
+        return
+    settings = {"relaunch.fallback": current.relaunch_fallback}
+    api = None if comms is None else comms.api
+    for row in rows:
+        session_id = row.newest_session_id
+        if not session_id:
+            continue
+        try:
+            found = reads.safety_of(row)
+        except Exception as exc:  # noqa: BLE001 -- one unread launch leaves the rest
+            say(f"launcher watch: launch {row.request_id}'s context can't be read "
+                f"({_words(exc)})")
+            continue
+        if found is None:
+            continue
+        if not found.is_past_lead:
+            if found.reason is not None:
+                say(f"launcher watch: launch {row.request_id}'s context can't be read "
+                    f"({found.reason})")
+            continue
+        key = (SAFETY_KEY, row.request_id, session_id, str(found.rise or UNREAD_RISE))
+        if comms is not None and _held(comms, key):
+            continue
+        try:
+            recipients = safety_recipients(row, reads.job_of(row), api, settings, say)
+        except Exception as exc:  # noqa: BLE001 -- one unread launch leaves the rest
+            say(f"launcher watch: launch {row.request_id}'s lead can't be read "
+                f"({_words(exc)})")
+            continue
+        line = (f"Moxi launcher: launch {row.request_id} is past its context safety "
+                "limit; details in comms")
+        done = _tell_lead(comms, key, safety_text(row, session_id, found), recipients,
+                          operator_line=line, dry_run=dry_run, say=say)
+        if done is not None:
+            told.append(done)
 
 
 def _run_outside(current: Settings, *, now: float, env: Mapping[str, str] | None,
@@ -1213,8 +1674,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog=COMMAND,
         description="Read whether the queue has stopped, whether a round's lead went "
-                    "cold with work out, and whether keep-warm can't read a session's "
-                    "cache, and tell each once.")
+                    "cold with work out, whether keep-warm can't read a session's "
+                    "cache, whether a launch runs on a model usage can't price, and "
+                    "whether a launch's session is 10 points past this machine's safety "
+                    "limit on context, and tell each once. The last three are told with "
+                    "watch.enabled on or off. With usage's prices.fetch_unknown on, "
+                    "usage then fetches the price table for a model it can't price, at "
+                    "most once a day.")
     parser.add_argument("--dry-run", action="store_true",
                         help="read and print what would be told; write and send nothing")
     args = parser.parse_args(argv)
@@ -1242,6 +1708,7 @@ __all__ = [
     "RUNS_KEY",
     "Reading",
     "Record",
+    "SAFETY_KEY",
     "SENDER",
     "STOP_KEY",
     "SWITCHED_OFF",
@@ -1249,12 +1716,14 @@ __all__ = [
     "Spell",
     "Stop",
     "Told",
+    "UNKNOWN_KEY",
     "WatchBusy",
     "Watched",
     "cold_leads",
     "cold_text",
     "comms_of",
     "declared",
+    "fetch_unknown",
     "is_lead",
     "lead_names",
     "lines",
@@ -1266,9 +1735,12 @@ __all__ = [
     "read_settings",
     "run",
     "runs_text",
+    "safety_recipients",
+    "safety_text",
     "settings_of",
     "stop_reading",
     "stop_text",
     "tell",
+    "unknown_text",
     "waiting_jobs",
 ]

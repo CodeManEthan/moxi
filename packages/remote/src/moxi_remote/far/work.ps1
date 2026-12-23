@@ -165,10 +165,13 @@ function Remote-Checksum([string]$Path) {
   (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
 
+# A note another process holds so it can't be read gives no rows: that only keeps a
+# folder longer.
 function Remote-ReadSeen([string]$Path) {
   $Rows = @{}
   if (-not [IO.File]::Exists($Path) -or (Remote-IsReparse $Path)) { return $Rows }
-  foreach ($Line in [IO.File]::ReadAllLines($Path)) {
+  try { $Lines = [IO.File]::ReadAllLines($Path) } catch { return $Rows }
+  foreach ($Line in $Lines) {
     $Bits = $Line -split "`t", 3
     if ($Bits.Count -eq 3) { $Rows[$Bits[0] + "`0" + $Bits[1]] = $Bits[2] }
   }
@@ -183,6 +186,60 @@ function Remote-Report([string]$Kind, [string]$By, [string]$Name) {
   }
 }
 
+# A note another sweep left: one named by Remote-SeenWrite is cleared once its writer has
+# ended, one under an earlier version's shared name at once, a link without touching its
+# target. A directory of either name is left, and so is a file another process holds.
+function Remote-SeenLeftover([string]$Path) {
+  if ([IO.Directory]::Exists($Path) -and -not (Remote-IsReparse $Path)) { return }
+  $Name = [IO.Path]::GetFileName($Path)
+  if (-not $Name.Equals('moxi-sweep.seen.new', [StringComparison]::OrdinalIgnoreCase)) {
+    $WriterText = $Name.Substring('moxi-sweep.seen.'.Length).Split('.')[0]
+    $WriterId = 0
+    if ($WriterText -notmatch '^[0-9]+$' -or
+        -not [int]::TryParse($WriterText, [ref]$WriterId)) {
+      return
+    }
+    try { $null = [Diagnostics.Process]::GetProcessById($WriterId); return } catch {}
+  }
+  try { Remote-RemoveNode $Path } catch {}
+}
+
+# The sweep's first-seen note, written through a name of its own (this session's pid,
+# which tells a later sweep whether the writer still runs, and a random part) and moved
+# into place. A note that can't be written or moved is said on stderr and leaves no file:
+# it only keeps a folder longer.
+function Remote-SeenWrite([string]$SeenPath, [string[]]$Rows) {
+  if ([IO.Directory]::Exists($SeenPath) -or (Remote-IsReparse $SeenPath)) { return }
+  $NewName = 'moxi-sweep.seen.' + $PID + '.' +
+    [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.new'
+  $NewPath = Join-Path ([IO.Path]::GetDirectoryName($SeenPath)) $NewName
+  $Made = $false
+  $Stream = $null
+  try {
+    # CreateNew: never over a file or through a link already there.
+    $Stream = [IO.File]::Open((Remote-Long $NewPath), [IO.FileMode]::CreateNew,
+      [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $Made = $true
+    $Writer = New-Object IO.StreamWriter($Stream, (New-Object Text.UTF8Encoding($false)))
+    try { foreach ($Row in $Rows) { $Writer.WriteLine($Row) } } finally { $Writer.Dispose() }
+    if (Remote-IsReparse $SeenPath) { Remote-RemoveNode $NewPath; return }
+    if ([IO.File]::Exists($SeenPath)) {
+      # [NullString]::Value passes a real null: a plain $null becomes an empty path.
+      [IO.File]::Replace((Remote-Long $NewPath), (Remote-Long $SeenPath),
+        [NullString]::Value)
+    } else {
+      [IO.File]::Move((Remote-Long $NewPath), (Remote-Long $SeenPath))
+    }
+  } catch {
+    [Console]::Error.WriteLine(
+      "moxi remote run: first-seen state was not written: $($_.Exception.Message)")
+    if ($null -ne $Stream) { try { $Stream.Dispose() } catch {} }
+    if ($Made -and ([IO.File]::Exists($NewPath) -or (Remote-IsReparse $NewPath))) {
+      try { Remote-RemoveNode $NewPath } catch {}
+    }
+  }
+}
+
 function Remote-Sweep([string]$WorkRaw, [string]$AgeText, [string]$DryText,
     [string]$ReportText = '1') {
   $Work = Remote-Guard $WorkRaw $false
@@ -191,12 +248,15 @@ function Remote-Sweep([string]$WorkRaw, [string]$AgeText, [string]$DryText,
   $global:RemoteReporting = $ReportText -eq '1'
   $Now = [DateTimeOffset]::UtcNow
   $SeenPath = Join-Path $Work 'moxi-sweep.seen'
-  $NewPath = Join-Path $Work 'moxi-sweep.seen.new'
   $Seen = Remote-ReadSeen $SeenPath
   $NewRows = New-Object System.Collections.Generic.List[string]
   foreach ($Child in [IO.Directory]::EnumerateFileSystemEntries($Work)) {
     $Name = [IO.Path]::GetFileName($Child)
-    if ($Name -in @('moxi-sweep.seen', 'moxi-sweep.seen.new')) { continue }
+    if ($Name -eq 'moxi-sweep.seen') { continue }
+    if ($Name -eq 'moxi-sweep.seen.new' -or $Name -like 'moxi-sweep.seen.*.new') {
+      if (-not $Dry) { Remote-SeenLeftover $Child }
+      continue
+    }
     if (Remote-IsReparse $Child) { Remote-Report 'link' '-' $Name; continue }
     if (-not [IO.Directory]::Exists($Child)) { continue }
     $Marker = Join-Path $Child 'moxi-work.marker'
@@ -255,33 +315,7 @@ function Remote-Sweep([string]$WorkRaw, [string]$AgeText, [string]$DryText,
       $NewRows.Add($SeenLine)
     }
   }
-  if (-not $Dry) {
-    if ([IO.Directory]::Exists($NewPath) -and -not (Remote-IsReparse $NewPath)) {
-      [Console]::Error.WriteLine("moxi remote run: $NewPath is a directory; first-seen state was not written")
-      return
-    }
-    if ([IO.File]::Exists($NewPath) -or (Remote-IsReparse $NewPath)) {
-      try { Remote-RemoveNode $NewPath } catch { return }
-    }
-    if ([IO.Directory]::Exists($SeenPath) -or (Remote-IsReparse $SeenPath)) { return }
-    [IO.File]::WriteAllLines((Remote-Long $NewPath), $NewRows.ToArray(),
-      (New-Object Text.UTF8Encoding($false)))
-    if ([IO.File]::Exists($SeenPath) -and (Remote-IsReparse $SeenPath)) {
-      Remote-RemoveNode $NewPath; return
-    }
-    try {
-      if ([IO.File]::Exists($SeenPath)) {
-        # [NullString]::Value passes a real null: a plain $null becomes an empty path.
-        [IO.File]::Replace((Remote-Long $NewPath), (Remote-Long $SeenPath),
-          [NullString]::Value)
-      } else {
-        [IO.File]::Move((Remote-Long $NewPath), (Remote-Long $SeenPath))
-      }
-    } catch {
-      [Console]::Error.WriteLine(
-        "moxi remote run: first-seen state was not written: $($_.Exception.Message)")
-    }
-  }
+  if (-not $Dry) { Remote-SeenWrite $SeenPath $NewRows.ToArray() }
 }
 
 # The near side ships each tree name part that is not ASCII under an ASCII stand-in, since

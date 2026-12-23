@@ -4,6 +4,7 @@ launch returns, the screens loop's outcomes, and the install questions."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -20,8 +21,8 @@ import launcher_starts as starts
 import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
-from moxi_launcher import (api, catalog, compose, first, module, slots, startup, store,
-                           targets)
+from moxi_launcher import (api, catalog, compose, first, module, seed, slots, startup,
+                           store, targets)
 from moxi_launcher.api import LaunchRequest
 
 TESTS = Path(__file__).resolve().parent
@@ -645,7 +646,7 @@ def test_a_codex_slot_launch_answers_no_screen_and_names_the_slot_when_not_ready
 # -- startup screens, through a launch ------------------------------------------------------
 
 
-ALL = ["CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
+ALL = ["CLAUDE_TRUST_DIR", "CLAUDE_ADD_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
        "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME", "CLAUDE_CHROME_DIALOG"]
 
 
@@ -820,6 +821,290 @@ def test_with_turns_the_loop_ends_when_the_session_is_ready(work, harness, rig, 
     assert got.state == "first-sent"
     # Asked by the minted id, then again by the sender.
     assert [c["session_id"] for c in turns.calls("wait_ready")] == [SID, SID]
+
+
+# -- a launch the run queue made ----------------------------------------------------------
+
+
+@pytest.fixture
+def pane(rig):
+    """A process of this test's own behind the slot's pane, and a slots that reads the slot
+    ended once it has ended."""
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                               start_new_session=os.name != "nt")
+    rig.plan(pane_pid=process.pid, pane_ends=True)
+    yield process
+    if process.poll() is None:
+        process.kill()
+    process.wait()
+
+
+def claude_trusts(*trusted_dirs: object, text: str | None = None) -> Path:
+    path = Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text if text is not None else json.dumps(
+        {"projects": {str(trusted_dir): {"hasTrustDialogAccepted": True}
+                      for trusted_dir in trusted_dirs}}), encoding="utf-8")
+    return path
+
+
+def queued(work: Path, **typed) -> LaunchRequest:
+    return dataclasses.replace(request(work, **typed), queued=True)
+
+
+def queued_direct(work: Path, *, harness_name: str = "claude", first_turn: str | None = None,
+                  relaunch_of: str | None = None) -> targets.Started:
+    """A queued slot launch started on the target itself."""
+    command = "agy" if harness_name == "antigravity" else harness_name
+    conn = store.connect()
+    try:
+        if relaunch_of:
+            store.insert(conn, request_id=relaunch_of, by="ann", harness=harness_name,
+                         target="slot", cwd=str(work), values={}, argv=[command], env={},
+                         posture="", session_id="0b0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e60")
+        store.insert(conn, request_id="r1", by="ann", harness=harness_name, target="slot",
+                     cwd=str(work), values={}, argv=[command], env={}, posture="",
+                     session_id=SID, brief=first_turn, relaunch_of=relaunch_of)
+        composition = compose.Composition(
+            harness=harness_name, mode="interactive", target="slot", argv=(command,),
+            env={}, values={"cwd": str(work)}, first=first_turn)
+        return targets.Slot().start(targets.Launch(
+            conn=conn, request_id="r1", composition=composition, argv=composition.argv,
+            command=command, env=dict(os.environ), cwd=str(work), queued=True))
+    finally:
+        conn.close()
+
+
+def exit_rows() -> list:
+    conn = store.connect(create=False)
+    try:
+        return store.exits_log(conn)
+    finally:
+        conn.close()
+
+
+def ended_at(pane, screen: str, reason: str) -> None:
+    """The session behind `pane` was ended at `screen`, its row left failed `reason`."""
+    assert pane.wait(timeout=10) is not None
+    assert (row().state, row().reason) == ("failed", reason)
+    [logged] = exit_rows()
+    assert (logged.request_id, logged.verdict, logged.slot) == ("r1", "exited", "1")
+    [event] = events(kind=targets.SCREEN_ENDED)
+    assert event.detail == {"screen": screen, "reason": reason, "outcome": "exited",
+                            "outcome_why": "its session was ended, so slot 1 is free",
+                            "queued": True}
+    # The failure was stored before the end, and does not say what came of it.
+    [failed] = events(kind="start-failed")
+    assert failed.id < event.id and "ended" not in failed.detail["why"]
+    assert (fake.show(1).state, fake.show(1).launchable) == ("ended", True)
+
+
+def test_queued_untrusted_refused_before_slot(work, harness, rig):
+    path = claude_trusts("/elsewhere")
+    got = api.launch(queued(work))
+    assert (got.state, got.reason, got.exit_code) == (
+        "failed", targets.NOT_TRUSTED, exits.REFUSED)
+    assert rig.calls("start") == [] and rig.calls("respawn") == []
+    assert (row().state, row().reason, row().slot) == ("failed", targets.NOT_TRUSTED,
+                                                       None)
+    assert str(work) in got.line and str(path) in got.line
+    assert "moxi config set launcher startup.trust_dialog true; or trust the folder once " \
+           "in a terminal session" in got.line
+    [check] = events(kind=seed.CHECK_EVENT)
+    assert check.detail == {"folder": str(work), "file": str(path), "verdict": "untrusted",
+                            "why": "no entry trusts it", "queued": True}
+
+
+def test_queued_trusted_starts(work, harness, rig):
+    claude_trusts(work)
+    screens_on(1, trust=False)
+    assert api.launch(queued(work)).state == "started"
+    [check] = events(kind=seed.CHECK_EVENT)
+    assert check.detail["verdict"] == "trusted" and len(rig.calls("start")) == 1
+
+
+def test_queued_unknown_starts(work, harness, rig):
+    claude_trusts(text="{not json")
+    screens_on(1, trust=False)
+    assert api.launch(queued(work)).state == "started"
+    [check] = events(kind=seed.CHECK_EVENT)
+    assert check.detail["verdict"] == "unknown" and len(rig.calls("start")) == 1
+
+
+def test_queued_trust_dialog_on_seeds_no_check(work, harness, rig):
+    path = claude_trusts()
+    screens_on(1)
+    assert api.launch(queued(work)).state == "started"
+    assert events(kind=seed.CHECK_EVENT) == []
+    [seeded] = events(kind=seed.EVENT)
+    assert seeded.detail["outcome"] == seed.SEEDED and str(work) in path.read_text()
+
+
+def test_unqueued_untrusted_fails_at_screen_and_stays(work, harness, rig, pane):
+    claude_trusts()
+    rig.plan(frames=[{"screen": "CLAUDE_TRUST_DIR"}])
+    got = api.launch(request(work))
+    assert (got.state, got.reason) == ("failed", startup.SCREEN_NOT_ANSWERED)
+    assert "waits in slot 1 for a person" in got.line
+    assert events(kind=seed.CHECK_EVENT) == [] and events(kind=targets.SCREEN_ENDED) == []
+    assert exit_rows() == [] and pane.poll() is None
+    assert fake.show(1).state == "occupied"
+
+
+def test_queued_screen_not_answered_ends_session(work, harness, rig, pane):
+    claude_trusts(work)
+    rig.plan(frames=[{"screen": "CLAUDE_DEV_CHANNELS"}], made_new=True)
+    got = api.launch(queued(work))
+    assert (got.state, got.reason, got.exit_code) == (
+        "failed", startup.SCREEN_NOT_ANSWERED, exits.ERROR)
+    assert "startup.dev_channels_dialog is off" in got.line
+    assert "its session was ended, so slot 1 is free" in got.line
+    assert "for a person" not in got.line and "made slot 1" in got.line
+    ended_at(pane, "CLAUDE_DEV_CHANNELS", startup.SCREEN_NOT_ANSWERED)
+    assert rig.calls("answer_screen") == []
+
+
+def test_queued_screen_mismatch_ends_session(work, harness, rig, pane):
+    screens_on(3)
+    claude_trusts()
+    rig.plan(frames=[{"screen": "CLAUDE_TRUST_DIR"}],
+             answers=[{"outcome": "mismatch", "why": "the option row is missing",
+                       "capture": "/state/slots/mismatches/1.txt"}])
+    got = api.launch(queued(work))
+    assert got.reason == startup.SCREEN_MISMATCH
+    assert "/state/slots/mismatches/1.txt" in got.line and "slot 1 is free" in got.line
+    ended_at(pane, "CLAUDE_TRUST_DIR", startup.SCREEN_MISMATCH)
+
+
+def test_queued_agy_trust_screen_ends_session(work, rig, pane):
+    rig.plan(frames=[{"screen": "AGY_TRUST_DIR"}])
+    started = queued_direct(work, harness_name="antigravity")
+    assert startup.AGY_TRUST_HINT in started.line
+    assert "attach" not in started.line and "exit-session" not in started.line
+    assert events(kind=seed.CHECK_EVENT) == []
+    ended_at(pane, "AGY_TRUST_DIR", startup.SCREEN_NOT_ANSWERED)
+
+
+def test_queued_no_ready_without_listed_screen_keeps_session(work, harness, rig, turns,
+                                                             pane):
+    claude_trusts(work)
+    screens_on(1, trust=False)
+    turns.plan(ready="timeout")
+    got = api.launch(queued(work, brief=BRIEF))
+    assert (got.state, got.reason) == ("failed", first.NO_READY)
+    assert "attach to slot 1" in got.line
+    assert exit_rows() == [] and events(kind=targets.SCREEN_ENDED) == []
+    assert pane.poll() is None and fake.show(1).state == "occupied"
+
+
+def test_queued_bound_at_screen_no_ready_ends_session(work, harness, rig, turns, pane):
+    """The trust setting is on, but the watch ran out of time to answer the screen."""
+    claude_trusts()
+    screens_on(1)
+    turns.plan(ready="timeout")
+    rig.plan(frames=[{"screen": "CLAUDE_TRUST_DIR", "rows": ["Accessing workspace:"]}],
+             answers=[{"outcome": "mismatch", "why": "not-settled"}])
+    got = api.launch(queued(work, brief=BRIEF))
+    assert (got.state, got.reason, got.exit_code) == ("failed", first.NO_READY, exits.ERROR)
+    assert "CLAUDE_TRUST_DIR screen still showed in slot 1" in got.line
+    assert "is off" not in got.line and "startup.wait_s" in got.line
+    [failed] = events(kind="start-failed")
+    assert (failed.detail["screen"], failed.detail["rows"]) == ("CLAUDE_TRUST_DIR",
+                                                                ["Accessing workspace:"])
+    ended_at(pane, "CLAUDE_TRUST_DIR", first.NO_READY)
+    assert turns.calls("deliver") == []
+
+
+def test_queued_screen_drawn_after_the_watch_names_its_setting(work, harness, rig, turns,
+                                                               pane, monkeypatch):
+    claude_trusts(work)
+    turns.plan(ready="timeout")
+    rig.plan(frames=[{"screen": "CLAUDE_DEV_CHANNELS"}])
+    monkeypatch.setattr(startup, "watch", lambda *a, **kw: startup.Watched("bound"))
+    got = api.launch(queued(work, brief=BRIEF))
+    assert got.reason == first.NO_READY
+    assert "startup.dev_channels_dialog is off" in got.line
+    ended_at(pane, "CLAUDE_DEV_CHANNELS", first.NO_READY)
+
+
+def test_queued_first_turn_unsendable_at_screen_ends_session(work, rig, pane, monkeypatch):
+    """With no turns there is no ready wait, so the pane is read when the send fails."""
+    claude_trusts(work)
+    rig.plan(frames=[{"screen": "CLAUDE_DEV_CHANNELS"}])
+    monkeypatch.setattr(startup, "watch", lambda *a, **kw: startup.Watched("bound"))
+    started = queued_direct(work, first_turn=BRIEF)
+    assert (started.state, started.reason) == ("failed", first.NO_TURNS)
+    assert "slot 1 is free" in started.line
+    assert pane.wait(timeout=10) is not None
+    [event] = events(kind=targets.SCREEN_ENDED)
+    assert (event.detail["reason"], event.detail["outcome"]) == (first.NO_TURNS, "exited")
+
+
+def test_queued_exited_ends_nothing(work, harness, rig, turns):
+    claude_trusts(work)
+    rig.plan(frames=[{"screen": None, "dead": True}], dead_status=1, pane_pid=0)
+    got = api.launch(queued(work))
+    assert got.reason == startup.EXITED
+    assert exit_rows() == [] and events(kind=targets.SCREEN_ENDED) == []
+
+
+def test_queued_end_not_live_recorded(work, harness, rig, pane, monkeypatch):
+    claude_trusts(work)
+    rig.plan(frames=[{"screen": "CLAUDE_WELCOME"}])
+    real = fake.read_screen
+
+    def read_screen(*args, **kwargs):
+        seen = real(*args, **kwargs)
+        pane.kill()
+        pane.wait()
+        return seen
+
+    monkeypatch.setattr(fake, "read_screen", read_screen)
+    got = api.launch(queued(work))
+    assert got.reason == startup.SCREEN_NOT_ANSWERED
+    assert "could not be ended (launch r1 is not live); moxi slots list shows slot 1" \
+        in got.line and "is free" not in got.line
+    [logged] = exit_rows()
+    assert (logged.verdict, logged.word) == ("refused", "not-live")
+    [event] = events(kind=targets.SCREEN_ENDED)
+    assert event.detail["outcome"] == "not-live"
+
+
+def test_queued_end_no_process_recorded(work, harness, rig):
+    claude_trusts(work)
+    rig.plan(frames=[{"screen": "CLAUDE_WELCOME"}], pane_pid=0)
+    got = api.launch(queued(work))
+    assert "moxi slots list shows slot 1" in got.line and "is free" not in got.line
+    [logged] = exit_rows()
+    assert (logged.verdict, logged.word) == ("refused", "no-process")
+    [event] = events(kind=targets.SCREEN_ENDED)
+    assert event.detail["outcome"] == "no-process"
+
+
+def test_queued_end_that_fails_says_so(work, harness, rig, pane, monkeypatch):
+    from moxi import proc
+
+    claude_trusts(work)
+    rig.plan(frames=[{"screen": "CLAUDE_WELCOME"}])
+
+    def end_tree(root, **kw):
+        raise OSError("not permitted")
+
+    monkeypatch.setattr(proc, "end_tree", end_tree)
+    got = api.launch(queued(work))
+    assert got.reason == startup.SCREEN_NOT_ANSWERED and "is free" not in got.line
+    assert "not permitted" in got.line and "moxi slots list shows slot 1" in got.line
+    [event] = events(kind=targets.SCREEN_ENDED)
+    assert event.detail["outcome"] == "not-exited" and pane.poll() is None
+
+
+def test_queued_relaunch_ended_not_flagged(work, rig, pane):
+    claude_trusts(work)
+    rig.plan(frames=[{"screen": "CLAUDE_DEV_CHANNELS"}])
+    started = queued_direct(work, relaunch_of="r0")
+    assert (started.state, started.finding) == ("failed", None)
+    assert events(kind=targets.FLAGGED) == []
+    ended_at(pane, "CLAUDE_DEV_CHANNELS", startup.SCREEN_NOT_ANSWERED)
 
 
 # -- the loop itself, on a clock of its own -------------------------------------------------
@@ -1191,6 +1476,7 @@ def test_the_startup_list_holds_every_screen_with_its_setting():
     got = startup.listed("claude", fake, settings_of(trust=True))
     assert [(e.name, e.screen, e.setting, e.answer) for e in got] == [
         ("CLAUDE_TRUST_DIR", fake.CLAUDE_TRUST_DIR, "startup.trust_dialog", True),
+        ("CLAUDE_ADD_DIR", fake.CLAUDE_ADD_DIR, None, False),
         ("CLAUDE_DEV_CHANNELS", fake.CLAUDE_DEV_CHANNELS, "startup.dev_channels_dialog",
          False),
         ("CLAUDE_BYPASS_WARNING", fake.CLAUDE_BYPASS_WARNING, "startup.bypass_warning",
@@ -1199,10 +1485,10 @@ def test_the_startup_list_holds_every_screen_with_its_setting():
         ("CLAUDE_WELCOME", fake.CLAUDE_WELCOME, None, False),
         ("CLAUDE_CHROME_DIALOG", fake.CLAUDE_CHROME_DIALOG, None, False)]
     off = startup.listed("claude", fake, settings_of())
-    assert len(off) == 6 and not any(e.answer for e in off)
+    assert len(off) == 7 and not any(e.answer for e in off)
     on = startup.listed("claude", fake, settings_of(trust=True, dev=True, bypass=True))
     # A screen with no setting is never answered, whatever the settings say.
-    assert [e.answer for e in on] == [True, True, True, False, False, False]
+    assert [e.answer for e in on] == [True, False, True, True, False, False, False]
 
 
 def test_slots_exit_dialog_is_never_on_the_startup_list():
@@ -1210,6 +1496,13 @@ def test_slots_exit_dialog_is_never_on_the_startup_list():
     assert "CLAUDE_EXIT_DIALOG" not in names
     all_names = {name for entries in startup.SCREENS.values() for _, name in entries}
     assert set(startup.HINTS) == all_names | {"AGY_FILE_ACCESS"}
+
+
+def test_an_older_slots_without_the_add_dir_screen_is_watched_for_the_others():
+    older = SimpleNamespace(**{name: screen for name, screen in fake.SCREENS.items()
+                               if name != startup.ADD_DIR_SCREEN})
+    got = startup.listed("claude", older, settings_of(), scratch_dir="/cache/launch-r1")
+    assert [e.name for e in got] == [name for name in ALL if name != startup.ADD_DIR_SCREEN]
 
 
 def test_an_older_slots_skips_only_an_undeclared_screen_with_no_setting():
@@ -1387,7 +1680,8 @@ def test_a_slot_one_process_started_in_reads_taken_in_another(rig, tmp_path):
 #: Every name the launcher reads from slots' API module.
 USED = ("supported", "list_slots", "show", "create", "start", "read_screen", "answer_screen",
         "SlotsError", "Refused", "TryAgain", "TmuxError", "RegistryError", "UsageError",
-        "AGY_CARD", "AGY_FILE_ACCESS", "AGY_QUOTA", "AGY_TRUST_DIR", "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
+        "AGY_CARD", "AGY_FILE_ACCESS", "AGY_QUOTA", "AGY_TRUST_DIR", "CLAUDE_TRUST_DIR",
+        "CLAUDE_ADD_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
         "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME", "CLAUDE_CHROME_DIALOG")
 #: The shapes the launcher reads, as the fake gives them.
 SHAPES = ("Support", "Hold", "RunEnd", "Last", "Slot", "Listing", "Placed", "Screen", "Seen",
@@ -1424,6 +1718,7 @@ def test_the_launcher_reads_only_names_slots_api_has(real_slots):
     got = startup.listed("claude", real_slots, settings_of(trust=True, dev=True, bypass=True))
     assert [(e.name, e.screen) for e in got] == [
         ("CLAUDE_TRUST_DIR", real_slots.CLAUDE_TRUST_DIR),
+        ("CLAUDE_ADD_DIR", real_slots.CLAUDE_ADD_DIR),
         ("CLAUDE_DEV_CHANNELS", real_slots.CLAUDE_DEV_CHANNELS),
         ("CLAUDE_BYPASS_WARNING", real_slots.CLAUDE_BYPASS_WARNING),
         ("CLAUDE_THEME_PICKER", real_slots.CLAUDE_THEME_PICKER),
@@ -1437,6 +1732,7 @@ def test_the_fakes_shapes_are_slots_own(real_slots):
     for name in SHAPES:
         assert _fields(getattr(fake, name)) == _fields(getattr(real_slots, name)), name
     assert _fields(fake.Items) == _fields(type(real_slots.CLAUDE_EXIT_DIALOG.items))
+    assert _fields(fake.NamedDir) == _fields(type(real_slots.CLAUDE_ADD_DIR.named_dir))
     assert fake.REASONS == real_slots.REASONS
 
 
@@ -1470,6 +1766,12 @@ def test_the_fakes_screens_are_slots_own(real_slots):
             theirs.phrases, theirs.option, theirs.move, theirs.then, theirs.marker)
         assert (mine.ruled, mine.answerable, mine.card, mine.foot) == \
             (theirs.ruled, theirs.answerable, theirs.card, theirs.foot)
+        assert mine.other_phrases == theirs.other_phrases
+        assert (mine.named_dir is None) == (theirs.named_dir is None)
+        if mine.named_dir is not None:
+            assert (mine.named_dir.after, mine.named_dir.before) == (
+                theirs.named_dir.after, theirs.named_dir.before)
+            assert mine.for_dir("/a", "/b").own_dirs == theirs.for_dir("/a", "/b").own_dirs
         assert (mine.items is None) == (theirs.items is None)
         if mine.items is not None:
             assert (mine.items.after, mine.items.kinds) == (theirs.items.after,

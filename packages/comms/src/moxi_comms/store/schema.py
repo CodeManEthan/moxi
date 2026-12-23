@@ -5,8 +5,11 @@ adds `mcp_tokens`, the hashes of the per-session tokens comms' tools take, versi
 adds `reserved.holder`, which says who holds a send-only name, version 5 adds
 `scoped`, the words modules declare for scoped senders, version 6 adds `spans`, the
 session ids each binding served and when, version 7 adds `grants` and `grant_posts`,
-version 8 adds durable expiry notices, and version 9 marks a granted post as a report or
-finding. Each table names what it holds; the rules
+version 8 adds durable expiry notices, version 9 marks a granted post as a report or
+finding, version 10 adds `hands`, each time a message was sent into a terminal that
+takes texts itself, version 11 adds `messages.person`, the person mark a message on the
+operator's lane carries, and version 12 adds `reply_marks`, the messages under a send-only
+name that take replies until a time. Each table names what it holds; the rules
 about who writes which table live in
 `store/__init__.py`.
 
@@ -55,6 +58,9 @@ REVOKED_WHY = ("session-ended", "name-lost", "superseded", "port-taken", "uninst
 EXPIRY_NOTICE_STATES = ("pending", "queued", "delivered", "refused")
 #: What a granted post carries to turns.
 GRANT_POST_KINDS = ("report", "finding")
+#: How a hand ended: seen in its terminal, put back after the tool refused it or never
+#: had it, put back by a choice to send it again, or let go by a choice.
+HAND_ENDS = ("seen", "refused", "never-had-it", "sent-again", "let-go")
 
 
 def _among(column: str, values) -> str:
@@ -342,13 +348,74 @@ ALTER TABLE grant_posts ADD COLUMN kind TEXT NOT NULL DEFAULT 'report'
     {_among("kind", GRANT_POST_KINDS)};
 """
 
+#: Version 10: `hands`, one row per time a message was sent into the terminal of a
+#: session that takes texts itself (`unseen.py`): `id` is the hand's number, `name` the
+#: recipient, `launch` the claim key its adapter bound with, `adapter` that binding's
+#: kind, `binding_id` its `bindings` row, `queued_at` the message's first queue time,
+#: `sent_at` when it was given to the terminal, `told_at` when the notice that it hasn't
+#: shown went or ended for good, and `told_to` whom it went to (space-separated, empty
+#: when it reached nobody). While `ended_at` is NULL the message has no `queue` row
+#: for the name; `ended` says how it ended (`HAND_ENDS`) and `ended_by` who ended it.
+#: The reason the tool gave for refusing it has a column of its own, and `withdrawn_at`
+#: is a withdrawal its author made while it was open. The two partial unique indexes keep one open hand
+#: per message and recipient, and one per recipient and launch.
+V10 = f"""
+CREATE TABLE hands (
+    id             INTEGER PRIMARY KEY,
+    message_id     INTEGER NOT NULL,
+    name           TEXT NOT NULL,
+    launch         TEXT NOT NULL,
+    adapter        TEXT NOT NULL,
+    binding_id     INTEGER,
+    queued_at      TEXT NOT NULL,
+    sent_at        TEXT NOT NULL,
+    told_at        TEXT,
+    told_to        TEXT,
+    ended_at       TEXT,
+    ended          TEXT {_among("ended", HAND_ENDS).replace(
+        "CHECK (", "CHECK (ended IS NULL OR ")},
+    ended_by       TEXT,
+    refused        TEXT,
+    withdrawn_at   TEXT,
+    CHECK ((ended_at IS NULL) = (ended IS NULL))
+);
+CREATE INDEX hands_message ON hands(message_id, name);
+CREATE UNIQUE INDEX hands_open_message ON hands(message_id, name) WHERE ended_at IS NULL;
+CREATE UNIQUE INDEX hands_open_launch ON hands(name, launch) WHERE ended_at IS NULL;
+"""
+
+#: Version 11: `messages.person`, 1 when the operator's lane sent the message and its
+#: sender said the person test held there (the terminal's `send` and `reply`, or a page
+#: signed in by the person). Older rows, and every other message, keep 0.
+V11 = """
+ALTER TABLE messages ADD COLUMN person INTEGER NOT NULL DEFAULT 0 CHECK (person IN (0, 1));
+"""
+
+#: Version 12: `reply_marks`, one row per message a send-only name sent marked as taking
+#: replies (`reply_marks.py`): `name` is the name it was sent under, `interval_id` the
+#: `bindings` row of kind `reserved` that held the name then, `recipients` the qualified
+#: names it was sent to (a JSON list), `until_at` when the mark runs out, `ended_at` when
+#: its sender took it off first (NULL while it didn't), and `marked_at` when it was made.
+V12 = """
+CREATE TABLE reply_marks (
+    message_id     INTEGER PRIMARY KEY,
+    name           TEXT NOT NULL,
+    interval_id    INTEGER NOT NULL,
+    recipients     TEXT NOT NULL,
+    until_at       TEXT NOT NULL,
+    ended_at       TEXT,
+    marked_at      TEXT NOT NULL
+);
+"""
+
 #: The steps, oldest first; the store's `user_version` counts those run.
-STEPS = (V1, V2, V3, V4, V5, V6, V7, V8, V9)
+STEPS = (V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12)
 
 #: The tables the steps make, in the order above.
 TABLES = ("meta", "rooms", "messages", "queue", "digests", "cursors", "bindings",
           "identities", "operators", "reserved", "dropped", "principals", "denied",
-          "mcp_tokens", "scoped", "spans", "grants", "grant_posts", "expiry_notices")
+          "mcp_tokens", "scoped", "spans", "grants", "grant_posts", "expiry_notices",
+          "hands", "reply_marks")
 
 __all__ = [
     # keep-sorted start
@@ -356,6 +423,7 @@ __all__ = [
     "DROP_REASONS",
     "EXPIRY_NOTICE_STATES",
     "GRANT_POST_KINDS",
+    "HAND_ENDS",
     "IDENTITY_KINDS",
     "IDENTITY_STATUSES",
     "ID_BASE",
@@ -372,6 +440,9 @@ __all__ = [
     "STEPS",
     "TABLES",
     "V1",
+    "V10",
+    "V11",
+    "V12",
     "V2",
     "V3",
     "V4",

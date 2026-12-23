@@ -131,6 +131,20 @@ def test_the_newest_level_line_of_the_open_build_is_read(a_round):
     assert levels.build_levels([(ROUND, "B1")])[0]["level"] == "priority"
 
 
+def test_a_level_appended_through_the_log_is_read_as_one_written_by_hand(a_round):
+    commission(a_round, "B1")
+    level_line(a_round, "B1", "priority", rank=5)
+    commission(a_round, "B2")
+    log.append(a_round, levels.LEVEL,
+               {"stage": "B2", "build": "0123456789abcdef", "kind": "ruled",
+                "level": "priority",
+                "as_set": {"runs": "batched", "lands_while_paused": False,
+                           "side": "before"},
+                "rank": 5, "reason": "it unblocks B3", "by": "lead"}, by="lead")
+    by_hand_read, appended = levels.build_levels([(ROUND, "B1"), (ROUND, "B2")])
+    assert appended == by_hand_read and appended["level"] == "priority"
+
+
 def test_an_urgent_mark_and_no_level_reads_old_urgent_at_the_plain_level(a_round):
     commission(a_round, "B1")
     urgent(a_round, "B1")

@@ -51,7 +51,7 @@ class Result:
     """One machine's sweep: what it found, or why it wasn't swept.
 
     `reason` and `fix` are None when the far sweep ran; `notes` are what the far script
-    said on stderr while it ran (a `moxi-sweep.seen.new` that is a directory, say).
+    said on stderr while it ran (a first-seen file it could not write, say).
     `missing` says the far machine has no `work_dir` yet, so there was nothing to sweep.
     """
 

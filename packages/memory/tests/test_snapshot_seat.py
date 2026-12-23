@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from memory_old_sessions import sessions_at_12
-from moxi import config, files, modules
+from moxi import config, files, harnesses, modules
 from moxi.paths import Layout, claude_home
 from moxi_sessions import api as sessions
 
@@ -32,7 +32,7 @@ BEFORE, AFTER = "quillabrent", "snorvelith"
 
 
 @pytest.fixture(autouse=True)
-def live_index():
+def live_index(short_home):
     """A live index whose first full read is done: what a cut asks before it copies."""
     with index.writer() as w:
         conn = w.connect()
@@ -139,6 +139,7 @@ def test_the_plan_names_every_variable_and_the_run_dir_and_makes_nothing(tmp_pat
                                                                  added.path)
     assert plan.at == AT and plan.run_dir == run_dir and plan.work_dir == project()
     assert plan.seat_dir == run_dir / "work" / "proj"
+    assert plan.cut_list == added.path / snapshot.CUT_LIST and plan.cut_list.is_file()
     config_dir = str(added.path / snapshot.CONFIG_DIR)
     assert dict(plan.env) == {
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
@@ -292,6 +293,32 @@ def test_every_listed_accounts_transcripts_are_protected(tmp_path):
     with snapshot_seat.make_snapshot_run("p5", launch_id="l", work_dir=project()) as run:
         kinds = by_kind(snapshot_seat.load_protected(run.run_dir))
     assert {str(sessions.root("claude")), str(second / "projects")} <= set(kinds["transcripts"])
+
+
+def test_every_listed_accounts_history_files_are_protected_each_once(tmp_path):
+    """Two Claude Code accounts with folders of their own, one of them shared with a
+    Codex account, and one on the harness's own folder, which comes once."""
+    second, shared = tmp_path / "claude-second", tmp_path / "shared"
+    config.set_value("moxi", "accounts", [
+        {"id": "first", "harness": "claude", "name": "first", "home": "default",
+         "default": True},
+        {"id": "second", "harness": "claude", "name": "second", "home": str(second)},
+        {"id": "third", "harness": "claude", "name": "third", "home": str(shared)},
+        {"id": "work", "harness": "codex", "name": "work", "home": str(shared)},
+    ], by="test")
+    cut()
+    with snapshot_seat.make_snapshot_run("p5", launch_id="l", work_dir=project()) as run:
+        entries = snapshot_seat.load_protected(run.run_dir).entries
+    history = [e.path for e in entries if e.kind == snapshot_seat.KIND_HISTORY]
+    codex_own = harnesses.own_dir("codex")
+    assert set(history) == {str(claude_home() / "history.jsonl"),
+                            str(claude_home() / "file-history"),
+                            str(codex_own / "history.jsonl"),
+                            str(second / "history.jsonl"), str(second / "file-history"),
+                            str(shared / "history.jsonl"), str(shared / "file-history")}
+    assert len(history) == len(set(history))
+    found = snapshot_seat._harness_places(os.environ)[1]
+    assert sorted(found) == sorted(history)
 
 
 def test_a_refused_accounts_list_refuses_the_seat(tmp_path):

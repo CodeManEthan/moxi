@@ -174,10 +174,12 @@ def prompt(request_id="p1", **over):
 # -- wait_ms ------------------------------------------------------------------------------
 
 
-def test_wait_ms_is_the_longest_hold_with_the_flight_bound(conn):
+def test_wait_ms_is_the_longest_hold_with_the_flight_bound(conn, tmp_path):
     parent(conn, kids=[child("a", hold_cap_s=50), child("b", hold_cap_s=200),
                        child("c", trigger="none", hold_cap_s=900)])
-    assert listen_children.wait_ms({listeners.REQUEST_ENV: "p1"}) == 210_000
+    # A Moxi home of its own: with none, turns' flight bound is this machine's.
+    env = {listeners.REQUEST_ENV: "p1", "MOXI_HOME": str(tmp_path / "moxi")}
+    assert listen_children.wait_ms(env) == 210_000
 
 
 def test_wait_ms_is_none_for_no_launch_or_no_child(conn):

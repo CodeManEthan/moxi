@@ -540,9 +540,13 @@ def without_cloud(where: Any) -> None:
     `cloud_offered` and `cloud_notes_offered` false, so the button's menu lists the same
     places whether cloud is installed and loads on this machine or not. The launcher's
     `ui_contexts` does this to every context it opens; a test that wants the Cloud row
-    answers the read on its page, and a page's route is taken before its context's."""
+    answers the read on its page, and a page's route is taken before its context's. The
+    read goes on through ui's `fetch_read`, so a kept connection the shell closes as idle
+    just as the read goes out on it does not fail the test."""
+    fetch_read = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").fetch_read
+
     def targets(route: Any) -> None:
-        answer = route.fetch()
+        answer = fetch_read(route)
         route.fulfill(response=answer, json={**answer.json(), "cloud_offered": False,
                                              "cloud_notes_offered": False})
     where.route("**/m/launcher/api/targets", targets)
@@ -744,6 +748,107 @@ def left_out(root: Path, *modules_: str) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     names = sorted(f"moxi_{name}" for name in modules_)
     (root / "sitecustomize.py").write_text(_LEFT_OUT.format(names=set(names)))
+    return root
+
+
+#: What `toy_site` writes: the `toy` harness shipped beside the real ones at start.
+_TOY = '''"""The launcher's page kit wrote this: each process started with this directory and the
+launcher's tests folder on its path ships the test harness `toy` (`launcher_plain_kit`),
+its slot launches in a mode of their own, with a mode for the `acp` target; those two
+modes' `links` add comms, and its rows pass their flags in them as in its first mode. turns' ACP profile, command and checks for `toy` are stood in
+for, and the plain composer carries the comms rows on a `toy` target whose links name
+comms."""
+
+import launcher_plain_kit as kit
+from moxi_launcher import catalog, presets
+from moxi_launcher.compose import plain
+
+COMMS_ROWS = frozenset({{"director", "identity", "scope"}})
+
+
+class _Set:
+    """`kit.install`'s one use of pytest's monkeypatch, for the life of the process."""
+
+    def setattr(self, target, name, value):
+        setattr(target, name, value)
+
+
+def _not_carried(harness, name, target=None, _real=plain.not_carried):
+    if (harness == kit.NAME and target is not None and name in COMMS_ROWS
+            and "comms" in (catalog.linked(harness, target) or ())):
+        return None
+    return _real(harness, name, target)
+
+
+def _acp_profile(harness, _real=presets.acp_profile):
+    return object() if harness == kit.NAME else _real(harness)
+
+
+def _acp_host(_real=presets.acp_host):
+    return _real() or "acp-host"
+
+
+def _acp_command(harness, env=None, _real=presets.acp_command):
+    return ("acp-host",) if harness == kit.NAME else _real(harness, env)
+
+
+def _posture_files(harness, cwd, env, _real=presets.check_posture_files):
+    return None if harness == kit.NAME else _real(harness, cwd, env)
+
+
+def _acp_guards(harness, cwd, env, _real=presets.check_acp_guards):
+    return () if harness == kit.NAME else _real(harness, cwd, env)
+
+
+_set = _Set()
+_meta = kit.META
+for _old, _new in {split!r}:
+    _meta = _meta.replace(_old, _new, 1)
+_set.setattr(kit, "META", _meta)
+_set.setattr(kit, "ROWS", kit.ROWS.replace({modes!r}, {all_modes!r}))
+kit.install(_set, meta={meta!r})
+_set.setattr(presets, "acp_profile", _acp_profile)
+_set.setattr(presets, "acp_host", _acp_host)
+_set.setattr(presets, "acp_command", _acp_command)
+_set.setattr(presets, "check_posture_files", _posture_files)
+_set.setattr(presets, "check_acp_guards", _acp_guards)
+_set.setattr(plain, "not_carried", _not_carried)
+'''
+
+#: The toy harness's mode for the `acp` target, whose `links` add comms.
+TOY_ACP_MODE = ('[catalog.modes.acp]\nwords = "toy acp"\ntargets = ["acp"]\n'
+                'links = ["slots", "projects", "comms"]\n'
+                '[catalog.help.acp]\ncommand = ["toy", "acp", "--help"]\nmodes = ["acp"]\n')
+#: What `toy_site` changes in the toy catalog: its terminal and slot mode becomes a mode for
+#: the terminal and one for a slot whose `links` add comms, which its help covers too.
+_TOY_SPLIT = (
+    ('targets = ["terminal", "slot"]\nprompt = "argv"\n',
+     'targets = ["terminal"]\nprompt = "argv"\n\n[catalog.modes.slotted]\nwords = "toy"\n'
+     'args = []\ntargets = ["slot"]\nprompt = "argv"\nlinks = ["slots", "projects", "comms"]\n'),
+    ('modes = ["interactive", "single"]\nothers', 'modes = ["interactive", "single", "slotted"]\nothers'),
+)
+
+#: The modes the toy's rows name, and what `toy_site` names in their place: every mode but
+#: the headless one's own (`output_format` keeps naming it alone).
+_TOY_MODES = 'modes = ["interactive", "single"]'
+_TOY_ALL_MODES = 'modes = ["interactive", "single", "slotted", "acp"]'
+
+
+def toy_site(root: Path) -> Path:
+    """A directory that, put first on a test shell's `site` with the tests folder after it
+    (`FakeSlots.options`), ships the plain test harness `toy` in the shell and every page
+    server it starts: its `sitecustomize.py` installs it with a mode for the `acp` target
+    (`TOY_ACP_MODE`) and its slot launches in a mode of their own, those two modes'
+    `links` adding comms, so the comms rows are offered on `acp` and on a slot and not on
+    the terminal or headless. turns' ACP profile, command and checks for it are stood in
+    for, so the form names its `acp` mode and a preview there reads none of turns, and the
+    plain composer carries the comms rows on those targets.
+    Returns the directory."""
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "sitecustomize.py").write_text(
+        _TOY.format(meta=TOY_ACP_MODE, split=_TOY_SPLIT, modes=_TOY_MODES,
+                    all_modes=_TOY_ALL_MODES))
     return root
 
 

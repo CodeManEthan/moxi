@@ -88,7 +88,7 @@ def test_the_announcement_declares_the_doctor_budget_and_store():
     modules.reset()
     found = modules.load("turns", interface=2)
     assert found.state == modules.PRESENT, found.reason
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})
     fork_found = modules.load("turns", interface=3)
     assert fork_found.state == modules.PRESENT, fork_found.reason
     shell_found = modules.load("turns", interface=4)
@@ -156,6 +156,7 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
         command=lambda _settings, _env: ("sample-acp",),
         tested="1.2.3",
         version_cmd=("sample-acp", "--version"),
+        guard_list_tested="1.2.3",
     )
     only_profile(monkeypatch, profile)
     monkeypatch.setattr(doctor, "_found_command", lambda _word: "/bin/sample-acp")
@@ -170,7 +171,9 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
     assert [row.name for row in rows] == ["ACP sample", "ACP sample MCP"]
     assert rows[0].state == "ok"
     assert "command /bin/sample-acp" in rows[0].detail
-    assert "version 1.2.3, tested 1.2.3; ACP v1" in rows[0].detail
+    assert "version 1.2.3" in rows[0].detail
+    assert "tested 1.2.3; ACP v1" in rows[0].detail
+    assert "guard tool list read from 1.2.3" in rows[0].detail
 
 
 @pytest.mark.parametrize(
@@ -264,6 +267,29 @@ def test_an_override_replaces_a_separate_default_version_command(
     rows = list(doctor._acp_rows(settings, []))  # noqa: SLF001 -- doctor seam test
     assert seen == [expected]
     assert rows[0].state == "ok"
+
+
+@pytest.mark.parametrize(("found", "state", "said"), [
+    ("/tools/sample", "warn", "a saved switch is on"),
+    (None, "off", "Sample isn't installed here; a saved switch is on"),
+])
+def test_a_harness_not_installed_here_warns_of_nothing(monkeypatch, found, state, said):
+    profile = profiles.Profile(
+        name="sample",
+        title="Sample",
+        command=lambda _settings, _env: ("sample", "acp"),
+        tested="9.9",
+        version_cmd=("sample", "--version"),
+        doctor_rows=lambda _env: [("ACP sample switch", "warn", "a saved switch is on"),
+                                  ("ACP sample sign-in", "ok", "signs in in a terminal")],
+    )
+    only_profile(monkeypatch, profile)
+    monkeypatch.setattr(doctor, "_found_command", lambda _word: found)
+    monkeypatch.setattr(moxi_proc, "run", lambda _cmd, **_kwargs: types.SimpleNamespace(
+        returncode=0, stdout=b"sample 9.9\n", stderr=b""))
+    rows = {row.name: row for row in doctor._acp_rows({}, [])}  # noqa: SLF001 -- doctor seam test
+    assert (rows["ACP sample switch"].state, rows["ACP sample switch"].detail) == (state, said)
+    assert rows["ACP sample sign-in"].state == "ok"
 
 
 def test_a_sweep_keeps_a_live_orphans_agent_record(tmp_path, monkeypatch):
@@ -425,7 +451,6 @@ def test_the_store_lives_in_turns_state(state_home):
     assert path.name == hooktimes.FILE and path.is_relative_to(state_home)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
 def test_the_codex_host_times_a_ping_from_its_stamp(monkeypatch, tmp_path):
     from moxi_turns.results import StopFacts
 
@@ -447,14 +472,18 @@ def test_the_codex_host_times_a_ping_from_its_stamp(monkeypatch, tmp_path):
             pass
 
     rec = hooktimes.Recorder("codex", path=tmp_path / "h.jsonl")
-    server = codex_hooks.HookServer(Harness(), tmp_path / "hooks.sock", times=rec).start()
+    if codex_hooks.answers_over_ipc():
+        server = codex_hooks.IpcHookServer(
+            Harness(), codex_hooks.hooks_name("codex-0123456789ab"), times=rec).start()
+    else:
+        server = codex_hooks.HookServer(Harness(), tmp_path / "hooks.sock", times=rec).start()
     try:
         monkeypatch.setattr(codex_hooks, "_STARTED", time.time() - 0.25)
         for event, data in (("UserPromptSubmit", {"session_id": "thread-1"}),
                             ("UserPromptSubmit", {"session_id": "another"})):
             monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(data)))
             monkeypatch.setattr(sys, "stdout", io.StringIO())
-            assert codex_hooks.main(["--socket", str(server.socket_path), event]) == 0
+            assert codex_hooks.main(["--socket", server.address, event]) == 0
     finally:
         server.stop()
     got = hooktimes.read(tmp_path / "h.jsonl")

@@ -23,8 +23,8 @@ from moxi_dev.testing import toml_string, wait_for
 import launcher_fake_turns as fake_turns
 import launcher_starts as starts
 from launcher_fake_harness import Harness, run_child
-from moxi_launcher import (api, catalog, children, cli, first, presets, skills, slots,
-                           store, targets)
+from moxi_launcher import (api, catalog, children, cli, first, presets, scratch, skills,
+                           slots, store, targets)
 from moxi_launcher import accounts as launch_accounts
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.compose import Context, claude, codex, common
@@ -340,7 +340,8 @@ def test_a_terminal_launch_becomes_the_harness(tmp_path, work, harness, monkeypa
     assert got.pid_started is not None and got.session_id == SID
     assert got.argv == seen["preview"]
     assert got.env == {"MOXI_USAGE_WARN_AT": "2x", "MOXI_LAUNCHER_REQUEST": "r1",
-                       claude.DISABLE_AUTO_COMPACT_ENV: "1"}
+                       claude.DISABLE_AUTO_COMPACT_ENV: "1",
+                       "MOXI_LAUNCHER_SCRATCH": str(scratch.place_of("r1"))}
     prompt = common.prompt_path(targets.runs_dir(), "r1")
     assert Path(prompt).exists() and "--append-system-prompt-file" in run["argv"]
     if os.name == "posix":
@@ -1899,3 +1900,54 @@ def test_the_settings_a_launch_was_judged_on_are_the_ones_it_gets(work, tmp_path
         argv = list(composition.argv)
         assert str(given) not in argv
         assert composition.settings_file.path in argv
+
+
+# -- the rows a launch takes on its target ------------------------------------------------
+
+@pytest.fixture
+def toy_acp(monkeypatch):
+    """The toy plain harness with an `acp` mode whose `links` add comms, turns and cache,
+    with comms, slots and projects installed."""
+    from test_catalog_fields import ACP_MODE, no_acp_reads
+
+    import launcher_plain_kit as kit
+
+    meta = ACP_MODE.replace('"projects", "comms"]', '"projects", "comms", "turns", "cache"]')
+    kit.install(monkeypatch, meta=meta)
+    no_acp_reads(monkeypatch)
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
+    monkeypatch.setattr(slots, "links", lambda name: name in {"comms", "projects", "slots"})
+    monkeypatch.setattr(api, "_identity_taken", lambda name, scope, replacing=None: None)
+
+
+def toy_request(work: Path, *argv: str) -> LaunchRequest:
+    parsed = catalog.parse(["--harness", "toy", *argv], "toy")
+    return LaunchRequest(typed=dict(parsed.values), cwd=str(work), request_id="r1",
+                         actor="ann")
+
+
+def test_a_preview_refuses_a_slot_launch_the_rows_its_target_doesnt_take(toy_acp, work):
+    from moxi_launcher.compose import plain
+
+    with pytest.raises(catalog.NeedsModule) as caught:
+        api.preview(toy_request(work, "--target", "slot", "--slot", "1", "--director", "d"))
+    assert (caught.value.problem, caught.value.hint) == (
+        "director is not taken by toy launches",
+        "leave director out: a toy launch uses slots, projects")
+    with pytest.raises(plain.NotCarried) as caught:
+        api.preview(toy_request(work, "--target", "slot", "--slot", "1", "--identity", "x"))
+    assert caught.value.problem == ("toy launches take no comms name: comms reaches Claude "
+                                    "and Codex sessions only")
+    assert nothing_written()
+
+
+def test_a_replayed_option_row_is_judged_on_the_replayed_launchs_target(monkeypatch,
+                                                                        toy_acp):
+    # `director`, since no ACP launch takes a cache-timer row, whatever its links.
+    monkeypatch.setattr(slots, "links", lambda name: True)
+    values = {"director": "ann"}
+    assert api._unoffered_option("toy", "acp", values, "director") is None
+    assert values == {"director": "ann"}
+    said = api._unoffered_option("toy", "slot", values, "director")
+    assert said == "director ann is not applied: director is not taken by toy launches"
+    assert values == {"director": catalog.row("toy", "director").default}

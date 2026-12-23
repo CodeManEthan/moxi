@@ -3,7 +3,8 @@ launcher's real page server: the word that opens it, the panel at the window's r
 with Home's column moved aside, its groups and their subgroups, the find field, a row
 changed there reaching the harness's command line, the rows a plain harness can't carry
 left out, the line under the box that names the changed rows with its `Reset`, a value
-that can do harm turned on and launched or copied once, the rows the button's place draws, a tool denied in Tools > Built-in reaching the
+that can do harm turned on and launched or copied once, the rows the button's place draws,
+built again for each launch target the button comes to, a tool denied in Tools > Built-in reaching the
 command line beside the rules the defaults hold, the account picker of a harness with several
 accounts, and the panel on a narrow page.
 
@@ -27,6 +28,7 @@ from moxi_launcher import presets
 
 WAIT_S = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_S
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+fetch_read = _copying.fetch_read
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
@@ -578,7 +580,7 @@ def test_the_warning_colour_is_the_themes_in_light_and_in_dark(fake, ui_contexts
 
 def test_a_row_whose_flag_the_harness_hides_carries_a_dim_mark(fake, ui_page):
     def hide(route) -> None:
-        answer = route.fetch()
+        answer = fetch_read(route)
         data = answer.json()
         for one in data["harnesses"]:
             for field in one["fields"]:
@@ -834,3 +836,128 @@ def test_the_account_picker_shows_the_default_and_launches_with_the_account_pick
             file.unlink()
         else:
             file.write_text(was)
+
+
+# --- the rows of each launch target ----------------------------------------------------------
+
+TARGETS = "**/m/launcher/api/targets"
+
+
+@pytest.fixture(scope="module")
+def toy(ui_shells, module_fake, tmp_path_factory, on_path):
+    """A shell whose page servers ship the test harness `toy` (`kit.toy_site`): the comms
+    rows are offered on its `acp` target and in a slot, not in a terminal. Home's box is
+    drawn for it from the user's defaults."""
+    options = module_fake.options()
+    site = kit.toy_site(tmp_path_factory.mktemp("toy-site"))
+    shell = ui_shells(**{**options, "site": [str(site), *options["site"]]})
+    file = presets.path(env=shell.env)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text('[defaults]\nharness = "toy"\n')
+    return shell
+
+
+@pytest.fixture
+def toy_page(toy, fake, ui_contexts):
+    """A page on the toy shell, Home on a folder of the test's own."""
+    kit.fresh_place(toy)
+    page = ui_contexts(toy).pages[0]
+    page.set_viewport_size({"width": 1400, "height": 900})
+    return page
+
+
+def pick_run(piece, lead: str) -> None:
+    piece.locator(".more").click()
+    piece.locator(f'[data-menu="run"] button[data-run="{lead}"]').click()
+    expect(piece.locator('[data-menu="run"]')).to_have_count(0)
+
+
+def previewed(page, piece) -> dict:
+    """The request `Preview` in the button's menu sends."""
+    piece.locator(".more").click()
+    entry = piece.locator('[data-menu="run"] button[data-act="preview"]')
+    with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as sent:
+        entry.click()
+    return json.loads(sent.value.post_data)
+
+
+def comms(panel):
+    """Seat > Comms opened; returns the comms identity's control."""
+    group(panel, "seat").click()
+    panel.locator('button[data-sub="seat/Comms"]').click()
+    return row(panel, "identity")
+
+
+def test_the_sessions_page_draws_identity_and_a_terminal_lets_it_go(toy_page):
+    piece = kit.open_home(toy_page)
+    pick_run(piece, "Sessions page")
+    expect(piece.locator(".go")).to_have_text("Launch on the Sessions page")
+    panel = open_options(piece)
+    name = comms(panel)
+    expect(panel.locator('[data-row="identity"]')).to_contain_text("Comms identity")
+    name.fill("kestrel")
+    body = previewed(toy_page, piece)
+    assert body["values"]["identity"] == "kestrel" and body["values"]["target"] == "acp", body
+    # A terminal doesn't take the row: it goes, and the request carries no name.
+    pick_run(piece, "Your terminal")
+    expect(piece.locator(".go")).to_have_text("Copy command")
+    expect(panel.locator('[data-row="identity"]')).to_have_count(0)
+    body = previewed(toy_page, piece)
+    assert "identity" not in body["values"] and body["values"]["target"] == "terminal", body
+    # Back on the Sessions page the row is there again, empty.
+    pick_run(piece, "Sessions page")
+    expect(row(panel, "identity")).to_have_value("")
+    body = previewed(toy_page, piece)
+    assert "identity" not in body["values"], body
+
+
+def test_a_new_read_of_the_slots_builds_the_rows_for_the_place_it_gives(toy_page, module_fake):
+    piece = kit.open_home(toy_page)
+    expect(piece.locator(".go")).to_have_text("Launch in slot 2")
+    panel = open_options(piece)
+    comms(panel).fill("kestrel")
+    # The slots can no longer be read: the button falls back to the terminal, which doesn't
+    # take the row, so it goes with its value before the next drawing.
+    module_fake.script(placed=2, slots=kit.free(2, 3), list="error")
+    piece.locator(".more").click()
+    expect(piece.locator(".go")).to_have_text("Copy command")
+    expect(panel.locator('[data-row="identity"]')).to_have_count(0)
+    with toy_page.expect_request(lambda request: request.url.endswith(PREVIEW)) as sent:
+        piece.locator('[data-menu="run"] button[data-act="preview"]').click()
+    body = json.loads(sent.value.post_data)
+    assert "identity" not in body["values"] and body["values"]["target"] == "terminal", body
+    # Read again with a slot free, the row is back for a slot launch, empty.
+    module_fake.script(placed=2, slots=kit.free(2, 3))
+    piece.locator(".more").click()
+    expect(piece.locator(".go")).to_have_text("Launch in slot 2")
+    toy_page.keyboard.press("Escape")
+    expect(row(panel, "identity")).to_have_value("")
+
+
+def test_a_place_that_rules_cloud_out_builds_the_rows_for_the_place_the_button_falls_back_to(toy_page):
+    def offered(route) -> None:
+        answer = fetch_read(route)
+        route.fulfill(response=answer, json={**answer.json(), "cloud_offered": True,
+                                             "cloud_notes_offered": False})
+
+    toy_page.route(TARGETS, offered)
+    piece = kit.open_home(toy_page)
+    expect(piece.locator(".go")).to_have_text("Launch in slot 2")
+    panel = open_options(piece)
+    comms(panel).fill("kestrel")
+    # Cloud takes no row: the panel closes, and the value is kept for the next launch.
+    pick_run(piece, "Cloud")
+    expect(piece.locator(".go")).to_have_text("Launch in the cloud")
+    expect(piece.locator("[data-panel]")).to_have_count(0)
+    # Scratch on the line rules Cloud out: the button is back in slot 2, whose rows the
+    # panel draws, the value kept through Cloud.
+    piece.locator(".where .face").click()
+    piece.locator('[data-menu="where"] .prow[data-place="scratch"]').click()
+    expect(piece.locator(".go")).to_have_text("Launch in slot 2")
+    expect(piece.locator(".opt")).to_have_text("Options · 1")
+    piece.locator(".opt").click()
+    panel = piece.get_by_role("complementary", name="Options")
+    expect(row(panel, "identity")).to_have_value("kestrel")
+    body = previewed(toy_page, piece)
+    assert body["values"]["identity"] == "kestrel" and body["values"]["target"] == "slot", body
+

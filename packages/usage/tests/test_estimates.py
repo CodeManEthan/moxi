@@ -4,6 +4,7 @@ kept per table, and the listener firing at an estimate. Each table is the test's
 built here, except the sweep over the shipped one."""
 
 import datetime
+import json
 import math
 import re
 import subprocess
@@ -207,7 +208,10 @@ def test_which_files_import_estimates():
                          r"from moxi_usage import estimates\b)", re.MULTILINE)
     found = sorted(path.name for path in source.glob("*.py")
                    if path.name != "estimates.py" and pattern.search(path.read_text("utf-8")))
-    assert found == ["ceiling.py", "mark.py", "stop.py"]
+    assert found == ["ceiling.py", "doctor.py", "mark.py", "safety.py", "stop.py"]
+    # api.py names the module as a home of its names and imports it only when asked
+    assert not pattern.search((source / "api.py").read_text("utf-8"))
+    assert '"estimates"' in (source / "api.py").read_text("utf-8")
 
 
 def test_the_standing_ratios_and_the_assumed_window():
@@ -429,6 +433,47 @@ def test_a_priced_model_does_not_import_estimates():
     assert out == ["False"]
 
 
+def test_a_percent_on_a_priced_model_with_a_window_does_not_import_estimates():
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); from conftest import doc; "
+            "from moxi_usage import mark, models, thresholds; "
+            "t = models.Table(doc({'m-1': {'input': 10.0, 'output': 50.0, "
+            "'cache_read': 0.5, 'window': 1000000}})); "
+            "f = thresholds.fold(thresholds.Call(50000, cache_read=25000, model='m-1') "
+            "for _ in range(4)); "
+            "p = thresholds.point(f, table=t, marks=('30%',)); "
+            "mark.bound_thresholds(p, hard_mark=None, reported_window=500000); "
+            "assert p.marks['30%'].tokens == 150000; "
+            "print('moxi_usage.estimates' in sys.modules)")
+    out = subprocess.run([sys.executable, "-c", code, str(Path(__file__).parent)],
+                         capture_output=True, text=True, check=True).stdout.split()
+    assert out == ["False"]
+
+
+def test_a_percent_on_an_unpriced_model_looks_in_the_points_own_table():
+    found = table(extra={"claude-own-4-1": {"input": 10.0, "output": 50.0,
+                                            "window": 400_000}})
+    point = point_of("claude-own-4-1", found, marks=("30%",))
+    point.calls = 4
+    assert mark.bound_thresholds(point, hard_mark=None, reported_window=None) is None
+    assert (tokens(point), point.marks["30%"].words) == ({"30%": 120_000}, None)
+    assert point.estimate.words is None                  # nothing else was estimated
+    point = point_of("claude-opus-5-6", table(extra={"claude-opus-5-5": WRITES}),
+                     marks=("30%", "2x"))
+    point.calls = 4
+    mark.bound_thresholds(point, hard_mark=None, reported_window=None)
+    assert tokens(point) == {"30%": 300_000, "2x": exact("2x", 0.05)}
+    assert point.marks["30%"].words == f"estimated from claude-opus-5-5; {UPDATE}"
+    assert point.estimate.words == f"estimated from claude-opus-5-5; {UPDATE}"
+    assert mark.estimate_words(point, "30%") == point.marks["30%"].words
+    point = point_of("claude-nobody-9", table(), marks=("30%",))
+    point.calls = 4
+    mark.bound_thresholds(point, hard_mark=None, reported_window=None)
+    assert tokens(point) == {"30%": 60_000}
+    assert mark.estimate_words(point, "30%") == (
+        f"estimated from an assumed 200,000-token window; {UPDATE}")
+    assert mark.estimate_words(point) is None and mark.estimate_words(point, "2x") is None
+
+
 # --- the whole of it at the listener ----------------------------------------------------
 
 S, P, G = 40_000, 20_000, thresholds.STARTING_GROWTH_TOKENS
@@ -446,7 +491,8 @@ def opus_table(monkeypatch):
 
 
 def listened(model, warn_at="2x"):
-    """A Claude session on `model`, settled at S and P, and a call to the listener."""
+    """A Claude session on `model`, settled at S and P, and a call to the listener; and
+    the line the first call past the catch-up told the session."""
     transcript = sessions.testing.ClaudeTranscript(Path(sessions.root("claude")),
                                                    session_id=SESSION)
 
@@ -465,13 +511,17 @@ def listened(model, warn_at="2x"):
 
     for _ in range(4):
         context(S, read=P)
-    assert heard() is None and heard() is None
-    return context, heard
+    assert heard() is None                       # a catch-up says nothing
+    told = heard()
+    assert heard() is None
+    return context, heard, told
 
 
 def test_the_listener_warns_a_newer_opus_at_its_previous_versions_mark(opus_table):
     at = math.ceil(thresholds.mark_exact(S, P, G, 1.0, 0.05, "2x"))
-    context, heard = listened("claude-opus-5-6")
+    context, heard, told = listened("claude-opus-5-6")
+    assert told == (f"context marks for claude-opus-5-6 are estimated from claude-opus-5-5; "
+                    f"{UPDATE}. They are capped at 90% of its 1,000,000-token window.")
     context(at - 1)
     assert heard() is None
     context(at)
@@ -482,7 +532,10 @@ def test_the_listener_warns_a_newer_opus_at_its_previous_versions_mark(opus_tabl
 
 def test_the_listener_warns_an_unknown_family_by_180k_on_the_standing_ratios(opus_table):
     at = min(math.ceil(thresholds.mark_exact(S, P, G, 1.25, 0.1, "2x")), 180_000)
-    context, heard = listened("claude-nobody-9")
+    context, heard, told = listened("claude-nobody-9")
+    assert told == (f"context marks for claude-nobody-9 are estimated from standing ratios; "
+                    f"{UPDATE}. They are capped at 90% of an assumed 200,000-token window, "
+                    "the stop mark aside.")
     context(at - 1)
     assert heard() is None
     context(at)
@@ -494,3 +547,137 @@ def test_the_listener_warns_an_unknown_family_by_180k_on_the_standing_ratios(opu
 def test_today_is_counted_in_utc():
     date = datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc).date().isoformat()
     assert date == TODAY
+
+
+# --- the line a session is told ---------------------------------------------------------
+
+def told_line(model, said, window, *, assumed=False):
+    capped = (f"an assumed {window:,}-token window, the stop mark aside" if assumed
+              else f"its {window:,}-token window")
+    return f"context marks for {model} are {said}. They are capped at 90% of {capped}."
+
+
+def test_the_line_names_the_window_reported_own_borrowed_or_assumed():
+    rows = {"claude-opus-5-5": {**WRITES, "window": 500_000}}
+    own = {"input": 10.0, "output": 50.0, "window": 400_000}
+    borrowed = f"estimated from claude-opus-5-5; {UPDATE}"
+    for extra, reported, window in ((rows, 150_000, 150_000),
+                                    ({**rows, "claude-opus-5-6": own}, None, 400_000),
+                                    (rows, None, 500_000)):
+        point = point_of("claude-opus-5-6", table(extra=extra))
+        mark.bound_thresholds(point, hard_mark=None, reported_window=reported)
+        assert (point.estimate.window, point.estimate.assumed) == (window, False)
+        assert estimates.line_of(point) == told_line("claude-opus-5-6", borrowed, window)
+    point = point_of("claude-nobody-9", table())
+    mark.bound_thresholds(point, hard_mark=None, reported_window=None)
+    assert (point.estimate.window, point.estimate.assumed) == (200_000, True)
+    assert estimates.line_of(point) == told_line(
+        "claude-nobody-9", f"estimated from standing ratios; {UPDATE}", 200_000,
+        assumed=True)
+    assert "window" not in point.as_dict() and "estimate" not in point.as_dict()
+
+
+def test_a_point_with_no_estimate_or_an_exact_mark_has_no_line():
+    point = point_of("claude-nobody-9", table(), g=0)
+    mark.bound_thresholds(point, hard_mark=None, reported_window=None)
+    assert estimates.line_of(point) is None and point.estimate.window is None
+    point = thresholds.point(fold_of("acme-coder-2"), table=table(("acme/acme-coder-2",)),
+                             marks=("2x",))
+    mark.bound_thresholds(point, hard_mark=None, reported_window=None, provider="acme")
+    assert estimates.line_of(point) is None
+
+
+@pytest.mark.parametrize("date,fresh", [(TODAY, True), ("2026-10-27", False)])
+def test_the_line_with_a_snapshot_of_today_or_of_three_days_ago(date, fresh, monkeypatch):
+    monkeypatch.setattr(estimates.time, "time", lambda: NOW)
+    point = point_of("claude-nobody-9", table(snapshot=snapshot_on(date)))
+    mark.bound_thresholds(point, hard_mark=None, reported_window=None)
+    config = str(Layout("usage").config_file())
+    said = (f"estimated from standing ratios; the price table of {date} lacks it too: add "
+            f"a [[model]] row to {config} with id, input, output, cache_read and window"
+            if fresh else f"estimated from standing ratios; {UPDATE}")
+    assert estimates.line_of(point) == told_line("claude-nobody-9", said, 200_000,
+                                                 assumed=True)
+
+
+def test_the_remedy_for_several_models_asks_a_row_for_each():
+    found = table(snapshot=snapshot_on(TODAY))
+    config = str(Layout("usage").config_file())
+    assert estimates.remedy(found, now=NOW, count=2) == (
+        f"the price table of {TODAY} lacks them too: add a [[model]] row for each to "
+        f"{config} with id, input, output, cache_read and window")
+    assert estimates.names_config(estimates.remedy(found, now=NOW))
+    assert estimates.remedy(table(), now=NOW, count=3) == UPDATE
+    assert not estimates.names_config(UPDATE)
+
+
+@pytest.mark.parametrize("launcher", [True, False], ids=["launcher", "no-launcher"])
+def test_with_the_fetch_on_the_words_add_that_moxi_fetches_once_a_day(launcher,
+                                                                      monkeypatch):
+    from moxi import modules
+
+    available = modules.available
+    monkeypatch.setattr(modules, "available",
+                        lambda name: launcher if name == "launcher" else available(name))
+    path = Layout("usage").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[prices]\nfetch_unknown = true\n", encoding="utf-8")
+    daily = f"; {estimates.DAILY}" if launcher else ""
+    assert estimates.fetches_daily() is launcher
+    assert estimates.remedy(table(), now=NOW) == UPDATE + daily
+    assert not estimates.names_config(UPDATE + daily)
+    fresh = estimates.remedy(table(snapshot=snapshot_on(TODAY)), now=NOW)
+    assert fresh.endswith(f"cache_read and window{daily}") and estimates.names_config(fresh)
+    assert estimates.words("claude-opus-5-6", "claude-opus-5-5", table=table(),
+                           now=NOW) == f"estimated from claude-opus-5-5; {UPDATE}{daily}"
+    path.write_text("[prices]\nfetch_unknown = false\n", encoding="utf-8")
+    assert estimates.remedy(table(), now=NOW) == UPDATE and not estimates.fetches_daily()
+
+
+# --- what a session was told ------------------------------------------------------------
+
+def test_session_estimates_reads_the_models_a_session_was_told(opus_table):
+    _context, _heard, told = listened("claude-opus-5-6")
+    assert told is not None
+    found = estimates.session_estimates(SESSION)
+    assert found == estimates.session_estimates(SESSION, harness="claude")
+    [one] = found
+    assert (one.model, one.row, one.provider) == ("claude-opus-5-6", "claude-opus-5-5", None)
+    assert one.words == f"estimated from claude-opus-5-5; {UPDATE}"
+    assert isinstance(one.at, float)
+    assert one.as_dict() == {"model": "claude-opus-5-6", "row": "claude-opus-5-5",
+                             "provider": None, "at": one.at, "words": one.words}
+    assert estimates.session_estimates(SESSION, harness="codex") == []
+
+
+def test_session_estimates_of_a_session_with_no_file_is_empty_and_creates_nothing():
+    marks_dir = mark.state_dir()
+    assert not marks_dir.exists()
+    assert estimates.session_estimates("0190b000-0000-7000-8000-0000000004ff") == []
+    assert estimates.session_estimates("0190b000-0000-7000-8000-0000000004ff",
+                                       harness="claude") == []
+    assert estimates.session_estimates("../not-an-id") == []
+    assert not marks_dir.exists()
+
+
+def test_session_estimates_keeps_the_order_told_and_skips_what_it_cannot_read(opus_table):
+    path = mark.state_file("claude", SESSION)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"schema": mark.SCHEMA, "harness": "claude",
+                                "session_id": SESSION, "readers": [], mark.TOLD_KEY: [
+        {"model": "claude-nobody-9", "from": None, "at": NOW},
+        {"model": 3, "from": None, "at": NOW},
+        "claude-x-1",
+        {"model": "claude-opus-5-6", "from": "claude-opus-5-5", "provider": "acme",
+         "at": NOW + 1},
+        {"model": "claude-opus-5-5", "from": None, "at": NOW + 2},          # priced now
+    ]}))
+    before = path.read_bytes()
+    found = estimates.session_estimates(SESSION)
+    assert [(one.model, one.row, one.provider) for one in found] == [
+        ("claude-nobody-9", None, None), ("claude-opus-5-6", "claude-opus-5-5", "acme")]
+    assert path.read_bytes() == before
+    path.write_text(json.dumps({"schema": mark.SCHEMA, mark.TOLD_KEY: {"model": "m"}}))
+    assert estimates.session_estimates(SESSION) == []
+    path.write_text("{not json")
+    assert estimates.session_estimates(SESSION) == []

@@ -11,10 +11,17 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 #: `api.tell(to_queue_owner=True)`); interface 6 adds the heads-up for an alert its
 #: recipient hasn't read (`api.tell(heads_up=...)`) and `[policy] heads_up_to`; interface
 #: 7 adds the operator tell, a copy and a ring in one call (`api.tell_operator`);
-#: interface 8 adds the linked-chat read (`api.chat_link`) and the read of the operator's
-#: words in a message (`api.operator_words`); interface 9 adds the read of the replies to
-#: one message (`api.replies_to`).
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9})
+#: interface 8 adds the linked-chat read (`api.chat_link`) and the operator's words in a
+#: message: their read (`api.operator_words`) and the `words` and `asked` keywords of
+#: `api.send` and `api.check` that write them; interface 9 adds the read of the replies to
+#: one message (`api.replies_to`); interface 10 is 9 plus the terminal wrapper
+#: (`api.TERMINAL_WRAPPER`, `moxi comms terminal`); interface 11 is 9 plus the person
+#: mark (`api.attributed`'s `person`, `api.keeps_person_mark`); interface 12 is 10 and
+#: 11 together plus the ACP wrapper's host options (`api.ACP_WRAPPER_FLAGS`); interface
+#: 13 is 12 plus a send-only name's message that takes replies (`api.send_as`'s
+#: `replies_until`, `api.end_replies`, `api.keeps_marked_replies`, `api.replies_to`'s
+#: `person`).
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.
@@ -28,9 +35,12 @@ OPTIONAL = {
                 "4, an adapter records each answer beside the launch's run files until "
                 "the first turn error, so a queued run can distinguish completed work "
                 "from a harness error. Through interface 2, comms revokes a granted "
-                "sender when its launch ends. Without launcher no launch record is "
-                "written, and the grant stays until its claiming process ends or it is "
-                "revoked directly.",
+                "sender when its launch ends. Through interface 10, the daemon asks "
+                "whether a name is a seat's and whose launch a bind is: a session the "
+                "launcher started as another name is refused a seat's name, and one whose "
+                "launch can't be shown binds it with a mark. Without launcher no launch "
+                "record is written, the grant stays until its claiming process ends or it "
+                "is revoked directly, and no name is a seat's.",
     "cache": "The cold-send hold: mail to an agent whose prompt cache went cold waits for "
              "its next turn, and a cache comms cannot read refuses the send. Without it "
              "every agent reads as having no cache, gets its mail at once, and each "

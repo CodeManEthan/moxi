@@ -98,13 +98,17 @@ def test_the_guard_is_declared_as_turns_reads_it():
     assert (g.name, g.who, g.judge, g.switch, g.on_error) == (
         "transcript-read", "any", "moxi_sessions.readguard:judge",
         "guard.transcript_read", "allow")
-    assert g.calls == {"claude": ("Read", "Grep", "Glob", "Bash"), "codex": ("Bash",),
+    assert g.calls == {"antigravity": ("read_file", "run_command"),
+                       "claude": ("Read", "Grep", "Glob", "Bash"), "codex": ("Bash",),
                        "copilot": ("Bash", "Glob", "Grep", "Read"),
+                       "grok": ("grep", "list_dir", "monitor", "read_file",
+                                "run_terminal_command"),
                        "muse": ("bash", "bash_input", "monitor", "powershell",
                                 "powershell_input", "read_file", "search"),
                        "pi": ("read", "grep", "find", "ls", "bash", "powershell")}
     assert g.problems() == []
     assert readguard.CALLS["pi"] == g.calls["pi"]
+    assert set(readguard.SHELLS) <= set(readguard.CALLS)
     for harness, shells in readguard.SHELLS.items():
         assert set(shells) <= set(readguard.CALLS[harness]), harness
 
@@ -776,22 +780,85 @@ def test_the_roots_follow_the_launch_env(home, tmp_path):
     assert isinstance(got, turns.Deny)
 
 
-# --- faults allow -----------------------------------------------------------------------
+# --- faults raise -----------------------------------------------------------------------
 
-def test_a_config_that_cannot_be_read_allows_the_call(home, own_config, caplog):
+def test_a_config_that_cannot_be_read_makes_the_judge_raise(home, own_config, caplog):
     write_config(own_config, "[claude]\nunknown = 1\n")
     with caplog.at_level(logging.WARNING, logger="moxi.sessions"):
-        assert readguard.judge(call("Read", {"file_path": transcript(home)},
-                                    home=home)) is None
-    assert "it was allowed" in caplog.text
+        with pytest.raises(config.ConfigError, match="claude.unknown"):
+            readguard.judge(call("Read", {"file_path": transcript(home)}, home=home))
+    assert "could not check a call" in caplog.text
 
 
-def test_any_judge_fault_allows_the_call(home, monkeypatch, caplog):
+def test_any_judge_fault_makes_the_judge_raise(home, monkeypatch, caplog):
     monkeypatch.setattr(readguard, "decide", lambda *a, **k: 1 / 0)
     with caplog.at_level(logging.WARNING, logger="moxi.sessions"):
-        assert readguard.judge(call("Read", {"file_path": transcript(home)},
+        with pytest.raises(ZeroDivisionError):
+            readguard.judge(call("Read", {"file_path": transcript(home)}, home=home))
+    assert "could not check a call" in caplog.text
+
+
+def test_a_fault_is_logged_once_per_kind(home, monkeypatch, caplog):
+    monkeypatch.setattr(readguard, "decide", lambda *a, **k: 1 / 0)
+    with caplog.at_level(logging.WARNING, logger="moxi.sessions"):
+        for _ in range(3):
+            with pytest.raises(ZeroDivisionError):
+                readguard.judge(call("Read", {"file_path": transcript(home)}, home=home))
+    assert len(caplog.records) == 1
+
+
+def test_a_turns_it_cannot_reach_for_the_refusal_makes_the_judge_raise(home, monkeypatch,
+                                                                       caplog):
+    def gone(interface=None):
+        raise LookupError("turns is missing")
+
+    monkeypatch.setattr(readguard, "_turns", gone)
+    with caplog.at_level(logging.WARNING, logger="moxi.sessions"):
+        with pytest.raises(LookupError, match="turns is missing"):
+            readguard.judge(call("Read", {"file_path": transcript(home)}, home=home))
+    assert "could not reach turns for its refusal" in caplog.text
+
+
+def test_a_list_of_accounts_that_cannot_be_read_makes_the_judge_raise(home, monkeypatch):
+    from moxi import accounts
+
+    def unread(env=None, *, settings=None):
+        raise config.ConfigError("config.toml", "accounts", "entry 1 is not a table",
+                                 "write each as an [[accounts]] table")
+
+    monkeypatch.setattr(accounts, "configured", unread)
+    with pytest.raises(config.ConfigError, match="accounts"):
+        readguard.judge(call("Read", {"file_path": transcript(home)}, home=home))
+
+
+def test_a_call_that_is_not_the_guards_stays_none_on_every_harness(home, monkeypatch):
+    monkeypatch.setattr(readguard, "transcript_roots",
+                        lambda *a: pytest.fail("a call not the guard's was judged"))
+    for harness, tools in readguard.CALLS.items():
+        assert readguard.judge(call("WebFetch", {"url": "x"}, harness=harness,
                                     home=home)) is None
-    assert "it was allowed" in caplog.text
+        for tool in tools:
+            got = turns.ToolCall(harness=harness, session_id=SESSION, agent_id=None,
+                                 tool=tool, input=None, cwd="/work", env={"HOME": str(home)})
+            assert readguard.judge(got) is None
+
+
+def test_through_turns_runner_a_raising_judge_lets_the_call_run_with_one_line(home,
+                                                                              monkeypatch):
+    run = importlib.import_module("moxi_turns.guards.run")
+
+    monkeypatch.setattr(readguard, "decide", lambda *a, **k: 1 / 0)
+    runner = run.GuardRunner("claude", settings=lambda: (["sessions.transcript-read"], 3000),
+                             record=lambda *a: None, clear=lambda *a: None)
+    try:
+        runner.reload()
+        got = runner.ask(call("Read", {"file_path": transcript(home)}, home=home),
+                         ["sessions.transcript-read"])
+    finally:
+        runner.close()
+    assert got.deny is None
+    assert got.broken == (run.break_line("sessions.transcript-read",
+                                         "it raised ZeroDivisionError: division by zero"),)
 
 
 def test_input_it_cannot_read_runs(home):
@@ -824,7 +891,8 @@ def test_the_doctor_row_is_off_by_default(home, own_config):
     assert (row.module, row.name, row.state) == ("sessions", "guard", "off")
     assert "moxi config set sessions guard.transcript_read true" in row.detail
     rows = list(doctor.rows())
-    assert rows[-2] == row and rows[-1].name == "cut list"
+    assert rows[-3] == row
+    assert [r.name for r in rows[-2:]] == ["cut list", "cloud"]
 
 
 def test_the_doctor_row_is_ok_when_on_and_turns_enforces_it(home, own_config):

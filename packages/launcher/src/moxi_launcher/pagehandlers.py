@@ -220,6 +220,7 @@ from . import agent_names
 from . import api
 from . import catalog
 from . import children
+from . import counting
 from . import first
 from . import identity
 from . import job
@@ -353,13 +354,31 @@ def _offered_values(row: catalog.Row, available: Callable[[str], bool],
     return words, notes
 
 
+def _answer(row: catalog.Row, available: Callable[[str], bool], harness: str,
+            target: str | None, notes: list[str]) -> dict[str, Any]:
+    """Whether `row` is offered for a `harness` launch on `target` (None: the file's
+    `links`, `catalog.not_offered`), as the form reads it: `needs_absent`, `shown`, and
+    `note`, the reason it isn't offered, else `notes` on its values."""
+    why = catalog.not_offered(row, available, harness, target)
+    return {"needs_absent": why is not None,
+            "shown": why is None and all(available(module) for module in row.shown_with),
+            "note": why[0] if why is not None else ("; ".join(notes) or None)}
+
+
 def field(row: catalog.Row, available: Callable[[str], bool], harness: str) -> dict[str, Any]:
     """One catalog row as the UI shell's form reads it, for a `harness` launch. A row
     whose catalog entry has no `label` is called by its name, the underscores as spaces.
     A row this install doesn't offer for the harness, or one a plain harness's launch
-    can't carry, is marked `needs_absent` with the reason in `note`."""
-    why = catalog.not_offered(row, available, harness)
+    can't carry, is marked `needs_absent` with the reason in `note`: the answer for a
+    target no mode names its own `links` for. `targets` holds, by launch target of the
+    harness (`catalog.launch_targets`), each target's answer that differs from it."""
     values, notes = _offered_values(row, available, harness)
+    answer = _answer(row, available, harness, None, notes)
+    by_target = {}
+    for target in catalog.launch_targets(harness):
+        there = _answer(row, available, harness, target, notes)
+        if there != answer:
+            by_target[target] = there
     default, items = _value_of(row, row.default)
     return {
         "name": row.name, "type": row.type, "doc": row.doc,
@@ -370,14 +389,15 @@ def field(row: catalog.Row, available: Callable[[str], bool], harness: str) -> d
         "hidden": row.hidden, "posture": row.posture,
         # The form reads one module's name; a row needing several says so in `note`.
         "requires": row.requires if isinstance(row.requires, str) else None,
-        "needs_absent": why is not None,
-        "note": why[0] if why is not None else ("; ".join(notes) or None),
+        "needs_absent": answer["needs_absent"],
+        "note": answer["note"],
         "group": row.group, "sub": row.sub,
         "label": row.label or row.name.replace("_", " ").capitalize(),
         "danger": list(row.danger), "carry": row.carry, "modes": list(row.modes),
-        "shown": why is None and all(available(module) for module in row.shown_with),
+        "shown": answer["shown"],
         "typed": row.typed_with is None or available(row.typed_with),
         "not_yet": [],
+        "targets": by_target,
     }
 
 
@@ -394,7 +414,7 @@ def child_field(name: str, spec: children.KeySpec) -> dict[str, Any]:
         "group": spec.group, "sub": None,
         "label": spec.label or name.replace("_", " ").capitalize(),
         "danger": [], "carry": True, "modes": [], "shown": True, "typed": True,
-        "not_yet": sorted(children.NOT_YET.get(name, ())),
+        "not_yet": sorted(children.NOT_YET.get(name, ())), "targets": {},
     }
 
 
@@ -957,6 +977,21 @@ def modes(harness: str, identity: str | None,
     return out
 
 
+def form_laid(request: presets.Request, harness: str | None,
+              available: Callable[[str], bool]) -> presets.Layered:
+    """The layers `/api/form` fills its rows from, for `harness` when one is asked: the
+    rows some launch target of the harness takes (`presets.layered`'s `some_target`), since
+    the page picks the target after it reads the form, the preset checked as `check`
+    checks it. A request that check refuses is laid as a launch on the layers' target lays
+    it, whose refusal, if it refuses too, is the form's."""
+    found = presets.read()
+    try:
+        return presets.layered(request, harness=harness, presets=found, available=available,
+                               some_target=True)
+    except REFUSALS:
+        return presets.layered(request, harness=harness, presets=found, available=available)
+
+
 def form(seat: str | None = None, project_preset: str | None = None,
          harness: str | None = None, identity: str | None = None) -> dict[str, Any]:
     """`/api/form`'s answer: the harness the form is drawn for (`harness`, else the one the
@@ -966,11 +1001,12 @@ def form(seat: str | None = None, project_preset: str | None = None,
     with no rows and its refusal. The `harness` row holds the layers' harness, which is
     `harness` only when none is asked or the layers name the one asked. `modes` is for
     the harness the form is drawn for, under the comms name `identity`; `accounts` is
-    `form_accounts`'s."""
+    `form_accounts`'s. The rows are those some launch target takes (`form_laid`), since
+    the page picks the target after it reads the form."""
     request = presets.Request(seat=seat or None, project_preset=project_preset or None)
     available = _available()
     try:
-        laid = presets.layered(request, harness=harness, available=available)
+        laid = form_laid(request, harness, available)
     except REFUSALS as exc:
         drawn = _form_harness(request, harness)
         return _up(harness=drawn, rows=[], modes=modes(drawn, identity, available),
@@ -1662,8 +1698,12 @@ def _queue_job_row(raw: Mapping[str, Any], group: str,
                    known: dict[str, str] | None = None) -> dict[str, Any]:
     """One queued job from `tick.listing()`'s data, shaped for `/api/queue` and the
     `queue` topic. Keeps `queue list`'s order without sorting; `known` as
-    `harness_name` takes it."""
+    `harness_name` takes it. `count` is the words `queue list` prints of a running job's
+    place in the command count, null where it prints none; `watcher` is true for a job
+    added with `--watcher`."""
     pos = raw.get("position")
+    settings_map = raw.get("settings") if isinstance(raw.get("settings"), Mapping) else {}
+    words = raw.get("count") if group == "running" else None
     bound_s = raw.get("bound_s")
     is_command = raw.get("harness") == "command"
     harness = "command" if is_command else str(raw["harness"])
@@ -1695,12 +1735,15 @@ def _queue_job_row(raw: Mapping[str, Any], group: str,
         "updated_at": str(raw["updated_at"]),
         "ended_at": str(raw["ended_at"]) if raw.get("ended_at") is not None else None,
         "notices": _queue_notices(notices),
+        "count": words if isinstance(words, str) and words != counting.IN_COUNT else None,
+        "watcher": settings_map.get(counting.WATCHER) is True,
     }
 
 
 def gather_queue() -> dict[str, Any]:
     """The `queue` topic and `/api/queue`: rotation entries in rotation order, then
-    running, waiting (in pick order from `tick.listing()`) and last ended jobs."""
+    running, waiting (in pick order from `tick.listing()`) and last ended jobs, and the
+    command count's numbers (`counts`, null when the read failed)."""
     try:
         listed = tick.listing().data
         entries = [_queue_rotation(item) for item in listed.get("entries") or ()]
@@ -1714,10 +1757,11 @@ def gather_queue() -> dict[str, Any]:
         jobs = [_queue_job_row(item, group, notice_rows.get(int(item["seq"]), ()), known)
                 for group, item in grouped]
         return _up(entries=entries, presets_error=listed.get("presets_error"),
-                   walked=int(listed.get("walked") or 0), jobs=jobs)
+                   walked=int(listed.get("walked") or 0), jobs=jobs,
+                   counts=dict(listed["counts"]))
     except Exception as exc:
         return _failed(exc, "reading the run queue failed", entries=[], presets_error=None,
-                       walked=0, jobs=[])
+                       walked=0, jobs=[], counts=None)
 
 
 def read_queue(call: Any) -> dict[str, Any]:
@@ -2162,13 +2206,14 @@ def _is_path(row: catalog.Row) -> bool:
 
 
 def tokens(values: Mapping[str, Any], harness: str,
-           available: Callable[[str], bool]) -> tuple[list[str], dict[str, object]]:
+           available: Callable[[str], bool],
+           target: object = None) -> tuple[list[str], dict[str, object]]:
     """The form's values as the words a `harness` launch's command line would type,
     each with its row's option, and the values the command line can't type (an optional
     switch set off, a list emptied), already typed. A value spelled as the command line
     spells it; a path must be absolute (or start with `~`), since the page server's own
     directory means nothing to the user. Raises a refusal for a row the harness doesn't
-    have or this install doesn't offer, and for a bad spelling."""
+    have or this install doesn't offer on `target`, and for a bad spelling."""
     words: list[str] = []
     typed: dict[str, object] = {}
     extra: list[str] = []
@@ -2206,7 +2251,7 @@ def tokens(values: Mapping[str, Any], harness: str,
         else:
             words.append(f"{option}={value}")
             continue
-        why = row.unoffered(available, harness)
+        why = row.unoffered(available, harness, target)
         if why is not None:
             raise catalog.NeedsModule(row, *why)
         typed[name] = row.check(direct)
@@ -2247,8 +2292,10 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     `bad-value`. An emptied list, and a switch with an optional value set off, read as
     left out. Each value is read as typed, as the command line reads it: its words go
     through `catalog.parse` for the launch's harness (`values["harness"]`, else the
-    layers'). Then each row is compared with what `presets.layered` gives it for the same
-    preset and harness: a value equal to it is dropped, and the rest are typed. A
+    layers'), and a row its target (`values["target"]`, else the layers',
+    `presets.target_of`) doesn't take is refused. Then each row is compared with what
+    `presets.layered` gives it for the same preset, harness and target: a value equal to
+    it is dropped, and the rest are typed. A
     leave-out is kept when `[defaults]` or the preset names the row itself, the place and
     one-spelling rules kept that layer's value, and the value is set; else it is dropped,
     since no layer's choice is there to remove. Who set the row counts, not its value: a
@@ -2284,7 +2331,9 @@ def launch_request(body: Mapping[str, Any], request_id: str):
             del values[name]
             asked_out.append(name)
 
-    words, direct = tokens(values, harness, available)
+    target = values.get("target") or presets.target_of(
+        replace(asked, left_out=tuple(asked_out)), presets=found)
+    words, direct = tokens(values, harness, available, target)
     parsed = catalog.parse(words, harness, available=available,
                            off_posture=bool(body.get("off_posture", False)),
                            source="the page")
@@ -2292,10 +2341,15 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     if parsed.extra:
         sent[catalog.EXTRA] = list(parsed.extra)
 
-    offered = catalog.offered(harness, available)
+    offered = catalog.offered(harness, available, target)
+    for name in sent:
+        row = catalog.row(harness, name)
+        if name not in offered and row is not None and row.settable:
+            raise catalog.NeedsModule(
+                row, *(row.unoffered(available, harness, target) or ()))
     unoffered = tuple(name for name in asked_out if name not in offered)
     laid = presets.layered(replace(asked, left_out=unoffered), harness=harness,
-                           presets=found, available=available)
+                           target=target, presets=found, available=available)
     layered = laid.values
 
     typed = {name: value for name, value in sent.items() if value != layered[name]}
@@ -2329,7 +2383,8 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     if off_posture:
         command.append("--off-posture")
     kept, _ = tokens({name: values[name] for name in values
-                      if name in typed and name != catalog.EXTRA}, harness, available)
+                      if name in typed and name != catalog.EXTRA}, harness, available,
+                     target)
     command += kept
     for name in left_out:
         command += ["--leave-out", name]
@@ -2366,7 +2421,8 @@ def request_of(row: store.LaunchRow, available: Callable[[str], bool]) -> dict[s
     launch then started in its caller's directory), and absent when the preset or
     `[defaults]` named it; the brief is `brief` alone, the text the launch read,
     whichever spelling gave it. A row this install no longer offers for the launch's
-    harness is named in `not_offered` instead. `leave_out` has each row the request
+    harness on any of its targets (`catalog.offered_somewhere`, since the request
+    hands on no target) is named in `not_offered` instead. `leave_out` has each row the request
     left out, and each one it set to nothing (a list emptied, a switch with an optional
     value set off, a text emptied). A brief row is there only when `brief` is not in
     `values`, and both are there when the launch left one out and read no brief, so a
@@ -2374,7 +2430,7 @@ def request_of(row: store.LaunchRow, available: Callable[[str], bool]) -> dict[s
     launch that recorded its sources."""
     stored = row.values
     sources: Mapping[str, str] = stored["sources"]
-    offered = catalog.offered(row.harness, available)
+    offered = catalog.offered_somewhere(row.harness, available)
     values: dict[str, Any] = {}
     leave_out: list[str] = []
     not_offered: list[str] = []
@@ -3432,6 +3488,7 @@ __all__ = [
     "fields",
     "form",
     "form_accounts",
+    "form_laid",
     "form_rows",
     "gather_launches",
     "gather_queue",

@@ -1592,6 +1592,339 @@ def test_the_crossing_handler_without_a_launch_log_is_none(monkeypatch, tmp_path
     assert recycle.on_crossing(crossing()) is None
 
 
+# -- the reminder ------------------------------------------------------------------------
+
+#: The reminder's line, word for word.
+REMINDER = (
+    "A subagent finished, and you are still past your context limit. Start no new "
+    "subagents. If others are still running, let them finish. Once none is, write a "
+    "handoff with the handoff skill, stop your background shells, run "
+    "`moxi launcher relaunch --self --handoff <file>` as your last act and end your turn. "
+    "If your work is nearly done, finish it and stop as usual.")
+#: A run's insert time past its grace.
+LONG_AGO = "2020-01-01T00:00:00.000000Z"
+
+
+def reminder(**kw):
+    """The crossing usage asks again with when a subagent ends while it stands."""
+    asked = crossing(**kw)
+    asked.is_reminder = True
+    return asked
+
+
+def reminded_events(conn):
+    return [e for e in store.events(conn, "r1") if e.kind == "recycle-reminded"]
+
+
+def test_a_reminder_gives_its_own_line_and_records_each_ask(conn):
+    limit(conn, "relaunch")
+    assert recycle.crossing_line(conn, crossing(), pid=os.getpid()) == recycle.RELAUNCH_LINE
+    for asks in (1, 2):
+        assert recycle.crossing_line(conn, reminder(), pid=os.getpid()) == REMINDER
+        got = reminded_events(conn)
+        assert [(e.session_id, e.detail) for e in got] == [
+            (SID, {"crossing_key": f"{SID}|1x|2026-10-31T10:00:00Z"})] * asks
+    assert recycle.REMINDER_LINE == REMINDER
+    assert recycle.crossing_line(conn, crossing(), pid=os.getpid()) is None
+    assert len(told_events(conn)) == 1
+    assert store.runs(conn, request_id="r1") == []
+
+
+@pytest.mark.parametrize("flag", [None, False, 1, "yes"])
+def test_a_crossing_whose_reminder_flag_is_missing_or_not_true_is_a_plain_one(conn, flag):
+    limit(conn, "relaunch")
+    assert recycle.crossing_line(conn, crossing(), pid=os.getpid()) == recycle.RELAUNCH_LINE
+    again = crossing()
+    if flag is not None:
+        again.is_reminder = flag
+    assert recycle.crossing_line(conn, again, pid=os.getpid()) is None
+    assert reminded_events(conn) == [] and len(told_events(conn)) == 1
+
+
+def test_a_reminder_needs_no_first_line_before_it(conn):
+    limit(conn, "relaunch")
+    assert recycle.crossing_line(conn, reminder(), pid=os.getpid()) == REMINDER
+    assert len(reminded_events(conn)) == 1 and told_events(conn) == []
+
+
+def test_a_reminder_s_line_says_what_to_do_and_counts_no_subagents():
+    assert "subagent finished" in recycle.REMINDER_LINE
+    assert "relaunch --self --handoff <file>" in recycle.REMINDER_LINE
+    assert recycle.REMINDER_LINE != recycle.RELAUNCH_LINE
+    assert not any(ch.isdigit() for ch in recycle.REMINDER_LINE)
+    assert "REMINDER_LINE" in recycle.__all__
+
+
+@pytest.mark.parametrize("kind", ["relaunch", "exit"])
+def test_a_reminder_while_a_relaunch_or_exit_runs_gets_no_line(conn, caplog, kind):
+    limit(conn, "relaunch")
+    store.insert_run(conn, kind=kind, mode="self", request_id="r1", session_id=SID,
+                     by="ann", state="waiting", job="proc:1@1.0")
+    before = len(store.events(conn, "r1"))
+    with caplog.at_level("INFO", logger="moxi.launcher.recycle"):
+        assert recycle.crossing_line(conn, reminder(), pid=os.getpid()) is None
+    assert reminded_events(conn) == [] and len(store.events(conn, "r1")) == before
+    assert f"{kind} run" in caplog.text
+
+
+@pytest.mark.parametrize("kind", ["relaunch", "exit"])
+def test_an_open_run_holds_back_no_plain_crossing(conn, kind):
+    limit(conn, "relaunch")
+    store.insert_run(conn, kind=kind, mode="self", request_id="r1", session_id=SID,
+                     by="ann", state="waiting", job="proc:1@1.0")
+    assert recycle.crossing_line(conn, crossing(), pid=os.getpid()) == recycle.RELAUNCH_LINE
+
+
+@pytest.mark.parametrize("how", ["stale", "ended", "clear", "keep-warm"])
+def test_a_reminder_beside_a_stale_ended_or_other_run_gets_its_line(conn, how):
+    limit(conn, "relaunch")
+    kind = how if how in ("clear", "keep-warm") else "relaunch"
+    run = store.insert_run(conn, kind=kind, mode="self", request_id="r1", session_id=SID,
+                           by="ann", state="waiting",
+                           job=None if how == "stale" else "proc:1@1.0",
+                           at=LONG_AGO if how == "stale" else None)
+    if how == "ended":
+        assert store.end_run(conn, run.run_id, "error", word="test")
+    assert recycle.crossing_line(conn, reminder(), pid=os.getpid()) == REMINDER
+    assert len(reminded_events(conn)) == 1
+
+
+@pytest.mark.parametrize("gone", [True, False])
+def test_an_old_run_s_job_is_asked_after_with_the_launcher_s_gone_test(conn, monkeypatch,
+                                                                       gone):
+    limit(conn, "relaunch")
+    store.insert_run(conn, kind="relaunch", mode="self", request_id="r1", session_id=SID,
+                     by="ann", state="waiting", job="slots:relaunch-x", at=LONG_AGO)
+    asked = []
+
+    def look(name, *, slots_api=None):
+        asked.append(name)
+        return gone
+
+    monkeypatch.setattr(job, "gone", look)
+    line = recycle.crossing_line(conn, reminder(), pid=os.getpid())
+    assert asked == ["slots:relaunch-x"]
+    assert line == (REMINDER if gone else None)
+
+
+def test_a_young_run_s_job_is_never_asked_after(conn, monkeypatch):
+    limit(conn, "relaunch")
+    store.insert_run(conn, kind="relaunch", mode="self", request_id="r1", session_id=SID,
+                     by="ann", state="waiting", job="slots:relaunch-x")
+
+    def look(name, *, slots_api=None):
+        raise AssertionError("a young run was asked after")
+
+    monkeypatch.setattr(job, "gone", look)
+    assert recycle.crossing_line(conn, reminder(), pid=os.getpid()) is None
+
+
+def test_a_staleness_look_that_fails_gives_the_line_and_logs_it_once(conn, monkeypatch,
+                                                                     caplog):
+    limit(conn, "relaunch")
+    store.insert_run(conn, kind="relaunch", mode="self", request_id="r1", session_id=SID,
+                     by="ann", state="waiting", job="proc:1@1.0", at=LONG_AGO)
+
+    def look(name, *, slots_api=None):
+        raise OSError("no such thing")
+
+    monkeypatch.setattr(job, "gone", look)
+    assert recycle.crossing_line(conn, reminder(), pid=os.getpid()) == REMINDER
+    said = [r.getMessage() for r in caplog.records if "no such thing" in r.getMessage()]
+    assert len(said) == 1
+    assert len(reminded_events(conn)) == 1
+
+
+@pytest.mark.parametrize("values", [
+    '{"recycle_at_limit": "relaunch"}',
+    '{"recycle_at_limit": "relaunch", "warn_at": "off"}',
+    '{"recycle_at_limit": "off", "warn_at": "1x", "sources": {"recycle_at_limit": "typed"}}',
+    '{"scratch": true, "recycle_at_limit": "relaunch", "limit_at": "1x"}',
+    '{"recycle_at_limit": "compact", "limit_at": "1x"}'])
+def test_a_reminder_of_a_launch_that_may_not_relaunch_itself_gets_no_line(conn, script,
+                                                                          values):
+    conn.execute("UPDATE launches SET values_json = ? WHERE request_id = 'r1'", (values,))
+    before = len(store.events(conn, "r1"))
+    assert recycle.crossing_line(conn, reminder(), pid=os.getpid()) is None
+    assert len(store.events(conn, "r1")) == before
+
+
+def test_a_reminder_where_slots_do_not_run_gets_no_line(conn, monkeypatch):
+    monkeypatch.setattr(catalog, "slots_here", lambda: False)
+    limit(conn, "relaunch")
+    assert recycle.crossing_line(conn, reminder(), pid=os.getpid()) is None
+    assert reminded_events(conn) == []
+
+
+def test_a_reminder_of_a_nested_session_or_a_launch_held_elsewhere_gets_no_line(
+        conn, monkeypatch):
+    limit(conn, "relaunch")
+    assert recycle.crossing_line(conn, reminder(), pid=os.getppid()) is None
+    assert recycle.crossing_line(conn, reminder(session_id=NEW), pid=os.getpid()) is None
+    gone = "4194999@1761728401.500000"
+    ident = proc.identity(os.getpid())
+    conn.execute("UPDATE launches SET endpoint = ?, pid = ?, pid_started = ? "
+                 "WHERE request_id = 'r1'", (gone, ident.pid, ident.started))
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "r1")
+    assert recycle.crossing_line(conn, reminder(session_id=NEW), pid=os.getpid()) is None
+    assert store.get(conn, "r1").endpoint == gone
+    assert reminded_events(conn) == []
+
+
+def test_a_reminder_on_a_newer_log_gets_its_line_and_writes_nothing(newer):
+    store.insert_run(newer.conn, kind="relaunch", mode="self", request_id="r1",
+                     session_id=SID, by="ann", state="waiting", job="proc:1@1.0")
+    before = dump(newer.conn)
+    assert recycle.on_crossing(reminder(session_id=NEW)) == REMINDER
+    assert recycle.on_crossing(crossing(session_id=NEW)) == recycle.RELAUNCH_LINE
+    assert recycle.on_crossing(reminder(session_id=NEW)) == REMINDER
+    assert dump(newer.conn) == before
+
+
+def test_a_reminder_of_a_nested_session_on_a_newer_log_gets_no_line(newer):
+    ident = proc.identity(os.getpid())
+    newer.conn.execute("UPDATE launches SET pid = ?, pid_started = ?",
+                       (ident.pid, ident.started))
+    assert recycle.on_crossing(reminder()) is None
+
+
+def test_a_reminder_on_a_locked_store_raises_within_its_bound_and_is_given_next(
+        stamped, tmp_path, monkeypatch):
+    assert recycle.on_crossing(crossing()) == recycle.RELAUNCH_LINE
+    lock_conn = store.connect(tmp_path / "launcher.db")
+    lock_conn.execute("BEGIN IMMEDIATE")
+    real, bounds = store.connect, []
+
+    def connect(*args, **kwargs):
+        bounds.append(kwargs.get("timeout"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, "connect", connect)
+    try:
+        with pytest.raises(store.Busy):
+            recycle.on_crossing(reminder())
+        assert bounds == [recycle.CROSSING_BUSY_S]
+    finally:
+        lock_conn.execute("ROLLBACK")
+        lock_conn.close()
+    assert reminded_events(stamped) == []
+    assert recycle.on_crossing(reminder()) == REMINDER
+    assert len(reminded_events(stamped)) == 1
+
+
+def test_a_fault_at_the_reminded_record_leaves_the_next_ask_its_line(stamped, monkeypatch):
+    real = store.add_event
+
+    def broken(*args, **kw):
+        real(*args, **kw)                        # written, then the write fails
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "add_event", broken)
+        with pytest.raises(sqlite3.OperationalError):
+            recycle.on_crossing(reminder())
+    assert reminded_events(stamped) == []
+    assert recycle.on_crossing(reminder()) == REMINDER
+    assert len(reminded_events(stamped)) == 1
+
+
+def test_home_s_told_at_stays_the_first_line_s_time_after_a_reminder(conn,
+                                                                    ticking_store_clock):
+    from moxi_launcher import state
+
+    limit(conn, "relaunch")
+    assert recycle.crossing_line(conn, crossing(), pid=os.getpid()) == recycle.RELAUNCH_LINE
+    assert recycle.crossing_line(conn, reminder(), pid=os.getpid()) == REMINDER
+    [told] = told_events(conn)
+    [again] = reminded_events(conn)
+    assert again.at > told.at
+    got = state.state(SID, conn=conn, slots_api=FakeSlots(), cache=None).recycle
+    assert got.told_at == told.at
+
+
+#: usage's prices for the model the session runs on, as usage's config file holds them.
+USAGE_PRICES = """
+[[model]]
+id = "claude-opus-5-5"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+"""
+#: The crossing mark alone, as a `relaunch` launch stamps it.
+CROSSING_ONLY = {"MOXI_USAGE_WARN_AT": "off", "MOXI_USAGE_CROSSING_AT": "1x"}
+SUBAGENT = "a0190b00000004b1"
+STARTED_BY = "toolu_01Kf3qVb7d2"
+
+
+class UsageSession:
+    """A Claude session's record, whose context the test sets request by request, and
+    its events as turns hands them to usage's listeners."""
+
+    def __init__(self, sessions, moxi_home: str):
+        # A Moxi home of its own: with none, usage reads this machine's settings.
+        self.env = {**CROSSING_ONLY, "MOXI_HOME": moxi_home}
+        self.t = sessions.testing.ClaudeTranscript(Path(sessions.root("claude")),
+                                                   session_id=SID)
+        self.usage = sessions.testing.usage
+
+    def context(self, tokens, *, read=1000):
+        self.t.user("go")
+        request = self.t.request(usage_block=self.usage(
+            input_tokens=tokens - read, cache_read=read, cache_write=0),
+            model="claude-opus-5-5")
+        request.text("ok")
+        self.t.flush()
+
+    def tool(self):
+        return SimpleNamespace(
+            event="after-tool", harness="claude", session_id=SID, env=self.env,
+            agent_id=None, tool="Bash", tool_use_id="toolu_1", is_error=False,
+            point="after", record_path=str(self.t.path), cwd="/work")
+
+    def ended(self, task_id):
+        """The prompt that tells a background task's end, as Claude Code submits it."""
+        e = self.tool()
+        e.event, e.opens, e.record_path = "prompt", False, None
+        e.text = (f"<task-notification>\n<task-id>{task_id}</task-id>\n"
+                  f"<tool-use-id>{STARTED_BY}</tool-use-id>\n<status>completed</status>\n"
+                  "<summary>Agent \"look\" completed</summary>\n<result>found it</result>\n"
+                  "</task-notification>\n")
+        return e
+
+
+def test_a_session_past_its_mark_is_told_and_reminded_through_usage_s_listeners(
+        usage_group, monkeypatch):
+    from moxi.paths import Layout
+
+    sessions = pytest.importorskip("moxi_sessions.api", reason="sessions is not installed")
+    thresholds = pytest.importorskip("moxi_usage.thresholds", reason="usage is not installed")
+    config = Layout("usage").config_file()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(USAGE_PRICES, encoding="utf-8")
+    monkeypatch.setattr(thresholds, "STARTING_WEIGHT_CALLS", 10 ** 15)
+    monkeypatch.setattr(usage_group.mark, "handler_wait", lambda: 5.0)
+    limit(usage_group.conn, "relaunch")
+    mark = usage_group.mark
+    s = UsageSession(sessions, os.environ["MOXI_HOME"])
+    for _ in range(4):
+        s.context(40_000, read=20_000)
+    assert mark.on_tool(s.tool()) is None
+    assert mark.on_tool(s.tool()) is None
+    s.context(110_000)
+    first = mark.on_tool(s.tool())
+    assert first is not None and recycle.RELAUNCH_LINE in first
+    assert REMINDER not in first
+    child = s.t.subagent(SUBAGENT, tool_use_id=STARTED_BY)
+    child.user("look")
+    child.flush()
+    assert mark.on_tool(s.tool()) is None        # a later request of the main session
+    again = mark.on_prompt(s.ended(SUBAGENT))
+    assert again is not None and REMINDER in again
+    assert recycle.RELAUNCH_LINE not in again
+    assert len(told_events(usage_group.conn)) == 1
+    assert len(reminded_events(usage_group.conn)) == 1
+
+
 # -- the retired compact at the limit ----------------------------------------------------
 
 

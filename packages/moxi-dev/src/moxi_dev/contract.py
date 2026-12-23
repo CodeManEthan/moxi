@@ -141,6 +141,7 @@ CORE_MODULES = frozenset({
     "ipc",
     "log",
     "memgate",
+    "mentions",
     "modules",
     "names",
     "owned",

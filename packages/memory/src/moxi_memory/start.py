@@ -19,7 +19,8 @@ held lock delays it but doesn't lose it.
 - `start_waiting()`: a child that runs the request waiting in the state store.
 - `fire(event)`: a turns `turn` or `gone` event, passed to `start_turn` or `start_gone`.
 - `stored(harness, sessions)`: sessions wrote sessions into a store of its own (an
-  upload); its `moxi.sessions.stored` entry point. Starts one catch-up walk.
+  upload, or a pulled cloud copy); its `moxi.sessions.stored` entry point. Starts one
+  catch-up walk.
 
 Each returns the child's process id, or None when it started nothing. Standard library
 at import; the core is imported at the first start.

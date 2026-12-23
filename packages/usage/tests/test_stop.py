@@ -145,13 +145,30 @@ def test_it_runs_only_in_a_session_whose_launch_stamped_a_stop_mark(where):
 
 # --- before the latch -------------------------------------------------------------------
 
+def blank(harness="claude"):
+    """The session's record, holding a prompt and no request yet; its path."""
+    if harness == "codex":
+        rollout = sessions.testing.CodexRollout(Path(sessions.root("codex")),
+                                                thread_id=SESSION)
+        rollout.user("go")
+        rollout.write()
+        return str(rollout.path)
+    transcript = sessions.testing.ClaudeTranscript(Path(sessions.root("claude")),
+                                                   session_id=SESSION)
+    transcript.user("go")
+    transcript.flush()
+    return str(transcript.path)
+
+
 @pytest.mark.parametrize("tool,tool_input", [
     ("Grep", {"pattern": "x"}), ("Bash", {"command": "pytest -q"}),
     ("Write", {"file_path": "/elsewhere/a.py", "content": "x"}), ("Agent", {}),
 ])
 def test_with_no_latch_every_call_runs(where, tool, tool_input):
-    assert stop.decide(call(where, tool, tool_input)) is None
-    assert stop.judge(call(where, tool, tool_input, turns_call=True)) is None
+    record = blank()
+    assert stop.decide(call(where, tool, tool_input, record_path=record)) is None
+    assert stop.judge(call(where, tool, tool_input, record_path=record,
+                           turns_call=True)) is None
 
 
 def marked_record(*, compact_at=None, request_at=None):
@@ -764,18 +781,23 @@ def test_the_latch_is_written_once_and_held_after_it_is_found(where):
     assert stop.decide(bash(where, "ls")) is not None
 
 
-def test_a_latch_that_cannot_be_read_is_no_latch_and_logged_once(where, caplog):
+def test_a_latch_that_cannot_be_read_raises_and_is_logged_once(where, caplog):
+    from moxi_usage.ceiling import Unchecked
+
+    record = blank()
     path = stop.latch_file("claude", SESSION)
     path.parent.mkdir(parents=True)
     path.write_text("not json")
     with caplog.at_level(logging.WARNING, logger="moxi.usage"):
-        assert stop.decide(bash(where, "ls")) is None
-        assert stop.decide(bash(where, "pytest")) is None
+        for command in ("ls", "pytest"):
+            with pytest.raises(Unchecked, match="is there and can't be read"):
+                stop.judge(bash(where, command, record_path=record, turns_call=True))
     assert len(caplog.records) == 1
-    assert "can't be read; it counts as no latch" in caplog.records[0].message
+    assert "can't be read" in caplog.records[0].message
+    assert stop.latched("claude", SESSION) is None        # still no latch to the listener
     assert stop.latch("claude", SESSION, mark="2.5x", tokens=1, threshold=1, model=None,
                       at=NOW)                     # a broken file is written over
-    assert stop.decide(bash(where, "ls")) is not None
+    assert stop.decide(bash(where, "ls", record_path=record)) is not None
 
 
 def test_an_id_that_cannot_name_a_file_has_no_latch(where):
@@ -786,15 +808,16 @@ def test_an_id_that_cannot_name_a_file_has_no_latch(where):
     assert stop.latched("claude", "../x") is None
 
 
-def test_a_broken_judge_lets_the_call_run(where, monkeypatch, caplog):
+def test_a_broken_judge_raises(where, monkeypatch, caplog):
     def broken(call, **kwargs):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(stop, "decide", broken)
     latch()
     with caplog.at_level(logging.WARNING, logger="moxi.usage"):
-        assert stop.judge(bash(where, "ls", turns_call=True)) is None
-    assert caplog.records[0].message == "the stop could not judge a call; it was allowed"
+        with pytest.raises(RuntimeError, match="boom"):
+            stop.judge(bash(where, "ls", turns_call=True))
+    assert caplog.records[0].message == "the stop could not check a call"
 
 
 def test_the_sweep_removes_latches_past_their_age():
@@ -827,7 +850,8 @@ def patch(path):
 
 
 def test_a_codex_session_with_no_latch_runs_every_call(where):
-    assert stop.decide(codex_call(where, "Bash", {"command": "pytest -q"})) is None
+    assert stop.decide(codex_call(where, "Bash", {"command": "pytest -q"},
+                                  record_path=blank("codex"))) is None
 
 
 @pytest.mark.parametrize("tool,tool_input", [
@@ -858,7 +882,8 @@ def test_a_latched_codex_session_is_refused_the_rest(where, tool, tool_input, wh
     if tool == "apply_patch" and "outside" in why:
         assert repr(filled["command"].split("*** Add File: ", 1)[1].splitlines()[0]) in reason
         assert repr(where.handoffs) in reason
-    assert stop.decide(call(where, "Grep", {"pattern": "x"})) is None  # claude's: no latch
+    assert stop.decide(call(where, "Grep", {"pattern": "x"},
+                            record_path=blank())) is None  # claude's: no latch
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])
@@ -1845,3 +1870,260 @@ def test_an_opencode_run_whose_messages_name_nowhere_to_run_reads_as_cant_see(wh
                        record_path=str(db.write()))
     assert got.seen is False and got.reason == "the record names no folder a call runs in"
 
+
+
+# --- what raises ------------------------------------------------------------------------
+# A judge that can't check a call raises; None means it looked.
+
+def marked_env(where):
+    return {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}
+
+
+def test_a_session_whose_record_is_not_found_makes_the_judge_raise(where):
+    from moxi_usage.ceiling import Unchecked
+
+    with pytest.raises(Unchecked, match=f"no session {SESSION} found"):
+        stop.judge(call(where, turns_call=True))
+
+
+def test_a_record_that_cannot_be_read_makes_the_judge_raise(where, tmp_path):
+    with pytest.raises(sessions.Unreadable):
+        stop.judge(call(where, record_path=str(tmp_path / "gone.jsonl"), turns_call=True))
+
+
+def unpriced_record(*, row="", reads=True):
+    """A Claude record on a model no shipped row prices, `row` as usage's config."""
+    write_config(row)
+    transcript = sessions.testing.ClaudeTranscript(Path(sessions.root("claude")),
+                                                   session_id=SESSION)
+    for _ in range(4):
+        made = sessions.testing.usage(input_tokens=20_000, cache_read=20_000, cache_write=0)
+        if not reads:
+            del made["cache_read_input_tokens"]
+        transcript.user("go")
+        transcript.assistant("ok", usage=made, model="claude-nobody-9")
+    transcript.flush()
+    return transcript
+
+
+def test_a_stop_mark_on_a_model_with_no_price_and_no_estimate_makes_the_judge_raise(where):
+    from moxi_usage.ceiling import Unchecked
+
+    transcript = unpriced_record(reads=False)
+    with pytest.raises(Unchecked, match="does not say its input tokens"):
+        stop.judge(call(where, env=marked_env(where), record_path=str(transcript.path),
+                        turns_call=True))
+
+
+def test_a_stop_mark_on_a_price_row_that_gives_no_mark_makes_the_judge_raise(where):
+    from moxi_usage.ceiling import Unchecked
+
+    transcript = unpriced_record(row='[[model]]\nid = "claude-nobody-9"\ninput = 0.0\n'
+                                     'output = 1.0\ncache_read = 0.0\n')
+    with pytest.raises(Unchecked, match="1.5x mark for claude-nobody-9 can't be worked out"):
+        stop.judge(call(where, env=marked_env(where), record_path=str(transcript.path),
+                        turns_call=True))
+
+
+def test_a_later_request_whose_mark_works_out_ends_the_fault(where):
+    """The newest request decides: one that couldn't be judged raises, and a priced one
+    under its mark after it lets the next call run."""
+    from moxi_usage.ceiling import Unchecked
+
+    model = "claude-small-window"
+    transcript = unpriced_record(reads=False, row=f'''[[model]]
+id = "{model}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 100000
+''')
+    asked = call(where, env=marked_env(where), record_path=str(transcript.path),
+                 turns_call=True)
+    with pytest.raises(Unchecked):
+        stop.judge(asked)
+    for _ in range(4):
+        transcript.user("go")
+        transcript.assistant("ok", usage=sessions.testing.usage(
+            input_tokens=20_000, cache_read=20_000, cache_write=0), model=model)
+    transcript.flush()
+    assert stop.judge(asked) is None
+
+
+def test_a_stop_mark_on_a_price_row_that_does_not_read_makes_the_judge_raise(where):
+    from moxi.config import ConfigError
+    from moxi.paths import Layout
+
+    transcript = marked_record()
+    Layout("usage").config_file().write_text(
+        '[[model]]\nid = "claude-small-window"\ninput = "dear"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="has input 'dear'"):
+        stop.judge(call(where, env=marked_env(where), record_path=str(transcript.path),
+                        turns_call=True))
+
+
+def test_a_stop_mark_on_an_estimate_does_not_raise(where):
+    transcript = unpriced_record()
+    assert stop.judge(call(where, env=marked_env(where), record_path=str(transcript.path),
+                           turns_call=True)) is None
+
+
+def test_a_compaction_whose_warn_mark_cannot_be_worked_out_raises_until_it_latches(where):
+    from moxi_usage.ceiling import Unchecked
+
+    transcript = unpriced_record(row='[[model]]\nid = "claude-nobody-9"\ninput = 0.0\n'
+                                     'output = 1.0\ncache_read = 0.0\nwindow = 100000\n')
+    transcript.compaction(pre_tokens=30_000)
+    transcript.flush()
+    made = call(where, env=marked_env(where), record_path=str(transcript.path),
+                turns_call=True)
+    for _ in range(2):                           # the compaction is read once, and kept
+        with pytest.raises(Unchecked, match="1x mark for claude-nobody-9"):
+            stop.judge(made)
+    transcript.user("go")
+    transcript.assistant("ok", usage=sessions.testing.usage(
+        input_tokens=89_000, cache_read=1_000, cache_write=0), model="claude-nobody-9")
+    transcript.flush()                           # past the window's bound: the stop
+    assert isinstance(stop.judge(made), turns.Deny)
+
+
+# --- what stays None ---------------------------------------------------------------------
+
+def opencode_call(where, *, requests=0):
+    """An OpenCode main session, with `requests` finished steps of 20k."""
+    root = Path(sessions.root("opencode"))
+    db = sessions.testing.OpenCodeDb(root.parent, name=root.name)
+    main = db.session(model=("anthropic", "claude-opus-5-5"))
+    main.user("go", model=("anthropic", "claude-opus-5-5"))
+    for _ in range(requests):
+        reply = main.assistant(model=("anthropic", "claude-opus-5-5"))
+        reply.step(input_tokens=19_000, cache_read=1_000, output=10)
+        reply.complete()
+    db.write()
+    return SimpleNamespace(harness="opencode", session_id=main.id, agent_id=None,
+                           tool="bash", tool_use_id="call_1", input={"command": "pytest"},
+                           cwd=where.work, record_path=None, env=stamps(where), prompts=())
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_a_record_with_no_request_yet_stays_none_on_each_harness(where, harness):
+    if harness == "opencode":
+        made = opencode_call(where)
+    else:
+        made = (codex_call if harness == "codex" else call)(
+            where, "Bash", {"command": "pytest"}, record_path=blank(harness))
+    assert stop.judge(made) is None
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_a_session_with_no_stop_mark_stays_none_on_each_harness(where, harness):
+    env = {"HOME": where.home}
+    if harness == "opencode":
+        made = SimpleNamespace(**{**vars(opencode_call(where)), "env": env})
+    else:
+        made = (codex_call if harness == "codex" else call)(where, "Bash",
+                                                            {"command": "pytest"}, env=env)
+    assert stop.judge(made) is None             # no record read, none needed
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_a_session_not_past_its_mark_stays_none_on_each_harness(where, harness):
+    if harness == "opencode":
+        made = opencode_call(where, requests=4)
+    elif harness == "codex":
+        rollout = sessions.testing.CodexRollout(Path(sessions.root("codex")),
+                                                thread_id=SESSION)
+        rollout.turn()
+        rollout.user("go")
+        for n in range(4):
+            rollout.request(sessions.testing.token_usage(input_tokens=20_000, cached=10_000),
+                            response_id=f"resp_{n}")
+        rollout.write()
+        made = codex_call(where, "Bash", {"command": "pytest"}, record_path=str(rollout.path))
+    else:
+        made = call(where, "Bash", {"command": "pytest"},
+                    record_path=str(marked_record().path))
+    assert stop.judge(made) is None
+
+
+def test_the_commit_switch_does_not_act_in_a_new_process_and_raises_nothing(where):
+    """A check made by a new process can't compare `HEAD` with an earlier call's: the
+    rule simply doesn't act there."""
+    transcript = marked_record(request_at=warn_at() + 1)
+    env = {**marked_env(where), "MOXI_USAGE_STOP_AT_COMMIT": "1"}
+    for _ in range(2):
+        stop.reset()                             # each check a new process
+        assert stop.judge(call(where, env=env, record_path=str(transcript.path),
+                               turns_call=True)) is None
+    assert stop.latched("claude", SESSION) is None
+
+
+# --- a refusal already earned stands --------------------------------------------------------
+
+def test_a_latched_session_stays_refused_with_its_record_gone(where, tmp_path):
+    latch()
+    gone = str(tmp_path / "gone.jsonl")
+    assert stop.judge(call(where, record_path=gone, turns_call=True)) is not None
+    stop.reset()                                 # a new process reads the latch's file
+    assert isinstance(stop.judge(call(where, record_path=gone, turns_call=True)), turns.Deny)
+
+
+def test_a_latched_session_stays_refused_with_the_config_unreadable(where, tmp_path, caplog):
+    latch()
+    write_config('[stop]\ndeny_text = 3\n')
+    gone = str(tmp_path / "gone.jsonl")
+    with caplog.at_level(logging.WARNING, logger="moxi.usage"):
+        got = stop.judge(call(where, record_path=gone, turns_call=True))
+    assert isinstance(got, turns.Deny) and got.reason.startswith(stopped(where))
+    assert "the stop uses its shipped words" in caplog.text
+
+
+def test_a_latch_that_cannot_be_written_leaves_the_stop_as_it_is(where, monkeypatch):
+    from moxi import files
+
+    transcript = marked_record(request_at=90_000)
+
+    def refused(*args, **kwargs):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(files, "update", refused)
+    made = call(where, env=marked_env(where), record_path=str(transcript.path),
+                turns_call=True)
+    assert isinstance(stop.judge(made), turns.Deny)
+    assert isinstance(stop.judge(made), turns.Deny)
+    assert not stop.latch_file("claude", SESSION).exists()
+
+
+# --- through turns' runner, as the user's machine has it -------------------------------------
+
+def _through_runner(where, made, caplog, env=None):
+    """`made` asked of usage.stop through turns' own runner, with turns' log caught."""
+    run = importlib.import_module("moxi_turns.guards.run")
+    runner = run.GuardRunner("claude", env=stamps(where) if env is None else env,
+                             settings=lambda: ([], 3000),
+                             record=lambda *a: None, clear=lambda *a: None)
+    try:
+        runner.reload()
+        with caplog.at_level(logging.WARNING, logger="moxi.turns.guards"):
+            return runner.ask(made, ["usage.stop"])
+    finally:
+        runner.close()
+
+
+def test_through_turns_runner_a_raising_judge_lets_the_call_run_with_no_line(where, caplog):
+    got = _through_runner(where, call(where, turns_call=True), caplog)
+    assert got.deny is None and got.lines == () and got.broken == ()
+    assert [(b.id, b.log_only) for b in got.breaks] == [("usage.stop", True)]
+    assert (f"usage.stop could not check a Grep call (it raised Unchecked: no session "
+            f"{SESSION} found") in caplog.text
+
+
+def test_through_turns_runner_a_stop_mark_on_a_model_with_no_price_gives_no_line(
+        where, caplog):
+    transcript = unpriced_record(reads=False)
+    env = marked_env(where)
+    got = _through_runner(where, call(where, env=env, record_path=str(transcript.path),
+                                      turns_call=True), caplog, env=env)
+    assert got.deny is None and got.lines == () and got.broken == ()
+    assert "usage.stop could not check a Grep call" in caplog.text
+    assert "does not say its input tokens" in caplog.text

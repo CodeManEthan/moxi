@@ -29,7 +29,8 @@ takes any object with the same methods, so a test gives it a stand-in.
   `HeldRun` it gives says how the run ended.
 - `start_check(...)`, with `check`'s arguments, and `start_local(place, values)`, with
   `local`'s, run that same held run in a thread of this process and give at once its
-  `Background` handle, which the lander keeps from pass to pass. The run's tag is chosen
+  `Background` handle, which the lander keeps from pass to pass: its carry's check, and
+  each batch's local check, beside its passes. The run's tag is chosen
   first and written into the checkout's git folder (`rebuilding.TAG_FILE`) before the
   thread starts, so the holder record, every process the run starts and that file carry
   the same tag; the thread removes the file when the run ends. `Background.end` stops a
@@ -63,26 +64,27 @@ takes any object with the same methods, so a test gives it a stand-in.
 - `failures(place, commit, read)` lists the failures of a red read's runs at `commit`
   (`failures.of_run`): each run's failed jobs by the setting's `jobs` command, of the
   jobs the setting names where every workflow is read by its jobs, and the tests their
-  logs name (`LOG_FAILED`), each failure of a job the read's workflows give a
-  `stands_for` holding the job it stands for. Raises `ci.ReadFailed` when either
-  command fails, and, running nothing, for a read with a run still running; `RanOut`, a
-  `ci.ReadFailed`, when a failure log gave no answer within its bound.
+  logs name (`failed_tests`), each failure of a job the read's workflows give a
+  `stands_for` holding the job it stands for. Raises `ci.ReadFailed` when a read
+  fails, and, running nothing, for a read with a run still running; `RanOut`, a
+  `ci.ReadFailed`, when a run's failure logs gave no answer within their bound.
 
-The three `gh` commands the setting does not give, cancellation, the rerun and
-`LOG_FAILED`, take the
-repository the setting's own commands name (`ci.gh_repo`: the first `--repo` or `-R`
-of `status`, `ids` or `jobs`), so they read the runs those commands read.
+The `gh` commands the setting does not give, cancellation, the rerun and the failure
+logs' reads, take the repository the setting's own commands name (`ci.gh_repo`: the
+first `--repo` or `-R` of `status`, `ids` or `jobs`), so they read the runs those
+commands read.
 - `remove(place, ref)` deletes `ref` on the remote; what git said is not read, since the
   sweep removes a ref left behind.
 
-A rerun, a failure log and a removal each take `timeout_s`, their bound in seconds,
-`PUSH_TIMEOUT_S` when None: the lander gives them `ci.status_timeout_s` while a carry's
-check runs.
+A rerun, the failure logs of one run together, and a removal each take `timeout_s`,
+their bound in seconds, `PUSH_TIMEOUT_S` when None: the lander gives them
+`ci.status_timeout_s` while a carry's check runs.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import subprocess
 import sys
@@ -108,8 +110,11 @@ LOCAL_TIMEOUT_S = 4 * 3600.0
 CARRY_STEP = "queue.carry"
 #: The reading of a run or gating job that was cancelled.
 CANCELLED = ci.CANCELLED
-#: The command that prints the logs of a run's failed jobs, `{run}` its id.
+#: The command that prints the logs of a run's failed jobs, `{run}` its id, read for a
+#: run whose failed jobs don't all have an id (`failed_tests`).
 LOG_FAILED = ("gh", "run", "view", ci.RUN, "--log-failed")
+#: What gh prints for an answer of HTTP 404: a job log the host doesn't have.
+_NOT_FOUND = re.compile(r"\bHTTP 404\b")
 #: How long `Background.end` tries to end a run, in seconds.
 END_S = 60.0
 #: The repository reads used only by a configured queued-job move.
@@ -194,7 +199,7 @@ class Background:
         self._tag_file = rebuilding.git_dir(place) / rebuilding.TAG_FILE
         files.atomic_write(self._tag_file, self.tag + "\n", mode=0o644)
         self._thread = threading.Thread(target=self._run, daemon=True,
-                                        name=f"carry-check-{self.tag[:8]}")
+                                        name=f"queue-check-{self.tag[:8]}")
         self._thread.start()
 
     def _run(self) -> None:
@@ -314,7 +319,8 @@ class Read:
     gives it, the argvs that ran, the ids of every run not completed (`going`), and the
     subset that holds the reading at pending (`running`), the gating jobs still waited
     for (`waiting`), the run read by each workflow (`workflow_runs`), and the runs whose
-    recorded cancellation is still taking effect (`cancelling`)."""
+    recorded cancellation is still taking effect (`cancelling`). `attempts` pairs each
+    run read with its attempt, where the status command printed one (`attempt_of`)."""
 
     word: str
     runs: tuple[str, ...] = ()
@@ -327,6 +333,16 @@ class Read:
     waiting: tuple[str, ...] = ()
     workflow_runs: tuple[str | None, ...] = ()
     cancelling: tuple[str, ...] = ()
+    attempts: tuple[tuple[str, int], ...] = ()
+
+    def attempt_of(self, run: str) -> int | None:
+        """The attempt the run `run` was read at, or None where none was printed."""
+        return dict(self.attempts).get(str(run))
+
+
+def is_attempt(value) -> bool:
+    """Whether `value` is a run's attempt as gh prints it: a whole number from 1."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
 
 def _pending_names(workflows: Sequence[Mapping]) -> tuple[str, ...]:
@@ -384,6 +400,62 @@ def _said(argv: Sequence[str], *, cwd, timeout_s: float | None) -> Said:
     said = "\n".join(part.strip() for part in (done.stdout or "", done.stderr or "")
                      if part.strip())
     return Said(done.returncode, said)
+
+
+def _log_failed(argv: Sequence[str], log: Said) -> ci.ReadFailed:
+    """The failed read of a log by `argv` that exited with an error, naming its last
+    line."""
+    lines = log.said.splitlines()
+    tail = f": {lines[-1]}" if lines else ""
+    return ci.ReadFailed(argv, f"exited {log.code}{tail}", said=log.said)
+
+
+def failed_tests(found: ci.Declared, run: str, jobs: Sequence[Mapping], *, cwd,
+                 timeout_s: float,
+                 clock: Callable[[], float] = time.monotonic) -> dict[str, list[str]]:
+    """The tests the logs of the run `run`'s failed `jobs` name, by job name, read one
+    after another within `timeout_s` seconds for them all, as `clock` counts them, from
+    the repository the setting's own commands name (`gh_repo`).
+
+    Each job's own log is read by its `databaseId` (`ci.PICK_LOG`), and the tests its
+    `FAILED` lines name in any step are filed under the job's name
+    (`failures.tests_of_job_log`); jobs of one name share their entry. A job concluded
+    `startup_failure` whose log the host doesn't have (HTTP 404) names no test. Where a
+    job has no `databaseId`, the run's failed logs are read in one by `LOG_FAILED`
+    (`failures.tests_of_log`). Raises `RanOut` when the logs gave no answer within the
+    bound, and `ci.ReadFailed`, with the command's own error text, for any other failed
+    read.
+    """
+    named = gh_repo(found)
+    if not jobs:
+        return {}
+    if any(one.get("databaseId") is None for one in jobs):
+        argv = [*(word.replace(ci.RUN, run) for word in LOG_FAILED), *named]
+        log = _said(argv, cwd=cwd, timeout_s=timeout_s)
+        if log.ran_out:
+            raise RanOut(argv, log.said)
+        if log.code != 0:
+            raise _log_failed(argv, log)
+        return failing.tests_of_log(log.said)
+    by_job: dict[str, list[str]] = {}
+    deadline = clock() + timeout_s
+    for job in jobs:
+        argv = [word.replace(ci.JOB, str(job["databaseId"]))
+                for word in ci.gh_api_argv(ci.PICK_LOG, named[1] if named else None)]
+        left_s = deadline - clock()
+        log = _said(argv, cwd=cwd, timeout_s=left_s) if left_s > 0 else None
+        if log is None or log.ran_out:
+            raise RanOut(argv, f"{shlex.join(argv)} gave no answer within the "
+                               f"{timeout_s:g} seconds the run's failed logs may take")
+        tests = by_job.setdefault(str(job.get("name")), [])
+        if log.code != 0:
+            if job.get("conclusion") == "startup_failure" and _NOT_FOUND.search(log.said):
+                continue
+            raise _log_failed(argv, log)
+        for test in failing.tests_of_job_log(log.said):
+            if test not in tests:
+                tests.append(test)
+    return by_job
 
 
 class QueueCi:
@@ -623,7 +695,10 @@ class QueueCi:
                     reading.workflows, reading.status_argv, reading.ids_argv,
                     reading.jobs_argvs, running, going, waiting,
                     tuple(by_workflow.get(workflow.get("id"))
-                          for workflow in reading.workflows))
+                          for workflow in reading.workflows),
+                    attempts=tuple((str(run["databaseId"]), run["attempt"]) for run in runs
+                                   if run.get("databaseId") is not None
+                                   and is_attempt(run.get("attempt"))))
 
     def failures(self, place: Path, commit: str, read: Read, *,
                  timeout_s: float | None = None) -> list[dict]:
@@ -638,17 +713,12 @@ class QueueCi:
         found: list[dict] = []
         for run in read.runs:
             _argv, jobs = ci.run_jobs(self.found, run, values={"tip": commit}, cwd=place)
-            failed = failing.failed_jobs(jobs, names)
+            failed = failing.failed_of(jobs, names)
             if not failed:
                 continue
-            argv = [*(word.replace(ci.RUN, run) for word in LOG_FAILED),
-                    *gh_repo(self.found)]
-            log = _said(argv, cwd=place, timeout_s=timeout_s or PUSH_TIMEOUT_S)
-            if log.ran_out:
-                raise RanOut(argv, log.said)
-            if log.code != 0:
-                raise ci.ReadFailed(argv, f"exited {log.code}", said=log.said)
-            found.extend(failing.of_run(failed, failing.tests_of_log(log.said),
+            tests = failed_tests(self.found, run, failed, cwd=place,
+                                 timeout_s=timeout_s or PUSH_TIMEOUT_S)
+            found.extend(failing.of_run([str(one.get("name")) for one in failed], tests,
                                         stands_for))
         return found
 
@@ -897,6 +967,8 @@ __all__ = [
     "Read",
     "RetestRun",
     "Said",
+    "failed_tests",
     "gh_repo",
+    "is_attempt",
     "without_cancelled",
 ]

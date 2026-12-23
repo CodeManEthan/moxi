@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -492,6 +493,17 @@ def test_prepare_never_takes_over_an_existing_run_dir(tmp_path):
     assert not (taken / "moxi-work.marker").exists()
 
 
+def test_prepare_beside_another_jobs_run_dir_names_its_own_for_its_own_job(tmp_path):
+    work = tmp_path / "moxi-work"
+    other = work / "other-0badf00d"
+    marker(other, made=stamp(0), job="other")
+    run_dir = prepare(work, job="mine")
+    assert run_dir.parent == work and run_dir.name.startswith("mine-"), run_dir
+    lines = (run_dir / "moxi-work.marker").read_text(encoding="utf-8-sig").splitlines()
+    assert lines[:2] == ["tool=moxi remote run", "job=mine"]
+    assert children(work) == sorted([other.name, run_dir.name])
+
+
 # The lifeline.
 
 LIFELINE = r"""
@@ -622,6 +634,32 @@ def test_heartbeats_keep_a_run_past_its_silence_and_their_stop_ends_it(tmp_path,
         assert run.exit_line() == 255, run.stderr()
         assert b"slept" not in out
         assert ended_s >= 3
+    assert not run_dir.exists()
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX signals")
+@pytest.mark.parametrize("mode", ["words", "line"])
+@pytest.mark.parametrize("name", ["SIGINT", "SIGQUIT"], ids=["int", "quit"])
+def test_a_far_command_ends_by_an_interrupt_it_sends_itself(tmp_path, mode, name):
+    signum = getattr(signal, name)  # Windows has no SIGQUIT to name at import
+    work = tmp_path / "moxi-work"
+    run_dir = prepare(work, job="signal")
+    # Python ends by SIGINT when its KeyboardInterrupt goes unhandled, and by SIGQUIT
+    # outright; with the signal ignored it goes on to exit 7.
+    words = [sys.executable, "-c",
+             f"import os; os.kill(os.getpid(), {int(signum)}); raise SystemExit(7)"]
+    # These tests may have been started with either signal ignored, which a child keeps. A
+    # signal that has a handler here is at its default in the far shell.
+    before = signal.signal(signum, lambda *_: None)
+    try:
+        if mode == "line":
+            run = FarRun(tmp_path, work, run_dir, mode="line", line=shlex.join(words))
+        else:
+            run = FarRun(tmp_path, work, run_dir, words)
+    finally:
+        signal.signal(signum, before)
+    run.wait()
+    assert run.exit_line() == 128 + signum, run.stderr()
     assert not run_dir.exists()
 
 
@@ -939,6 +977,13 @@ def seen_lines(work: Path) -> dict[str, list[str]]:
             for line in seen.read_text(encoding="utf-8-sig").splitlines() if line}
 
 
+def notes(work: Path) -> list[str]:
+    """The first-seen notes a sweep writes through, or left: its own and the old shared
+    name."""
+    return sorted(path.name for path in work.iterdir()
+                  if path.name.startswith("moxi-sweep.seen.") and path.name.endswith(".new"))
+
+
 def back_in_time(work: Path, name: str) -> None:
     seen = work / "moxi-sweep.seen"
     rows = seen_lines(work)
@@ -997,7 +1042,7 @@ def test_seen_file_that_is_a_link_is_never_read_or_written(tmp_path):
     assert (work / "moxi-sweep.seen").is_symlink()
 
 
-def test_seen_new_leftovers_are_overwritten_or_named(tmp_path):
+def test_seen_new_leftovers_are_cleared_or_left(tmp_path):
     work = tmp_path / "moxi-work"; work.mkdir()
     run_dir = work / "unread"; marker(run_dir, made=None)
     (work / "moxi-sweep.seen.new").write_text("cut write\n")
@@ -1015,7 +1060,163 @@ def test_seen_new_leftovers_are_overwritten_or_named(tmp_path):
     before = (work / "moxi-sweep.seen").read_bytes()
     (work / "moxi-sweep.seen.new").mkdir()
     done = sweep(work)
+    assert "first-seen state was not written" not in said(done)
+    assert (work / "moxi-sweep.seen.new").is_dir()
+    assert (work / "moxi-sweep.seen").read_bytes() == before
+
+
+# Larger than any pid Linux or macOS gives, and no process on Windows.
+ENDED_PID = 999_999_996
+
+
+def test_sweep_clears_notes_whose_writer_ended_and_keeps_the_rest(tmp_path):
+    work = tmp_path / "moxi-work"; work.mkdir()
+    ended = work / f"moxi-sweep.seen.{ENDED_PID}.0badf00d.new"; ended.write_text("cut")
+    # This process stands for a sweep that is still writing its note.
+    writing = work / f"moxi-sweep.seen.{os.getpid()}.0badf00d.new"
+    writing.write_text("writing")
+    note_dir = work / f"moxi-sweep.seen.{ENDED_PID}.d1d1d1d1.new"
+    marker(note_dir, made=stamp(48))
+    old_name = work / "moxi-sweep.seen.new"; old_name.write_text("cut write\n")
+    target = tmp_path / "target"; target.write_text("keep")
+    link: Path | None = work / f"moxi-sweep.seen.{ENDED_PID}.11111111.new"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        link = None
+    every = notes(work)
+    done = sweep(work, dry_run=True)
+    assert notes(work) == every
+    assert "moxi-sweep.seen" not in done.stdout.decode()
+    done = sweep(work)
+    assert notes(work) == sorted([writing.name, note_dir.name])
+    assert writing.read_text() == "writing"
+    assert (note_dir / "moxi-work.marker").exists()
+    assert target.read_text() == "keep"
+    assert "moxi-sweep.seen" not in done.stdout.decode()
+    if link is not None:
+        assert not link.is_symlink()
+
+
+def wait_path(path: Path, child: subprocess.Popen, timeout_s: float = 30) -> None:
+    deadline = time.monotonic() + timeout_s
+    while not path.exists():
+        if child.poll() is not None or time.monotonic() >= deadline:
+            give_up(f"{path.name} never made in {timeout_s} s",
+                    lambda: child.stderr.read().decode(errors="replace"))
+        time.sleep(0.05)
+
+
+def prepare_started(work: Path, job: str, env: dict[str, str] | None = None
+                    ) -> subprocess.Popen:
+    script = far.script(SYSTEM, "prepare", work_dir=str(work), job=job, from_name="near",
+                        age_hours=1, tar_bytes=0)
+    child = subprocess.Popen(far.command(SYSTEM), shell=True, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    child.stdin.write(far.packet(script))
+    child.stdin.close()
+    return child
+
+
+def mv_held_at_the_seen_file(tmp_path: Path) -> tuple[dict[str, str], Path, Path]:
+    """An environment whose `mv` says it reached the note's rename by making `held`, then
+    waits for `go` before it renames; and those two paths."""
+    tools = tmp_path / "tools"; tools.mkdir()
+    held = tmp_path / "held"; go = tmp_path / "go"
+    real_mv = shutil.which("mv")
+    assert real_mv
+    (tools / "mv").write_text(
+        "#!/bin/sh\n"
+        f'case "$*" in *moxi-sweep.seen) : > {shlex.quote(str(held))}\n'
+        f'    while [ ! -e {shlex.quote(str(go))} ]; do sleep 0.05; done ;; esac\n'
+        f'exec {shlex.quote(real_mv)} "$@"\n')
+    (tools / "mv").chmod(0o755)
+    return dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}"), held, go
+
+
+@pytest.mark.skipif(not POSIX, reason="the mv that holds a sweep is read through PATH")
+def test_two_starts_whose_sweeps_overlap_both_succeed(tmp_path):
+    work = tmp_path / "moxi-work"; work.mkdir()
+    marker(work / "unread", made=None)
+    env, held, go = mv_held_at_the_seen_file(tmp_path)
+    first = prepare_started(work, "first", env)
+    try:
+        wait_path(held, first)
+        written = notes(work)
+        assert len(written) == 1, written
+        second = prepare(work, job="second")
+        assert second.name.startswith("second-")
+        # The second sweep left the note the first is still writing.
+        assert notes(work) == written
+        go.touch()
+        assert wait_far(first, 30) == 0, first.stderr.read().decode(errors="replace")
+    finally:
+        go.touch()
+        if first.poll() is None:
+            first.kill()
+        first.wait()
+    out = first.stdout.read().decode()
+    first.stdout.close(); first.stderr.close()
+    assert Path(out.strip().splitlines()[-1]).name.startswith("first-")
+    assert notes(work) == []
+    assert "unread" in seen_lines(work)
+
+
+@pytest.mark.skipif(not POSIX, reason="the POSIX note's write and rename")
+@pytest.mark.parametrize("fails", ["write", "rename"])
+def test_a_start_succeeds_when_its_note_cannot_be_written(tmp_path, fails):
+    work = tmp_path / "moxi-work"; work.mkdir()
+    marker(work / "unread", made=None)
+    env: dict[str, str] | None = None
+    script = far.script(SYSTEM, "prepare", work_dir=str(work), job="note", from_name="near",
+                        age_hours=1, tar_bytes=0)
+    if fails == "write":
+        # A note named into a folder that doesn't exist can't be written.
+        script = script.replace(
+            b"\nremote_prepare ",
+            b"\nremote_seen_new_name() { printf 'gone/moxi-sweep.seen.1.x.new\\n'; }"
+            b"\nremote_prepare ", 1)
+    else:
+        tools = tmp_path / "tools"; tools.mkdir()
+        real_mv = shutil.which("mv")
+        (tools / "mv").write_text(f'#!/bin/sh\ncase "$*" in *moxi-sweep.seen) exit 1 ;; esac\n'
+                                  f'exec {shlex.quote(str(real_mv))} "$@"\n')
+        (tools / "mv").chmod(0o755)
+        env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+    done = run_far(far.command(SYSTEM), shell=True, data=far.packet(script), timeout_s=30,
+                   env=env)
+    assert done.returncode == 0, said(done)
+    assert Path(done.stdout.decode().strip().splitlines()[-1]).name.startswith("note-")
+    assert notes(work) == []
     assert "first-seen state was not written" in said(done)
+    assert not (work / "moxi-sweep.seen").exists()
+
+
+@pytest.mark.skipif(POSIX, reason="Windows refuses to replace a file another process holds")
+def test_a_start_succeeds_while_another_process_holds_the_seen_file(tmp_path):
+    work = tmp_path / "moxi-work"; work.mkdir()
+    marker(work / "unread", made=None)
+    sweep(work)
+    before = (work / "moxi-sweep.seen").read_bytes()
+    # Open as Python opens a file on Windows: shared for reading and writing, not for
+    # deleting, so the note can be read but not replaced.
+    holder = subprocess.Popen(
+        [sys.executable, "-c",
+         "import sys,time; f=open(sys.argv[1],'rb'); print('held', flush=True); "
+         "time.sleep(120)", str(work / "moxi-sweep.seen")],
+        stdout=subprocess.PIPE)
+    try:
+        assert holder.stdout.readline().strip() == b"held"
+        done = invoke("prepare", work_dir=str(work), job="held", from_name="near",
+                      age_hours=1, tar_bytes=0)
+        assert done.returncode == 0, said(done)
+        assert Path(done.stdout.decode().strip().splitlines()[-1]).name.startswith("held-")
+        assert "first-seen state was not written" in said(done)
+        assert notes(work) == []
+    finally:
+        holder.kill()
+        holder.wait()
+        holder.stdout.close()
     assert (work / "moxi-sweep.seen").read_bytes() == before
 
 
@@ -1027,7 +1228,7 @@ def test_seen_file_is_replaced_by_each_sweep(tmp_path):
     marker(work / "second", made=None)
     sweep(work)
     assert set(seen_lines(work)) == {"first", "second"}
-    assert not (work / "moxi-sweep.seen.new").exists()
+    assert notes(work) == []
 
 
 def test_two_sweeps_at_once_write_no_wrong_line(tmp_path):
@@ -1061,7 +1262,7 @@ def test_dry_run_changes_no_work_dir_or_seen_file(tmp_path):
     sweep(work, dry_run=True)
     assert unread.exists() and old.exists() and half.exists() and empty.exists()
     assert seen.read_bytes() == b"gone\tx\t0\n"
-    assert not (work / "moxi-sweep.seen.new").exists()
+    assert notes(work) == []
 
 
 # A marker written by hand.
@@ -1146,4 +1347,6 @@ def test_a_far_run_past_its_bound_fails_with_what_it_said():
     text = str(failed.value)
     assert " in run_far" in text and "time.sleep(120)" in text
     assert "Its stdout:\nfar side here" in text.replace("\r\n", "\n")
-    assert psutil.Process().children(recursive=True) == []
+    # A killed child can still be listed for a moment, as terminated on Windows.
+    _, alive = psutil.wait_procs(psutil.Process().children(recursive=True), timeout=30)
+    assert alive == []

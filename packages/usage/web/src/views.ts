@@ -9,6 +9,7 @@ import type {
   TermsRow, Window,
 } from "./feed.ts";
 import type { Clock } from "./days.ts";
+import { earlyWords } from "./limits-model.ts";
 
 /** The sum of what `pick` reads off each item. */
 function sum<T>(items: T[], pick: (item: T) => number): number {
@@ -403,6 +404,8 @@ export interface Meter {
   tone: Tone;
   /** When it resets: `resets in 2h 05m (2026-11-02 18:00)`, or null. */
   reset: string | null;
+  /** The reset ahead of schedule its period began with (`earlyWords`), or null. */
+  early: string | null;
   /** How old the reading is, or null. */
   age: string | null;
   /** When it fills, or why that isn't known. */
@@ -435,6 +438,7 @@ export function meter(row: Window, now: number, clock: Clock): Meter {
     tone,
     reset: notReported || resets === null ? null
       : resets > now ? `resets in ${fmtSpan(resets - now)} (${fmtMoment(resets, clock)})` : `reset ${fmtAgo(resets, now)}`,
+    early: fresh ? earlyWords(row, clock.day(now), clock) : null,
     age: notReported || reported === null ? null : `read ${fmtAgo(reported, now)}`,
     full: full !== null ? `full in ${fmtSpan(full - now)} (${fmtMoment(full, clock)})`
       : fresh && row.projection ? `no fill time: ${row.projection}` : null,

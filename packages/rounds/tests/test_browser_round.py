@@ -6,7 +6,8 @@ block: the contract check, reading only rounds' own routes; a round's lines draw
 page draws them, in one box, with its open questions; placed with a stage, that stage's
 step opened with its facts and `Next` folded; a mark opening its step and closing it
 again; the link to the round on the Rounds page; a round that is not open; a new
-question without a reload; and at 390 px one vertical rail, with nothing past the edge."""
+question without a reload; at 390 px one vertical rail, with nothing past the edge; and
+each open build's words under its line at desk width."""
 
 from __future__ import annotations
 
@@ -169,3 +170,14 @@ def test_at_390_px_the_block_is_one_vertical_rail_within_the_edge(shell, times_p
     expect(block.locator(".labels")).to_have_count(0)
     expect(block.locator('[data-part="opened"]')).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth") <= 390
+
+
+def test_the_block_shows_each_open_build_s_words_under_its_line(shell, ui_page,
+                                                                 ui_component_check):
+    block = placed(ui_page, ui_component_check, {"round": BUSY})
+    box = block.locator(f'section[data-round="{BUSY}"] .box[data-box="{BUSY}"]')
+    words = box.locator(".usualin")
+    expect(words.first).to_have_text(re.compile(r"^B\d+ commissioned .* ago, no start recorded$"))
+    # Each row comes straight after its build's line.
+    assert words.first.evaluate("(one) => one.parentElement.previousElementSibling"
+                                ".classList.contains('line')")

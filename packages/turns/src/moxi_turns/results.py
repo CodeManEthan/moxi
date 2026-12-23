@@ -27,7 +27,8 @@ from typing import Any, ClassVar
 #: `fork`: the `fork` method, a fork of the session's main loop. `keep`: the `keep` option
 #: of `deliver`, `fork` and `fork.continue`, and the `ack` method. `stale-agents`: the
 #: endpoint judges which `waiting` subagents are stale, and every reader of its agent list
-#: (`agents`, `facts.agents`, the busy checks) reads them `idle`.
+#: (`agents`, `facts.agents`, the busy checks) reads them `idle`. `put-in`: the
+#: `put_in` and `shown` methods of a terminal host.
 CAPABILITIES = (
     # keep-sorted start
     "after-tool",
@@ -47,6 +48,7 @@ CAPABILITIES = (
     "mcp-token",
     "only-if-idle",
     "options",
+    "put-in",
     "reply-text",
     "shells",
     "stale-agents",
@@ -57,6 +59,21 @@ CAPABILITIES = (
     "usage",
     # keep-sorted end
 )
+
+#: What `put_in` answers (`PutIn.state`): the text went in, the session could take one
+#: (asked with no text), or it was refused.
+PUT_IN_STATES = ("taken", "can", "refused")
+#: What `shown` answers (`Shown.state`).
+SHOWN_STATES = ("shown", "refused", "not-yet", "never-had-it")
+#: Why a terminal host refused a text (`PutIn.code`, `Shown.code`): a turn runs, the
+#: terminal shows no session yet, which session is not certain, the tool said no (its
+#: own words are the reason), the tool or its client doesn't answer now, or the ref has
+#: ended.
+PUT_IN_CODES = ("turn-runs", "no-session", "which-session", "tool-refused", "no-answer",
+                "ref-ended")
+#: How many sessions a terminal host's terminal holds open (`PutIn.sessions`), said by
+#: `put_in` with no text: one, more than one, or the host can't tell.
+PUT_IN_SESSIONS = ("one", "several", "unknown")
 
 #: The most names one `environ` call may ask.
 ENV_MAX_NAMES = 64
@@ -631,6 +648,50 @@ class Passed(_Value):
 
 
 @dataclass(frozen=True)
+class PutIn(_Value):
+    """A terminal host's answer to `put_in` (`PUT_IN_STATES`): `taken`, `can`, or
+    `refused` with its `code` (`PUT_IN_CODES`) and `reason`, which are left off the wire
+    otherwise. A `tool-refused` reason is the tool's own words. `sessions`
+    (`PUT_IN_SESSIONS`) is how many sessions the terminal holds open, given only by a
+    `put_in` with no text, and left off the wire when None; an older host never gives
+    it, and a reader takes a value it doesn't know as `unknown`."""
+
+    KIND = "put-in"
+    state: str
+    code: str | None = None
+    reason: str | None = None
+    sessions: str | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        out = _with_refusal(self)
+        if self.sessions is not None:
+            out["sessions"] = self.sessions
+        return out
+
+
+@dataclass(frozen=True)
+class Shown(_Value):
+    """A terminal host's answer to `shown` (`SHOWN_STATES`): `shown`, `refused` with its
+    `code` and `reason` (left off the wire otherwise), `not-yet` or `never-had-it`."""
+
+    KIND = "shown"
+    state: str
+    code: str | None = None
+    reason: str | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        return _with_refusal(self)
+
+
+def _with_refusal(value: PutIn | Shown) -> dict[str, Any]:
+    out: dict[str, Any] = {"kind": value.KIND, "state": value.state}
+    if value.code is not None:
+        out["code"] = value.code
+        out["reason"] = value.reason
+    return out
+
+
+@dataclass(frozen=True)
 class StopFacts(_Value):
     """What the harness says at a Stop of the main loop, for the stop handler's `on_stop`.
 
@@ -807,7 +868,7 @@ class KeptText:
 
 _KINDS: dict[str, type[_Value]] = {
     cls.KIND: cls for cls in (Facts, Agents, Started, Refused, Lost, Ended, Ran, Failed,
-                              Passed, StopFacts)}
+                              Passed, StopFacts, PutIn, Shown)}
 
 _METHODS: dict[str, type[_Notification]] = {
     cls.METHOD: cls for cls in (
@@ -895,7 +956,11 @@ __all__ = [
     "NOTIFICATIONS",
     "OUTCOMES",
     "OpenTurn",
+    "PUT_IN_CODES",
+    "PUT_IN_SESSIONS",
+    "PUT_IN_STATES",
     "Passed",
+    "PutIn",
     "READY_SOURCES",
     "REFUSED_GONE",
     "REF_MAX_BYTES",
@@ -903,9 +968,11 @@ __all__ = [
     "Ready",
     "Refused",
     "SHELL_UNLISTED",
+    "SHOWN_STATES",
     "STOP_SHELLS_WAIT_S",
     "SessionEvent",
     "Shells",
+    "Shown",
     "Started",
     "StopFacts",
     "TurnEnded",

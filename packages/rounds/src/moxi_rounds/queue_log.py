@@ -9,7 +9,11 @@ newest of them for the stage's current build, or None when it never joined.
 
 A finish with `--urgent` writes `queue.urgent` (`URGENT`) once for the build: the build
 is urgent (`urgent_by`) from then until it lands or is dropped, in the queue and out of
-it, and every join of it is urgent.
+it, and every join of it is urgent. Once a `build.level` (`LEVEL`) of the stage is on
+record after the build's commission, the mark counts for nothing, whether it came before
+the level or after it: `urgent_by` answers None and `standing` gives `urgent` False, also
+where the join itself was urgent. A level or a mark of an earlier build of the stage
+counts for nothing for the current one.
 
 The queue file (`queue_file`) holds the queue as a whole: the order, the running batch
 and a pause. `next` reads it too, for a member still in the queue, to give its position.
@@ -35,6 +39,8 @@ RELEASED = "queue.released"
 TYPES = (JOINED, LEFT, BATCHED, LANDED, EJECTED, REQUEUED, HELD, RELEASED)
 #: The build was marked urgent; not a mirror of the queue file's events.
 URGENT = "queue.urgent"
+#: The build's kind, level or rank was set; once one is on record, no urgent mark counts.
+LEVEL = "build.level"
 #: What a notice and `next` say of a build marked urgent that is out of the queue.
 STAYS_URGENT = ("it stays urgent: its next finish joins the queue urgent, with or "
                 "without --urgent, until it lands or is dropped; queue its fix job with "
@@ -45,7 +51,8 @@ STAYS_URGENT = ("it stays urgent: its next finish joins the queue urgent, with o
 class Standing:
     """A member's standing from its round's log: the `tip` it joined at, whether it is
     `urgent` (it joined urgent, or its build is marked urgent and has not landed), the
-    newest mirrored event's type (`last`) and its fields (`fields`)."""
+    newest mirrored event's type (`last`) and its fields (`fields`). It is never
+    `urgent` once a level is on record for the build."""
 
     tip: str
     urgent: bool
@@ -97,16 +104,21 @@ def standing(state: states.State, stage: str) -> Standing | None:
         elif found is not None:
             found = Standing(tip=found.tip, urgent=found.urgent, last=event["type"],
                              fields=dict(event))
-    if found is not None and not found.urgent and urgent_by(state, stage) is not None:
-        found = Standing(tip=found.tip, urgent=True, last=found.last, fields=found.fields)
+    if found is None:
+        return None
+    urgent = (False if _leveled(state, stage, build)
+              else found.urgent or urgent_by(state, stage) is not None)
+    if urgent != found.urgent:
+        found = Standing(tip=found.tip, urgent=urgent, last=found.last, fields=found.fields)
     return found
 
 
 def urgent_by(state: states.State, stage: str) -> str | None:
     """Who marked the stage's current build urgent, None when it is not marked, or no
-    longer is: it landed (`queue.landed`, or its finish on record) or was dropped."""
+    longer is: it landed (`queue.landed`, or its finish on record), was dropped, or has a
+    level on record (`LEVEL`), set before the mark or after it."""
     build = builds.current(state, stage)
-    if build is None or build.ended is not None:
+    if build is None or build.ended is not None or _leveled(state, stage, build):
         return None
     by = None
     for event in state.history:
@@ -119,6 +131,12 @@ def urgent_by(state: states.State, stage: str) -> str | None:
     return by
 
 
+def _leveled(state: states.State, stage: str, build: builds.Build) -> bool:
+    """Whether a `build.level` of the stage is on record after the build's commission."""
+    return any(event.get("type") == LEVEL and event.get("stage") == stage
+               and event["n"] > build.n for event in state.history)
+
+
 __all__ = ["JOINED", "LEFT", "BATCHED", "LANDED", "EJECTED", "REQUEUED", "HELD",
-           "RELEASED", "TYPES", "URGENT", "STAYS_URGENT", "Standing", "standing",
+           "RELEASED", "TYPES", "URGENT", "LEVEL", "STAYS_URGENT", "Standing", "standing",
            "urgent_by"]

@@ -1,0 +1,34 @@
+# Changelog
+
+## Unreleased
+
+- browsers keeps each profile's state: a mutex taken before the audit's, a whole open
+  record, and the recovery of an open left behind, which ends its recorded processes,
+  refuses a store in use or a browser lock it can't explain, and removes a crashed
+  browser's stale lock links. Holds are kept in the audit and a hold file read as one, so a
+  crash or a lost file opens nothing; a clear names exactly the holds that stand. The
+  audit's repair keeps the damaged file, starts a new history and holds every registered
+  profile; an unfinished repair keeps opens refused. A damaged hold file keeps its profile
+  shut until the same repair keeps the file and holds the profile. It adds the built-in deny and
+  challenge URL lists, checks `deny.urls` and `challenge.urls` as patterns, and its
+  doctor rows show holds, opens and the audit.
+- browsers has the gate every person act goes through: the person's own command at their
+  own terminal, by Moxi's terminal test with no agent session found above it, acts at once
+  and gives the approval its audit line keeps. Any other caller is refused with exit 3,
+  nothing changes, and the exact command for the person to run is printed, quoted for a
+  POSIX shell or for PowerShell. No command uses it yet.
+- browsers works out its config file, state and data folders from the OS account alone,
+  never from the environment, and refuses to act while the environment places one of them
+  elsewhere, naming the folder, both places and the folder variables that are set. A
+  person who moved Moxi's or the XDG folders can't use browsers in this version. It finds
+  the agent session above a process through turns, the caller being unplaced without turns
+  or a session, and reads its policy from the account's config file at each use.
+- browsers declares its settings: the profile-open guard's switch (off), where holds are
+  sent, extra deny and challenge pages, the pace, the doctor's extra folders, the engines'
+  binaries and one table per profile. Its config check refuses a profile with no site, an
+  unknown engine, a store shared with or inside another profile's, and an `extra_args`
+  entry that is no switch or that announces automation, sets the debugging, or changes the
+  store, the traffic's way or the page. It adds the record types of an open and of an audit line with
+  the approval it keeps, and an optional `turns` extra. Nothing acts on these yet.
+- The moxi-browsers package is added. It registers the browsers module and offers no
+  command or setting.

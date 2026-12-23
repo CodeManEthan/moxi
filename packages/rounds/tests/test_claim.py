@@ -555,3 +555,145 @@ def test_step_claim_is_settled_to_a_subagent_by_settler(project):
 
     assert settled == settler.Settled("sub-99")
     assert of(project, "act.agent")[-1]["agent"] == "sub-99"
+
+
+# -- a claim for a builder elsewhere -----------------------------------------------------
+
+def _unasked(*_args, **_kwargs):
+    raise AssertionError("a claim with no session asks for no session or launch id")
+
+
+def test_a_claim_with_no_session_records_none_of_the_session_and_starts_no_settler(
+        built, monkeypatch, capsys, settlers):
+    round_dir, made = built
+    monkeypatch.setattr(acts, "caller", _unasked)
+    monkeypatch.setattr(acts, "launch_id", _unasked)
+    monkeypatch.setattr(acts, "new_act", lambda: ACT)
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "req-build-1")
+
+    assert main(["claim", ROUND, "B1", "--no-session", "--as", "starter"]) == 0
+
+    [claimed] = of(round_dir, "build.claimed")
+    assert {key: claimed[key] for key in ("stage", "build", "role", "harness", "session",
+                                          "act", "sole", "actor")} == {
+        "stage": "B1", "build": made.build, "role": "builder", "harness": None,
+        "session": None, "act": ACT, "sole": False, "actor": "starter"}
+    assert "launch" not in claimed
+    assert capsys.readouterr().out == (
+        f"claimed B1 of {ROUND} as builder, with no session; act {ACT}\n")
+    # Only the commission's settler.
+    assert [one[0] for one in settlers] == ["commission"]
+
+
+def test_a_claim_with_no_session_takes_the_build_step_s_role_of_the_flow(project, capsys):
+    opened(project, steps=[{"step": "build", "by": "maker"},
+                           {"step": "finish", "by": "maker"}])
+    commissioning.commission(ROUND, "B1", builder="coder", by="planner",
+                             caller_=acts.NO_SESSION)
+    capsys.readouterr()
+
+    assert main(["claim", ROUND, "B1", "--no-session"]) == 0
+    assert main(["claim", ROUND, "B1", "--no-session", "--role", "maker"]) == 0
+
+    assert [one["role"] for one in of(project, "build.claimed")] == ["maker", "maker"]
+    assert capsys.readouterr().out.splitlines()[0].startswith(
+        f"claimed B1 of {ROUND} as maker, with no session; act ")
+
+
+def test_a_claim_with_no_session_in_the_build_s_worktree_names_its_round_and_stage(
+        built, monkeypatch, capsys):
+    round_dir, made = built
+    monkeypatch.chdir(made.worktree)
+
+    assert main(["claim", "--no-session"]) == 0
+
+    [claimed] = of(round_dir, "build.claimed")
+    assert (claimed["stage"], claimed["build"], claimed["session"]) == (
+        "B1", made.build, None)
+
+
+def test_a_claim_with_no_session_and_a_step_is_refused_as_usage(built, capsys):
+    round_dir, _made = built
+
+    assert main(["claim", ROUND, "--step", "retro", "--no-session"]) == 2
+
+    err = capsys.readouterr().err
+    assert "--no-session claims a build for its builder, not a round's own step" in err
+    assert not of(round_dir, "build.claimed") and not of(round_dir, "step.claimed")
+
+
+def test_a_claim_with_no_session_in_another_role_is_refused_naming_the_builder_s(
+        built, capsys):
+    round_dir, _made = built
+
+    assert main(["claim", ROUND, "B1", "--no-session", "--role", "checker"]) == 3
+
+    err = capsys.readouterr().err
+    assert ("a claim with no session is the builder's, and "
+            f"{ROUND}'s flow gives its build step to 'builder', not 'checker'") in err
+    assert f"moxi rounds claim {ROUND} B1 --no-session --role builder" in err
+    assert not of(round_dir, "build.claimed")
+
+
+def test_a_claim_with_no_session_of_a_stage_with_no_open_build_is_refused(project):
+    opened(project)
+
+    with pytest.raises(Refused) as caught:
+        claiming.claim(ROUND, "B1", by="starter", no_session=True)
+
+    [unmet] = caught.value.unmet
+    assert unmet.reason == f"B1 of {ROUND} has no open build to claim"
+    assert not of(project, "build.claimed")
+
+
+def test_a_build_claimed_with_no_session_gets_a_start_its_builder_s_claim_keeps(
+        built, monkeypatch):
+    from moxi_rounds import state, usual_time, workers
+
+    round_dir, made = built
+    claiming.claim(ROUND, "B1", by="starter", no_session=True,
+                   at="2026-11-27T10:01:00Z")
+    monkeypatch.setattr(acts, "caller", lambda: IN_SESSION)
+    claiming.claim(ROUND, "B1", by="coder", at="2026-11-27T10:20:00Z")
+
+    folded = state.fold(log.read(log.round_log(round_dir)))
+    [span] = usual_time.spans(folded)
+    assert (span.started_at, span.handed_over_at) == ("2026-11-27T10:01:00Z", None)
+    started, later = workers.read({ROUND: folded.history}).of(ROUND, made.build)[::-1]
+    assert (started["session"], started["ended"]) == (
+        None, {"why": workers.SUPERSEDED, "at": "2026-11-27T10:20:00Z"})
+    assert later["ended"] is None
+
+
+def test_a_claim_with_no_session_is_never_moved_or_yielded(built, capsys):
+    from moxi_rounds import state, workers
+
+    round_dir, made = built
+    # Another agent's builder record is open: a claim of the build's starter would
+    # yield to it, but this one is no known agent's.
+    claiming.claim(ROUND, "B1", by="coder", caller_=OTHER, act=ACT)
+    settle(round_dir, ACT, "sub-1")
+    claiming.claim(ROUND, "B1", by="planner", no_session=True)
+    # Its starter claims a build of another round, and the build it started.
+    second = "proj-a/b-round"
+    second_dir = round_dir.parent / "b-round"
+    opening.open_round(second, description="another round", by="planner", flow="fix")
+    log.append(log.round_log(second_dir), "stage.declared",
+               {"id": "B1", "repo": "proj-a", "branch": "work-b", "after": []},
+               by="planner")
+    commissioning.commission(second, "B1", builder="coder", by="planner",
+                             caller_=IN_SESSION)
+    claiming.claim(second, "B1", by="planner", caller_=IN_SESSION, act="e" * 16)
+    settle(second_dir, "e" * 16, None)
+    claiming.claim(ROUND, "B1", by="planner", role="checker", caller_=IN_SESSION,
+                   act="d" * 16)
+    settle(round_dir, "d" * 16, None)
+    capsys.readouterr()
+
+    known = workers.read({
+        ROUND: state.fold(log.read(log.round_log(round_dir))).history,
+        second: state.fold(log.read(log.round_log(second_dir))).history})
+    builders = [one for one in known.of(ROUND, made.build) if one["role"] == "builder"]
+    assert [(one["session"], one["known"], (one["ended"] or {}).get("why"))
+            for one in builders] == [(None, False, None),
+                                     (OTHER.session, True, workers.SUPERSEDED)]

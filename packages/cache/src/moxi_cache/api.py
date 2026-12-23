@@ -18,12 +18,16 @@ treats that release as absent.
 * `Clock`: what `read` gives back.
 * `last_requests(harness, session_id, ...)`: the times of a session's newest requests,
   its main conversation's (the clock's request) and each subagent's, as `Requests`
-  (`read` or `unknown`, `REQUESTS_KINDS`; one `SubagentRequest` per subagent). Claude
-  and OpenCode sessions. Never raises.
+  (`read` or `unknown`, `REQUESTS_KINDS`; one `SubagentRequest` per subagent). Claude,
+  Codex and OpenCode sessions. Never raises.
 * `lifetime_s(harness, provider, model)` (interface 2): the seconds the lifetime table
   counts for a model, 0 for a free one, None for one with no row.
 * `TIMED_HARNESSES`: the harnesses whose live sessions the watcher keeps clock records
   for, so the timer asks about them.
+* `TIMED_HEADLESS_HARNESSES`: harnesses whose live sessions the watcher times too, and
+  whose cache settings a launcher may offer only where it refuses them on a launch with a
+  window. A launcher that knows only `TIMED_HARNESSES` offers neither setting on them.
+  No interface number marks it: a caller looks for the name.
 * `clock_records()`: every clock record the watcher keeps, as written, for display
   (`moxi cache timers` and cache's page both list them through it).
 * `uncovered()` (interface 2): the live Claude sessions with no clock that no account the
@@ -57,6 +61,11 @@ HARNESSES = (claude.HARNESS, codex.HARNESS, opencode.HARNESS, pi.HARNESS)
 #: The harnesses whose live sessions the watcher times: it keeps their clock records,
 #: and the timer asks about them.
 TIMED_HARNESSES = (claude.HARNESS, opencode.HARNESS)
+#: Harnesses whose live sessions the watcher times too, and whose cache settings a
+#: launcher may offer only where it refuses them on a launch with a window, where Moxi
+#: can't see a half-typed prompt. Kept apart from `TIMED_HARNESSES`, so a launcher that
+#: knows only that name offers neither setting on them.
+TIMED_HEADLESS_HARNESSES = (codex.HARNESS,)
 
 
 def read(harness, session_id, *, now=None, projects_root=None, turned=True,
@@ -147,15 +156,22 @@ def last_requests(harness, session_id, *, projects_root=None, cache_source=None,
 
     For an OpenCode session, `cache_source` is its database, as for `read`; the main
     session's time is its clock's stamp and each child session's, at any depth, is a
-    subagent's (`opencode.last_requests`). Any other `harness` reads `unknown`, code
-    `unknown-harness`. An exception inside the read is `unknown`, code `read-failed`.
+    subagent's (`opencode.last_requests`). For a Codex thread, `cache_source` is the
+    sessions folder, as for `read`; the main thread's time is its clock's stamp, read by
+    the clock's rule, and each subagent thread's, at any depth, is its own newest request
+    (`codex.last_requests`). It takes no drift store and looks up no lifetime, so a model
+    with no row, a changed model or a measured row gives its times. Any other `harness`
+    reads `unknown`, code `unknown-harness`. An exception inside the read is `unknown`,
+    code `read-failed`.
     """
-    if harness not in (claude.HARNESS, opencode.HARNESS):
+    if harness not in (claude.HARNESS, codex.HARNESS, opencode.HARNESS):
         return unknown_requests(_clock.UNKNOWN_HARNESS, "cache reads the newest requests of "
-                                f"claude and opencode sessions only, not "
+                                f"claude, codex and opencode sessions only, not "
                                 f"{harness or 'unknown'}")
     now = time.time() if now is None else now
     try:
+        if harness == codex.HARNESS:
+            return codex.last_requests(session_id, cache_source=cache_source, now=now)
         if harness == opencode.HARNESS:
             return opencode.last_requests(session_id, cache_source=cache_source, now=now)
         return claude.last_requests(session_id, now=now, projects_root=projects_root)
@@ -277,6 +293,7 @@ __all__ = [
     "Segment",
     "SubagentRequest",
     "TIMED_HARNESSES",
+    "TIMED_HEADLESS_HARNESSES",
     "asking",
     "claude_dir_words",
     "clock_records",

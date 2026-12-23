@@ -193,7 +193,8 @@ def test_the_hello_agrees_the_version_and_answers_the_daemons_own_capabilities(r
     assert answer["version"] == wire.VERSIONS[1]
     assert set(answer["capabilities"]) == {"remove", "expiry", "interrupt", "reserved-names",
                                            "mcp", "connector", "scoped-senders",
-                                           "grant-findings", "granted-senders", "unread"}
+                                           "grant-findings", "granted-senders", "unread",
+                                           "person-mark", "reply-marks"}
     # Each side holds the other's set: the daemon's connection holds what the client
     # offered, not an intersection.
     bound(line)
@@ -395,7 +396,7 @@ READS = [
     ("session", {"identity": PLANNER},
      {"identity", "bound", "adapter", "session_id", "session_seen_at", "bound_at",
       "bound_for", "cache_kind", "age_s", "cache_reason", "cache_ttl", "cache_key",
-      "cache_code", "cache_source", "endpoint", "endpoint_for"}),
+      "cache_code", "cache_source", "endpoint", "endpoint_for", "asks"}),
     ("owner", {"session_id": "no-such-session"},
      {"session_id", "owner", "adapter", "awaiting"}),
     ("asks", {"identity": PLANNER}, None),
@@ -407,7 +408,8 @@ READS = [
       "archive"}),
     ("binding_window", {"name": "agent-1"}, {"window"}),
     ("attributed_message", {"message_id": None},
-     {"message_id", "room", "author", "recipients", "resolved", "text", "timestamp"}),
+     {"message_id", "room", "author", "recipients", "resolved", "text", "timestamp",
+      "person"}),
     ("rooms", {}, {"rooms"}),
     ("message", {"message_id": None}, {"message"}),
     ("history", {}, {"messages"}),

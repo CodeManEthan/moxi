@@ -14,6 +14,7 @@ import logging
 import math
 import os
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -77,6 +78,22 @@ WAITING_NOTE = ("NOTE: {name} is bound, but its session has had no turns endpoin
                 "that does not load turns' Claude plugin never gets one; `moxi comms "
                 "doctor` lists the sessions waiting.")
 
+#: A bound recipient whose adapter takes messages into its terminal one at a time and
+#: asks the daemon before each (`asks` in the daemon's `session` answer, as in its
+#: `agents` answer): the message waits in the queue until the terminal takes it.
+HANDED_NOTE = ("NOTE: {name}: handed over when its terminal is free; Moxi tells you if it "
+               "doesn't show there. If its session ends first, it waits for the name's "
+               "next one.")
+#: Added to `HANDED_NOTE` when the recipient's terminal host says its terminal holds more
+#: than one session open (turns' `PutIn.sessions`, `several`): a message may run in the
+#: session the person left, after `/clear` or a `/resume` back.
+LEFT_SESSION = " It may be in the session the person left."
+#: The turns interface whose `put_in` with no text says how many sessions are open.
+SESSIONS_TURNS_INTERFACE = 14
+#: How long a send waits, in all, for the terminal hosts it asks, in seconds: one bound
+#: for every handed recipient together, asked at once.
+SESSIONS_WAIT_S = 1.5
+
 #: The same, in the connector's chat: the person there runs no command, so it says only
 #: that the message is held.
 WAITING_NOTE_CONNECTOR = ("NOTE: {name}'s session can't be reached right now, so the "
@@ -112,6 +129,31 @@ INTERRUPT_IGNORED_OPERATOR_TOOL = ("NOTE: interrupt was ignored for operator: th
 INTERRUPT_WITH_HELD = ("--interrupt asks for the message to go into a running turn, and "
                        "--held asks for it to wait for the recipient's next turn. They "
                        "can't both hold; nothing was sent. Drop one of them.")
+
+
+# --------------------------------------------------------------------------- the person mark
+
+#: `args.person` for the terminal's `send` and `reply`: run the person test
+#: (`moxi.terminal.person()`) in this process when the send is the operator's lane. A bool
+#: True is a mark the caller read where it sent (the comms page's server reads the page's
+#: own); anything else, absent included, sends no mark, as every API caller does.
+PERSON_TEST = "person-test"
+
+
+def _person_mark(args) -> bool:
+    """The person mark an operator's send carries: True only when `args.person` asks for
+    the person test and it holds, or is a mark of True. A test that raises says no."""
+    asked = getattr(args, "person", None)
+    if asked is True:
+        return True
+    if asked != PERSON_TEST:
+        return False
+    import moxi.terminal
+
+    try:
+        return moxi.terminal.person() is True
+    except Exception:  # noqa: BLE001 - a test that fails says no
+        return False
 
 
 # --------------------------------------------------------------------------- the result
@@ -192,7 +234,9 @@ class SendResult:
     """What a send did, as data. `message_id` is set exactly when the message was posted;
     `refusal` exactly when the outcome is not `sent` or `would-send`. `recipients` holds
     one `Recipient` per resolved name on a send that posted or would post. `notes` are
-    the NOTE lines, in the order the verb says them. `lines()` is the verb's text."""
+    the NOTE lines, in the order the verb says them. `replies_until` is the Unix time
+    until which the posted message takes replies, None when it takes none, a mark that
+    was asked for and couldn't be kept included. `lines()` is the verb's text."""
 
     outcome: str
     message_id: str | None = None
@@ -202,6 +246,7 @@ class SendResult:
     said: tuple = ()
     #: The verb's `moxi.exit` code; None reads the outcome's (`EXIT_CODES`).
     code: int | None = None
+    replies_until: float | None = None
 
     @property
     def exit_code(self) -> int:
@@ -230,6 +275,8 @@ class _Capture:
     #: The send's exit code when it posted but something after the post failed (its
     #: questions weren't recorded); None reads the outcome's.
     code: int | None = None
+    #: Until when the posted message takes replies, as the daemon said it kept the mark.
+    replies_until: float | None = None
 
 
 # --------------------------------------------------------------------------- the sender
@@ -590,6 +637,17 @@ def _reply_targets(ctx: Context, sender, author, referent):
     names = ", ".join(_identity_named(t) for t in tags)
     return tags, (f"replying to your own msg {referent.id}, so it goes to that message's "
                   f"recipients: {names} in {NAMES}")
+
+
+def _resolve_frame(tag: str, reply_to, sender, operator_id) -> dict:
+    """The `resolve` frame for one recipient: a reply also names its referent and its
+    sender, so the daemon can say whether a send-only name's message takes it. A daemon
+    without marks reads the name alone."""
+    frame = {"name": tag}
+    if reply_to is not None and sender is not None:
+        frame.update(reply_to=str(reply_to), sender=sender.qualified,
+                     operator=operator_id is not None)
+    return frame
 
 
 def send_only_refusal(qualified: str, env=None) -> str:
@@ -1016,11 +1074,13 @@ def _send_resolved(args, ctx: Context, *, sender, operator_id, tags, reply_to,
     (body,) = bodies
     if operator_id is None:
         posted = (_post_bound(ctx, sender, bound, body) if bound is not None else
-                  _post_reserved(ctx, sender, reserved_token, body, scoped=scoped)
+                  _post_reserved(ctx, sender, reserved_token, body, scoped=scoped,
+                                 replies_until=getattr(args, "replies_until", None))
                   if reserved_token is not None else
                   _post_from_claim(ctx, claim_path, sender, claim_answer["token"], body))
     else:
-        posted = _post_as_operator(ctx, operator_id, token, body)
+        posted = _post_as_operator(ctx, operator_id, token, body,
+                                   person=_person_mark(args))
     if isinstance(posted, int):
         return posted
     message_id = str(posted)
@@ -1181,16 +1241,28 @@ def _no_answer(ctx) -> str:
 
 #: The daemon's capability a send under a scoped sender needs.
 SCOPED_CAPABILITY = "scoped-senders"
+#: The daemon capability that keeps a send-only name's message that takes replies.
+REPLY_MARKS_CAPABILITY = "reply-marks"
 
 
 def _post_reserved(ctx: Context, sender: SenderIdentity, token: str, content: str, *,
-                   scoped: bool = False):
+                   scoped: bool = False, replies_until: float | None = None):
     """A post under a reserved name, with its token, or, with `scoped`, under a scoped
-    sender, refused before the post when the daemon running has no scoped senders.
-    Returns the message id, or a step code once the refusal is said."""
+    sender, refused before the post when the daemon running has no scoped senders. With
+    `replies_until`, the message takes replies until then, refused before the post when
+    the daemon running keeps no such marks. Returns the message id, or a step code once
+    the refusal is said."""
     client = None
     try:
         client = ctx.daemon()
+        if replies_until is not None and REPLY_MARKS_CAPABILITY not in (
+                getattr(client, "capabilities", None) or ()):
+            from .checks import restart
+
+            _refuse(ctx, "protocol-mismatch", "the comms daemon running is older than this "
+                    f"comms and keeps no replies to a send-only name. Restart it "
+                    f"({restart()}), then send again. Nothing was sent.")
+            return _FAILED
         if scoped and SCOPED_CAPABILITY not in (getattr(client, "capabilities", None)
                                                 or ()):
             from .checks import restart
@@ -1200,7 +1272,8 @@ def _post_reserved(ctx: Context, sender: SenderIdentity, token: str, content: st
                     "again. Nothing was sent.")
             return _FAILED
         try:
-            answer = client.send(sender.qualified, token, content)
+            answer = client.send(as_=sender.qualified, token=token, content=content,
+                                 replies_until=replies_until)
         except DaemonError as exc:
             if exc.data.get("credential"):
                 _refuse(ctx, "credential", f"comms refused the token for "
@@ -1210,6 +1283,7 @@ def _post_reserved(ctx: Context, sender: SenderIdentity, token: str, content: st
                 _refuse(ctx, _RESERVED_CODES[exc.code], f"{exc} — nothing was sent.")
                 return _REFUSED
             raise
+        _keep(ctx, replies_until=answer.get("replies_until"))
         return answer["message_id"]
     except DaemonNoAnswer:
         _refuse(ctx, "post-no-answer", _no_answer(ctx))
@@ -1234,15 +1308,17 @@ _RESERVED_CODES = {wire.NAME_RESERVED: "name-reserved",
                    wire.SCOPED_RECIPIENT: "scoped-recipient"}
 
 
-def _post_as_operator(ctx: Context, user_id: str, token: str, content: str):
+def _post_as_operator(ctx: Context, user_id: str, token: str, content: str, *,
+                      person: bool = False):
     """The operator's post: `send` as `operator` with the operator's credential, the
-    one writer being the daemon. Returns the message id, or a step code once the
-    refusal is said."""
+    one writer being the daemon, and the person mark when `person`. Returns the message
+    id, or a step code once the refusal is said."""
     client = None
     try:
         client = ctx.daemon()
         try:
-            answer = client.send("operator", token, content, user=user_id)
+            answer = client.send(as_="operator", token=token, content=content,
+                                 user=user_id, person=person)
         except DaemonError as exc:
             if exc.data.get("credential"):
                 _refuse(ctx, "credential", f"{exc} — nothing was sent.")
@@ -1292,7 +1368,8 @@ def _say_unchecked(ctx: Context, plan) -> None:
     unbound = {q for q, _tier in plan.deferred}
     held = {state.target for state in plan.held}
     for qualified, state in plan.unchecked.items():
-        if qualified in unbound or qualified in held or qualified in plan.waiting:
+        if (qualified in unbound or qualified in held or qualified in plan.handed
+                or qualified in plan.waiting):
             continue
         ctx.say(unchecked_line(state))
 
@@ -1319,10 +1396,62 @@ def _say_notes(ctx: Context, plan) -> None:
     held = {state.target for state in plan.held}
     if not plan.flagged:
         for qualified in dict.fromkeys(plan.resolved):
-            if qualified in plan.waiting and qualified not in held:
+            if qualified in unbound or qualified in held:
+                continue
+            if qualified in plan.handed:
+                ctx.note(_handed_note(plan, qualified))
+            elif qualified in plan.waiting:
                 ctx.note(_waiting_note(qualified, plan.waiting[qualified], ctx))
     for note in plan.notes + plan.ask_notes:
         ctx.note(note)
+
+
+def _handed_note(plan, qualified: str) -> str:
+    """`HANDED_NOTE` for `qualified`, with `LEFT_SESSION` where its terminal holds more
+    than one session open."""
+    note = HANDED_NOTE.format(name=qualified)
+    return note + LEFT_SESSION if qualified in plan.several else note
+
+
+def _several_open(targets) -> frozenset:
+    """The labels of `targets` (handed recipients) whose terminal host says, asked now,
+    that its terminal holds more than one session open. Each host is found by the
+    session id the daemon's `session` answer gave and asked `put_in` with no text, all at
+    once, with one deadline for them all (`SESSIONS_WAIT_S`): a host not found, one that
+    errs or doesn't answer in time, an older turns or host, and any other answer count
+    as one session, and the send goes on as before."""
+    asked = [t for t in targets if t.session_id]
+    if not asked or not modules.load("turns", interface=SESSIONS_TURNS_INTERFACE).ok:
+        return frozenset()
+    import moxi_turns
+
+    several: set[str] = set()
+    lock = threading.Lock()
+
+    def ask(target) -> None:
+        try:
+            session = moxi_turns.find(session_id=target.session_id)
+            if session is None:
+                return
+            with session:
+                answer = session.put_in()
+        except Exception as exc:                              # noqa: BLE001
+            log.info("%s's terminal host didn't say how many sessions are open: %s",
+                     target.label, exc)
+            return
+        if getattr(answer, "sessions", None) == "several":
+            with lock:
+                several.add(target.label)
+
+    threads = [threading.Thread(target=ask, args=(target,), daemon=True,
+                                name="comms-send-sessions") for target in asked]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + SESSIONS_WAIT_S
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    with lock:
+        return frozenset(several)
 
 
 def _asleep(ctx, targets) -> dict:
@@ -1393,6 +1522,12 @@ class SendPlan:
     #: flagged send too: its `cache.hold_line`, then a line for each
     #: `moxi.comms.hold_lines` entry that answered (`_cold_lines`).
     cold: dict = field(default_factory=dict)
+    #: The bound recipients whose adapter asks the daemon before it hands each message
+    #: into its terminal (`HANDED_NOTE`).
+    handed: frozenset = frozenset()
+    #: The handed recipients whose terminal holds more than one session open
+    #: (`LEFT_SESSION`).
+    several: frozenset = frozenset()
     #: Seconds from the post to the message's expiry (`--expires`, else the config's
     #: default); None: it never expires.
     expires_in: int | None = None
@@ -1544,14 +1679,16 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
         resolved, deferred = [], []
         for tag in tags:
             try:
-                r = client.call("resolve", {"name": tag})
+                r = client.call("resolve", _resolve_frame(tag, reply_to, sender,
+                                                          operator_id))
             except DaemonError as exc:
                 _refuse(ctx, "resolve-refused", _refused_tag(tag, exc))
                 return _REFUSED, None
-            if r.get("send_only"):
+            if r.get("send_only") and r.get("takes_reply") is not True:
                 # The whole post, before anything is posted: a send-only identity
                 # receives nothing, bound or not, and a reply to one of its messages
-                # resolves to it and is refused the same way.
+                # resolves to it and is refused the same way, unless that message takes
+                # this sender's reply (`reply_marks`).
                 _refuse(ctx, "send-only", send_only_refusal(r["qualified"]))
 
                 return _REFUSED, None
@@ -1715,12 +1852,18 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     waiting.update(_asleep(ctx, targets))
     unchecked = {state.target: state for state in states
                  if state.kind == cache.NO_CACHE and state.code in cache.NO_CLOCK_CODES}
+    # The bound recipients whose adapter asks before each text it puts in, by the
+    # `session` answer the cache read already has; an older daemon's says none.
+    handed = frozenset(t.label for t in targets if t.asks)
+    several = frozenset() if flagged else _several_open(
+        [t for t in targets if t.asks and t.label not in {h.target for h in held}])
     plan = SendPlan(resolved=resolved, deferred=deferred, tiers=tiers, held=held,
                     audience=audience, posture=posture, flagged=flagged,
                     cold_at=cold_at, marks=marks, sent_lines=sent_lines,
                     notes=notes, ask_notes=ask_notes, waiting=waiting,
                     interrupt=interrupt, expires_in=expires_in,
-                    unchecked=unchecked, cold=cold)
+                    unchecked=unchecked, cold=cold,
+                    handed=handed, several=several)
 
     # ---- 7. the questions -------------------------------------------------------------
     code = _question_checks(args, ctx, plan, sender=sender, exempt=exempt, typed=typed,
@@ -2815,14 +2958,19 @@ def _bodies(args, ctx: Context, resolved, reply_to, audience=None, *,
             thread_mark: str | None = None, interrupt: bool = False,
             expires_at: int | None = None, tail: str = "") -> list[str] | None:
     """The postable body for one `send`, as a one-item list, or None when it is over
-    the cap, or its text or `tail` ends in a words line, and refused; the refusal is
-    printed here.
+    the cap, its text or `tail` ends in a words line, or its words can't go on one,
+    and refused; the refusal is printed here.
 
     The record seam declares `max_content_length`, the one cap on one message
     (`record.MAX_CONTENT_LENGTH`). Comms does not split: over the cap, nothing is sent.
 
-    Only `args.text` is read off `args`; `tail` is added after it (the questions a send
-    names). `[held]` (`next_turn`), the cold-at, `posture`,
+    Only `args.text`, `args.words` and `args.asked` are read off `args`; `tail` is added
+    after the text (the questions a send names), and the words line (`words.compose`)
+    after that, so it stays last. `args.words` is the operator's quotes and
+    `args.asked` the question they answered, from a message tool's structured inputs
+    or the page's send box; either one unset or missing is None, and a command's send
+    carries neither. The cap counts the whole body, words line included.
+    `[held]` (`next_turn`), the cold-at, `posture`,
     `[open]`, the cap tokens, the thread mark, `[interrupt]` and the expiry are keywords the verb decided on its
     checks; None is the open posture with no explicit token, exactly as `format_line`
     has it.
@@ -2839,7 +2987,21 @@ def _bodies(args, ctx: Context, resolved, reply_to, audience=None, *,
                 "message's text. Nothing was sent. Leave the line out, or put a line of "
                 "your own after it if you are only showing it.")
         return None
-    body = f"{line}\n{args.text}{tail}"
+    content = f"{args.text}{tail}"
+    said, asked = getattr(args, "words", None), getattr(args, "asked", None)
+    if said is not None or asked is not None:
+        try:
+            carried = words.compose(words.validate(said or [], asked))
+        except words.WordsRefused as exc:
+            _refuse(ctx, "words-shape",
+                    f"the operator's words can't go on that message: {exc}. Nothing was "
+                    f"sent. Give words 1 to {words.SAID_MAX} quotes, each one thing the "
+                    "operator said, exactly as heard, on one line and not empty, at most "
+                    f"{words.WORDS_MAX_CHARS} characters with asked; give asked only "
+                    "beside words, or leave both out.")
+            return None
+        content = f"{content}\n{carried}" if content else carried
+    body = f"{line}\n{content}"
     limit = ctx.record.max_content_length
     if len(body) <= limit:
         return [body]
@@ -2937,7 +3099,8 @@ def run(ctx: Context, args, *, tags=None, sender=None) -> SendResult:
     `no_cap`, `audience`, `new`, `held`, `interrupt`, `expires`, `standing`,
     `new_name`, `check`, and either
     `reply_to` (with `tags`, the names) or `message_id` (the reply verb: the names come
-    from the message it answers). The sender is the one `ctx.env` describes, or
+    from the message it answers). `person`, read only on the operator's lane, is
+    `PERSON_TEST` or a mark of True (`_person_mark`); without it the send has no mark. The sender is the one `ctx.env` describes, or
     `sender`, a `Sender.bound` (comms' tools, inside the daemon)."""
     bound = _bound(sender)
     capture, outer = _Capture(), ctx.capture
@@ -2984,7 +3147,8 @@ def _result(code: int, capture: _Capture, ctx, *, check: bool) -> SendResult:
                           said=said)
     message_id = None if capture.message_id is None else str(capture.message_id)
     return SendResult(outcome=OUTCOME_SENT, message_id=message_id, recipients=recipients,
-                      notes=notes, said=said, code=capture.code)
+                      notes=notes, said=said, code=capture.code,
+                      replies_until=capture.replies_until)
 
 
 def unchecked_line(state) -> str:
@@ -3058,6 +3222,8 @@ def _recipients(plan, ctx) -> tuple:
                 reason += "\n" + plan.cold[qualified]
         elif qualified in held:
             delivery, reason = DELIVERY_HELD_COLD, plan.cold[qualified]
+        elif qualified in plan.handed:
+            delivery, reason = DELIVERY_WAITING, _handed_note(plan, qualified)
         elif qualified in plan.waiting:
             delivery, reason = DELIVERY_WAITING, _waiting_note(
                 qualified, plan.waiting[qualified], ctx)
@@ -3144,9 +3310,12 @@ def delete(ctx: Context, message_id, *, sender=None) -> DeleteResult:
     withdrawn = tuple(data.get("withdrawn") or ())
     delivered = tuple(data.get("delivered") or ())
     expired = tuple(data.get("expired") or ())
+    handed = tuple(data.get("handed") or ())
     lines = ([f"withdrawn from {q}" for q in withdrawn]
              + [f"already delivered to {q}" for q in delivered]
-             + [f"expired before delivery to {q}" for q in expired])
+             + [f"expired before delivery to {q}" for q in expired]
+             + [f"sent into {q}'s terminal and not shown there yet: dropped if it comes "
+                "back from there" for q in handed])
     if code == _OK:
         return DeleteResult(outcome=DELETE_DELETED, message_id=mid, withdrawn=withdrawn,
                             delivered=delivered, expired=expired,
@@ -3214,6 +3383,7 @@ def _delete(ctx: Context, mid: str, *, bound=None):
         return _OFFLINE, None
     except DaemonError as exc:
         names = {k: exc.data.get(k) for k in ("delivered", "expired")}
+        names["handed"] = exc.data.get("handed")
         if exc.refused:
             _refuse(ctx, wire.CODE_NAMES.get(exc.code, "refused"),
                     f"{exc} — nothing was withdrawn.")

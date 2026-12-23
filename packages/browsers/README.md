@@ -1,0 +1,157 @@
+# moxi-browsers
+
+Browser profiles your agents may use: register them, open them, and have your rules checked
+
+This version registers the module with Moxi, declares its settings and checks them,
+defines the records the module keeps, works out the account's folders, finds the agent
+session above the process that asks, keeps each profile's state (its mutex and open
+record, its holds and the audit), and has the gate a person act will go through. It has
+no command yet, and nothing opens a browser.
+
+## Folders
+
+browsers keeps its config, state and data in the account's default folders, worked out
+from the account itself: on Linux and macOS from its home in the system's user database,
+on Windows from the AppData folders the shell gives it. No variable, working folder or
+flag moves them.
+
+| | Linux and macOS | Windows |
+|---|---|---|
+| config file | `~/.config/moxi/browsers/config.toml` | `<Roaming>\moxi\config\browsers\config.toml` |
+| state | `~/.local/state/moxi/browsers` | `<Local>\moxi\state\browsers` |
+| data | `~/.local/share/moxi/browsers` | `<Local>\moxi\data\browsers` |
+
+`<Roaming>` and `<Local>` are the account's Roaming and Local AppData folders.
+
+So every process of one account meets one registry and one state. browsers works the
+three folders out a second time from the environment of the process that asks, and
+refuses to act while one of them is somewhere else. The refusal is one line: which folder,
+where the environment places it, where it must be, and the names of the folder variables
+that are set (`MOXI_HOME`, the `MOXI_BROWSERS_` folder variables, `HOME` and the
+`XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_DATA_HOME` variables on Linux and macOS, the
+AppData overrides on Windows). A variable that is set and still places a folder where the
+account's default is, or that moves none of the three, changes nothing. Folders compare as
+the system does: a link to the same folder is the same folder, and on Windows and macOS so
+is one in other letter case.
+
+That has a cost: if you moved Moxi's or the XDG folders on purpose, you can't use browsers
+in this version. Taking the variable away moves no data: what browsers' config, state and
+data folders held under the moved place stays there, and browsers reads the default
+folders above.
+
+## Callers
+
+browsers asks turns, its optional link, for the agent session above the process that asks:
+the nearest session whose endpoint answers, walking up from the process. Without turns,
+with a turns too old to ask, when the lookup fails, or when no session answers (a process
+detached from its session's processes among them), the caller is unplaced, and it counts
+as an agent with no session. No session found is not proof that a person asked.
+
+## Person acts
+
+Some acts are the person's alone: adding, retiring or clearing a profile, recording a
+network, repairing the audit, opening a profile for the person, writing the command
+shims, and closing a browser another session or the person has open. A person act needs
+the person's approval of that one act with its exact arguments, and the person's own
+command at their own terminal is that approval: it acts at once.
+
+Their own terminal is the one Moxi's terminal test places: a terminal on both standard
+streams, and no agent and nothing Moxi started above the command. That holds over SSH too
+when the login has a terminal. A command typed inside an agent's own session, such as a
+`!` command, is that agent's, and so is any command run below a session turns finds. Any
+other caller counts as an agent, one Moxi can't place included: it is refused with exit 3,
+nothing changes, and it prints the exact command for the person to run in a terminal
+window they opened themselves. A person whose terminal Moxi can't place is told the same.
+The printed command is for a POSIX shell on Linux and macOS and for PowerShell on Windows;
+there an argument holding a double quote together with a `|` or a `%NAME%` reads back the
+same in PowerShell 7.3 and later only.
+
+These checks run under your own account. They guide agents that aren't trying to get
+around them, and they catch mistakes and crashes. They don't stop a program that sets out
+to get past them: such a program can edit the files, pose as you at a terminal, or attach
+to an open browser's debugging port.
+
+## Settings
+
+Set them with `moxi config set browsers KEY VALUE`, or edit browsers' config file by hand;
+`moxi config browsers check` reads the file as browsers does. Every key is read at each use.
+
+- `guard.profile_open` (off): the switch of the profile-open guard, which turns enforces.
+- `notify.to`: the comms name a hold on a profile is sent to; empty sends nothing.
+- `deny.urls` and `challenge.urls`: URL patterns added to the built-in lists of pages
+  agents may not open and of challenge pages. Config adds to those lists; it can't
+  shorten them.
+- `pace.min_gap_s` (20) and `pace.navigations_max` (60): the least gap between two opens
+  or navigations of one profile, and the most top-level navigations in one session's
+  hold of it.
+- `doctor.scan_dirs`: more folders the doctor searches for browser stores.
+- `[engines.<engine>]`, `chrome` or `chromium`: `path`, the browser binary, when it is not
+  in its usual place.
+- `[profiles.<name>]`, one table per profile: `engine`, `dir` (the store folder),
+  `brand`, `sites`, `agents`, `machines`, `networks`, `password_store`, `extra_args`,
+  `note`, `min_gap_s`, `navigations_max` and `retired`.
+
+The check refuses a profile with no site, an unknown engine, a store folder shared with
+another profile or inside another's, and an `extra_args` entry browsers never passes:
+
+- a switch that announces automation or hides the window: `--enable-automation`,
+  `--headless`
+- one that sets how the browser is debugged: `--remote-debugging-address`,
+  `--remote-debugging-pipe`, `--remote-debugging-port`
+- one that changes the store or its keychain: `--user-data-dir`, `--profile-directory`,
+  `--use-mock-keychain`
+- one that changes where its traffic goes: `--proxy-server`, `--proxy-pac-url`,
+  `--proxy-auto-detect`, `--host-resolver-rules`
+- one that opens a page: `--app`, and any entry that isn't a switch, such as an address
+
+A switch is refused in any spelling the browser reads.
+
+## Records
+
+An open's record holds its generation, its phase (opening, live or closing), the
+processes it started, who owns it and its display. An audit line holds when, who, the
+session and harness, the profile, the URL, the act, what came of it and the computer. A
+person act's line also keeps the approval: the command and the terminal it was typed at,
+or the request, the person's words, where they said them, who answered and when. A
+record that doesn't hold to its shape is refused, never taken as a good one.
+
+## State
+
+browsers' state folder holds the audit, each profile's hold file, mutex and open record,
+the damaged files a repair kept, and the record of a repair owed or unfinished. Every change
+to a profile's state happens under that profile's mutex, and the audit's mutex is taken
+after it. A mutex held past 10 seconds refuses, naming the process that holds it.
+
+A profile's open record names the processes of its open and who owns it. An open left
+behind is recovered before the next one: busy while its owner lives, ended where its
+recorded processes still run, and refused while any process uses the store outside Moxi
+or the browser's own lock can't be explained (another computer's, one of no known shape,
+or a process that can't be read). A stale lock of the browser's, left by a crash, is
+removed; what its links point to is not.
+
+A hold shuts a profile until the person clears it. It is kept twice, as a line of the
+audit and in the profile's hold file, and stands while either names it and no clear does,
+so a crash or a deleted file never opens a held profile. A clear names exactly the holds
+that stand. A hold file that can't be read keeps its profile shut, and nothing writes
+over it: `moxi browsers repair-audit` keeps it under a new name and holds that profile
+until the person clears it.
+
+The audit is one line per act: when, who, the session and harness, the profile, the URL,
+the act, what came of it and the computer, with a person act's approval. A missing or
+damaged audit refuses every open, and nothing deletes it. `moxi browsers repair-audit` is
+the person's way out: it keeps the damaged file under a new name, starts a new audit and
+holds every registered profile until each is cleared. A repair that stops partway keeps
+the opens refused, and the next one finishes it. A state folder this account can't write
+needs its access restored first.
+
+The deny list holds sign-in, mail, recovery, password and account-security pages agents
+never open; the challenge list holds captchas and verify-it's-you pages, which hold the
+profile. A pattern is `[host][/path][?key]`: a host covers its subdomains and a path is a
+prefix. `deny.urls` and `challenge.urls` add to the built-in lists.
+
+`moxi doctor browsers` shows the holds waiting for the person, live and stale opens, and
+whether the audit reads whole and in line with the holds, naming the command to run.
+
+What these checks are for: they run under your own account, guide agents that aren't
+trying to get around them, and catch mistakes and crashes. They don't stop a program set
+on getting past them, which can edit the files.

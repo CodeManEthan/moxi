@@ -27,7 +27,11 @@ be, with the right mode and size. These look at what rounds needs and keeps:
 - queues: for each queue project (`land = "queue"`), `warn` while its queue is paused,
   with the reason and `moxi rounds queue --repo KEY --resume`, and while a member waits
   with no lander running, read from the pid in the lander's lock file without taking
-  the lock, with `moxi rounds queue --repo KEY`, which starts one; else `ok`.
+  the lock, with `moxi rounds queue --repo KEY`, which starts one; else `ok`. A queue
+  file that can't be read is a `warn` naming the file, and the fix: one that ends in a
+  cut-off line, and one with a line that is not UTF-8, not JSON or no JSON object
+  (`queue_file.bad_line`), naming that line. The lander stops at such a line; the
+  doctor goes on with the other queues and rows.
 - finish locks: `warn` for each finish lock older than an hour, in the repo of any
   project, with its holder's line and the one git command that clears it, for the lead
   to run after asking the holder; else one `ok` row. Only a lock in the format `finish`
@@ -52,15 +56,23 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   named so. `ok` while every
   place is free with no live ticket, or while each holder's output was written within
   `check_line.QUIET_S`, naming each holder, how long it has held its place, its output's
-  size and last write, and each waiter in order, a lander's first; a holder or waiter
-  that came from another machine (a lane's run, served here) names it. When the first in
-  line waits beside held places for memory, the reading, the room kept for the running
-  checks to grow when `check_lock.reserve_growth` or `by_memory` is on, and the need, with its
-  estimate, or with none its declared memory_mib, and both headroom figures when
-  `check_lock.by_package` gives the first in line its own (`check_line.own_need`); when it waits for test workers, those in use,
-  the budget and its own; when it waits for memory pressure, the reading and the
-  figure; when it waits for disk, the free disk and the figure; when it waits because it
-  or a holder must run alone, who. `warn`, per
+  size and last write, and each waiter in the line's order (`check_line.line_order`), a
+  lander's first; a holder or waiter that came from another machine (a lane's run, served
+  here) names it. The first in line and what holds it are read as the line's own poll
+  reads them (`check_line.front`), from the places as read here, changing nothing: the
+  first live ticket not touched too long ago, in `window_order` while the window after a
+  whole check is open, and decided as a lander's when it is one, so a lander's leaves out
+  the places of pre-check parts and held commands. When the window holds it back, so;
+  when it waits beside held places for memory, the reading, the room kept for the
+  running checks to grow when `check_lock.reserve_growth` or `by_memory` is on, and the
+  need, with its estimate, or with none its declared memory_mib, and both headroom
+  figures when `check_lock.by_package` gives the first in line its own
+  (`check_line.own_need`); when it waits for test workers, those in use, the budget and
+  its own; when it waits for memory pressure, the reading and the figure; when it waits
+  for disk, the free disk and the figure; when it waits because it or a holder must run
+  alone, who; and when the gate before any start holds it, with or without a place
+  held, the free memory under its floor, the load or the seconds between starts
+  (`check_line.gate_words`). Nothing while nothing holds it. `warn`, per
   place, when the holder's output has not been written for `check_line.QUIET_S` (an
   empty output counts from when the place was taken; a command held by hand names none, so
   it is never called quiet), for a place held by a live
@@ -74,13 +86,19 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   (`sending.probe`): ssh with machines' words for the session to `<moxi> rounds serve
   --probe` there, a payload of every byte value, then stdin's end. `ok` when the payload
   came back as sent with its end seen, git is there and each preflight line of each
-  project that names the lane passes in a scratch folder there, naming the far machine,
-  its version, CPUs, available memory, git, and its check lock's holders (with the
-  machine each came from) and line. Else `warn`, naming the first that failed: no ssh client here, the
+  project that names the lane passes there, naming the far machine, its version, CPUs,
+  available memory, git, and its check lock's holders (with the machine each came from)
+  and line. The far side runs the lines in its probe's own folder, never in a run's
+  tree: in a tree of the project's newest branch when it holds one repository of the
+  project, which the row names, else in an empty folder, where a line that exits other
+  than 0 is named as not tried, since it may need the repo's tree (`_passed_words`). Else
+  `warn`, naming the first that failed: no ssh client here, the
   host not reached, `serve` missing there, of another version or failing to start (with
   the last lines it wrote to stderr), the session not carrying binary stdin or its end,
-  no git there, a preflight line. It never fails: a lane that is down costs only its
-  own checks.
+  no git there, a preflight line, with where it ran (a tree holds none of the private
+  files a check brings; `_ran_words`). A far side whose answer doesn't say where its
+  lines ran reads as one that ran them all in a scratch folder. It never fails: a lane
+  that is down costs only its own checks.
 - bookkeeping: `warn` for each project that still sets the legacy `drift_ignore`, which
   is read as more globs of its `bookkeeping.paths` (`bookkeeping.legacy_notes`), with
   the fix, moving its globs there; no row where none does.
@@ -88,6 +106,9 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   entry that is missing at the project's root, is not a file, is tracked at the root's
   `HEAD`, or that git at the root does not read as ignored, each with its fix, as
   `commission` would refuse it; else `ok`. One `ok` row when no project lists any.
+- small fixes: `warn` for each project whose `small_fixes` is `grouped` and that has a
+  group due while `notices.timer` is off (`small_fixes.due_unmade`), since no pass makes
+  it then, with the command that does; no row where none is.
 - leftovers: the sweep's dry run (`sweeping.account`). `ok` when no folder of an ended
   build and no trash entry is left on this machine; else `warn` with each folder,
   whether it would go or the check that keeps it, and the command that removes what
@@ -149,6 +170,7 @@ def rows() -> Iterator[Row]:
     yield from _lanes()
     yield from _legacy()
     yield from _private_files()
+    yield from _small_fixes()
     yield from _leftovers()
 
 
@@ -168,9 +190,25 @@ def _queues() -> Iterator[Row]:
                       "or lands",
                       f"mend or remove the last line of {queue_file.queue_file(repo)}")
             continue
-        queue = queue_file.read(repo)
-        waiting = queue.live()
         name = f"queue {repo}"
+        bad = queue_file.bad_line(repo)
+        if bad is not None:
+            yield Row(MODULE, name, "warn",
+                      f"line {bad.line} of the queue file can't be read ({bad.why}), so "
+                      "the lander stops at it and nothing of the queue moves",
+                      f"mend or remove line {bad.line} of {queue_file.queue_file(repo)}")
+            continue
+        try:
+            queue = queue_file.read(repo)
+        except (ValueError, TypeError, AttributeError, KeyError) as exc:
+            # A line `bad_line` passes whose fields can't be folded.
+            yield Row(MODULE, name, "warn",
+                      f"the queue file can't be read ({type(exc).__name__}: {exc}), so "
+                      "the lander stops at it and nothing of the queue moves",
+                      f"find the line of {queue_file.queue_file(repo)} whose fields "
+                      "don't fold, and mend or remove it")
+            continue
+        waiting = queue.live()
         if queue.paused is not None:
             yield Row(MODULE, name, "warn", f"the queue is paused: {queue.paused}",
                       f"moxi rounds queue --repo {repo} --resume, once that is dealt "
@@ -298,8 +336,8 @@ def _check_lock() -> Row:
     path = checking.lock_file()
     now_s = time.time()
     places = check_line.places(path, at_once)
-    line = sorted((one for one in check_line.tickets(path) if not one.dead),
-                  key=check_line.order)
+    by, _window = check_line.line_order(path, limits.between_checks_s)
+    line = sorted((one for one in check_line.tickets(path) if not one.dead), key=by)
     away = [one for one in check_line.away_tickets(path) if not one.dead]
     waiting = f"{len(line)} waiting" + (": " + "; ".join(
         f"{number}. {_waiter(one)}" for number, one in enumerate(line, 1)) if line else "")
@@ -329,9 +367,11 @@ def _check_lock() -> Row:
             fixes.append(f"pid {one.fields.get('pid')} waits but does not run (stopped "
                          "or suspended): resume it to take its place back, or end it")
     detail = "; ".join([*parts, waiting, *([placed] if placed else [])])
-    for more in (_limits_words(limits, held, path=path, line=line,
+    first = check_line.front(path, held, limits)
+    for more in (_limits_words(limits, held, path=path,
+                               line=[] if first.ticket is None else [first.ticket],
                                pressure_problem=pressure_problem),
-                 _waiting_words(path, line, held, limits)):
+                 _waiting_words(first)):
         if more:
             detail = f"{detail}; {more}"
     if warned:
@@ -494,35 +534,22 @@ def _pressure_words(limits, problem: str | None) -> str:
     return f"memory pressure {found:.1f}{against} {figure} ({_PRESSURE_KEY})"
 
 
-def _waiting_words(path, line, held, limits) -> str:
-    """When the first in line waits beside the held places of the check lock `path`:
-    because it or a holder must run alone, who; for memory, the reading, the room kept
-    for the running checks to grow when `limits` reserve it (or places follow memory),
-    and the need, its own (its estimate or its declared figure) when `limits` give it one; for test workers, those
-    in use, the budget and its own; for disk, the free disk where it runs and the
-    figure; as it reads them now. Else nothing."""
+def _waiting_words(first) -> str:
+    """What holds the first in line, `first` (`check_line.front`, as the line's own poll
+    reads it): the window after a whole check; because it or a holder must run alone,
+    who; for memory, the reading, the room kept for the running checks to grow when the
+    limits reserve it (or places follow memory), and the need, its own (its estimate or
+    its declared figure) when the limits give it one; for test workers, those in use,
+    the budget and its own; for memory pressure, the reading and the figure; for disk,
+    the free disk where it runs and the figure; the gate before any start
+    (`check_line.gate_words`); as it reads them now. Else nothing."""
     from . import check_line
 
-    at_once = limits.at_once
-    if not line or not held or (not limits.follows_memory and len(held) >= at_once):
+    if first.window is not None:
+        return f"the first in line is a whole check {check_line.window_words(first.window)}"
+    decision = first.decision
+    if decision is None or decision.k is not None:
         return ""
-    own_mib = _whole(line[0].fields.get("memory_mib"))
-    taken = {one.k for one in held}
-    top = max(taken) + 1 if limits.follows_memory else at_once
-    free = [k for k in range(1, top + 1) if k not in taken]
-    decision = check_line.decide(own_mib, held, free, at_once=at_once,
-                                 need_mib=limits.need_mib,
-                                 available=check_line.available_mib,
-                                 reserve_growth=limits.reserve_growth,
-                                 own_need=check_line.own_need(path, line[0].fields, limits),
-                                 by_memory=limits.by_memory,
-                                 workers_max=limits.workers_max,
-                                 own_workers=_whole(line[0].fields.get("workers")),
-                                 pressure_max=limits.pressure_max,
-                                 pressure_unread=limits.pressure_problem,
-                                 alone=line[0].fields.get("alone") is True,
-                                 disk_need_mib=limits.disk_need_mib,
-                                 disk=check_line.disk_reader(path, line[0].fields))
     if decision.reason == "alone":
         return f"the first in line waits: {check_line.alone_words(decision, whose='it')}"
     if decision.reason == "memory":
@@ -535,6 +562,9 @@ def _waiting_words(path, line, held, limits) -> str:
                 f"{check_line.pressure_words(decision)}")
     if decision.reason == "disk":
         return f"the first in line waits for disk: {check_line.disk_words(decision)}"
+    if decision.reason in ("floor", "load", "spacing"):
+        return ("the first in line is held by the gate before any start: "
+                f"{check_line.gate_words(decision)}")
     return ""
 
 
@@ -565,8 +595,14 @@ def _waiter(ticket) -> str:
 
     fields = ticket.fields
     came = f" from {fields.get('from_host')}" if fields.get("from_host") else ""
+    elsewhere = ""
+    if not check_line.takes_here(ticket):
+        lanes = ", ".join(check_line.lane_names(ticket))
+        elsewhere = f", not for this machine ({f'lanes {lanes}' if lanes else 'no place'} now)"
+    if fields.get(check_line.FOR_CLOUD) is True:
+        elsewhere += ", waits for its project's cloud to take checks again"
     return (f"pid {fields.get('pid')} {check_line.run_name(fields)}{came} "
-            f"for {check_line.age(fields.get('since'))}")
+            f"for {check_line.age(fields.get('since'))}{elsewhere}")
 
 
 def _output_stat(found) -> os.stat_result | None:
@@ -685,18 +721,60 @@ def _lane(name: str, lane: dict, preflight: dict[str, list[str]]) -> Row:
         return Row(MODULE, row, "warn", f"no git on {far}, which a lane's run needs there; "
                    f"{said}", f"install git on {far}, on the PATH its ssh sessions get")
     results = found.get("preflight") if isinstance(found.get("preflight"), dict) else {}
+    where = (found.get("preflight_where") if isinstance(found.get("preflight_where"), dict)
+             else {})
     for repo in preflight:
         failed = results.get(repo, {"reason": "it gave no result for this project's lines"})
         if failed:
             tail = f"; its output ended: {failed['tail']}" if failed.get("tail") else ""
+            ran = _ran_words(where.get(repo))
             return Row(MODULE, row, "warn", f"project {repo}'s preflight fails on {far}: "
-                       f"{failed.get('reason')}{tail}; {said}",
+                       f"{failed.get('reason')}{tail}{'; ' + ran if ran else ''}; {said}",
                        f"fix {far}, or the line in [projects.{repo}.lanes.{name}]'s "
                        "preflight")
-    passed = (f"; the preflight of {', '.join(preflight)} passes there" if preflight
-              else "")
+    passed = "; ".join(_passed_words(preflight, where))
     return Row(MODULE, row, "ok", f"{said}; the probe's {len(sending.PROBE_PAYLOAD)} bytes "
-               f"and their end came through{passed}")
+               f"and their end came through{'; ' + passed if passed else ''}")
+
+
+def _ran_words(where) -> str:
+    """Where the probe ran a project's preflight lines, by its answer's `preflight_where`
+    for the project (`serving.probe`): in a tree of the lane's newest branch, which holds
+    none of the private files a check brings, or in an empty folder, with why. Nothing
+    from a far side whose answer doesn't say."""
+    if not isinstance(where, dict):
+        return ""
+    if where.get("tree"):
+        return (f"it ran in a tree of its branch {where['tree']} there, which holds none "
+                "of the private files a check brings")
+    return f"it ran in an empty folder there, as {where.get('why')}"
+
+
+def _passed_words(preflight: dict[str, list[str]], where: dict) -> list[str]:
+    """What the probe's answer says of preflight lines that failed nowhere: each
+    project's passes, in a tree of the lane's newest branch when it ran in one; each
+    line that exited other than 0 in an empty folder is not tried, since it may need the
+    repo's tree. A far side whose answer doesn't say where gives one line for all."""
+    if not any(isinstance(where.get(repo), dict) for repo in preflight):
+        return [f"the preflight of {', '.join(preflight)} passes there"] if preflight else []
+    said = []
+    for repo, lines in preflight.items():
+        found = where.get(repo)
+        if not isinstance(found, dict):
+            said.append(f"the preflight of {repo} passes there")
+            continue
+        if found.get("tree"):
+            said.append(f"the preflight of {repo} passes there, in a tree of its branch "
+                        f"{found['tree']}")
+            continue
+        untried = [str(one) for one in found.get("untried") or ()]
+        if not untried:
+            said.append(f"the preflight of {repo} passes there")
+        elif len(untried) < len(lines):
+            said.append(f"the other preflight lines of {repo} pass there")
+        said += [f"the preflight line {one!r} of {repo} is not tried: it needs the repo's "
+                 f"tree, and {found.get('why')}" for one in untried]
+    return said
 
 
 def _differed(found: dict) -> str:
@@ -791,6 +869,20 @@ def _private_files() -> Iterator[Row]:
                       "each a file the root ignores and does not track")
     if not listing:
         yield Row(MODULE, "private files", "ok", "no project lists a private file")
+
+
+# -- small fixes -----------------------------------------------------------------------------
+
+def _small_fixes() -> Iterator[Row]:
+    from . import small_fixes
+
+    try:
+        found = small_fixes.due_unmade()
+    except config.ConfigError:
+        # The settings' own row says what is wrong with them.
+        return
+    for one in found:
+        yield Row(MODULE, f"small fixes {one.project}", "warn", one.said, one.command)
 
 
 # -- leftovers -------------------------------------------------------------------------------

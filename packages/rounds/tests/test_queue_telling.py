@@ -13,6 +13,7 @@ from moxi_dev.testing import time_settings
 from test_queue_batch import (  # noqa: F401 -- fixtures
     FULL, IN_LINUX, IN_SCOPED, OTHER, ROUND, SCOPED, FakeCi, configure, fake, queue, ready,
     repo)
+from test_queue_levels import level_event
 
 from moxi_rounds import (batching, ci, joining, lander, leads, module, queue_file, queue_view,
                          switches, telling)
@@ -1514,3 +1515,67 @@ def test_a_notice_failed_refused_retried_and_reconciled_writes_each_row_once(rep
         ("landed:one:owner", None, "reconciled", True,
          "the shared teller holds the result", *rest),
         ("landed:one:lead-a", "lead-a", "live", False, "", *rest)]
+
+
+# -- the critical hold -------------------------------------------------------------------
+
+def hold_texts(comms, name: str) -> list[str]:
+    return [text for text in comms.to(name)
+            if "holds its other batches" in text or "lifted its critical hold" in text]
+
+
+def test_a_critical_holds_start_and_lift_are_told_once_each_to_the_owner_and_director(
+        repo, ready, lander_pass, comms, fake, write_config):
+    write_config(config_text(defaults='director = "dir-all"'))
+    comms.queue_owner_name = "owner-a"
+    fake.word = ci.PENDING
+    ready()
+    queue_file.append("proj-a", level_event(ROUND, "critical"))
+    for now in (0.0, 1.0, 2.0):
+        lander_pass(now)
+    for name in ("owner-a", "dir-all"):
+        (start,) = hold_texts(comms, name)
+        assert f"for the critical build {ROUND} B1" in start
+    fake.words[str(queue().running().candidate)] = ci.GREEN
+    for now in (3.0, 4.0, 5.0):
+        lander_pass(now)
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    for name in ("owner-a", "dir-all"):
+        assert len(hold_texts(comms, name)) == 2
+        assert "lifted its critical hold" in hold_texts(comms, name)[1]
+
+
+def test_each_member_of_a_batch_the_critical_hold_ended_tells_its_lead_and_builder_once(
+        repo, ready, lander_pass, comms, fake):
+    fake.word = ci.PENDING
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    lander_pass(0.0)
+    batch = queue().running()
+    ready(OTHER, branch="other", file="other.txt")
+    queue_file.append("proj-a", level_event(OTHER, "critical"))
+    for now in (60.0, 61.0, 62.0):
+        lander_pass(now)
+    assert queue().batch(batch.id).why == batching.CRITICAL_WHY
+    words = (f"batch {batch.id} was ended for the critical build {OTHER} B1; {ROUND} B1 "
+             "keeps its place; nothing to do.")
+    for name in ("lead-a", "coder"):
+        assert [text for text in comms.to(name) if "was ended for" in text] == [words]
+
+
+def test_without_comms_a_critical_hold_sends_nothing_and_raises_nothing(
+        repo, ready, lander_pass, fake):
+    fake.word = ci.PENDING
+    ready()
+    lander_pass(0.0, comms=None)
+    ready(OTHER, branch="other", file="other.txt")
+    queue_file.append("proj-a", level_event(OTHER, "critical"))
+    for now in (60.0, 61.0):
+        lander_pass(now, comms=None)
+    alone = queue().running()
+    assert alone.alone
+    fake.words[str(alone.candidate)] = ci.GREEN
+    lander_pass(62.0, comms=None)
+    assert queue().member(OTHER, "B1").state == queue_file.LANDED
+    held = told("critical hold")
+    assert held and {one["delivery"] for one in held} == {telling.NOT_SENT}

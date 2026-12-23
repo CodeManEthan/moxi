@@ -61,6 +61,7 @@ def report(round_dir, head, *listed, step=REVIEW, name="review.md", verdict="pub
             'model = "a-model"', 'stage = "B1"', f'head = "{head}"']
     more = "".join(f'\n\n[[finding]]\nid = "{id_}"\nseverity = "{severity}"\n'
                    f'state = "{state_}"\ntext = "a finding of {id_}"'
+                   + ('\ngoes = "fix"' if state_ == "open" else "")
                    for id_, severity, state_ in listed)
     path = round_dir / name
     path.write_text(f"# {name}\n\n```toml rounds\n" + "\n".join(keys) + more + "\n```\n",
@@ -291,3 +292,39 @@ def test_next_prints_the_report_step_s_schema_and_verdict(built, capsys):
     assert "security-review" in out
     assert "moxi rounds next --schema step, its step 'security-review'" in out
     assert f"moxi rounds verdict {ROUND} <your report>" in out
+
+
+# -- the launch a report was recorded in ------------------------------------------------------
+
+def test_a_build_report_and_a_step_report_carry_the_launch_they_were_recorded_in(
+        built, monkeypatch):
+    round_dir, tree = built
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "req-build-report")
+
+    build = verify(round_dir, tree.rev(), step=None, name="build.md")
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "req-step-report")
+    step = verify(round_dir, tree.rev())
+
+    assert (build.event["kind"], build.event["launch"]) == ("build", "req-build-report")
+    assert (step.event["kind"], step.event["launch"]) == ("step", "req-step-report")
+
+
+def test_launch_results_reads_a_report_step_of_the_rounds_flow(built, monkeypatch):
+    from moxi_rounds import api
+
+    round_dir, tree = built
+    log.append(log.round_log(round_dir), "build.claimed",
+               {"act": "0123456789abcdef", "build": "b1", "stage": "B1",
+                "role": "checker", "launch": "req-review"}, by="tester")
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "req-review")
+    verify(round_dir, tree.rev())
+    marks = {f"req-{step}": {"round": ROUND, "stage": "B1", "step": step}
+             for step in (REVIEW, "staging")}
+
+    found = api.launch_results(["req-review", *marks], steps=marks)
+
+    assert sorted(found) == ["req-review", f"req-{REVIEW}"]
+    assert (found["req-review"]["step"], found["req-review"]["stage"],
+            found["req-review"]["result"]["kind"]) == (REVIEW, "B1", "step")
+    assert found[f"req-{REVIEW}"] == {"round": ROUND, "step": REVIEW, "stage": "B1",
+                                      "claimed": None, "result": None}
