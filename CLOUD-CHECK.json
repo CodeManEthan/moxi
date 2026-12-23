@@ -1,0 +1,19 @@
+{
+  "tip": "e64c6e8bb1e064cc8625e2e1bf18b4410d9f99fd",
+  "base": "72b5d45333a6322f1695d7b4941e60c5b1f20fe4",
+  "command": "uv run --locked moxi-dev check --base 72b5d45333a6322f1695d7b4941e60c5b1f20fe4",
+  "exit": 0,
+  "packages": {
+    "sessions": "passed",
+    "services": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 36,
+    "services": 1
+  },
+  "duration_s": 828,
+  "notes": "All steps and both suites passed (sessions 3306 passed, services 1825 passed). git 2.43.0 here (git-core PPA blocked), older than 2.54; memory not capped (no systemd user manager)."
+}
