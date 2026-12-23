@@ -1010,7 +1010,9 @@ words are unchanged.
 When the stop can't check a call, its judge raises, and turns runs the call. The session
 reads nothing about it: usage's guards file names the stop in `LOG_ONLY_BREAKS`, so the
 reason goes to turns' log and to `moxi doctor turns`, which clears it once the stop checks
-a call again. (A turns older than this tells the model in one line.) It raises when the
+a call again. (A turns older than this tells the model in one line.) A check that turns'
+plugin in Claude Code can't send, or gets no answer to in time, is only in Claude Code's
+debug log. The judge raises when the
 session's record isn't found or doesn't read, when a mark can't be worked out (no price
 and no estimate, a price row that gives none, a request that doesn't say its input
 tokens), when a latch that is there can't be read, and on any other fault; the log says
@@ -1091,7 +1093,9 @@ holds it to the same rule.
 When the ceiling can't check a subagent's call, its judge raises, and turns runs the call.
 The agent reads nothing about it: usage's guards file names the ceiling in
 `LOG_ONLY_BREAKS`, so the reason goes to turns' log and to `moxi doctor turns`. (A turns
-older than this tells the model in one line.) It raises when usage's
+older than this tells the model in one line.) As with the stop, a check that turns' plugin
+in Claude Code can't send, or gets no answer to in time, is only in Claude Code's debug
+log. The judge raises when usage's
 config doesn't read, when the session's or the agent's record can't be found or read,
 when a scope's mark can't be worked out (no price and no estimate, a price row that gives
 none or doesn't read), when a hard marker that is there can't be read, and on any other
