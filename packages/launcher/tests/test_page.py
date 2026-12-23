@@ -459,12 +459,24 @@ def test_an_enum_value_this_install_does_not_offer_is_left_out_with_a_note(monke
 EVERY_LINK = ("cache", "comms", "projects", "slots", "turns", "usage")
 
 
+#: The rows a launch on `acp` answers for apart from the harness's other targets, for a
+#: shipped harness whose `acp` mode links comms: the comms rows, and the start posture and
+#: instructions a plain launch carries there alone.
+ACP_ROWS = ("director", "headless_exit", "identity", "instructions", "instructions_file",
+            "posture", "scope", "takes_policy_directors")
+
+
 @pytest.mark.parametrize("links", [(), EVERY_LINK])
-def test_every_shipped_harness_answers_alike_on_each_target(monkeypatch, links):
+def test_every_shipped_harness_answers_alike_on_each_target_but_a_named_acp_launch(
+        monkeypatch, links):
     installed(monkeypatch, *links)
     answer = catalog_answer()
     for harness, fields in answer.items():
-        assert {name: f["targets"] for name, f in fields.items() if f["targets"]} == {}, harness
+        differs = {name: tuple(f["targets"]) for name, f in fields.items() if f["targets"]}
+        named_acp = "comms" in (catalog.linked(harness, "acp") or ())
+        assert differs == ({name: ("acp",) for name in ACP_ROWS} if named_acp else {}), harness
+    assert [h for h in answer if "comms" in (catalog.linked(h, "acp") or ())
+            and catalog.plain(h)] == ["antigravity", "grok", "muse"]
     assert all(not f["targets"] for child in catalog_children().values() if child
                for f in child["definition_fields"])
 
@@ -494,10 +506,12 @@ def test_a_field_keeps_its_own_answer_and_names_each_target_whose_answer_differs
         True, False, f"{POLICY} is not taken by toy launches")
     assert takes["targets"] == {"acp": {"needs_absent": False, "shown": True, "note": None}}
     assert fields["model"]["targets"] == {} and fields["model"]["needs_absent"] is False
-    # A row the plain composer carries on no target is refused on each, the reason its own.
+    # A comms row the plain composer carries on acp alone is offered there.
     assert fields["director"]["needs_absent"] is True
     assert {target: there["needs_absent"] for target, there in fields["director"]["targets"].items()} == {
-        "acp": True}
+        "acp": False}
+    # One it carries on no target is refused on each alike.
+    assert fields["skills"]["needs_absent"] is True and fields["skills"]["targets"] == {}
 
 
 def test_a_harness_whose_modes_name_no_links_sends_no_target_answer(monkeypatch):
@@ -669,14 +683,21 @@ def test_the_form_spells_each_value_as_a_presets_value_with_its_source():
 
 
 @pytest.mark.parametrize("harness", catalog.HARNESSES)
-def test_the_form_lays_each_shipped_harness_as_a_launch_on_its_layers_target(monkeypatch,
-                                                                              harness):
+def test_the_form_lays_each_shipped_harness_as_a_launch_on_some_target_of_it(monkeypatch,
+                                                                             harness):
     installed(monkeypatch, *EVERY_LINK)
     write_presets(FORM_FILE)
-    laid = presets.layered(presets.Request(), harness=harness, available=slots.links)
+    laid = presets.layered(presets.Request(), harness=harness, available=slots.links,
+                           some_target=True)
     want = [row.name for row in (*catalog.launcher(), *catalog.load(harness))
             if row.settable and row.name in laid.values]
     assert [r["name"] for r in form(f"harness={harness}")["rows"]] == want
+    # A launch on the layers' target lays the same rows, but the comms rows of a harness
+    # whose acp mode alone links comms.
+    on_target = presets.layered(presets.Request(), harness=harness, available=slots.links)
+    assert set(laid.values) - set(on_target.values) == (
+        {"director", "headless_exit", "takes_policy_directors"}
+        if harness in ("antigravity", "grok", "muse") else set())
 
 
 def test_the_form_lays_a_row_only_another_target_takes(monkeypatch):

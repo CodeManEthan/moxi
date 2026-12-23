@@ -325,7 +325,8 @@ catalog does not offer `add_dir`; a Grok launch works only in its own directory.
 headless Grok launch's run log holds Grok's stderr
 lines mixed in with its output, so with a JSON `--output-format` keep the lines that parse
 as JSON. A plain launch carries no comms name, seat instructions or start posture (each
-refused, `not-carried`), mints no session id, and starts no turns host; resume, fork,
+refused, `not-carried`; the refusal says to launch with `--target acp`, where all three are
+carried), mints no session id, and starts no turns host; resume, fork,
 relaunch, keep-warm and clear-expired refuse it (`plain-harness`: use the harness itself),
 and park leaves it alone. `moxi launcher show` and `exit-session` take the launch's
 request id; exit-session ends a plain launch's process tree at once. A first turn on the
@@ -503,6 +504,24 @@ then fails included, records a
 slots' `max_slots` cap is reached, slots refuses the new slot and the launch ends
 `failed`, `no-free-slot`, exit 3, with slots' words naming the setting.
 
+**A comms name on the ACP target.** A launch on `--target acp` with `--identity` runs
+comms' ACP wrapper, `moxi comms acp --harness H --name N`, with `--scope`, each
+`--director` and `--no-policy-directors` as the launch sets them, then the host's own
+words; the wrapper binds the name and then becomes turns' ACP host, so the session never
+runs without its name. The launch waits for the bind before it waits for the session: a
+wrapper that exits 75 ends the row `comms-no-answer` (or `comms-offline` when comms says
+its daemon isn't running), one that exits 3 ends it `identity-taken`, and no first turn is
+sent. A comms that isn't installed, or that has no such wrapper (`ACP_WRAPPER_FLAGS` in its
+API), is refused before anything starts, and so is a launch that needs a host option the
+wrapper doesn't hand on, naming the row. This holds for every harness with an `acp` mode;
+for Antigravity, Grok and Muse the name, scope, directors, start posture and instructions
+are taken on this target only, and `skills` on none. A named Antigravity session in
+`default` or `accept-edits` waits at its first send until someone allows it on the
+Sessions page, since in those modes Antigravity asks before an MCP tool call, comms' own
+tools included; receiving needs no one. A session in `auto` (with `--off-posture`) sends
+without asking. Made again from its card on Home, a launch that ran on this target and
+is refused on the page's default runs again on this target.
+
 **The ACP target.** `--target acp` is one more way in, beside the terminal, headless and
 slot launches, which stay as they are. It starts turns' ACP host
 (`moxi-turns-acp-host`) detached, under a waiter as a headless launch is, and the host
@@ -517,8 +536,8 @@ row fails. The agent names the session id, so the launch learns it at ready (sou
 any harness. Resume, exit, steer and the wrap-up reach such a launch whatever the
 harness's own traits say; a resume passes the stored id to the host, and is refused
 only when the profile offers neither resume nor load. A model the harness's ACP mode
-doesn't take, flags passed on, a fork and a comms name are refused on this target for
-now, never dropped. So are `keep_warm` on and `recycle_on_expiry` set, on every harness:
+doesn't take, flags passed on, a fork and a resume of a launch with a comms name are refused
+on this target for now, never dropped. So are `keep_warm` on and `recycle_on_expiry` set, on every harness:
 turns' ACP host doesn't tell cache where the session is kept, so nothing would keep it warm
 or recycle it. From your `[defaults]` either is left out with a warning and the launch goes
 on, and a resume or relaunch leaves out, with the same warning, one its row holds.

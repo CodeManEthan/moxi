@@ -1936,8 +1936,8 @@ def test_a_preview_refuses_a_slot_launch_the_rows_its_target_doesnt_take(toy_acp
         "leave director out: a toy launch uses slots, projects")
     with pytest.raises(plain.NotCarried) as caught:
         api.preview(toy_request(work, "--target", "slot", "--slot", "1", "--identity", "x"))
-    assert caught.value.problem == ("toy launches take no comms name: comms reaches Claude "
-                                    "and Codex sessions only")
+    assert caught.value.problem == ("toy launches take no comms name here: only a toy "
+                                    "session on Moxi's own screen (--target acp) takes it")
     assert nothing_written()
 
 

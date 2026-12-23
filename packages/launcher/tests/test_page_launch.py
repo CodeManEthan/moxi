@@ -222,14 +222,18 @@ def filled(preset: dict) -> dict:
     """The request a form filled from `/api/form` for `preset` sends untouched, as the
     panel builds it: each field with a value in `values`, each empty one in `leave_out`
     (an unticked bool among them, unless its default is true: that one sends "false"), a
-    withheld text kept and in neither."""
+    withheld text kept and in neither. A row the launch's target doesn't take sends
+    nothing, as the panel draws it off for that target (`fieldsFor`, `formValues`)."""
     said = form_of(preset)
     harness = said["harness"]
     values: dict = {"harness": harness}
     leave_out = []
+    target = next((found["value"] for found in said["rows"] if found["name"] == "target"),
+                  None) or "terminal"
+    taken = catalog.offered(harness, slots.links, target)
     for found in said["rows"]:
         name = found["name"]
-        if name == "harness" or found["withheld"]:
+        if name == "harness" or found["withheld"] or name not in taken:
             continue
         row = catalog.row(harness, name)
         if found["items"] is not None:
@@ -678,6 +682,26 @@ def test_the_policy_opt_out_round_trips_through_the_form(work, monkeypatch):
         edited(body, {"takes_policy_directors": "false"}, []), "r3")
     assert unticked.typed["takes_policy_directors"] is False
     assert "--no-takes-policy-directors" in command
+
+
+def test_a_form_drawn_with_no_target_sends_a_terminal_antigravity_launch_its_policy_switch(
+        work, monkeypatch):
+    # The switch is taken on acp alone; a form with no target draws it on, as its default.
+    monkeypatch.setattr(slots, "links", _every_module_but_projects)
+    write_presets(f'[defaults]\ncwd = {toml_string(work)}\n[seat.s]\nharness = "antigravity"\n')
+    body = {"seat": "s", "values": {"harness": "antigravity", "target": "terminal",
+                                    "takes_policy_directors": "true"}, "leave_out": []}
+    request, command = pagehandlers.launch_request(body, "r1")
+    assert "takes_policy_directors" not in request.typed
+    assert "takes-policy-directors" not in " ".join(command)
+    # Turned off, it says something a terminal launch can't carry: refused.
+    with pytest.raises(catalog.NeedsModule, match="takes_policy_directors"):
+        pagehandlers.launch_request(
+            edited(body, {"takes_policy_directors": "false"}, []), "r2")
+    # On acp it is taken as typed.
+    on_acp, _ = pagehandlers.launch_request(
+        edited(body, {"target": "acp", "takes_policy_directors": "false"}, []), "r3")
+    assert on_acp.typed["takes_policy_directors"] is False
 
 
 # --- groups of rows that exclude each other ---

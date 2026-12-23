@@ -305,8 +305,14 @@ def test_the_launch_form_leaves_out_the_rows_a_plain_launch_cant_carry(harness):
     assert got["director"]["needs_absent"] is True
     assert got["director"]["note"] == f"director is not taken by {harness} launches"
     assert got["model"]["needs_absent"] is False and got["model"]["note"] is None
-    assert catalog.describe(catalog.launcher()["posture"], everything,
-                            harness)["unoffered"] == got["posture"]["note"]
+    described = catalog.describe(catalog.launcher()["posture"], everything, harness)
+    if harness == "toy":
+        assert described["unoffered"] == got["posture"]["note"]
+        return
+    # Grok's acp mode links comms: a launch there carries the posture, as the catalog
+    # command and the form's answer for that target both say.
+    assert described["offered"] is True and described["targets"] == ["acp"]
+    assert got["posture"]["targets"]["acp"]["needs_absent"] is False
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])

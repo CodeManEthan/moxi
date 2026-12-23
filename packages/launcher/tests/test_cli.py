@@ -1008,17 +1008,19 @@ def test_catalog_json_for_one_harness(capsys):
 def test_catalog_for_a_plain_harness_offers_no_launcher_row_its_launch_refuses(capsys):
     assert cli.main(["catalog", "grok", "--json"]) == codes.OK
     rows_ = {row["name"]: row for row in json.loads(capsys.readouterr().out)["launcher"]}
-    for name in ("identity", "scope", "posture", "instructions", "instructions_file"):
-        assert rows_[name]["offered"] is False
-        assert rows_[name]["unoffered"].startswith("grok launches take no ")
-    for name in ("director", "warn_at", "keep_warm", "headless_exit"):
+    # Its comms rows, posture and instructions are carried on the acp target alone.
+    for name in ("identity", "scope", "director", "posture", "instructions",
+                 "instructions_file", "headless_exit"):
+        assert (rows_[name]["offered"], rows_[name]["targets"]) == (True, ["acp"])
+    assert rows_["skills"]["unoffered"].startswith("grok launches take no ")
+    for name in ("warn_at", "keep_warm"):
         assert rows_[name]["offered"] is False
         assert rows_[name]["unoffered"] == f"{name} is not taken by grok launches"
     assert all(rows_[name]["offered"] for name in ("harness", "brief", "target", "slot"))
     assert cli.main(["catalog", "grok"]) == codes.OK
     lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
              if line.startswith("  ")}
-    assert "--identity" not in lines["identity"] and "--warn-at" not in lines["warn_at"]
+    assert "--identity on acp" in lines["identity"] and "--warn-at" not in lines["warn_at"]
     assert "--brief" in lines["brief"]
 
 
@@ -1026,8 +1028,8 @@ def test_catalog_ends_each_reason_before_the_description(capsys):
     assert cli.main(["catalog", "grok"]) == codes.OK
     lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
              if line.startswith("  ")}
-    assert "Claude and Codex sessions only. The comms name" in lines["identity"]
-    assert "director is not taken by grok launches. " in lines["director"]
+    assert "Codex and OpenCode sessions only. " in lines["skills"]
+    assert "warn_at is not taken by grok launches. " in lines["warn_at"]
     assert "retired." in lines["limit_at"]
     assert "needs None" not in lines["limit_at"]
 
@@ -1046,7 +1048,8 @@ def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
     left = out[out.index("grok") + 1]
     assert left.startswith(
         "  grok launches leave out the launcher rows inbox, usage_state_home, memory_snapshot, "
-        "memory_snapshot_sandboxed, memory_snapshot_session, identity, scope, ")
+        "memory_snapshot_sandboxed, memory_snapshot_session, ")
+    assert "identity" not in left and "skills" in left
     assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
     assert not any("leave out" in line for line in out[:out.index("antigravity")])
 
