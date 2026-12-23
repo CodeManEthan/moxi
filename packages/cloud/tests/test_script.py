@@ -549,7 +549,9 @@ def written(text: str, turns_dir: Path) -> None:
 @pytest.mark.parametrize("name, body", [
     ("quotes.py", OWN + "# 'single' \"double\" $HOME `id` \\ end"),
     ("crlf.py", OWN.replace("\n", "\r\n")),
-    ("it's a \"name\".py", OWN),
+    pytest.param("it's a \"name\".py", OWN, marks=pytest.mark.skipif(
+        os.name == "nt", reason="Windows takes no double quote in a file name")),
+    ("it's a name.py", OWN),
     ("-dash $x `y`.py", OWN),
 ])
 def test_a_guard_file_arrives_as_its_text(loadout_clone, monkeypatch, tmp_path, name, body):
