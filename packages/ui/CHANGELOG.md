@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A page server whose stop its watchdog has to end now waits for its last line, "the stop
+  passed its exit deadline", until the exit deadline itself. Before, it waited only
+  0.05 s, so on a loaded machine the process could end with exit 1 and no line saying
+  why. It still ends by 2.5 s after the stop when stderr is stuck.
 - `moxi ui gateway enable` turns the gateway on only for the operator at their own terminal,
   by the test `moxi config set` now takes before it turns a daemon on. From any other run (an
   agent's, one with no terminal, a window Moxi started) it changes nothing, says why, and
