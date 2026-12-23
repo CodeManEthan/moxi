@@ -13,6 +13,13 @@
   reason for mail pushed to it too; a sighting clears it. The daemon's `session` answer
   carries `asks`. comms offers API interface 10 now: interface 9 and
   `api.TERMINAL_WRAPPER`. `DaemonClient.bind` takes `asks`.
+- A chat is rung at most once every ten seconds, where it was once a minute, so an answer
+  that comes soon after the last ring wakes the chat in seconds. A ring still running
+  holds the next until it ends, and one ring still carries all the mail that waits. The
+  backoff after a refused ring keeps its minute's base (2, 4, 8 and 16 minutes, then
+  every 30), and the ringer still waits a minute before it looks again after a look that
+  failed, an alert it couldn't post, or a `claude` that couldn't be started. `ring` adds
+  `RING_BACKOFF_S`.
 - With the launcher installed, the daemon refuses a seat preset's name to a session the
   launcher started as something else. Each adapter sends its session's launch id
   (`MOXI_LAUNCHER_REQUEST`) with `bind` as `launch`, read once at its first bind: "" when
@@ -36,6 +43,9 @@
   launch's, takes the copy the new binding is handed into a digest of its own, and acks it
   by that turn's end; a turn that did not answer still gets the mail again. Sessions
   already running when this is installed repeat as before until launched again.
+- A session with a comms name loads comms' wire module in its turns process at its
+  `start`, so a later change to that file makes the session read as running old code. A
+  session with no comms name loads none of it.
 - While the connector module is installed, only a binding of adapter kind `connector`
   binds the names `[connector] identity` and `identities` list: the daemon refuses
   another kind `name-reserved`, reading the names at each bind, and mail for such a name

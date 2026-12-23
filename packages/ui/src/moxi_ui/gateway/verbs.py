@@ -13,7 +13,9 @@ key, which a command doesn't hold.
 - `log` prints the audit log's rows.
 - `enable` checks what the gateway needs, sets `gateway.enabled`, starts the shell, waits for it
   to hold a TCP endpoint, and adds the tunnel entry when there is none, by running `moxi
-  tunnel add ui/gateway` in this terminal so tunnel's own warnings and question show.
+  tunnel add ui/gateway` in this terminal so tunnel's own warnings and question show. Turning
+  the gateway on is for the person at their own terminal: from any other run it is refused,
+  as `moxi config set` refuses it (exit 3), unless the gateway is on already.
 - `disable` clears `gateway.enabled`, which ends every phone session within 2 s, and asks
   whether to remove the tunnel entry too.
 """
@@ -28,6 +30,8 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from moxi import config as core_config
+from moxi import exit as codes
 from moxi import terminal, times
 from moxi.paths import Layout, python
 
@@ -38,6 +42,10 @@ __all__ = ["HOLD_WAIT", "cmd_devices", "cmd_log", "cmd_disable", "cmd_enable",
            "cmd_pair", "cmd_revoke", "dispatch"]
 
 MODULE = "ui"
+#: The gateway's switch, which is also the shell daemon's login switch.
+SWITCH = "gateway.enabled"
+#: Who the settings history names for a switch `enable` sets itself.
+ENABLE = "moxi ui gateway enable"
 #: Seconds `enable` waits for the shell to hold the TCP endpoint.
 HOLD_WAIT = 5.0
 POLL = 0.1
@@ -184,10 +192,26 @@ def cmd_log(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
 # --- on, off --------------------------------------------------------------------------------
 
 
-def _set_switch(*, enabled: bool) -> None:
-    words = ("set", "--", MODULE, "gateway.enabled", "true") if enabled \
-        else ("unset", "--", MODULE, "gateway.enabled")
-    if _run(_moxi("config", *words)) != 0:
+def _set_switch(say: Callable[[str], Any], *, enabled: bool) -> None:
+    """Set or unset the gateway's switch.
+
+    `moxi config set` refuses to turn a daemon's switch on from a run that isn't the
+    person's own, and one started here never is: its walk finds this command above it. So
+    the person test is taken here, and a run that passes sets the switch in this process,
+    through `moxi.config.set_value`. Any other run goes through `moxi config set`, which
+    refuses it in the core's own words, or passes when the switch is on already."""
+    if enabled and terminal.person():
+        applied = core_config.set_value(MODULE, SWITCH, value=True, by=ENABLE)
+        say(f"{MODULE}: {SWITCH} set (by {ENABLE})")
+        if any(not one.ok for one in applied):
+            raise Refused(f"{SWITCH} is set, and applying the shell's unit failed")
+        return
+    words = ("set", "--", MODULE, SWITCH, "true") if enabled else ("unset", "--", MODULE, SWITCH)
+    code = _run(_moxi("config", *words))
+    if enabled and code == codes.REFUSED:
+        raise Refused(f"{SWITCH} was not changed; the operator turns the gateway on with "
+                      f"`{ENABLE}` at their own terminal", code)
+    if code != 0:
         raise Refused(f"`moxi config {' '.join(w for w in words if w != '--')}` failed")
 
 
@@ -238,7 +262,7 @@ def cmd_enable(args: argparse.Namespace, say: Callable[[str], Any], *,
             endpoint.check_socket_path(endpoint.socket_path(_layout(), env))
         except endpoint.PathRefused as exc:
             raise Refused(str(exc)) from None
-    _set_switch(enabled=True)
+    _set_switch(say, enabled=True)
     _start_shell(say)
     if kind == "tcp" and _wait_hold(_layout().runtime_dir(env)) is None:
         raise Refused(f"the shell didn't take the gateway's port within {HOLD_WAIT:g} s: "
@@ -254,7 +278,7 @@ def cmd_disable(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
     from .address import REFUSED
     from .listener import read_tunnel
 
-    _set_switch(enabled=False)
+    _set_switch(say, enabled=False)
     say("the gateway is off; every phone session ends within 2 s")
     read = read_tunnel()
     address = read.address

@@ -20,6 +20,8 @@ read-only.
 #: process holds old Moxi code; interface 11 adds `cloud_guards`, what the guards that are
 #: on need in a Claude Code cloud session, and `cloud_hook`, whether they decide in this
 #: one.
+#: Interface 13 adds `Session.window`, whether a person is at the session's prompt as its
+#: harness said, and `Session.guards`, the ids of the guards the session runs now.
 INTERFACES = frozenset({
     2,
     3,
@@ -32,6 +34,7 @@ INTERFACES = frozenset({
     10,
     11,
     12,
+    13,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"

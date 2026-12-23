@@ -148,6 +148,9 @@ class Caller:
     kind: str = OTHER_KIND
     name: str | None = None
     message: str | None = None
+    #: What `name` is, for the request: `comms`, `harness` or `none` (`asker`); None
+    #: when not known.
+    asker: str | None = None
 
 
 #: The operator at their own terminal.
@@ -156,9 +159,10 @@ PERSON = Caller(PERSON_KIND, BY_PERSON)
 PAGE = Caller(PAGE_KIND, "the services page")
 
 
-def other(name: str | None = None, message: str | None = None) -> Caller:
+def other(name: str | None = None, message: str | None = None,
+          asker: str | None = None) -> Caller:
     """A caller that isn't the person: its turn-on needs an approval."""
-    return Caller(OTHER_KIND, name, message)
+    return Caller(OTHER_KIND, name, message, asker)
 
 
 def is_person() -> bool:
@@ -173,21 +177,28 @@ def is_person() -> bool:
 
 
 def asker_name() -> str:
-    """Who asks, for the request: the comms name the run's own session holds
-    (`caller_identity`), else the harness `moxi.terminal.agent()` names, else
-    `no session`. Shown, never judged."""
+    """Who asks, for the request (`asker`'s name). Shown, never judged."""
+    return asker()[0]
+
+
+def asker() -> tuple[str, str]:
+    """Who asks, for the request, and what that name is: the comms name the run's own
+    session holds (`caller_identity`, kind `comms`), else the harness
+    `moxi.terminal.agent()` names (`harness`), else `no session` (`none`)."""
     api = comms_api()
     if api is not None and callable(getattr(api, "caller_identity", None)):
         name = _bounded(api.caller_identity)
         if isinstance(name, str) and name:
-            return name
+            return name, store.ASKER_COMMS
     import moxi.terminal
 
     try:
         harness = moxi.terminal.agent()
     except Exception:  # noqa: BLE001 - an agent test that fails names no one
         harness = None
-    return harness if isinstance(harness, str) and harness else NO_SESSION
+    if isinstance(harness, str) and harness:
+        return harness, store.ASKER_HARNESS
+    return NO_SESSION, store.ASKER_NONE
 
 
 def _bounded(fn: Callable[[], object]):
@@ -584,12 +595,26 @@ def ways(row, code_words: str) -> list[str]:
     return out
 
 
-def refusal(row, block: Sequence[str], how: Sequence[str]) -> list[str]:
-    """The refusal of a turn-on with no approval, line by line."""
+def chat_linked() -> bool:
+    """Whether comms reads the operator's chat as linked now (`chat_link`)."""
+    link = chat_link()
+    return (link is not None and getattr(link, "linked", False) is True
+            and bool(getattr(link, "identity", None)))
+
+
+def refusal(row, block: Sequence[str], how: Sequence[str], *,
+            chat: bool | None = None) -> list[str]:
+    """The refusal of a turn-on with no approval, line by line. `chat` says whether
+    comms reads the operator's chat as linked (read now when None); when it isn't, the
+    block says so (`told.NO_CHAT`)."""
+    from . import told
+
+    linked = chat_linked() if chat is None else chat
     return [f"{row.id} is not approved to turn on from here. The operator approves it once.",
             "Put this to them exactly as it stands, block and all:",
             "",
             *block,
+            *([] if linked else [told.NO_CHAT]),
             "",
             "They can approve in any of these ways:",
             *how,
@@ -682,6 +707,142 @@ def message_refusal(message: dict | None, request: store.Request | None,
     if not phrase_approves(str(message.get("text") or ""), request.code):
         return f'its text does not say "approve {request.code}"'
     return None
+
+
+# --- what counts as changed --------------------------------------------------------------
+
+def unit_digests(row) -> dict[str, str] | None:
+    """A module row's digest of each unit its switch turns on here, by row id, for its
+    approval's record; None for any other row, or when the declarations can't be read."""
+    if not isinstance(row, ModuleRow):
+        return None
+    try:
+        return {ident: units.digest(entry) for ident, _kind, entry in _module_units(row)}
+    except Exception:  # noqa: BLE001 - declarations that can't be read record none
+        return None
+
+
+def _written(module: str, name: str):
+    """The core's record of the last write of `module/name`, or None when there is none
+    or it can't be read."""
+    try:
+        return units.written(module, name)
+    except Exception:  # noqa: BLE001 - a record that can't be read is no record
+        return None
+
+
+def _program_changed(module: str, name: str, record) -> bool:
+    """Whether the supervisor's unit of timer `module/name` would start a program other
+    than the one its write record holds. A read that fails, and no record, is no change."""
+    if record is None:
+        return False
+    try:
+        refs = units.ids(module, name, "timer")
+        if not refs:
+            return False
+        found = units.program(refs[0])
+    except Exception:  # noqa: BLE001 - a read that fails is no change
+        return False
+    if not getattr(found, "ok", False):
+        return False
+    return tuple(found.argv) != tuple(record.program)
+
+
+def changed_timers(row: ModuleRow, approval: store.Approval) -> list[str]:
+    """The timers of a module row's switch that changed since `approval`, by row id:
+    what the core last wrote differs from what was approved (a unit the install held back
+    is not written, so it ends nothing), or the supervisor's unit starts another program
+    than the one written. A module's daemons are never counted here."""
+    recorded = approval.unit_digests()
+    try:
+        declared = {ident: (kind, entry) for ident, kind, entry in _module_units(row)}
+    except Exception:  # noqa: BLE001 - declarations that can't be read show no change
+        declared = {}
+    idents = sorted(set(recorded or {}) | set(declared))
+    out = []
+    for ident in idents:
+        kind, entry = declared.get(ident, ("timer", None))
+        if kind != "timer":
+            continue
+        module, name = rows.parse_id(ident)
+        record = _written(module, name)
+        if record is None:
+            continue
+        if recorded is not None and ident in recorded:
+            moved_on = record.digest != recorded[ident]
+        else:
+            # An approval recorded before each unit's digest was kept: a write made
+            # after it, of a declaration the approval didn't cover, is a change.
+            given, at = instant(approval.given), instant(record.at)
+            moved_on = (entry is not None and record.digest == units.digest(entry)
+                        and _module_digest_value(row) != approval.digest
+                        and given is not None and at is not None and at > given)
+        if moved_on or _program_changed(module, name, record):
+            out.append(ident)
+    return out
+
+
+def _module_digest_value(row: ModuleRow) -> str | None:
+    try:
+        return _module_digest(row, None).value
+    except Exception:  # noqa: BLE001 - a digest that can't be made is none
+        return None
+
+
+def acted_change(row, approval: store.Approval, digest: Digest) -> bool:
+    """Whether row `row` changed since `approval` in a way services acts on: its digest
+    differs (`read_digest`); for a written timer also when the supervisor's unit starts
+    another program than the one written; for a module row, when one of its switch's
+    timers changed (`changed_timers`). A module's own daemon is left alone. A digest that
+    can't be read is no change."""
+    if isinstance(row, ModuleRow):
+        return bool(changed_timers(row, approval))
+    if digest.value is not None and digest.value != approval.digest:
+        return True
+    if row.form == "written" and row.kind == "timer":
+        return _program_changed(MODULE, row.name, _written(MODULE, row.name))
+    return False
+
+
+# --- a yes typed at `moxi install` -------------------------------------------------------
+
+#: Who gave an approval typed at `moxi install`.
+BY_INSTALL = "the operator, at moxi install"
+
+
+def install_yes(row, digest: Digest | None = None) -> bool:
+    """Whether the core's write record holds the operator's yes at `moxi install`
+    (`written(...).person`) for exactly what row `row` is now: a written row's unit, or
+    every unit a module row's switch turns on. An adopted row, a record that can't be
+    read and a digest that isn't the one written are no."""
+    try:
+        if isinstance(row, ModuleRow):
+            if row.switch is None:
+                return False
+            found = _module_units(row)
+            if not found:
+                return False
+            for ident, _kind, entry in found:
+                module, name = rows.parse_id(ident)
+                record = _written(module, name)
+                if record is None or record.person is not True \
+                        or record.digest != units.digest(entry):
+                    return False
+            return True
+        if not isinstance(row, UserRow) or row.form != "written":
+            return False
+        from .units import entry as unit_entry
+
+        record = _written(MODULE, row.name)
+        return (record is not None and record.person is True
+                and record.digest == units.digest(unit_entry(row)))
+    except Exception:  # noqa: BLE001 - a read that fails is a no
+        return False
+
+
+def install_approval(row, digest: str) -> store.Approval:
+    """The approval a yes at `moxi install` counts as, before it is recorded."""
+    return store.Approval(0, row.id, digest, "install", None, store.now(), BY_INSTALL)
 
 
 # --- the state ----------------------------------------------------------------------------
@@ -801,6 +962,15 @@ def state_of(row, ledger: store.Ledger, *, flag: bool | None, st,
         if standing.paused and _taken_up(row, standing, flag=flag, st=st):
             standing = replace(standing, paused=None, paused_by=None)
         return State(APPROVED, waiting, standing, decline)
+    if ledger.mark(row.id) is not None or ledger.hold(row.id) is not None:
+        # A turn-off or hold still to finish, or a daemon's new version held back: never
+        # one that was never approved.
+        last = ledger.last_ended(row.id)
+        return State(ENDED, waiting, last, decline,
+                     last.end_reason if last is not None else ENDED_CHANGED)
+    yes = _install_yes_state(row, ledger, digest, waiting, decline)
+    if yes is not None:
+        return yes
     if reads_on(row, st, flag=flag):
         return State(UNAPPROVED, waiting, None, decline)
     if waiting is not None:
@@ -811,6 +981,19 @@ def state_of(row, ledger: store.Ledger, *, flag: bool | None, st,
     if last is not None and last.end_reason != ENDED_REMOVED:
         return State(ENDED, None, last, None, last.end_reason)
     return State(NONE)
+
+
+def _install_yes_state(row, ledger: store.Ledger, digest: Callable[[], Digest], waiting,
+                       decline) -> State | None:
+    """APPROVED for a row whose yes at `moxi install` stands and isn't taken yet."""
+    if not isinstance(row, ModuleRow) and getattr(row, "form", None) != "written":
+        return None
+    found = digest()
+    if found.value is None or (row.id, found.value) in ledger.taken:
+        return None
+    if not install_yes(row, found):
+        return None
+    return State(APPROVED, waiting, install_approval(row, found.value), decline)
 
 
 def state_json(found: State | None) -> dict | None:
@@ -870,60 +1053,158 @@ def state_lines(found: State | None) -> list[str]:
 
 # --- the ledger's writes -----------------------------------------------------------------
 
+#: Who asks for a changed row's new version, in the request services records with the
+#: message.
+BY_CHANGE = "moxi services, for the new version"
+
+
 def settle(row, ledger: store.Ledger, digest: Digest, *, flag: bool | None, st,
            by: str = BY_OUTSIDE) -> store.Approval | None:
-    """Record what a read works out for row `row`'s standing approval: its end (a change,
-    or an off made outside `moxi services`), or, where the row reads on, its use, by
-    `by`, which ends a pause. Returns the approval that still stands, or None. The caller
-    holds the core lock."""
+    """Record what a read works out for row `row`'s standing approval: its end (a change
+    services acts on, `acted_change`, or an off made outside `moxi services`), or, where
+    the row reads on, its use, by `by`, which ends a pause. Returns the approval that
+    still stands, or None. The caller holds the core lock.
+
+    An end is written in one transaction with the message the operator must hear and,
+    for a change of a row that reads on, the mark of what is left to do (`to turn off`,
+    or `to hold back` for an adopted daemon); a change also records a waiting request for
+    the new version, whose code the message gives. The caller then finishes the mark."""
     standing = ledger.standing(row.id)
     if standing is None:
         return None
-    why = ended_by_read(row, standing, lambda: digest, flag=flag, st=st)
-    if why is None:
+    if _off_outside(row, standing, flag=flag, st=st):
+        why = ENDED_OFF_OUTSIDE
+    elif acted_change(row, standing, digest):
+        why = ENDED_CHANGED
+    else:
         if _taken_up(row, standing, flag=flag, st=st):
             mark_used(row, by=by)
         return standing
-    store.write(lambda c: [store.end_approval(c, ident, why) for ident in covered(row)])
+    was_on = reads_on(row, st, flag=flag)
+    store.write(lambda conn: _end_told(conn, row, why, digest, was_on=was_on))
     return None
 
 
-def ask(row, digest: Digest, *, asked_by: str) -> store.Request:
+def approved_lines(ledger: store.Ledger, approval: store.Approval) -> list[str]:
+    """The block `approval` approved: as it recorded it, else the block of the request
+    it answered; empty when neither is on record."""
+    if approval.block:
+        return approval.block.split("\n")
+    for request in reversed(ledger.requests):
+        if request.row == approval.row and request.digest == approval.digest:
+            return request.block.split("\n")
+    return []
+
+
+def _end_told(conn, row, why: str, digest: Digest, *, was_on: bool) -> str | None:
+    """In the caller's transaction: end row `row`'s approval (each row its switch covers)
+    for `why`, record the message, a request for a changed row's new version, and the
+    mark of what is left to do. Returns the message's id; None (and only the end) for a
+    store before version 6."""
+    from . import told
+
+    ledger = store.ledger_of(conn)
+    standing = ledger.standing(row.id)
+    idents = covered(row)
+    for ident in idents:
+        store.end_approval(conn, ident, why)
+    if standing is None or not store.is_told_store(conn):
+        return None
+    name = arg(row)
+    agent = told.agent_of(conn, row.id)
+    mark = None
+    if why == ENDED_OFF_OUTSIDE:
+        subject, text = told.off_outside(row.id, name, row.kind, given=standing.given)
+    else:
+        request = (_ask(conn, row, digest, asked_by=BY_CHANGE, asker=store.ASKER_SERVICES)
+                   if digest.value is not None else None)
+        kind = "timer" if isinstance(row, ModuleRow) else row.kind
+        kept = None
+        if kind == "daemon":
+            holds = row.form == "adopted"
+            kept = told.daemon_kept(units.backend(), held=holds)
+            mark = "to hold back" if holds else None
+        elif was_on:
+            mark = "to turn off"
+        subject, text = told.changed(
+            row.id, name, kind, given=standing.given,
+            before=approved_lines(ledger, standing), after=list(digest.block),
+            code=None if request is None else request.code, was_on=was_on,
+            daemon_kept=kept)
+    message = told.owe(conn, subject, text, idents, agent=agent)
+    if mark is not None:
+        store.set_mark(conn, row.id, mark, message)
+    return message
+
+
+def forget(conn, row, *, caller: Caller | None) -> None:
+    """In the caller's transaction: forget a removed row's approvals; a row approved and
+    removed by a run that isn't the person's or the page's also records the message."""
+    from . import told
+
+    ledger = store.ledger_of(conn)
+    standing = ledger.standing(row.id)
+    if (standing is not None and caller is not None and caller.kind == OTHER_KIND
+            and store.is_told_store(conn)):
+        subject, text = told.removed(row.id, row.kind, given=standing.given,
+                                     block=approved_lines(ledger, standing),
+                                     by=caller.name or NO_SESSION)
+        told.owe(conn, subject, text, [row.id])
+    store.forget_approvals(conn, row.id)
+
+
+def ask(row, digest: Digest, *, asked_by: str, asker: str | None = None) -> store.Request:
     """Row `row`'s waiting request for `digest`: the one there, when its digest is the
     same, else a new one with a code no other waiting request has, the old one ended.
-    The caller holds the core lock."""
-    def change(conn):
-        led = store.ledger_of(conn)
-        waiting = led.waiting(row.id)
-        if waiting is not None and waiting.digest == digest.value:
-            return waiting
-        if waiting is not None:
-            store.end_request(conn, row.id, ENDED_CHANGED)
-        taken = store.waiting_codes(conn)
-        while True:
-            request_id = new_request_id()
-            words = code(request_id, digest.value)
-            if words not in taken:
-                break
-        request = store.Request(request_id, row.id, digest.value, words,
-                                "\n".join(digest.block), asked_by, store.now())
-        store.insert_request(conn, request)
-        return request
-    return store.write(change)
+    `asker` is what `asked_by` is (`store.ASKER_*`). The caller holds the core lock."""
+    return store.write(lambda conn: _ask(conn, row, digest, asked_by=asked_by, asker=asker))
+
+
+def _ask(conn, row, digest: Digest, *, asked_by: str, asker: str | None) -> store.Request:
+    led = store.ledger_of(conn)
+    waiting = led.waiting(row.id)
+    if waiting is not None and waiting.digest == digest.value:
+        if waiting.asker == store.ASKER_SERVICES and asker not in (None, store.ASKER_SERVICES):
+            # services' own request for a changed row's new version: the caller that asks
+            # for it now is who asked.
+            conn.execute("UPDATE requests SET asked_by = ?, asker = ? WHERE id = ?",
+                         (asked_by, asker, waiting.id))
+            return replace(waiting, asked_by=asked_by, asker=asker)
+        return waiting
+    if waiting is not None:
+        store.end_request(conn, row.id, ENDED_CHANGED)
+    taken = store.waiting_codes(conn)
+    while True:
+        request_id = new_request_id()
+        words = code(request_id, digest.value)
+        if words not in taken:
+            break
+    request = store.Request(request_id, row.id, digest.value, words,
+                            "\n".join(digest.block), asked_by, store.now(), asker=asker)
+    store.insert_request(conn, request)
+    return request
 
 
 def record(row, digest: str, *, way: str, pointer: str | None, by: str,
-           used_by: str | None = None) -> None:
+           used_by: str | None = None, block: Sequence[str] | None = None) -> None:
     """Record an approval of row `row` (and every row its switch covers) at `digest`,
     end its waiting request as approved, and take its decline off the record. With
     `used_by`, the approval is recorded as in use by them from now: the row is on (the
-    module doc's rule), so an off made outside `moxi services` ends it."""
+    module doc's rule), so an off made outside `moxi services` ends it. `block` is what
+    was approved; a module row's approval also keeps the digest of each unit its switch
+    covers (`unit_digests`). A yes at `moxi install` (way `install`) is recorded as taken
+    for each row it covers, so it is never counted again."""
+    held = unit_digests(row)
+    text = None if block is None else "\n".join(block)
+
     def change(conn):
         for ident in covered(row):
             store.insert_approval(conn, row=ident, digest=digest, way=way,
-                                  pointer=pointer, by=by)
+                                  pointer=pointer, by=by, block=text, units=held)
             if used_by is not None:
                 store.mark_used(conn, ident, by=used_by)
+            if way == "install" and store.is_told_store(conn):
+                store.set_taken(conn, ident, digest)
         store.end_request(conn, row.id, ENDED_APPROVED)
         store.clear_decline(conn, row.id)
     store.write(change)
@@ -984,6 +1265,8 @@ __all__ = [
     "APPROVE",
     "APPROVED",
     "BY_ACTS",
+    "BY_CHANGE",
+    "BY_INSTALL",
     "BY_OUTSIDE",
     "BY_PAGE",
     "BY_PERSON",
@@ -1006,17 +1289,25 @@ __all__ = [
     "UNAPPROVED",
     "WAITING",
     "WORDS",
+    "acted_change",
     "applies",
+    "approved_lines",
     "arg",
     "ask",
+    "asker",
     "asker_name",
+    "changed_timers",
     "chat_link",
+    "chat_linked",
     "code",
     "comms_api",
     "covered",
     "decline",
     "declined_text",
     "escape",
+    "forget",
+    "install_approval",
+    "install_yes",
     "instant",
     "is_person",
     "mark_used",
@@ -1036,6 +1327,7 @@ __all__ = [
     "state_lines",
     "state_of",
     "turned_off",
+    "unit_digests",
     "ways",
     "words_of",
     # keep-sorted end

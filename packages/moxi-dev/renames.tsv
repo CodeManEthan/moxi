@@ -1,4 +1,11 @@
 # package<TAB>path<TAB>scope<TAB>kind<TAB>old<TAB>new
+browsers	packages/browsers/src/moxi_browsers/places.py	POSIX_DIR_VARIABLES = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")	keep	HOME	HOME
+browsers	packages/browsers/src/moxi_browsers/places.py	return {"HOME": facts.home}	keep	HOME	HOME
+browsers	packages/browsers/tests/test_places.py	@pytest.mark.parametrize("variable", ["MOXI_HOME", "MOXI_BROWSERS_HOME", "HOME"])	keep	HOME	HOME
+browsers	packages/browsers/tests/test_places.py	assert caught.value.variables == ("HOME", "MOXI_BROWSERS_CACHE_HOME", "XDG_STATE_HOME")	keep	HOME	HOME
+browsers	packages/browsers/tests/test_places.py	assert places.dir_variables() == ("HOME", "XDG_DATA_HOME")	keep	HOME	HOME
+browsers	packages/browsers/tests/test_places.py	monkeypatch.setenv("HOME", facts.home)	keep	HOME	HOME
+browsers	packages/browsers/tests/test_places.py	monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))	keep	HOME	HOME
 cache	packages/cache/src/moxi_cache/api.py	_read	name	e	exc
 cache	packages/cache/src/moxi_cache/api.py	`environ`: the sorted names of the subscriptions the timer's own check (`timer.load`)	use	`environ`	`env`
 cache	packages/cache/src/moxi_cache/api.py	`moxi cache timers` reads them, whose `requires_env` `environ` meets (`timer.env_met`).	use	`environ`	`env`
@@ -1299,6 +1306,8 @@ connector	packages/connector/src/moxi_connector/daemon.py	_serve	name	e	exc
 connector	packages/connector/src/moxi_connector/daemon.py	await self.host.signin.stopping(switch_on)	use	stopping(switch_on)	stopping(switch_on=switch_on)
 connector	packages/connector/src/moxi_connector/daemon.py	main	name	e	exc
 connector	packages/connector/src/moxi_connector/doctor.py	take	name	e	exc
+connector	packages/connector/src/moxi_connector/facilitate.py	made, used = _when(rec.get("made")), _when(rec.get("used"))	keep	used	used
+connector	packages/connector/src/moxi_connector/facilitate.py	made=_when(rec.get("made")), used=_when(rec.get("used"))))	keep	used	used
 connector	packages/connector/src/moxi_connector/grants.py	"made": grant.get("made"), "used": grant.get("used"), "state": state,	keep	used	used
 connector	packages/connector/src/moxi_connector/grants.py	"app": None, "identity": identity, "made": now, "used": None,	keep	used	used
 connector	packages/connector/src/moxi_connector/grants.py	"used": None, "refreshed": now, "revoked": None, "revoked_by": None}	keep	used	used
@@ -1337,6 +1346,7 @@ connector	packages/connector/tests/test_calllog.py	_days	name	directory	log_dir
 connector	packages/connector/tests/test_calllog.py	every_byte	name	directory	log_dir
 connector	packages/connector/tests/test_control.py	client.call("status", None, timeout=2)	use	timeout=	timeout_s=
 connector	packages/connector/tests/test_door.py	broken_manager.set_	kwonly	broken	broken
+connector	packages/connector/tests/test_facilitate.py	"used": used, "refreshed": made if refreshed is None else refreshed,	keep	used	used
 connector	packages/connector/tests/test_grants.py	assert rows[new]["client_name"] == "Claude" and rows[new]["used"] is None	keep	used	used
 connector	packages/connector/tests/test_grants.py	start.set()	keep	set	set
 connector	packages/connector/tests/test_identities.py	"app": None, "identity": None, "made": d.clock(), "used": None,	keep	used	used
@@ -2657,8 +2667,6 @@ moxi	packages/moxi/src/moxi/cli.py	if op in ("set", "unset"):	keep	set	set
 moxi	packages/moxi/src/moxi/cli.py	shortcut_text	name	windows	is_windows
 moxi	packages/moxi/src/moxi/cli.py	failed = op in ("set", "unset") and any(	keep	set	set
 moxi	packages/moxi/src/moxi/cli.py	failed = op in ("set", "unset") and any(	keep	any	any
-moxi	packages/moxi/src/moxi/cli.py	"""The refusal of a `set` or `unset` that would turn one of the module's timers on	keep	set	set
-moxi	packages/moxi/src/moxi/cli.py	if module == names.HARNESS or op not in ("set", "unset"):	keep	set	set
 moxi	packages/moxi/src/moxi/config.py	-	name	set	set_value
 moxi	packages/moxi/src/moxi/config.py	Key.__init__	name	type	value_type
 moxi	packages/moxi/src/moxi/config.py	_change(module, key, "set", value, by=by)	keep	set	set
@@ -2896,8 +2904,6 @@ moxi	packages/moxi/src/moxi/terminal/_walk.py	_Walk.up	name	error	exc
 moxi	packages/moxi/src/moxi/terminal/_walk.py	stopped at (`program` may be empty when nothing of it could be read); `error` says	keep	error	error
 moxi	packages/moxi/src/moxi/units/__init__.py	environment(module)            the variables the module's units are written with	use	environment(module)   	unit_env(module)      
 moxi	packages/moxi/src/moxi/units/__init__.py	stop(module, names, record=[]) and resume(record)	use	record=[]	stopped=[]
-moxi	packages/moxi/src/moxi/units/__init__.py	if not switches or op not in ("set", "unset"):	keep	set	set
-moxi	packages/moxi/src/moxi/units/__init__.py	if op == "set":	keep	set	set
 moxi	packages/moxi/src/moxi/units/_act.py	"""Start again exactly the units `stop(..., record=...)` stopped, in the order	use	record=...	stopped=...
 moxi	packages/moxi/src/moxi/units/_act.py	The stop record. `stop(module, names, record=[])` first reads, in one supervisor call,	use	record=[]	stopped=[]
 moxi	packages/moxi/src/moxi/units/_act.py	_act	kwonly	foreign	foreign
@@ -6443,6 +6449,7 @@ sessions	packages/sessions/tests/test_guard.py	assert ("claude", str(moved)) in 
 sessions	packages/sessions/tests/test_guard.py	env = {"HOME": str(home), "CLAUDE_CONFIG_DIR": str(other)}	keep	HOME	HOME
 sessions	packages/sessions/tests/test_guard.py	env = {"HOME": str(home)} if home is not None else {}	keep	HOME	HOME
 sessions	packages/sessions/tests/test_guard.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
+sessions	packages/sessions/tests/test_guard.py	tool=tool, input=None, cwd="/work", env={"HOME": str(home)})	keep	HOME	HOME
 sessions	packages/sessions/tests/test_injected.py	a.step_finish(input=5, output=6)	use	input=	input_tokens=
 sessions	packages/sessions/tests/test_list_timed.py	-	name	FOLDERS	WORK_DIRS
 sessions	packages/sessions/tests/test_list_timed.py	seed_root	name	folder	work_dir
@@ -6561,6 +6568,7 @@ sessions	packages/sessions/tests/test_session_facts.py	-	name	test_codex_and_ope
 sessions	packages/sessions/tests/test_session_facts.py	item	name	folder	work_dir
 sessions	packages/sessions/tests/test_session_facts.py	return {"harness": harness, "session": session, "name": name, "folder": work_dir,	keep	folder	folder
 sessions	packages/sessions/tests/test_session_facts.py	{key: row[key] for key in ("harness", "session", "name", "folder", "started")}	keep	folder	folder
+sessions	packages/sessions/tests/test_setting_keys.py	home = Path(env["HOME"])	keep	HOME	HOME
 sessions	packages/sessions/tests/test_source.py	-	name	test_the_codex_and_opencode_roots_follow_the_environment_handed_in	test_the_codex_and_opencode_roots_follow_the_env_handed_in
 sessions	packages/sessions/tests/test_source.py	head_name	name	handle	fh
 sessions	packages/sessions/tests/test_source.py	header_of	name	handle	fh
@@ -7519,8 +7527,8 @@ ui	packages/ui/tests/test_gateway_bridge.py	-	name	test_the_usual_test_environme
 ui	packages/ui/tests/test_gateway_cli.py	assert devices.get(here.id).stale	keep	stale	stale
 ui	packages/ui/tests/test_gateway_cli.py	assert devices.get(other.id).stale	keep	stale	stale
 ui	packages/ui/tests/test_gateway_cli.py	assert not devices.get(here.id).stale  # a new port keeps the devices	keep	stale	stale
-ui	packages/ui/tests/test_gateway_cli.py	assert world.words() == [["config", "set", "--", "ui", "gateway.enabled", "true"],	keep	set	set
-ui	packages/ui/tests/test_gateway_cli.py	assert world.words() == [["config", "set", "--", "ui", "gateway.enabled", "true"]]	keep	set	set
+ui	packages/ui/tests/test_gateway_cli.py	SET_CHILD = ["config", "set", "--", "ui", "gateway.enabled", "true"]	keep	set	set
+ui	packages/ui/src/moxi_ui/gateway/verbs.py	words = ("set", "--", MODULE, SWITCH, "true") if enabled else ("unset", "--", MODULE, SWITCH)	keep	set	set
 ui	packages/ui/tests/test_gateway_cli.py	env	name	environ	shell_env
 ui	packages/ui/tests/test_gateway_cli.py	shell_env = {"HOME": str(tmp_path / "h"), "XDG_RUNTIME_DIR": str(tmp_path / "r"),	keep	HOME	HOME
 ui	packages/ui/tests/test_gateway_listener.py	-	name	test_a_shell_whose_environment_moves_its_runtime_dir_takes_no_hold	test_a_shell_whose_env_moves_its_runtime_dir_takes_no_hold
@@ -7697,7 +7705,7 @@ usage	packages/usage/src/moxi_usage/api.py	Interface 2 is interface 1 plus four 
 usage	packages/usage/src/moxi_usage/api.py	Under interface 2, `folder` is a folder's whole path and keeps the files whose `cwd`	use	`folder`	`work_dir`
 usage	packages/usage/src/moxi_usage/api.py	__getattr__	name	value	unknown_value
 usage	packages/usage/src/moxi_usage/ceiling.py	Rules.__init__	name	on	enabled
-usage	packages/usage/src/moxi_usage/ceiling.py	__all__ = ["GUARD_ID", "NAME", "SWITCH", "STATE_DIR", "WARN", "HARD", "Rules", "rules",	keep	NAME	NAME
+usage	packages/usage/src/moxi_usage/ceiling.py	__all__ = ["GUARD_ID", "NAME", "SWITCH", "STATE_DIR", "WARN", "HARD", "Rules", "Unchecked",	keep	NAME	NAME
 usage	packages/usage/src/moxi_usage/ceiling.py	home = env.get("HOME") if isinstance(env, dict) else None	keep	HOME	HOME
 usage	packages/usage/src/moxi_usage/cli.py	ages = [row.age_seconds for row in rows if row.age_seconds is not UNKNOWN]	use	row.age_seconds	row.age_s
 usage	packages/usage/src/moxi_usage/index.py	_under	name	directories	unreadable_dirs
@@ -7956,6 +7964,7 @@ usage	packages/usage/tests/test_reports.py	source(conn, "/p/s1/subagents/agent-a
 usage	packages/usage/tests/test_reports.py	source(conn, db, [request("o1", t, harness="opencode", model="mystery-9", input=600)],	use	input=	input_tokens=
 usage	packages/usage/tests/test_reports.py	source(conn, db, [request("o2", t + 99, harness="opencode", input=9)],	use	input=	input_tokens=
 usage	packages/usage/tests/test_reports.py	assert found.filters == {"project": "key-app, /w/app", "folder": "/w/app, /w/app-wt"}	keep	folder	folder
+usage	packages/usage/tests/test_setting_keys.py	stamps = {"MOXI_USAGE_STOP_AT": "1.5x", "HOME": env["HOME"]}	keep	HOME	HOME
 usage	packages/usage/tests/test_store.py	t.assistant("one", usage=usage(input=3, cache_read=900, cache_write=50,	use	input=	input_tokens=
 usage	packages/usage/tests/test_thresholds.py	test_the_rounded_coefficients_sit_a_few_tokens_under_the_exact_ones	name	P	p
 usage	packages/usage/tests/test_thresholds.py	test_the_rounded_coefficients_sit_a_few_tokens_under_the_exact_ones	name	S	s
@@ -8011,7 +8020,7 @@ launcher	packages/launcher/src/moxi_launcher/selfrecycle.py	"RELAUNCH",	keep	REL
 launcher	packages/launcher/src/moxi_launcher/selfrecycle.py	"WARN_AT",	keep	WARN_AT	WARN_AT
 launcher	packages/launcher/src/moxi_launcher/target.py	names, or by a replacement for it (below), else refused `changed`.	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/target.py	parent is refused `changed`, with `reclaim_pending` set when the held endpoint is gone,	keep	changed	changed
-launcher	packages/launcher/src/moxi_launcher/wake.py	__all__ = ["CALLS", "GUARD_ID", "Live", "Looked", "MATCH", "NAME", "Proc", "Procs",	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/wake.py	"NAME",	keep	NAME	NAME
 launcher	packages/launcher/tests/test_defaults.py	assert change("effort", "set", "high", here) == (True, [])	keep	set	set
 launcher	packages/launcher/tests/test_defaults.py	change("extra_flags", "set", '["build it"]', ALL)	keep	set	set
 launcher	packages/launcher/tests/test_defaults.py	change("keep_warm", "set", "off", here)	keep	set	set
@@ -8050,6 +8059,8 @@ usage	packages/usage/src/moxi_usage/stop.py	return text.format_map({"mark": mark
 usage	packages/usage/src/moxi_usage/stop.py	home = session_env.get("HOME")	keep	HOME	HOME
 usage	packages/usage/src/moxi_usage/stop.py	__all__ = ["GUARD_ID", "NAME", "DENY_TEXT_KEY", "STATE_DIR", "SCHEMA", "COMMS_TOOL_PREFIX",	keep	NAME	NAME
 usage	packages/usage/tests/test_stop.py	"HOME": where.home}	keep	HOME	HOME
+usage	packages/usage/tests/test_stop.py	"MOXI_USAGE_STOP_WAY_OUT": "queue", "HOME": where.home}	keep	HOME	HOME
+usage	packages/usage/tests/test_stop.py	env = {"HOME": where.home}	keep	HOME	HOME
 usage	packages/usage/tests/test_stop.py	tool_use_id="toolu_1", input=tool_input or {}, cwd=where.work,	keep	input	input
 usage	packages/usage/tests/test_stop.py	record_path=None, env=stamps(where) if env is None else env)	keep	env	env
 usage	packages/usage/tests/test_stop.py	on = loader().load(on=[], env=stamps(where)).get("usage.stop")	keep	env	env
@@ -8102,9 +8113,6 @@ moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config
 moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", *argv, "--json")	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	assert run(capsys, "config", "set", "demo", "block", "true")[0] == 0	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", "block", "true")	keep	set	set
-moxi	packages/moxi/tests/test_config_set.py	assert units.timer_turned_on("demo", "block", "set", "true")	keep	set	set
-moxi	packages/moxi/tests/test_config_set.py	assert not units.timer_turned_on("demo", "block", "set", "false")	keep	set	set
-moxi	packages/moxi/tests/test_config_set.py	assert not units.timer_turned_on("demo", "name", "set", "x")	keep	set	set
 loadout	packages/loadout/src/moxi_loadout/cli.py	p.add_argument("ident", metavar="ID", help="<kind>:<name>@<harness>, one harness")	keep	help	help
 loadout	packages/loadout/src/moxi_loadout/copyback.py	`stale` (`planner.Want.same_as_source`): the next install moves the copy aside under	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/copyback.py	KEPT_UNDER = "folder"	keep	folder	folder
@@ -9044,6 +9052,21 @@ moxi	packages/moxi/tests/test_install.py	strict=True):	keep	strict	strict
 ui	packages/ui/tests/test_push.py	return any(row["module"] == "pspage" and row["state"] == "running"	keep	any	any
 moxi	packages/moxi/tests/test_proc.py	child.wait(timeout=30)	keep	timeout	timeout
 moxi	packages/moxi/tests/test_units_home.py	env = {"HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}	keep	HOME	HOME
+moxi	packages/moxi/src/moxi/units/_turn_on.py	if not switches or op not in ("set", "unset"):	keep	set	set
+moxi	packages/moxi/src/moxi/units/_turn_on.py	if op == "set":	keep	set	set
+moxi	packages/moxi/src/moxi/units/_turn_on.py	"""The refusal of a `set` or `unset` of `module`'s `key` that would turn one of its	keep	set	set
+moxi	packages/moxi/src/moxi/units/_turn_on.py	if module == names.HARNESS or op not in ("set", "unset"):	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", "rows.relay", "true")	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", "rows.backup", "true")	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	assert run(capsys, "config", "set", "demo", "rows.backup", "true")[0] == 0	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", "block", "true", "--by", "ui")	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	assert turned_on("demo", "block", "set", "true") == [("timer", "sweep", True)]	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	units = _turn_on.turned_on("services", "adopted.backup", "set", "true")	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	assert turned_on("demo", "block", "set", "false") == []	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	assert turned_on("demo", "name", "set", "x") == []	keep	set	set
+moxi	packages/moxi/tests/test_terminal_walk.py	UI_CHILD = p([f"{VENV}/python", "-P", "-m", "moxi", "config", "set", "--by", "ui"],	keep	set	set
+moxi	packages/moxi/tests/test_terminal_walk.py	me = p([WIN_BASE, "-P", "-m", "moxi", "config", "set"], image=WIN_BASE)	keep	set	set
+moxi	packages/moxi/tests/test_terminal_walk.py	redirector = p([WIN_EXE, "-P", "-m", "moxi", "config", "set"], image=WIN_EXE,	keep	set	set
 statusline	packages/statusline/src/moxi_statusline/detect.py	absolute paths, and processes that leave the group, still escape. On Windows only `HOME`	keep	HOME	HOME
 statusline	packages/statusline/tests/test_doctor.py	monkeypatch.setattr(shell, "find", lambda env=None, now=now: shell.Shell(	keep	find	find
 ui	packages/ui/tests/test_push.py	await until(lambda: len(client.live()) == 1 and client.open[0].closed,	keep	closed	closed
@@ -9291,6 +9314,7 @@ launcher	packages/launcher/src/moxi_launcher/doctor.py	word = "folder" if len(ov
 launcher	packages/launcher/src/moxi_launcher/doctor.py	word = "folder" if len(gone) == 1 else "folders"	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/doctor.py	word = "folder" if len(unfinished) == 1 else "folders"	keep	folder	folder
 launcher	packages/launcher/tests/test_scratch.py	@pytest.mark.parametrize(("changed", "check"), [	keep	changed	changed
+launcher	packages/launcher/tests/test_snapshot_row.py	stop.set()	keep	set	set
 launcher	packages/launcher/tests/test_first_text_live.py	home_dir = Path(os.environ["HOME"])	keep	HOME	HOME
 launcher	packages/launcher/tests/test_first_text_live.py	home_file = Path(os.environ["HOME"]) / "homefile.txt"	keep	HOME	HOME
 rounds	packages/rounds/src/moxi_rounds/step_launch.py	said = {"round": found.name, "stage": stage, "due": False, "reason": None,	keep	round	round
@@ -9384,6 +9408,7 @@ turns	packages/turns/tests/test_unix_link.py	assert api.closed == [41]	keep	clos
 turns	packages/turns/tests/test_unix_link.py	assert not sock.closed	keep	closed	closed
 turns	packages/turns/tests/test_acp_interactions.py	go_on.set()	keep	set	set
 turns	packages/turns/tests/test_acp_interactions.py	judging.set()	keep	set	set
+turns	packages/turns/tests/test_acp_antigravity.py	ending.set()	keep	set	set
 turns	packages/turns/tests/test_shipped_guards.py	"any", ("prompts",), "deny", "guards.question_mode")	keep	any	any
 turns	packages/turns/src/moxi_turns/acp/grok.py	TABLE_RULE_KINDS = {"any": ASKED_KINDS, "bash": frozenset({"execute"}),	keep	any	any
 turns	packages/turns/src/moxi_turns/acp/grok.py	tool = rule.get("tool", "any")	keep	any	any
@@ -9393,7 +9418,7 @@ turns	packages/turns/src/moxi_turns/claude_cloud.py	out.setdefault("HOME", str(p
 turns	packages/turns/tests/test_claude_cloud_check.py	self._over.set()	keep	set	set
 turns	packages/turns/tests/test_cloud_seal.py	moxi_config._change(s.module, s.key, "set", s.text, by="test", text=True)	keep	set	set
 turns	packages/turns/tests/test_shipped_guards.py	{"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",)}, "any",	keep	any	any
-turns	packages/turns/tests/test_shipped_guards.py	"grok": ("ask_user_question",)}, "any",	keep	any	any
+turns	packages/turns/tests/test_shipped_guards.py	"copilot": ("AskUserQuestion",), "grok": ("ask_user_question",)}, "any",	keep	any	any
 ui	packages/ui/src/moxi_ui/shots.py	CHANGED = "changed"	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/page.py	#: folder a preset pins is offered under an empty id and name, its folder in `folder`; an	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	"folder": None})	keep	folder	folder
@@ -9450,6 +9475,10 @@ comms	packages/comms/tests/test_unseen.py	assert mid in rig.daemon.bindings[RECI
 comms	packages/comms/tests/test_unseen.py	assert (answer["state"], answer["refused"]) == ("refused", "the prompt is busy")	keep	refused	refused
 comms	packages/comms/tests/test_unseen.py	code, out = rig.send(RECIPIENT, "take it back", sender=dict(name="planner"))	keep	fail	fail
 comms	packages/comms/tests/test_unseen.py	@pytest.mark.parametrize("outcome", ["refused", "offline"])	keep	refused	refused
+launcher	packages/launcher/src/moxi_launcher/notices.py	`expired`, `held`, `not-held`, `stopped`, `changed` for a `/clear`, and `error` before	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/notices.py	`expired`, `held`, `not-held`, `stopped`, `changed` for a `/clear`, and `error` before	keep	error	error
+launcher	packages/launcher/tests/test_relaunch_old_code.py	("stopped", "stopped"), ("stopped", oldcode.JOB_OLD), ("changed", "changed"),	keep	changed	changed
+launcher	packages/launcher/tests/test_relaunch_old_code.py	assert rig.ended(run_id) == ("changed", "later-turn")	keep	changed	changed
 usage	packages/usage/tests/test_signin.py	assert core_cli.main(["config", "set", "moxi", "accounts", "--add", row[1]]) == 0	keep	set	set
 rounds	packages/rounds/tests/test_fix_step.py	assert cli.main(["projects", "set", "proj-a", "--notes-root",	keep	set	set
 comms	packages/comms/src/moxi_comms/adapters/terminal_session.py	SHOWN, REFUSED, NEVER_HAD_IT, NOT_YET = "shown", "refused", "never-had-it", "not-yet"	keep	refused	refused

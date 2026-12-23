@@ -78,7 +78,8 @@ ASSIGNED = {
         "session_dir",
         "settings",
     },
-    ("config", "Roots"): {"account", "profile_dir", "usage_state_home", "memory_snapshot"},
+    ("config", "Roots"): {"account", "profile_dir", "usage_state_home", "memory_snapshot",
+                          "memory_snapshot_session"},
     ("config", "Pass-through"): {"extra_flags"},
     ("config", None): {"scratch"},
 }
@@ -132,6 +133,7 @@ LABELS = {
     "mcp_off": "MCP servers off",
     "memory": "Memory",
     "memory_snapshot": "Memory snapshot",
+    "memory_snapshot_session": "Memory snapshot session",
     "minimal": "Minimal rendering",
     "mode": "Mode",
     "model": "Model",

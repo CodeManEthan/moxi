@@ -7,6 +7,11 @@ runs only when turned on: by notes' switch `guard.home_paths`, which setup asks 
 naming `notes.home-paths` on turns' `guards.run`. It tells and never refuses; a break lets
 the call run, as the judge itself does on any error.
 
+`SETTING_KEYS` names the notes settings that can move its verdict: its switch and
+`prefix`. `root` and `exclude` are left out, though the judge reads both: they are places
+on this machine (the notes' folder, and folders the notes leave out), and another machine
+has its own.
+
 turns' loader is the only importer of this module.
 """
 
@@ -23,4 +28,13 @@ GUARDS = (
               "your login to write ~/ and session ids instead; it never refuses."),
 )
 
-__all__ = ["GUARDS"]
+#: Each guard's settings of notes that can move its verdict, by its name: what turns'
+#: `setting_keys` carries to a cloud session's setup.
+SETTING_KEYS = {
+    "home-paths": ("guard.home_paths", "prefix"),
+}
+
+__all__ = [
+    "GUARDS",
+    "SETTING_KEYS",
+]

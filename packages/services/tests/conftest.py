@@ -54,10 +54,15 @@ def comms(monkeypatch):
     """comms' API as services' approvals load it: absent unless a test sets
     `comms["api"]` (a `FakeComms`, or any stand-in), so no test reads a real comms.
     `comms["real"]` is services' own loader."""
-    from moxi_services import approvals
+    from moxi_services import approvals, told
 
-    held = {"api": None, "real": approvals.comms_api}
+    held = {"api": None, "real": approvals.comms_api, "teller": None,
+            "identity": None}
     monkeypatch.setattr(approvals, "comms_api", lambda interface=None: held["api"])
+    # The teller the operator's messages go through, and the connector identity they go
+    # to: absent unless a test sets them.
+    monkeypatch.setattr(told, "_comms", lambda: held["teller"])
+    monkeypatch.setattr(told, "_identity", lambda: held["identity"])
     return held
 
 
@@ -155,7 +160,7 @@ def fake(monkeypatch):
     lock is held by services' act."""
     from fake_units import FakeUnits
 
-    from moxi_services import acts, approvals, doctor, lifecycle, state, verdict
+    from moxi_services import acts, approvals, doctor, lifecycle, state, verdict, watch
 
     units = FakeUnits()
     depth = [0]
@@ -175,6 +180,6 @@ def fake(monkeypatch):
     units.probe = lambda: depth[0] > 0
     monkeypatch.setattr(acts, "_locked", watched)
     monkeypatch.setattr(acts, "units", units)
-    for module in (approvals, doctor, state, verdict, lifecycle):
+    for module in (approvals, doctor, state, verdict, lifecycle, watch):
         monkeypatch.setattr(module, "units", units)
     return units

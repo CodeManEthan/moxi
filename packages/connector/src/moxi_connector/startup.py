@@ -195,7 +195,8 @@ ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint":
 SESSION_DESCRIPTION = (
     "Your Claude Code session id (session_… or cse_…), or the claude.ai/code link of this "
     "session, if you can see it. Moxi keeps it as this chat's address, so agents' mail can "
-    "start a turn here.")
+    "start a turn here. Where Moxi's copying of cloud sessions is on, Moxi also copies this "
+    "session's transcript to the user's machine, and the transcript of the chat before it.")
 INPUT_SCHEMA = {"type": "object",
                 "properties": {"identifier": {"type": "string", "minLength": 1,
                                               "maxLength": IDENTIFIER_MAX_CHARS,

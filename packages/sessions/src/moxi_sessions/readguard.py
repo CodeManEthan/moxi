@@ -105,10 +105,16 @@ guard's setting. With `strict` it reads a call for a guard that must fail closed
 (`moxi_sessions.strictread`). The transcript-read guard does not call it, so what it
 refuses is unchanged.
 
-**Fail open.** Every error is logged once per kind and the call is allowed; the guard's
-`on_error` is `allow` as well, so one fault never refuses every read everywhere. sessions'
-doctor shows the fault instead. A cut list that can't be read is the one fault that
-refuses (above).
+**What raises.** A judge that can't check a call raises, and None means it looked. The
+judge raises what `decide` raises: sessions' config that can't be read, a list of accounts
+in the core's config that can't be read (it would leave those accounts' roots out), a turns
+that can't be loaded or offers no shell interface, and any other error of its own; and
+it raises when turns can't be reached for the refusal. A call of a tool it doesn't cover,
+or with no input it can read, is no fault: it isn't the guard's. Each fault is logged
+once per kind and process. The guard's `on_error` is `allow`, so where someone is asked
+turns lets the call run with one line that says it was not checked, and one fault never
+refuses every read everywhere; sessions' doctor shows the fault too. A cut list that
+can't be read refuses (above), as it lets nothing through it would refuse.
 
 Importing this module imports only the standard library; the core and sessions' own
 modules load at the first call that needs them.
@@ -208,27 +214,28 @@ def reset() -> None:
 # --- the judge --------------------------------------------------------------------------
 
 def judge(call):
-    """turns' judge for `sessions.transcript-read`: None, or turns' `Deny(reason)`."""
+    """turns' judge for `sessions.transcript-read`: None, or turns' `Deny(reason)`. Raises
+    what `decide` raises, and LookupError when turns can't be reached for the refusal,
+    each logged once per kind."""
     try:
         reason = decide(call)
-    except Exception:  # noqa: BLE001 - fail open
-        _fail("judge", "the transcript-read guard could not judge a call; it was allowed")
-        return None
+    except Exception:
+        _fail("judge", "the transcript-read guard could not check a call")
+        raise
     if reason is None:
         return None
     try:
         return _turns().Deny(reason)
-    except Exception:  # noqa: BLE001 - fail open
-        _fail("turns", "the transcript-read guard could not reach turns; the call was "
-                       "allowed")
-        return None
+    except Exception:
+        _fail("turns", "the transcript-read guard could not reach turns for its refusal")
+        raise
 
 
 def decide(call, *, roots: Iterable[tuple] | None = None,
            archives: Iterable[tuple[str, str]] | None = None,
            cowork_roots: Iterable[tuple[str, str] | str] | None = None) -> str | None:
-    """The refusal for `call`, or None to let it run, as `judge` gives it but letting
-    errors out. `roots` is `(harness, root)` or `(harness, root, held_in)` tuples,
+    """The refusal for `call`, or None to let it run, as `judge` gives it. Raises when it
+    can't check the call (the module's "What raises"). `roots` is `(harness, root)` or `(harness, root, held_in)` tuples,
     `transcript_roots(env)` when None; `archives` is `(harness, folder)` pairs compared as
     written, `archive_roots()` when None; `cowork_roots` is Cowork roots compared by path
     text alone without opening any Desktop folder, `guard_cowork_roots(env)` when None.
@@ -247,6 +254,7 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
     fault = _cut_fault() if roots is None or archives is None else None
     if roots is None:
         roots = transcript_roots(env)
+        _accounts_read(env)
     if archives is None:
         archives = archive_roots()
     if cowork_roots is None:
@@ -669,6 +677,15 @@ def transcript_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str, s
             if ARCHIVE not in (hr.held_in, hr.cut_from) and hr.held_in != COWORK:
                 out.append((harness, str(hr.path)))
     return tuple(dict.fromkeys(out))
+
+
+def _accounts_read(env: Mapping[str, str]) -> None:
+    """Raise `moxi.config.ConfigError` when the core's list of accounts can't be read:
+    `transcript_roots` then leaves out the roots of every account but the reading
+    process's own, which would let through a read the guard refuses."""
+    from moxi import accounts
+
+    accounts.configured(dict(env))
 
 
 def guard_cowork_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str, str], ...]:

@@ -51,7 +51,15 @@ The kinds:
   `commit`, `tag` and `why` (the target moved, a member left, the batch ended, or the
   lander that started it ended), and `left`, the pids of an ended lander's check the
   next lander could not end, which hold the batch's carry until a record without them
-  follows. A `reach` run, and a carry's
+  follows. A `local check` records the start of a batch's local check, which runs in
+  the background: `commit`, its `argv`, `place` (the local check's worktree), `tag`, and
+  `head` for one at the batch's base; its `local` or `local wait` follows it, or a
+  `local check ended`, which counts nothing: `commit`, `tag`, `why` (the batch ended, it
+  made way for an older batch's run, it could not run, its result at the base went to
+  the target's head, an install update ended it, or the lander that started it ended),
+  `head` for one at the base, and `left`, the pids that could not be ended, which keep
+  every run of the lander out of the check line until a record without them follows.
+  A `reach` run, and a carry's
   `reach` and flat `ci.local` fields, are found only in records from before the carry
   took its check from the scoped check; they are read as before.
   A batch's `read` carries the clock's time of the read (`at_s`, absent from reads

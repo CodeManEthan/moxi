@@ -238,6 +238,22 @@ async def _identity(oauth, registry, identity: str | None, refused: str) -> None
             raise ipc.RpcError(REFUSED, said, {"check": "identity", "module": module})
 
 
+async def _label(oauth, registry, label: str | None, kind: str, refused: str) -> None:
+    """Refuse a label that could lose a setting the registry keeps for a label
+    (`Registry.label_refusal`), in its words, with `{"check": "label"}`."""
+    from moxi import ipc
+
+    def check() -> str | None:
+        store = oauth.store
+        return registry.label_refusal(store.view()["grants"], label=clean_label(label),
+                                      kind=kind, now=store.clock(), days=store.days)
+
+    said = await asyncio.to_thread(check)
+    if said is not None:
+        await oauth.event(refused, check="label", label=clean_label(label), refusal=said)
+        raise ipc.RpcError(REFUSED, said, {"check": "label"})
+
+
 def mint_method(oauth, registry):
     """The control socket's `mint_code` for `oauth` (whose `codes` it mints into and whose
     call log it writes), behind the gates of `registry`'s started providers.
@@ -245,14 +261,16 @@ def mint_method(oauth, registry):
     Params: `{"label": <text>, "identity": <name>}`, each optional. Answers `{"code",
     "expires", "label", "identity"}`. Refuses with `moxi.ipc.RpcError`: `NO_GATE` when no
     gate is loaded, `REFUSED` with the gate's own words when one refuses (its module in
-    the error's data), and `REFUSED` for an identity no started provider acts as or one a
-    provider's `check_identity` refuses."""
+    the error's data), `REFUSED` for an identity no started provider acts as or one a
+    provider's `check_identity` refuses, and `REFUSED` with `{"check": "label"}` for a
+    label that could lose a label's setting (`Registry.label_refusal`)."""
 
     async def mint_code(peer, params: object) -> dict[str, Any]:
         params = _params(params, "mint_code")
         await _gate(oauth, registry, peer, "code-refused")
         identity = params.get("identity") or None
         await _identity(oauth, registry, identity, "code-refused")
+        await _label(oauth, registry, params.get("label"), "sign-in", "code-refused")
         minted = oauth.codes.mint(params.get("label"), identity)
         await oauth.event("code-minted", label=minted.label, expires=minted.expires,
                           identity=identity, pid=getattr(peer, "pid", None))
@@ -269,7 +287,8 @@ def mint_key_method(oauth, registry, read_resource):
     Params: `{"label": <text>, "identity": <name>}`; the identity is required. Answers
     `{"key", "grant", "label", "identity"}`. The key is `KEY_PREFIX` and 43 characters of
     `secrets.token_urlsafe(32)`; the grants file keeps only its hash, and the call log a
-    `key-minted` row with the grant's id, label and identity."""
+    `key-minted` row with the grant's id, label and identity. A label is refused as a
+    code's is, by a key's own rule (`Registry.label_refusal`)."""
 
     async def mint_key(peer, params: object) -> dict[str, Any]:
         from moxi import ipc
@@ -282,6 +301,7 @@ def mint_key_method(oauth, registry, read_resource):
         if identity is None:
             raise ipc.RpcError(BAD_PARAMS, KEY_NEEDS_IDENTITY)
         await _identity(oauth, registry, identity, "key-refused")
+        await _label(oauth, registry, params.get("label"), grants.KEY, "key-refused")
         resource = await asyncio.to_thread(read_resource)
         if resource is None:
             raise ipc.RpcError(REFUSED, NO_ADDRESS, {"check": "address"})

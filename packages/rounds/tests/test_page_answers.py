@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 from test_page_acts import (  # noqa: F401 -- the kit is a fixture
     C1_AT, PROJECT, ROUND, SAID, everything_logged, folded, kit)
+from test_references import SESSION
 
 from moxi_rounds import (actors, asking, corrections, folders, listing, log, marking,
                          opening, pageacts, pointers, questions, ruling, settling, state,
@@ -156,7 +157,8 @@ def test_a_done_note_is_in_the_message_and_nowhere_in_rounds(rounds, comms):
 
 
 @pytest.mark.parametrize(("kind", "item", "says"), [
-    (CORRECT, "C1", "--text TEXT --said SAID --supersedes C1 --record comms:<this message>"),
+    (CORRECT, "C1", "--text TEXT --supersedes C1 --record comms:<this message>"),
+    (WORDS, "B1.M1", f"rule {ROUND} B1.M1 --text TEXT --record comms:<this message>"),
     (EXPLAIN, "Q1", "- atlas/billing-export Q1: When does the export run?"),
 ])
 def test_the_agents_kinds_write_nothing_and_go_in_the_message(rounds, comms, kind, item,
@@ -174,9 +176,42 @@ def test_the_agents_kinds_write_nothing_and_go_in_the_message(rounds, comms, kin
     assert "    > nightly, at two" in message
     if kind != EXPLAIN:
         assert receipt["command"].endswith(f"--record comms:{receipt['message']['id']}")
-        # The message tells the agent that SAID is the quoted words, copied unchanged.
+        assert "--said" not in receipt["command"]
+        # Every command points at this message, whose words rule copies: none takes SAID.
         assert ("TEXT in each command is your wording of the words quoted above it, and "
-                "SAID is those words, copied unchanged:") in message
+                "rule copies the words from this message:") in message
+        assert "--said" not in message and "SAID" not in message
+
+
+@pytest.mark.parametrize(("record", "said"), [
+    ("comms:1004", ""), (pageacts.THIS_MESSAGE, ""),
+    ("page:rounds/k3J9xQ2aZf1T@2026-11-21T04:18:05Z", " --said SAID"),
+    (SESSION, " --said SAID"),
+    ("https://example.com/notes#answer", " --said SAID"),
+    ("PTR", " [--said SAID unless PTR is comms:<digits>]"),
+])
+def test_the_command_takes_said_only_where_no_message_carries_the_words(rounds, record,
+                                                                         said):
+    held = pageacts._read(ROUND, None)
+
+    words = pageacts.command(draft(WORDS, item="B1.M1"), held, record)
+    correct = pageacts.command(draft(CORRECT, item="C1"), held, record)
+
+    assert words == f"moxi rounds rule {ROUND} B1.M1 --text TEXT{said} --record {record}"
+    assert correct == (f"moxi rounds rule {ROUND} --text TEXT{said} --supersedes C1 "
+                       f"--record {record}")
+
+
+def test_own_words_on_a_question_go_with_said_and_the_page_pointer(rounds, comms):
+    one = draft(WORDS, item="Q3", text="yes, yearly")
+
+    [receipt] = send([one], comms=comms)["receipts"]
+
+    assert receipt["state"] == RECORDED
+    [message] = comms.to("atlas-lead")
+    pointer = pageacts.pointer(one.act, receipt["at"])
+    assert f"moxi rounds rule {ROUND} Q3 --text TEXT --said SAID --record {pointer}" in message
+    assert "TEXT being your wording. SAID is the operator's words, copied unchanged:" in message
 
 
 SHELL_WORDS = 'costs $5 and `date` too, "quoted" and \\ a backslash\nline two'
@@ -376,8 +411,10 @@ def test_with_no_comms_a_correction_is_kept_with_the_command_a_lead_runs(rounds)
     [receipt] = send([draft(CORRECT, item="C1", text="a TSV")], comms=None)["receipts"]
 
     assert receipt["state"] == KEPT
-    assert receipt["fix"] == ("moxi rounds rule atlas/billing-export --text TEXT --said SAID "
-                              "--supersedes C1 --record PTR")
+    # The page's tray shows this same command (`leadCommand` in tray.ts).
+    assert receipt["fix"] == ("moxi rounds rule atlas/billing-export --text TEXT "
+                              "[--said SAID unless PTR is comms:<digits>] --supersedes C1 "
+                              "--record PTR")
     assert everything_logged(rounds) == before
 
 

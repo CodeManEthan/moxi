@@ -266,9 +266,12 @@ def refusal_text(row_id: str, name: str, block: list[str], *, chat_code: str | N
         how.append(f'through {identity}: it sends you a message that says "approve '
                    f'{chat_code}", and you run moxi services enable {name} --approved '
                    "comms:<id>")
+    chat = [] if chat_code is not None else [
+        "Moxi can't reach your chat from here. If this changes, you will see it in moxi "
+        "doctor."]
     return "\n".join([
         f"{row_id} is not approved to turn on from here. The operator approves it once.",
-        "Put this to them exactly as it stands, block and all:", "", *block, "",
+        "Put this to them exactly as it stands, block and all:", "", *block, *chat, "",
         "They can approve in any of these ways:", *how, "",
         "Then run this command again."])
 
@@ -696,6 +699,12 @@ def test_a_change_ends_the_approval(on_approved, capsys):
     assert row.is_on()  # nothing is turned off by itself
     code, _out, err = run(capsys, "enable", row.name)
     assert code == 3 and "is not approved to turn on from here" in err
+    if row.form == "module":
+        # A daemon a Moxi module ships is left alone: its approval stands, it reads
+        # changed, and a turn-on of the new version asks again.
+        assert standing(row.id) is not None
+        assert state_of(capsys, row.name)["state"] == approvals.CHANGED
+        return
     assert standing(row.id) is None
     assert ledger().last_ended(row.id).end_reason == approvals.ENDED_CHANGED
 
@@ -1113,7 +1122,10 @@ def test_registering_a_running_unit_changes_nothing_and_runs_without_approval(
     assert fake.acts() == [] and (unit.enabled, unit.active) == before
     assert store.get("one").enabled is True
     assert state_of(capsys, "one")["state"] == approvals.UNAPPROVED
-    assert ledger().approvals == () and ledger().requests == ()
+    # No approval; the one request is services' own, for the code its message gives.
+    assert ledger().approvals == ()
+    assert [r.asker for r in ledger().requests] == [store.ASKER_SERVICES]
+    assert len(store.read_messages()) == 1
     # Once off, turning it on again needs an approval.
     assert run(capsys, "disable", "one")[0] == 0
     assert run(capsys, "enable", "one")[0] == 3

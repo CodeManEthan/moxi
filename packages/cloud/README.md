@@ -86,6 +86,16 @@ The agent test is a fence, not proof: it knows only the agents the core names (C
 Code, Codex and OpenCode). An agent it doesn't know gets your terminal's path, which
 has no bound.
 
+With sessions installed (the `sessions` extra), a session link the private terminal's
+`claude` printed is handed to sessions' list of cloud sessions, also when `claude` then
+ended badly or ran past `cli_wait_s`. sessions records it only while its `cloud.enabled`
+is on, and then copies the session's transcript to this machine
+(`moxi sessions cloud list` shows it). Without sessions nothing is handed over and
+nothing is said; when sessions refuses or fails, the start gains one `warning` line and
+is otherwise the same. On your own terminal cloud doesn't see `claude`'s output, so it
+knows no link and hands nothing over: record the session with
+`moxi sessions cloud add <link>`.
+
 ## Settings
 
 `moxi config cloud` shows them; `moxi config set cloud KEY VALUE` changes one.

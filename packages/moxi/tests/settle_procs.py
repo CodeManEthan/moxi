@@ -279,11 +279,14 @@ def _units_only(module: str, *, replace: bool) -> int:
 # -- the child -------------------------------------------------------------------------------
 
 def child(argv: list[str]) -> int:
-    from moxi import _settle, files, paths
+    from moxi import _settle, files, paths, terminal
     from moxi.units import _backend
 
     b = box()
     paths._scripts = lambda: Path(b["scripts"])
+    # The walk above this helper meets the test run itself; on the test's terminal the
+    # person test is its terminal and agent halves, as at a person's own terminal.
+    terminal.person = lambda *a, **k: sys.stdin.isatty() and terminal.agent() is None
     _backend._override.append(backend())
     if not os.environ.get("MOXITEST_LATER"):
         _settle._later_steps = lambda step: note("child", later=step.module) or 0

@@ -80,7 +80,7 @@ def test_a_share_link_and_junk_are_refused_and_nothing_is_kept(given):
     assert not cloud.list_path().exists()
 
 
-def test_the_list_keeps_the_form_given_and_one_entry_per_session():
+def test_the_list_keeps_the_form_given_and_one_entry_per_session(enabled):
     entry = cloud.cloud_add(f"cse_{SUFFIX}", source="startup", now=T0)
     assert (entry["key"], entry["form"], entry["sources"]) == (KEY, "cse", ["startup"])
     assert entry["store_id"] == cloud.store_id(KEY)
@@ -229,7 +229,7 @@ def test_a_session_quiet_past_settle_days_turns_settled_and_isnt_due():
     assert [e["key"] for e in cloudpull.settle_due(settle_days=10, now=T0)] == [KEY_B]
 
 
-def test_a_new_add_makes_a_settled_or_unpullable_session_one_the_timer_pulls():
+def test_a_new_add_makes_a_settled_or_unpullable_session_one_the_timer_pulls(enabled):
     cloud.cloud_add(KEY, source="startup", now=T0)
     cloud.cloud_add(KEY_B, source="startup", now=T0)
     set_fields(KEY, state=cloud.SETTLED, lines_stored=4, last_pull_at=cloud.now_stamp(T0),
@@ -276,7 +276,7 @@ def test_with_cloud_pulls_off_every_command_but_list_and_remove_exits_3(argv, ca
 
 
 def test_with_cloud_pulls_off_list_and_remove_still_run(capsys):
-    cloud.cloud_add(KEY, source="startup")
+    cloud.cloud_add(KEY, source="hand")
     assert cli.main(["cloud", "list"]) == 0
     assert KEY in capsys.readouterr().out
     assert cli.main(["cloud", "remove", KEY]) == 0
@@ -285,7 +285,7 @@ def test_with_cloud_pulls_off_list_and_remove_still_run(capsys):
 
 
 def test_with_cloud_pulls_off_the_timers_run_exits_3_and_pulls_nothing(capsys):
-    cloud.cloud_add(KEY, source="startup")
+    cloud.cloud_add(KEY, source="hand")
     assert cloudcli.timer_main(["--due"]) == 3
     assert cloudpull.OFF_LINE in capsys.readouterr().err
     assert cloud.entry_for(KEY)["last_pull_at"] is None

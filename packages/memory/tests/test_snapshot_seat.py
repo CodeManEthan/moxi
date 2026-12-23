@@ -139,6 +139,7 @@ def test_the_plan_names_every_variable_and_the_run_dir_and_makes_nothing(tmp_pat
                                                                  added.path)
     assert plan.at == AT and plan.run_dir == run_dir and plan.work_dir == project()
     assert plan.seat_dir == run_dir / "work" / "proj"
+    assert plan.cut_list == added.path / snapshot.CUT_LIST and plan.cut_list.is_file()
     config_dir = str(added.path / snapshot.CONFIG_DIR)
     assert dict(plan.env) == {
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
