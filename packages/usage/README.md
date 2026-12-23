@@ -785,12 +785,12 @@ A percent mark brings no early line of its own (below); the notice's words say i
 
 The safety limit on context is one machine setting, `marks.safety_limit_percent`, a whole
 percent from 1 to 80, 0 (the default) for no limit; `moxi config set` and `moxi config
-check` refuse any other value. The launcher stamps it on every launch it makes, of any
-harness and whatever its `warn_at`, as `MOXI_USAGE_SAFETY_AT=<n>%`, and the listener reads
-only the stamp, so a session no launcher started gets nothing and a change reaches a
-running session at its next relaunch. Past n% of its window, measured as a percent mark
-is, the main session is told once per rise: `context 121k (60% of 200,000): past this
-machine's safety limit of 60%.` and what to do, by the launch's own stamps: a queued run
+check` refuse any other value. The listener doesn't read the setting itself but the stamp
+`MOXI_USAGE_SAFETY_AT=<n>%` in the session's environment, so a session without the stamp
+gets nothing and a change reaches a running session at its next relaunch. Past n% of its
+window, measured as a percent mark is, a stamped main session is told once per rise:
+`context 121k (60% of 200,000): past this machine's safety limit of 60%.` and what to do,
+by the launch's own stamps: a queued run
 writes its hand-off file and ends, a launch that may relaunch itself writes its handoff
 and relaunches, any other writes a handoff and ends. A borrowed or assumed window's words
 follow in brackets. The launch's own notice and the safety speak once between them when
@@ -800,9 +800,8 @@ near this machine's safety limit of 60%. ...`), and they arm again together, bel
 lower of the two. Both reached on one reading give the safety's line. The session's marks
 file keeps `safety_armed_at`, the UTC time the safety was last armed, from the session's
 first tool call on: a compaction below the threshold, however shallow, starts a new rise.
-A subagent is never counted. The launcher's watch reads the same file from outside
-(`session_safety`) to tell whoever leads the session 10 points later. It only warns:
-nothing is stopped, cleared or compacted.
+A subagent is never counted. `session_safety` reads the same file from outside the session
+and writes nothing. The limit only warns: nothing is stopped, cleared or compacted.
 
 On a model the table can't price, the notice, the crossing and an agent's notice fire at
 the estimated mark (see "Context and the restart point"), and the line says so:
