@@ -46,7 +46,7 @@ def test_turns_loads_the_guard_without_a_problem():
 
 
 def test_another_harness_s_calls_are_not_judged(guarded):
-    assert guarded(f"rm {config(guarded)}", harness="grok", tool="run_terminal_command") is None
+    assert guarded(f"rm {config(guarded)}", harness="copilot", tool="bash") is None
 
 
 # --- G6: browsers' config and state ---------------------------------------------------------

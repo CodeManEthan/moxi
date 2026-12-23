@@ -34,8 +34,9 @@ opens a browser, takes a profile's mutex or writes a profile's state.
 - guard: the profile-open guard (`guard`). `off` with neither its switch nor turns'
   `guards.run` turning it on, naming the command the person runs; `fail` when it is on
   but turns is not installed, its loader reports a problem with it, or doesn't run it;
-  `ok` naming the harnesses it covers, and that an agent on any other, or on a Codex
-  session Moxi's launcher didn't start, can't open a profile.
+  `ok` naming the harnesses it covers, and that an agent on any other, on a Codex
+  session Moxi's launcher didn't start, or on Grok without turns' Grok hook in place,
+  can't open a profile.
 - open: `ok` when both a person's open and an agent's may go ahead; `off` saying that a
   person's open is available and an agent's is refused, naming each piece it still waits
   for in this version (`launch.NOT_BUILT`) and a separate display it can't have (on
@@ -310,8 +311,9 @@ def check_guard(places: Places, policy) -> Row:
                    f"the profile-open guard is on ({on}) but turns doesn't run it")
     return Row(MODULE, "guard", "ok",
                f"the profile-open guard is on ({on}); turns judges "
-               f"{', '.join(guard.COVERED)} calls, and an agent on any other harness, or "
-               "on Codex not started by Moxi's launcher, can't open a profile")
+               f"{', '.join(guard.COVERED)} calls, and an agent on any other harness, "
+               "on Codex not started by Moxi's launcher, or on Grok without turns' Grok "
+               "hook in place, can't open a profile")
 
 
 def check_places(places: Places, policy) -> Row:

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The profile-open guard covers Grok: its run_terminal_command and monitor (read in sh,
+  and on Windows in PowerShell too), write and search_replace, and an MCP
+  `browser_navigate` or `browser_tabs` run through use_tool, the main agent's and each
+  subagent's. An agent on Grok may open a profile once turns' Grok hook is in place and
+  names the guard's tools, Grok lists it, and Grok is the version turns tested; `open`
+  names what is missing. Run `moxi install turns` again after turning the guard on.
 - `open` and the deny list read an address as the browser does: an http or https
   address that could be read two ways (a backslash, a user part, an escape or other
   letters in the host, a space or a control character, no `//` after the scheme) is

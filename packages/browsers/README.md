@@ -234,9 +234,10 @@ resolved before the lists compare it.
 
 The profile-open guard is a guard of turns', `browsers.profile-open`. turns judges an
 agent's tool calls with it before they run: Claude Code's Bash, Write, Edit, MultiEdit
-and NotebookEdit, Codex's shell call and patches, OpenCode's bash, write and edit, Pi's
-bash, powershell, write and edit, and each one's MCP `browser_navigate` and
-`browser_tabs`. It ships off. You turn it on with
+and NotebookEdit, Codex's shell call and patches, Grok's run_terminal_command, monitor,
+write and search_replace, OpenCode's bash, write and edit, Pi's bash, powershell, write
+and edit, and each one's MCP `browser_navigate` and `browser_tabs` (Grok's through its
+use_tool), a subagent's calls as well as the main agent's. It ships off. You turn it on with
 `moxi config set browsers guard.profile_open true`, or by naming it on turns'
 `guards.run`. It needs turns.
 
@@ -289,8 +290,11 @@ another way before the command starts.
 
 An agent may open a profile only from a session the guard covers: Claude Code (a session
 started or cleared after the guard came on), Codex where Moxi's launcher started it, so
-that typing into its running shell isn't a way round, OpenCode and Pi. Grok,
-Antigravity and Muse sessions are refused until their guards land. `moxi doctor
+that typing into its running shell isn't a way round, Grok, OpenCode and Pi. Grok needs
+turns' Grok hook in place and naming the guard's tools (`moxi install turns` places it
+again after the guard comes on), Grok listing that hook, and the Grok version turns has
+tested; `open` names whichever is missing. Antigravity and Muse sessions are refused
+until their guards land. `moxi doctor
 browsers` shows the guard's row: off, on with what it covers, or failing when turns isn't
 there or can't load it.
 
