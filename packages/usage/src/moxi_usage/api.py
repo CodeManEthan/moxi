@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 20, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 21, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -59,6 +59,10 @@ Interface 20 is interface 19 plus `is_mark`, marked below: whether a value is a 
 mark, one of the named marks or a percent mark `<n>%` of the context window, which the
 notice's and the crossing's stamps may hold. A caller that reads or stamps a percent mark
 loads usage with `interface=20`.
+Interface 21 is interface 20 plus the safety limit on context, marked below:
+`SAFETY_AT_ENV`, `safety_limit_percent`, `session_safety` and `SessionSafety`. A caller
+that stamps the safety limit or reads a session against it loads usage with
+`interface=21`.
 
 Model facts (`moxi_usage.models`):
 
@@ -274,6 +278,23 @@ The warn-at mark (`moxi_usage.marks`; the listener is `moxi_usage.mark`):
   as `context` measures it; an agent's notice then fires at `2x`. `MARKS` stays the three
   named marks.
 
+The safety limit (`moxi_usage.safety`), under interface 21:
+
+* `SAFETY_AT_ENV`: the name of the launcher's stamp of the safety limit, a percent mark
+  `<n>%`. A stamped main session is told once per rise past n% of its window, as a
+  percent mark measures it, in one line that says how it hands off; a subagent never.
+* `safety_limit_percent(*, env=None)`: this machine's `marks.safety_limit_percent`, a
+  whole percent from 1 to 80, or 0 for no limit. Raises `moxi.config.ConfigError` when
+  usage's config can't be read or holds a value outside 0 to 80.
+* `session_safety(session_id, *, harness=None, env=None)`: a session's context against
+  the safety limit `env` stamps, read from outside it under `env` and `harness`, as
+  `SessionSafety`: `limit_percent` (n), `tokens`, `window` and `percent` on the window the
+  listener uses with its `words` when borrowed or assumed, `is_past_lead` at or past n +
+  10, `rise` (the UTC time the safety was last armed, from the session's marks file;
+  `cycle-<n>`, the fold's cycle, only past n + 10 where the file holds none), `told` (in
+  this rise; None with no file), `told_percent` and `reason`. None when `env` holds no
+  safety stamp. It creates and changes nothing.
+
 Estimated marks (`moxi_usage.estimates`), under interface 18:
 
 * `session_estimates(session_id, *, harness=None, env=None)`: the models the warn-at
@@ -395,6 +416,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys((
         "CROSSING_AT_ENV",
         "QUEUE_STOP_WAY_OUT",
+        "SAFETY_AT_ENV",
         "STOP_AT_ENV",
         "STOP_HANDOFF_ENV",
         "STOP_HANDOFFS_ENV",
@@ -425,6 +447,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("signin_state", "signin_states", "SigninResult"), "signin"),
     **dict.fromkeys(("CLI_ALL", "CLI_ENV", "CLI_OFF", "CLI_OWN"), "access"),
     **dict.fromkeys(("session_estimates", "SessionEstimate"), "estimates"),
+    **dict.fromkeys(("SessionSafety", "safety_limit_percent", "session_safety"), "safety"),
     **dict.fromkeys((
         "HandIn",
         "HandInStep",

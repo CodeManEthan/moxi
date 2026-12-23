@@ -56,9 +56,12 @@ moment; other seat sessions the ledger recorded for the snapshot while the run r
 read unless named; and any marker file that changed or can't be read since the cut. For
 a sandboxed run, also: its shell calls beside its `seat` sign lines; the harness version
 its transcripts record beside the one the launch read (`record_sandbox_launch`); each
-hidden protected entry that didn't exist at launch and exists now; and each harness
-settings file whose bytes differ from what the launch's probe found, which was the clone
-at the moment with what the launch wrote.
+hidden protected entry that didn't exist at launch and exists now; each launch probe
+line that told no clone; each launch probe line whose clone (`work`) isn't the run's own,
+as its protected paths name it; and, when the first launch line's clone is the run's own,
+each harness settings file whose bytes differ from what that probe found, which was the
+clone at the moment with what the launch wrote, a file that is empty or no regular file
+counting as absent.
 
 **What it doesn't see.** A session named only by a prefix of its id; a path or address
 built while a command runs, which the guard can't read either, unless its result carries
@@ -765,16 +768,46 @@ def _sandbox_lists(run_id: str, run_dir: Path, read, labels, shells: int, seat: 
         if isinstance(path, str) and os.path.lexists(path):
             out.sandbox.append(f"run {run_id}: {path}, protected, didn't exist at launch "
                                "and exists now")
+    for line in signs:
+        if line.get("kind") == sandbox.KIND_LAUNCH and isinstance(line.get("refused"), str):
+            out.sandbox.append(f"run {run_id}: a launch probe told no clone: "
+                               f"{line['refused']}")
     launched = [line for line in signs if line.get("kind") == sandbox.KIND_LAUNCH
-                and isinstance(line.get("settings"), Mapping)]
+                and "refused" not in line and isinstance(line.get("settings"), Mapping)]
     if not launched:
         out.sandbox.append(f"run {run_id}: no launch probe line, so its settings files "
                            "can't be compared")
+        return
+    try:
+        own = snapshot_seat.load_protected(run_dir).work_dir
+    except (OSError, ValueError) as exc:
+        out.sandbox.append(f"run {run_id}: its protected paths can't be read ({exc}), so "
+                           "its settings files can't be compared")
+        return
+    for line in launched:
+        work = line.get("work")
+        if not _same_work_dir(work, own):
+            out.sandbox.append(f"run {run_id}: a launch probe line names the clone {work}, "
+                               f"not the run's own {own}, so its settings files can't be "
+                               "compared")
+    if not _same_work_dir(launched[0].get("work"), own):
         return
     for path, was in launched[0]["settings"].items():
         if isinstance(path, str) and sandbox.digest(path) != was:
             out.sandbox.append(f"run {run_id}: settings file {path} differs from the one "
                                "the launch found")
+
+
+def _same_work_dir(path: object, top: str) -> bool:
+    """Whether `path` names the folder `top`, as written or by real path."""
+    if not isinstance(path, str) or not path or not top:
+        return False
+    if os.path.normpath(path) == os.path.normpath(top):
+        return True
+    try:
+        return os.path.realpath(path) == os.path.realpath(top)
+    except (OSError, ValueError):
+        return False
 
 
 #: The flags, in order; each adds to `Checked.flags` and its lists.

@@ -529,8 +529,9 @@ def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row
 # --- marks ------------------------------------------------------------------------------
 
 def marks_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
-    """Sweep the fired-mark files, the stop latches and the ceiling's markers past their
-    ages, and count."""
+    """Sweep the marks files, the stop latches and the ceiling's markers past their ages,
+    and count; of the kept marks files, count the sessions with a safety limit stamped,
+    those whose size can't be read and those on an assumed window."""
     from . import marks
     from .settings import current
 
@@ -542,10 +543,17 @@ def marks_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
         return Row(MODULE, "marks", "warn", f"usage's config cannot be read, so nothing "
                    f"was swept: {exc}", _CONFIG)
     swept = marks.sweep(now=now, marks_days=marks_days, ceiling_days=ceiling_days, env=env)
-    detail = (f"{_n(swept.kept, 'session')} with fired marks kept; deleted "
-              f"{_n(swept.marks, 'fired-mark file')} and {_n(swept.stops, 'stop latch', 'stop latches')} "
+    detail = (f"{_n(swept.kept, 'session')} with marks files kept; deleted "
+              f"{_n(swept.marks, 'marks file')} and {_n(swept.stops, 'stop latch', 'stop latches')} "
               f"older than {_days(int(marks_days))} and the ceiling markers of {_n(swept.ceiling, 'agent')} older than "
               f"{_days(int(ceiling_days))}")
+    from .safety import stamped_sessions
+
+    stamped = stamped_sessions(env)
+    if stamped.sessions:
+        detail += (f"; {_n(stamped.sessions, 'session')} with a safety limit, "
+                   f"{stamped.unreadable} whose size can't be read and "
+                   f"{stamped.assumed} on an assumed window")
     if swept.problems:
         shown = "; ".join(swept.problems[:REASONS_SHOWN])
         return Row(MODULE, "marks", "warn", f"{detail}; could not delete: {shown}")

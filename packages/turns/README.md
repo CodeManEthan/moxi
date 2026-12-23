@@ -846,6 +846,16 @@ A judge that can't check a call raises; None means it looked and lets the call r
 says it ran unchecked. A judge that answers None when something it needs is missing hides
 that, and in a cloud session (below) its None lets the call run with nobody asked.
 
+A module's guard file may name guards in `LOG_ONLY_BREAKS`, a tuple of their names beside
+`GUARDS`, for faults the agent can do nothing about. For a guard named there the agent
+reads no line when its check fails, on any harness and in a cloud session: the call runs,
+and the reason is in turns' log and in `moxi doctor turns`. `on_error = "deny"` still
+refuses, a cloud session still gets no allow from turns for that call, and a guard of
+your own file always keeps its line. The breaks Claude Code's runner and Pi's extension
+find themselves (a trip to the endpoint that fails or runs late, a `match` that doesn't
+compile in the harness's own engine) never reach turns' endpoint, so for such a guard
+their reason goes to the harness's own log: Claude Code's debug log, Pi's standard error.
+
 A guard's judge that needs to know where a call writes reads it with
 `touched_files(call)`: one `TouchedFile(path, kind, text)` per file the call touches, in
 its order. Claude Code's `Write`, `Edit` and `NotebookEdit` and OpenCode's `write` and

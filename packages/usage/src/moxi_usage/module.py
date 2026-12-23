@@ -34,8 +34,10 @@
 #: window's rate; what 14 added has that shape under 14 and 15 too.
 #: Interface 20 is 19 plus `is_mark`: a warning mark is a named mark or a percent mark
 #: `<n>%` of the context window.
+#: Interface 21 is 20 plus the safety limit on context: `SAFETY_AT_ENV`,
+#: `safety_limit_percent`, `session_safety` and `SessionSafety`.
 #: A caller that needs a name asks for the interface that adds it: a later number
-#: doesn't promise it, as 17 to 20 don't promise 16's names. One written against 1
+#: doesn't promise it, as 17 to 21 don't promise 16's names. One written against 1
 #: still loads.
 INTERFACES = frozenset({
     1,
@@ -58,6 +60,7 @@ INTERFACES = frozenset({
     18,
     19,
     20,
+    21,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
@@ -91,6 +94,8 @@ INTERNAL_ENV = {
     "MOXI_USAGE_CLI": "launcher stamp: the launch's usage_cli level, off, own or all",
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
+    "MOXI_USAGE_SAFETY_AT": "launcher stamp: the machine's safety limit on context, a "
+                            "percent mark <n>%",
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
     "MOXI_USAGE_STOP_AT_COMMIT": "launcher stamp: 1 latches the stop at the first commit "
                                  "after the stop mark",
@@ -109,6 +114,8 @@ SESSION_ENV = {
     "MOXI_USAGE_CLI": "launcher stamp: the launch's usage_cli level, off, own or all",
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
+    "MOXI_USAGE_SAFETY_AT": "launcher stamp: the machine's safety limit on context, a "
+                            "percent mark <n>%",
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
     "MOXI_USAGE_STOP_AT_COMMIT": "launcher stamp: 1 latches the stop at the first commit "
                                  "after the stop mark",

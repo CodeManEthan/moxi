@@ -664,7 +664,8 @@ class ClaudePing(Ping):
             return claude_line(self.point, deny=self._refused())
         lines = () if answer is None else (
             *answer.lines, *(f"[turns] guard {b.id} could not check this call ({b.why}), so "
-                             "turns left it to Claude Code." for b in answer.breaks))
+                             "turns left it to Claude Code." for b in answer.breaks
+                             if not b.log_only))
         judged = set() if answer is None else set(answer.judged)
         allow = (self._remote and set(decision.covering) <= judged
                  and not (answer is not None and answer.breaks)

@@ -828,6 +828,26 @@ claude-opus-5-5; for the real numbers run moxi usage prices update)`, or `(estim
 an assumed 200,000-token window; ...)`. `moxi usage marks SESSION` shows the same words.
 A percent mark brings no early line of its own (below); the notice's words say it.
 
+The safety limit on context is one machine setting, `marks.safety_limit_percent`, a whole
+percent from 1 to 80, 0 (the default) for no limit; `moxi config set` and `moxi config
+check` refuse any other value. The listener doesn't read the setting itself but the stamp
+`MOXI_USAGE_SAFETY_AT=<n>%` in the session's environment, so a session without the stamp
+gets nothing and a change reaches a running session at its next relaunch. Past n% of its
+window, measured as a percent mark is, a stamped main session is told once per rise:
+`context 121k (60% of 200,000): past this machine's safety limit of 60%.` and what to do,
+by the launch's own stamps: a queued run
+writes its hand-off file and ends, a launch that may relaunch itself writes its handoff
+and relaunches, any other writes a handoff and ends. A borrowed or assumed window's words
+follow in brackets. The launch's own notice and the safety speak once between them when
+their thresholds are less than 10 points of the window apart: whichever comes first gives
+the one line, with the hand-off sentence (`context 110k: past the 55% mark for <model>,
+near this machine's safety limit of 60%. ...`), and they arm again together, below the
+lower of the two. Both reached on one reading give the safety's line. The session's marks
+file keeps `safety_armed_at`, the UTC time the safety was last armed, from the session's
+first tool call on: a compaction below the threshold, however shallow, starts a new rise.
+A subagent is never counted. `session_safety` reads the same file from outside the session
+and writes nothing. The limit only warns: nothing is stopped, cleared or compacted.
+
 On a model the table can't price, the notice, the crossing and an agent's notice fire at
 the estimated mark (see "Context and the restart point"), and the line says so:
 `context 215k: past the 2x mark for claude-opus-5-6 (estimated from claude-opus-5-5; for
@@ -1052,13 +1072,17 @@ launcher handoff dir` nor `moxi launcher relaunch --self`; the queue already sup
 the exact hand-off file and owns the way out. The self-relaunch mode and its configurable
 words are unchanged.
 
-When the stop can't check a call, its judge raises, and turns runs the call with one line
-to the model: `[turns] guard usage.stop could not check this call (it raised ...); it
-ran unchecked.`, the reason in the brackets. It raises when the session's record isn't
-found or doesn't read, when a mark can't be worked out (no price and no estimate, a
-price row that gives none, a request that doesn't say its input tokens), when a latch
-that is there can't be read, and on any other fault; the log says so once per kind and
-process. A fault that lasts lasts all session, so that line comes on every call. A latch
+When the stop can't check a call, its judge raises, and turns runs the call. The session
+reads nothing about it: usage's guards file names the stop in `LOG_ONLY_BREAKS`, so the
+reason goes to turns' log and to `moxi doctor turns`, which clears it once the stop checks
+a call again. (A turns older than this tells the model in one line.) A check that turns'
+plugin in Claude Code can't send, or gets no answer to in time, is only in Claude Code's
+debug log. The judge raises when the
+session's record isn't found or doesn't read, when a mark can't be worked out (no price
+and no estimate, a price row that gives none, a request that doesn't say its input
+tokens), when a latch that is there can't be read, and on any other fault; the log says
+so once per kind and process. A fault that lasts lasts all session, so every call runs
+unchecked. A latch
 already written keeps refusing with the record gone or usage's config unreadable (in its
 shipped words), and a session that passed its mark is refused even when its latch can't
 be written. A session whose launch set no stop mark, one not past its mark, a record
@@ -1131,14 +1155,17 @@ repository outside its working directory and `ceiling.work_roots`. It still can'
 push or run another command that way. If a later Codex passes the directory, the guard
 holds it to the same rule.
 
-When the ceiling can't check a subagent's call, its judge raises, and turns runs the call
-with one line to the model: `[turns] guard usage.ceiling could not check this call (it
-raised ...); it ran unchecked.`, the reason in the brackets. It raises when usage's
+When the ceiling can't check a subagent's call, its judge raises, and turns runs the call.
+The agent reads nothing about it: usage's guards file names the ceiling in
+`LOG_ONLY_BREAKS`, so the reason goes to turns' log and to `moxi doctor turns`. (A turns
+older than this tells the model in one line.) As with the stop, a check that turns' plugin
+in Claude Code can't send, or gets no answer to in time, is only in Claude Code's debug
+log. The judge raises when usage's
 config doesn't read, when the session's or the agent's record can't be found or read,
 when a scope's mark can't be worked out (no price and no estimate, a price row that gives
 none or doesn't read), when a hard marker that is there can't be read, and on any other
 fault; the log says so once per kind and process. A fault that lasts lasts all session,
-so that line comes on every one of the agent's calls. An agent already refused stays
+so every one of the agent's calls runs unchecked. An agent already refused stays
 refused when its record can't be read: this process's memory shows it, or the marker of
 `ceiling.hard_tokens` on disk. A scope's marker is named by a mark that only the record
 gives, so a new process refuses by it once the record reads. An agent the record shows past
@@ -1151,7 +1178,7 @@ disk.
 
 The guard waits up to 2 seconds for a check. With `ceiling.scopes` a new process reads the
 agent's whole record, which takes about that long at 80 MB; past the limit the call runs
-unchecked, with turns' line. Without scopes only the end of the record is read, whatever its
+unchecked, with the reason in turns' log. Without scopes only the end of the record is read, whatever its
 size.
 
 ## Settings
@@ -1962,9 +1989,11 @@ firings `STATE/usage/notices.json` (kept 8 days).
   (each lane's reasons) or a last pass more than 7 days old.
 - `codex.imports`: a warning when the last pass couldn't read Codex's imports file, or
   counted rollouts whose only import mark is the desktop app's originator.
-- `marks`: deletes fired-mark files older than `marks.max_age_days` (7) and the worker
-  ceiling's agent markers older than `ceiling.max_age_days` (7), and counts them; a
-  warning when the worker ceiling is on but a threshold is 0, so it allows every call.
+- `marks`: deletes marks files older than `marks.max_age_days` (7) and the worker
+  ceiling's agent markers older than `ceiling.max_age_days` (7), and counts them; of the
+  kept files, counts the sessions with a safety limit stamped, those whose size can't be
+  read and those on an assumed window; a warning when the worker ceiling is on but a
+  threshold is 0, so it allows every call.
 - `turns`: off when turns is not installed, since Claude limits, Codex limits from the
   app-server, the warn-at mark and the worker ceiling need it; else the events usage
   registers with turns, and its worker-ceiling guard.
@@ -2100,7 +2129,7 @@ api.is_mark("30%"), api.is_mark("2x")          # True, True
 api.is_mark("95%"), api.is_mark("3x")          # False, False
 ```
 
-usage offers interfaces 1 to 20. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 21. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
